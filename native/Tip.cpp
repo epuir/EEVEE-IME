@@ -7,7 +7,8 @@ class Session final:public ITfEditSession {
   LONG refs=1;
 public:
   ComPtr<ITfContext> ctx;
-  wstring payload;
+  wstring payload,prefix;
+  bool readPrefix=false;
   RECT caret={};
   bool blocked=false,hasRect=false;
   Session(ITfContext* c,const wstring& s):ctx(c),payload(s){InterlockedIncrement(&objects);}
@@ -43,6 +44,22 @@ public:
       }
       if(blocked)return E_ACCESSDENIED;
       if(payload.empty()){
+        // Work on a clone. Never include a selection, anything following it,
+        // or a preceding embedded object. Unsupported stores simply yield no prefix.
+        if(readPrefix){
+          ComPtr<ITfRange> before;
+          TF_HALTCOND halt={nullptr,TF_ANCHOR_START,TF_HF_OBJECT};
+          LONG moved=0;ULONG n=0;wchar_t buffer[144]={};
+          if(SUCCEEDED(range->Clone(&before))&&before&&
+             SUCCEEDED(before->Collapse(ec,TF_ANCHOR_START))&&
+             SUCCEEDED(before->ShiftStart(ec,-144,&moved,&halt))&&moved<0&&
+             SUCCEEDED(before->GetText(ec,0,buffer,144,&n))&&n<=144){
+            prefix.assign(buffer,n);
+            SecureZeroMemory(buffer,sizeof(buffer));
+            for(auto& ch:prefix)if(ch<32||ch==0xfffc)ch=L' ';
+            if(!prefix.empty()&&IS_LOW_SURROGATE(prefix.front()))prefix.erase(0,1);
+          }
+        }
         ComPtr<ITfContextView> view;BOOL clipped=FALSE;
         if(SUCCEEDED(ctx->GetActiveView(&view))&&view&&SUCCEEDED(view->GetTextExt(ec,range.Get(),&caret,&clipped))&&caret.bottom>caret.top)hasRect=true;
       }
@@ -82,6 +99,13 @@ static bool disabled(ITfContext* c){
   return false;
 }
 static bool held(int key){return (GetKeyState(key)&0x8000)!=0;}
+// A new generation invalidates every in-memory snippet when the user clears history.
+static DWORD contextEpoch(){
+  DWORD flags=0,size=sizeof(flags);
+  auto err=RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"ContextEpoch",RRF_RT_REG_DWORD,nullptr,&flags,&size);
+  if(err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND)return 1;
+  return err==ERROR_SUCCESS?flags:0;
+}
 struct WordEntry{const wchar_t* key;const wchar_t* words[3];};
 static const WordEntry dict[]={
 #include "words.inc"
@@ -146,6 +170,20 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
   HWND popup=nullptr,foreground=nullptr,focusWindow=nullptr;
   RECT anchor={};
   wstring klass,code,note,query;
+  wstring prefix,recent,source;
+  DWORD epoch=0;
+  ULONGLONG lastCommit=0,autoDue=0;
+  ITfContext* lastContext=nullptr; // identity only, invalidated on focus/pop
+  HWND lastWindow=nullptr,lastControl=nullptr;
+  void forget(){
+    recent.clear();prefix.clear();lastContext=nullptr;lastWindow=nullptr;lastControl=nullptr;lastCommit=0;
+  }
+  void checkScope(ITfContext* c){
+    DWORD active=allowHelper?contextEpoch():0;
+    if(!active||epoch!=active||(lastContext&&(c!=lastContext||lastWindow!=GetForegroundWindow()||
+       lastControl!=GetFocus()||GetTickCount64()-lastCommit>120000)))forget();
+    epoch=active;
+  }
   vector<wstring> choices;
   int selected=0,scale=96;
   bool eaten[256]={};
@@ -159,14 +197,14 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
   }
   void stop(){
     if(popup)KillTimer(popup,1);
-    channel.close();query.clear();queued=-1;queuedSuffix=0;
+    channel.close();query.clear();queued=-1;queuedSuffix=0;autoDue=0;
   }
   void clear(){
-    stop();choices.clear();code.clear();note.clear();context.Reset();selected=0;
+    stop();choices.clear();code.clear();note.clear();source.clear();prefix.clear();context.Reset();selected=0;
     if(popup&&IsWindowVisible(popup)){ShowWindow(popup,SW_HIDE);NotifyWinEvent(EVENT_OBJECT_IME_HIDE,popup,OBJID_CLIENT,CHILDID_SELF);}
   }
   void destroy(){
-    clear();if(popup){DestroyWindow(popup);popup=nullptr;}
+    forget();clear();if(popup){DestroyWindow(popup);popup=nullptr;}
     if(!klass.empty()){UnregisterClassW(klass.c_str(),instance);klass.clear();}
   }
   static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM a,LPARAM b){
@@ -221,7 +259,8 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
       text(to_wstring(i+1),16,y,39,34,13,RGB(64,93,182));
       text(choices[i],41,y,width-13,34,16,i==selected?RGB(24,59,162):RGB(36,46,66),i==selected?600:400);
     }
-    text(note.empty()?L"空格上屏   Tab 切换拼音   Ctrl+G 补全   Ctrl+T 翻译":note,14,y,width-8,31,12,RGB(81,99,133));
+    auto footer=source.empty()?L"空格上屏   Tab 切换拼音   Ctrl+G 补全   Ctrl+T 翻译":source+L"    Ctrl+G 补全   Ctrl+T 翻译";
+    text(note.empty()?footer:note,14,y,width-8,31,12,RGB(81,99,133));
     BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);
     SelectObject(mem,oldBmp);DeleteObject(bmp);DeleteDC(mem);EndPaint(w,&ps);
   }
@@ -242,12 +281,15 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
   }
   bool begin(ITfContext* c){
     foreground=GetForegroundWindow();focusWindow=GetFocus();
-    if(!foreground||!c||disabled(c))return false;
+    if(!foreground||!c||disabled(c)){forget();return false;}
+    checkScope(c);
     scale=GetDpiForWindow(focusWindow?focusWindow:foreground);if(!scale)scale=96;
     ComPtr<Session> s;s.Attach(new Session(c,L""));
+    s->readPrefix=epoch!=0;
     HRESULT result=E_FAIL;
     auto hr=c->RequestEditSession(client,s.Get(),TF_ES_READ|TF_ES_SYNC,&result);
-    if(FAILED(hr)||FAILED(result)||s->blocked)return false;
+    if(FAILED(hr)||FAILED(result)||s->blocked){forget();return false;}
+    prefix=move(s->prefix);
     if(s->hasRect)anchor=s->caret;
     else{
       GUITHREADINFO gi={sizeof(gi)};
@@ -268,15 +310,28 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
     ComPtr<Session> s;s.Attach(new Session(ctx.Get(),text));
     HRESULT result=E_FAIL;
     HRESULT hr=ctx->RequestEditSession(client,s.Get(),TF_ES_SYNC|TF_ES_READWRITE,&result);
-    if(SUCCEEDED(hr)&&SUCCEEDED(result)){clear();return true;}
+    if(SUCCEEDED(hr)&&SUCCEEDED(result)){
+      if(context==ctx&&sameFocus()&&epoch&&epoch==contextEpoch()){
+        recent+=text;
+        if(recent.size()>120)recent.erase(0,recent.size()-120);
+        if(!recent.empty()&&IS_LOW_SURROGATE(recent.front()))recent.erase(0,1);
+        lastContext=ctx.Get();lastWindow=foreground;lastControl=focusWindow;lastCommit=GetTickCount64();
+      }else forget();
+      clear();return true;
+    }
     if(s->blocked){clear();return false;}
     note=L"当前文本框未接受输入，请重试或按 Esc 取消";show();SetTimer(popup,1,180,nullptr);return false;
   }
   void tick(){
-    if(code.empty()||!sameFocus()){clear();return;}
-    if(query.empty())return;
+    if(code.empty())return;
+    if(!sameFocus()||disabled(context.Get())){forget();clear();return;}
     auto now=GetTickCount64();
+    if(query.empty()){
+      if(autoDue&&now>=autoDue){autoDue=0;request(L'a');}
+      return;
+    }
     bool fast=towlower(query[0])==L'q';
+    bool automatic=towlower(query[0])==L'a';
     if(queued>=0&&now>=queueUntil){
       queued=-1;note=L"还在生成候选，请稍后按空格确认";show();
     }
@@ -287,40 +342,47 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
       if(now-lastTry<45)return;
       lastTry=now;
       if(!channel.connect(query)){
-        if(now-lastLaunch>5000||lastLaunch==0){lastLaunch=now;startHelper();}
+        if(now-since>=100&&(now-lastLaunch>5000||lastLaunch==0)){lastLaunch=now;startHelper();}
         return;
       }
     }
     wstring response;int status=channel.poll(response);
     if(!status)return;
     int choose=queued;auto suffix=queuedSuffix;stop();
-    if(status<0||response.size()<3)note=L"未能生成候选，请重新输入";
+    if(status<0||response.size()<3)note=automatic?L"":L"未能生成候选，请重新输入";
     else if(response[0]==L'!')note=response.substr(2);
     else{
+      auto split=response.find(L'\t',2);
+      if(split==wstring::npos||split>65){note=L"候选服务版本不匹配";show();return;}
+      source=response.substr(2,split-2);
       vector<wstring> result;
-      for(size_t start=2;start<response.size()&&result.size()<3;){
+      for(size_t start=split+1;start<response.size()&&result.size()<3;){
         auto end=response.find(L'\t',start);auto s=response.substr(start,end-start);
         if(!s.empty()&&s.size()<=260&&none_of(s.begin(),s.end(),[](wchar_t u){return u<32;}))result.push_back(move(s));
         if(end==wstring::npos)break;start=end+1;
       }
       if(!result.empty()){
         choices=move(result);selected=0;note.clear();
+        if(fast&&response[0]==L'*')autoDue=GetTickCount64()+380;
         if(choose>=0&&choose<int(choices.size())){
           auto value=choices[choose];if(suffix)value+=suffix;commit(move(value));return;
         }
       }else note=L"暂无候选，回车保留原文";
     }
-    show();SetTimer(popup,1,140,nullptr);
+    show();SetTimer(popup,1,autoDue?45:140,nullptr);
   }
   void request(wchar_t op){
     stop();
     bool basic=op==L'q';
-    if(basic){selected=0;choices=quick(code);}
+    if(basic){selected=0;choices=quick(code);source.clear();}
     if(!allowHelper){note=L"当前应用仅支持内置词库";show();SetTimer(popup,1,150,nullptr);return;}
+    checkScope(context.Get());
     query=wstring(1,full?towupper(op):op)+L"\t"+code+L"\t";
     if(op==L't'&&!choices.empty())query+=choices[selected];
+    query+=op==L't'?L"\t\t":L"\t"+prefix+L"\t"+recent;
     since=GetTickCount64();lastTry=0;
-    note=basic?(choices.empty()?L"正在拼写…":L""):op==L'g'?L"正在补全整句…   Esc 取消":L"正在翻译…   Esc 取消";
+    note=basic?(choices.empty()?L"正在拼写…":L""):op==L'g'?L"正在补全整句…   Esc 取消":
+         op==L'a'?L"本机千问正在补全…    空格可直接选词":L"本机千问正在翻译…   Esc 取消";
     show();SetTimer(popup,1,18,nullptr);tick();
   }
   bool wants(ITfContext* c,WPARAM k){
@@ -340,7 +402,7 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
       if(!code.empty()&&k!=VK_SHIFT&&k!=VK_CONTROL&&k!=VK_LCONTROL&&k!=VK_RCONTROL&&k!=VK_LSHIFT&&k!=VK_RSHIFT)clear();
       return false;
     }
-    if(disabled(c)){clear();return false;}
+    if(disabled(c)){forget();clear();return false;}
     if(held(VK_SHIFT)&&k==VK_SPACE){if(!(param&(1LL<<30))){clear();latin=!latin;}return true;}
     if(k==VK_ESCAPE){clear();return true;}
     if(held(VK_CONTROL)){
@@ -362,7 +424,8 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
     }
     if(k==VK_SPACE||(k>='1'&&k<='3')||k==VK_OEM_PERIOD||k==VK_OEM_COMMA){
       int i=(k>='1'&&k<='3')?int(k-'1'):selected;
-      if(!query.empty()&&(i>=int(choices.size())||towlower(query[0])!=L'q')){
+      if(!query.empty()&&towlower(query[0])!=L'a'&&
+         (i>=int(choices.size())||towlower(query[0])!=L'q'||!prefix.empty()||!recent.empty())){
         queuedSuffix=k==VK_OEM_PERIOD?L'。':k==VK_OEM_COMMA?L'，':0;
         queued=i;queueUntil=GetTickCount64()+800;note=L"正在等待候选…";show();return true;
       }
@@ -437,12 +500,12 @@ public:
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*,REFGUID,BOOL* eat) override{
     if(!eat)return E_POINTER;*eat=FALSE;return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{if(!active)clear();return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr*,ITfDocumentMgr*) override{clear();return S_OK;}
+  HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{if(!active){forget();clear();}return S_OK;}
+  HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr*,ITfDocumentMgr*) override{forget();clear();return S_OK;}
   HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override{return S_OK;}
   HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override{return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override{clear();return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext*) override{clear();return S_OK;}
+  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override{forget();clear();return S_OK;}
+  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext*) override{forget();clear();return S_OK;}
 };
 HRESULT createTip(REFIID id,void** out){
   if(!out)return E_POINTER;*out=nullptr;

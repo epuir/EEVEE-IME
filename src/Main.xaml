@@ -159,7 +159,8 @@
      <TextBlock x:Name="OutputTip" Text="译文会显示在这里，可直接修改" Margin="13,12,0,0" Foreground="#7D8AA2" VerticalAlignment="Top" IsHitTestVisible="False"/></Grid>
     <Grid Margin="0,15,0,0"><Button x:Name="Reverse" Foreground="{StaticResource Blue}" Content="用译文作原文" HorizontalAlignment="Left"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="PasteBack" Content="填入原窗口" Margin="0,0,8,0" Visibility="Collapsed"/><Button x:Name="CopyTranslation" Style="{StaticResource primary}" Content="复制译文"/></StackPanel></Grid>
    </StackPanel>
-   <StackPanel Grid.Row="1" x:Name="SettingsPage" Visibility="Collapsed" Margin="22,0,22,18">
+   <ScrollViewer Grid.Row="1" x:Name="SettingsPage" Visibility="Collapsed" MaxHeight="610" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="22,0,22,18">
+    <StackPanel>
     <Grid Height="38"><TextBlock Text="大模型设置" FontWeight="Bold" VerticalAlignment="Center" FontSize="19"/><Button x:Name="SettingsBack" Content="返回" HorizontalAlignment="Right" Foreground="{StaticResource Blue}"/></Grid>
     <Grid Margin="0,9,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="175"/><ColumnDefinition Width="14"/><ColumnDefinition/></Grid.ColumnDefinitions>
      <StackPanel><TextBlock Text="服务商" Style="{StaticResource label}" Margin="0,0,0,6"/><ComboBox x:Name="Provider" Height="39" Padding="9,6" AutomationProperties.Name="服务商" VerticalContentAlignment="Center"/></StackPanel>
@@ -172,12 +173,20 @@
      <Border Background="#FCFDFF" BorderBrush="#D7DFEB" BorderThickness="1" CornerRadius="8" Padding="10,8"><PasswordBox x:Name="ApiKey" MaxLength="2048" Background="Transparent" BorderThickness="0" AutomationProperties.Name="API 密钥"/></Border>
     </StackPanel>
     <TextBlock x:Name="LocalInfo" TextWrapping="Wrap" LineHeight="23" Foreground="#425987" Margin="0,6,0,6" Visibility="Collapsed"/>
-    <CheckBox x:Name="Automatic" Content="停止输入后自动调用大模型补全（至少 3 个字符）" VerticalContentAlignment="Center" Margin="0,17,0,0"/>
-    <CheckBox x:Name="Remember" Content="参考近 10 分钟内在同一窗口确认的文字，仅保存在内存中" VerticalContentAlignment="Center" Margin="0,10,0,0"/>
+    <Border Background="#F0F5FF" CornerRadius="9" Padding="13,10" Margin="0,12,0,3">
+     <StackPanel>
+      <TextBlock Text="系统输入法   ·   修改立即保存" Foreground="#2943AC" FontWeight="SemiBold" FontSize="13"/>
+      <CheckBox x:Name="ImeContext" Content="参考光标前的文字和同一输入框近 2 分钟的上屏内容" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+      <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+     </StackPanel>
+    </Border>
+    <CheckBox x:Name="Automatic" Content="独立面板停顿后自动使用所选服务补全（至少 3 个字符）" VerticalContentAlignment="Center" Margin="0,9,0,0"/>
+    <CheckBox x:Name="Remember" Content="独立面板参考同一窗口 10 分钟内确认的文字" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
     <Border Background="#F2F5FC" CornerRadius="8" Padding="11,9" Margin="0,14,0,8"><TextBlock x:Name="DataUse" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="#415780"/></Border>
     <TextBlock x:Name="ProfileStatus" TextWrapping="Wrap" Foreground="#3853AA" FontSize="13" Margin="0,3,0,10" MinHeight="19"/>
     <Grid><Button x:Name="ClearRecall" HorizontalAlignment="Left" Content="清除短期记忆"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="TestModel" Content="测试连接" Margin="0,0,12,0"/><Button x:Name="SaveModel" Style="{StaticResource primary}" Content="保存并启用"/></StackPanel></Grid>
-   </StackPanel>
+    </StackPanel>
+   </ScrollViewer>
    <StackPanel Grid.Row="1" x:Name="DictionaryPage" Visibility="Collapsed" Margin="22,0,22,18">
     <Grid Height="40"><TextBlock x:Name="DictTitle" FontWeight="Bold" Text="个人词库" FontSize="18" VerticalAlignment="Center"/><Button x:Name="Back" Content="返回输入" Foreground="{StaticResource Blue}" HorizontalAlignment="Right"/></Grid>
     <TextBlock x:Name="BookHint" Style="{StaticResource label}" Text="只在本机保存你主动添加的内容。相同缩写会更新已有记录。" TextWrapping="Wrap" Margin="0,5,0,12"/>

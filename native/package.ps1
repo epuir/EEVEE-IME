@@ -7,7 +7,7 @@ $work=Join-Path $root 'tmp\tsf'
 $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=(Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $zip=Join-Path $work 'Files.zip'
-$exe=Join-Path $root 'outputs\EEVEE-Setup-2.1.0.exe'
+$exe=Join-Path $root 'outputs\EEVEE-Setup-2.2.1.exe'
 $guide=-join ([char[]](0x4f7f,0x7528,0x8bf4,0x660e))
 $files=@('EEVEE-IME.exe','EEVEE-IME.exe.config','EeveeTip-x64.dll','EeveeTip-x86.dll',"$guide.txt",
  'model\LICENSE','model\NOTICE','model\keys.tsv','model\model.json','model\lm_step.ort','model\vocab.json',

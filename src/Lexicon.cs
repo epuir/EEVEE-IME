@@ -80,6 +80,42 @@ namespace EeveeIme{
       });
       return t;
     }
+    public static string PhrasePath(string raw,string ctx,Language engine){
+      string path=engine.ContextPath(raw,ctx);
+      if(path==raw&&raw.Length>=7){
+        foreach(var term in basic.Where(p=>p.Key.Length>=3&&p.Key.Length<raw.Length&&p.Value.Length==1&&
+            p.Value[0].Length==p.Key.Length&&p.Value[0].All(c=>c>=0x3400&&c<=0x9fff)).OrderByDescending(p=>p.Key.Length)){
+          if(path.Contains(term.Key))path=path.Replace(term.Key,term.Value[0]);
+        }
+      }
+      return path;
+    }
+    // Offer one alternate reading of a long conversational opening. In fast
+    // typing the last initial of a speech verb is often omitted. Keep the
+    // exact spelling paths as well; a short abbreviation by itself is untouched.
+    static readonly Dictionary<string,string> openings=new Dictionary<string,string>{
+      {"wgj","我感觉"},{"ngj","你感觉"},{"wjd","我觉得"},{"njd","你觉得"},
+      {"wrw","我认为"},{"nrw","你认为"},{"wfx","我发现"},{"nfx","你发现"},
+      {"wxw","我希望"},{"wyw","我以为"},{"wjy","我建议"},{"njy","你建议"},
+      {"wgc","我刚才"},{"nbd","你不懂"},{"wbzd","我不知道"},{"nbzd","你不知道"}
+    };
+    public static string OpeningPath(string path){
+      if(path.Length<9)return null;
+      foreach(var form in openings){
+        if(path.StartsWith(form.Key,StringComparison.Ordinal))return form.Value+path.Substring(form.Key.Length);
+      }
+      foreach(var form in openings){
+        int n=form.Key.Length-1;
+        if(path.StartsWith(form.Key.Substring(0,n),StringComparison.Ordinal)&&
+           Regex.IsMatch(path.Substring(n),"^(xz|zg|ng|zh|zj|yq|jt|mt|zy|wm|nm|yy|yh|能|这|那)"))
+            return form.Value+path.Substring(n);
+      }
+      return null;
+    }
+    public static string RefineComparison(string draft){
+      // A comparison pairs two noun phrases with 和. 很/好 share its initial.
+      return Regex.Replace(draft,@"(这个|那个|这款|那款|新版|旧版|它|他|她|我们|他们|现在|以前)[很好](?=([\u3400-\u9fff]{2,10})(没什么区别|有什么区别|没有区别|有啥区别|不一样|一样|差不多|相比|比起来))","$1和");
+    }
     public static List<Candidate> Guess(string raw,string ctx,bool full,Dictionary<string,string> custom,Language engine,CancellationToken ct){
       raw=raw.Trim();var result=new List<Candidate>();string key=Normalize(raw);ctx=ctx.Trim();
       if(key.Length==0)return result;
@@ -98,8 +134,8 @@ namespace EeveeIme{
           add(when+"可以吗？","语境");add(when+"见。","语境");add(when+"以后吧。","语境");
         }
         if(clean=="gj"){
-          if(Regex.IsMatch(ctx,"股|行情|大盘|证券"))add("股价"+extra,"语境");
-          if(Regex.IsMatch(ctx,"国际|出国|世界|旅游|国旗"))add("国家"+extra,"语境");
+          var latest=Regex.Match(ctx,"股|行情|大盘|证券|国际|出国|世界|旅游|国旗",RegexOptions.RightToLeft);
+          if(latest.Success)add((Regex.IsMatch(latest.Value,"股|行情|大盘|证券")?"股价":"国家")+extra,"语境");
         }
         if(clean=="zhyb"&&Regex.IsMatch(ctx,"打游戏|排位|开黑|队友"))add("最后一把"+extra,"语境");
       }

@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.1.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -26,8 +26,8 @@ namespace EeveeIme{
         return Checks.Run(app);
 #else
         bool first,background=args.Contains("--ime");
-        using(var guard=new Mutex(true,@"Local\EeveeIme_TS_21_B27D",out first))
-        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\EeveeIme_ShowTS_21_B27D")){
+        using(var guard=new Mutex(true,@"Local\EeveeIme_TS_221_B27D",out first))
+        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\EeveeIme_ShowTS_221_B27D")){
           if(!first){if(!background)signal.Set();return 0;}
           var newFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
           var userModel=Path.Combine(newFolder,"llm");
@@ -214,7 +214,8 @@ namespace EeveeIme{
       if(name=="HelpPage")Label("HelpText").Text=
         "系统输入法  ·  Win + 空格切到 EEVEE输入法，直接键入拼音。\n"+
         "空格或数字 1–3 上屏，回车保留字母，Esc 取消，Tab 切换全拼。\n"+
-        "候选条内 Ctrl + G 补全、Ctrl + T 翻译，Shift + 空格切换中英文。\n\n"+
+        "默认参考光标前文字和最近上屏，停顿后用本机千问补全。\n"+
+        "Ctrl + G 使用所选服务及前文，Ctrl + T 本机翻译，Shift + 空格切换中英文。\n\n"+
         "选中文字后按 "+transKey+" 翻译。若未取得选区，请粘贴原文。\n"+
         "Ctrl + T   翻译候选        Ctrl + G   智能补全整句\n"+
         "先点要输入的文本框，再按 "+shortcut+" 唤出EEVEE输入法。\n"+

@@ -22,6 +22,42 @@ namespace EeveeIme{
     CancellationTokenSource aiRequest,translationRequest,testRequest;
     TextBox sourceText,outputText;
     ComboBox providers,language;
+    bool imeContext=true,imeAuto=true;
+    const string ImeOptions=@"Software\EEVEE-IME";
+    void LoadImeOptions(){
+#if !CHECK
+      try{
+        using(var options=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ImeOptions)){
+          if(options!=null){
+            imeContext=(int)options.GetValue("ContextEpoch",1)!=0;
+            imeAuto=(int)options.GetValue("AutoLocal",1)!=0;
+          }
+        }
+      }catch{imeContext=imeAuto=false;}
+#endif
+      var contextOption=Get<CheckBox>("ImeContext");
+      var autoOption=Get<CheckBox>("ImeAuto");
+      contextOption.IsChecked=imeContext;
+      autoOption.IsChecked=imeAuto;
+      contextOption.Click+=(s,e)=>SaveImeOptions(contextOption.IsChecked==true,imeAuto,true);
+      autoOption.Click+=(s,e)=>SaveImeOptions(imeContext,autoOption.IsChecked==true,false);
+    }
+    void SaveImeOptions(bool useContext,bool auto,bool reset){
+      try{
+#if !CHECK
+        using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions)){
+          if(reset)options.SetValue("ContextEpoch",useContext?Guid.NewGuid().GetHashCode()|1:0);
+          options.SetValue("AutoLocal",auto?1:0);
+        }
+#endif
+        imeContext=useContext;imeAuto=auto;
+        Label("ProfileStatus").Text=auto&&!ModelService.Installed?"需要安装本机千问才能自动补全。":"系统输入法设置已保存，下一次输入时生效。";
+      }catch{
+        Get<CheckBox>("ImeContext").IsChecked=imeContext;
+        Get<CheckBox>("ImeAuto").IsChecked=imeAuto;
+        Label("ProfileStatus").Text="无法保存系统输入法选项。";
+      }
+    }
 
     bool HasKey=>profile.Provider>1||!string.IsNullOrWhiteSpace(profile.Secret);
     void InitAI(string folder){
@@ -33,7 +69,8 @@ namespace EeveeIme{
       sourceText=Get<TextBox>("SourceText");outputText=Get<TextBox>("TranslationText");
       On("ModelMenu",Settings);On("Configure",()=>{Settings();if(profile.Local())providers.SelectedIndex=0;});On("SettingsBack",SettingsBack);
       On("TestModel",TestConnection);On("SaveModel",ApplyProfile);
-      On("ClearRecall",()=>{ClearMemory();Label("ProfileStatus").Text="短期记忆已清除。";});
+      LoadImeOptions();
+      On("ClearRecall",()=>{ClearMemory();SaveImeOptions(imeContext,imeAuto,true);Label("ProfileStatus").Text="已清除上屏记忆，输入框中的文字仍会作为前文。";});
       On("Expand",()=>Expand(false));
       On("Translate",TranslateSelected);On("TranslationBack",BackFromTranslation);
       On("TransClear",()=>{ResetTranslation();sourceText.Focus();});
@@ -86,7 +123,7 @@ namespace EeveeIme{
     void SettingsBack(){
       Page(returnPage=="TranslationPage"?"TranslationPage":"Compose");
       if(currentPage=="TranslationPage"){TranslationHint();UpdateTranslationButtons();}
-      if(!profile.Local())service.Release();
+      if(!profile.Local()&&!imeAuto)service.Release();
     }
     void PresetChanged(){
       testRequest?.Cancel();B("TestModel").IsEnabled=true;
@@ -100,8 +137,8 @@ namespace EeveeIme{
       editingSettings=false;
       Show("ApiFields",!p.Local());Show("LocalInfo",p.Local());
       Label("LocalInfo").Text=ModelService.Installed?"已找到 Qwen3-8B。首次使用会加载约 5 GB 权重，空闲 5 分钟释放显存。":"当前文件夹未安装本机千问。可切换至 OpenAI 或 DeepSeek。";
-      Label("DataUse").Text=p.Local()?"所有文本仅在这台电脑上处理。短期记忆只参考本应用中确认的内容。":
-        "补全会将输入、粗略候选、上文和你启用的记忆发给所选服务。翻译仅发送原文。自动补全会多次调用 API，服务商可能计费。测试连接只发送测试短句。";
+      Label("DataUse").Text=p.Local()?"补全和翻译均在本机运行。切换输入框会清除系统输入法的上屏记忆。":
+        "系统候选条仅在按 Ctrl + G 时向此服务发送拼音、参考候选和启用的前文。面板补全和翻译也使用此服务，可能产生费用。";
       Label("ProfileStatus").Text=i==2?"兼容 Chat Completions，可填写 /v1 或完整请求地址。":i==0?"使用 OpenAI API 密钥。保存后才会启用。":"";
 
     }
@@ -129,7 +166,7 @@ namespace EeveeIme{
     void ApplyProfile(){
       try{
         var next=ReadSettings();next.Save(settingsFolder);profile=next;
-        testRequest?.Cancel();ClearMemory();if(!profile.Local())service.Release();
+        testRequest?.Cancel();ClearMemory();if(!profile.Local()&&!imeAuto)service.Release();
         SettingsBack();ModelHint();Note("已启用 "+profile.Name());
       }catch(Exception ex){Label("ProfileStatus").Text=ModelService.Error(ex);}
     }

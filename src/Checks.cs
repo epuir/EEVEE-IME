@@ -42,10 +42,11 @@ namespace EeveeIme{
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
+        if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR");
         panel=new PanelApp(folder,false);app.MainWindow=panel.Window;
         new WindowInteropHelper(panel.Window).EnsureHandle();
         panel.StartIme();
-        var runTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int life=45;
+        var runTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int life=90;
         runTimer.Tick+=(s,e)=>{
           if(--life<=0||File.Exists(Path.Combine(where,"stop.test"))){
             runTimer.Stop();panel.Window.Close();app.Shutdown();

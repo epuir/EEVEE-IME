@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.1.0.0")]
+[assembly:AssemblyVersion("2.2.1.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -30,6 +30,43 @@ static class Setup {
     static extern bool InstallLayoutOrTip(string psz,uint flags);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool MoveFileEx(string from,string to,uint flags);
+    delegate bool VisitWindow(IntPtr window,IntPtr parameter);
+    [DllImport("user32.dll")]static extern bool EnumThreadWindows(uint thread,VisitWindow visit,IntPtr data);
+    [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr window,System.Text.StringBuilder value,int size);
+    [DllImport("user32.dll")]static extern bool PostMessage(IntPtr window,uint message,IntPtr w,IntPtr l);
+    // Close only a hidden tray instance of this installation on the current desktop.
+    static Process PreviousHelper(){
+        if(Admin()||!File.Exists(app))return null;
+        foreach(var p in Process.GetProcessesByName("EEVEE-IME")){
+            try{
+                if(p.SessionId==Process.GetCurrentProcess().SessionId&&
+                   String.Equals(p.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase)&&
+                   new[]{"2.1.0.0","2.2.0.0"}.Contains(p.MainModule.FileVersionInfo.ProductVersion))return p;
+            }catch{}
+            p.Dispose();
+        }
+        return null;
+    }
+    static void Retire(Process previous){
+        if(previous==null)return;
+        try{
+            if(previous.HasExited)return;
+            bool sent=false;
+            foreach(ProcessThread thread in previous.Threads){
+                EnumThreadWindows((uint)thread.Id,(window,param)=>{
+                    var text=new System.Text.StringBuilder(120);
+                    GetWindowText(window,text,text.Capacity);
+                    if(text.ToString()=="EEVEE输入法 · 输入和翻译"&&!IsWindowVisible(window)){
+                        sent=PostMessage(window,0x0010,IntPtr.Zero,IntPtr.Zero);return false;
+                    }
+                    return true;
+                },IntPtr.Zero);
+                if(sent)break;
+            }
+            if(sent)previous.WaitForExit(2500);
+        }catch{}finally{previous.Dispose();}
+    }
     static bool Admin(){
         using(var identity=WindowsIdentity.GetCurrent())return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
@@ -71,23 +108,43 @@ static class Setup {
         Verify();CheckPath(dir);Directory.CreateDirectory(dir);
         bool updating=File.Exists(installer);
         if(!updating&&Directory.EnumerateFileSystemEntries(dir).Any())throw new IOException("目标目录已包含其他文件，未覆盖。");
-        using(var z=Bundle())foreach(var e in z.Entries){
-            var path=Target(e.FullName);var parent=Path.GetDirectoryName(path);CheckPath(parent);CheckPath(path);Directory.CreateDirectory(parent);
-            if(File.Exists(path)){
-                using(var a=e.Open())using(var b=File.OpenRead(path))using(var hash=System.Security.Cryptography.SHA256.Create()){
-                    if(hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))continue;
-                }
-                throw new IOException("目标文件与当前版本不同，请先卸载旧版并重启，个人词库会保留。");
-            }
-            e.ExtractToFile(path);
-        }
         CheckPath(installer);
-        if(!updating)File.Copy(self,installer);
+        if(updating){
+            using(var settings=Registry.LocalMachine.OpenSubKey(uninstall)){
+                if(settings==null||!String.Equals(settings.GetValue("InstallLocation") as string,dir,StringComparison.OrdinalIgnoreCase)
+                    ||!new[]{"2.1.0","2.2.0","2.2.1"}.Contains(settings.GetValue("DisplayVersion") as string))
+                    throw new IOException("未识别现有安装版本，未覆盖文件。");
+            }
+        }
+        var moved=new Dictionary<string,string>();
+        var added=new List<string>();
+        bool started=false;
+        Action<string> stage=path=>{
+            if(File.Exists(path)){
+                if(!updating)throw new IOException("目标文件已存在。");
+                var backup=path+"."+Guid.NewGuid().ToString("N")+".old";
+                File.Move(path,backup);moved.Add(path,backup);
+            }
+            added.Add(path);
+        };
         try{
+            using(var z=Bundle())foreach(var e in z.Entries){
+                var path=Target(e.FullName);var parent=Path.GetDirectoryName(path);CheckPath(parent);CheckPath(path);Directory.CreateDirectory(parent);
+                if(File.Exists(path)){
+                    using(var a=e.Open())using(var b=File.OpenRead(path))using(var hash=System.Security.Cryptography.SHA256.Create()){
+                        if(hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))continue;
+                    }
+                }
+                stage(path);e.ExtractToFile(path);
+            }
+            if(!String.Equals(installer,self,StringComparison.OrdinalIgnoreCase)){
+                stage(installer);File.Copy(self,installer);
+            }
+            started=true;
             Register(true,false);Register(false,false);
             using(var settings=Registry.LocalMachine.CreateSubKey(uninstall)){
                 settings.SetValue("DisplayName",name);
-                settings.SetValue("DisplayVersion","2.1.0");
+                settings.SetValue("DisplayVersion","2.2.1");
                 settings.SetValue("InstallLocation",dir);
                 settings.SetValue("DisplayIcon",app+",0");
                 settings.SetValue("UninstallString","\""+installer+"\" --remove");
@@ -95,9 +152,15 @@ static class Setup {
                 settings.SetValue("NoRepair",1,RegistryValueKind.DWord);
             }
         }catch{
-            if(!updating){try{Register(true,true);}catch{}try{Register(false,true);}catch{}}
+            if(started&&!updating){try{Register(true,true);}catch{}try{Register(false,true);}catch{}}
+            foreach(var path in added.AsEnumerable().Reverse()){
+                if(File.Exists(path))File.Delete(path);
+                if(moved.ContainsKey(path))File.Move(moved[path],path);
+            }
+            if(started&&updating){Register(true,false);Register(false,false);}
             throw;
         }
+        foreach(var saved in moved.Values){try{DeleteInstalledFile(saved);}catch{Log("Old version retained until cleanup.");}}
     }
     static void DeleteInstalledFile(string path){
         CheckPath(path);
@@ -137,6 +200,7 @@ static class Setup {
             if(!automatic&&!args.Contains("--enable")){
                 if(MessageBox.Show(remove?"要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。":"将 EEVEE输入法安装到 Program Files 并加入简体中文输入法列表。现有输入法会保留。是否继续？",name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
             }
+            var previous=PreviousHelper();
             if(!args.Contains("--enable")){
                 Log(remove?"Requesting removal":"Requesting TSF installation");
                 if(remove)InstallLayoutOrTip(tip,1);
@@ -148,6 +212,7 @@ static class Setup {
                 }else if(remove)MachineRemove();else MachineInstall();
                 if(result!=0){if(remove)InstallLayoutOrTip(tip,0);Log("Elevated stage failed "+result);return result;}
             }
+            Retire(previous);
             if(remove){
                 Shortcut(true);Log("Removed");
                 MessageBox.Show("已取消注册。部分被占用的文件会在重启后移除。",name);return 0;

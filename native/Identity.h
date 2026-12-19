@@ -40,5 +40,5 @@ inline bool privileged(){
 }
 inline wstring endpoint(){
   DWORD sid=0;ProcessIdToSessionId(GetCurrentProcessId(),&sid);
-  return L"\\\\.\\pipe\\EeveeIme.2.1."+to_wstring(sid);
+  return L"\\\\.\\pipe\\EeveeIme.2.2.1."+to_wstring(sid);
 }

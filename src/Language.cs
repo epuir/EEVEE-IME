@@ -17,6 +17,7 @@ namespace EeveeIme {
     static readonly string[] Input={"cache_k","cache_v","cache_h","cache_z","nodes","positions","visible","candidates","steps","lengths"};
     static readonly string[] Output={"scores","next_k","next_v","next_h","next_z"};
     readonly Dictionary<char,int> ids=new Dictionary<char,int>();
+    readonly Dictionary<char,string> initials=new Dictionary<char,string>();
     readonly Dictionary<string,List<int>> syllable=new Dictionary<string,List<int>>();
     readonly char[] words=new char[12288];
     readonly InferenceSession session;
@@ -40,6 +41,7 @@ namespace EeveeIme {
         var p=line.Split('\t');int num=int.Parse(p[0]);char ch=(char)int.Parse(p[1]);
         ids[ch]=num; words[num]=ch;
         if(p.Length<3||p[2].Length==0)continue;
+        initials[ch]=new string(p[2].Split(' ').Where(py=>py.Length>0).Select(py=>py[0]).Distinct().ToArray());
         foreach(var py in p[2].Split(' ')){
           Add(py,num);Add(py.Substring(0,1),num);
           if(py.StartsWith("zh")||py.StartsWith("sh")||py.StartsWith("ch"))Add(py.Substring(0,2),num);
@@ -57,6 +59,44 @@ namespace EeveeIme {
       run=new RunOptions();
     }
     int Id(char c){int id;return ids.TryGetValue(c,out id)?id:1;}
+    bool Matches(char letter,char c){
+      string possible;
+      return letter==char.ToLowerInvariant(c)||(initials.TryGetValue(c,out possible)&&possible.IndexOf(letter)>=0);
+    }
+    // Reuse words already in the document as alternative paths through the
+    // decoder. A run must match at least three initials, including polyphones.
+    public string ContextPath(string raw,string context){
+      if(string.IsNullOrEmpty(context)||raw.Length<3)return raw;
+      var path=new StringBuilder();
+      for(int i=0;i<raw.Length;){
+        int best=2,pos=-1;
+        for(int j=context.Length-3;j>=0;j--){
+          int k=0;
+          while(i+k<raw.Length&&j+k<context.Length&&context[j+k]>=0x3400&&Matches(raw[i+k],context[j+k]))k++;
+          if(k>best){best=k;pos=j;}
+        }
+        if(pos<0){path.Append(raw[i]);i++;}
+        else{path.Append(context,pos,best);i+=best;}
+      }
+      return path.ToString();
+    }
+    // Screen out repetitions of the prompt and invented continuations.
+    // Allow a small number of missing, extra or mistyped initials on long input.
+    public bool Fits(string raw,string output){
+      var chars=output.Where(char.IsLetterOrDigit).ToArray();
+      int tolerance=raw.Length<5?0:Math.Min(5,1+raw.Length/12);
+      if(Math.Abs(raw.Length-chars.Length)>tolerance)return false;
+      int[] row=Enumerable.Range(0,raw.Length+1).ToArray();
+      foreach(char c in chars){
+        int last=row[0]++;
+        for(int i=1;i<=raw.Length;i++){
+          int prior=row[i];
+          row[i]=Math.Min(Math.Min(prior,row[i-1])+1,last+(Matches(raw[i-1],c)?0:1));
+          last=prior;
+        }
+      }
+      return row[raw.Length]<=tolerance;
+    }
     void Add(string code,int id){
       List<int> values;
       if(!syllable.TryGetValue(code,out values))syllable[code]=values=new List<int>();

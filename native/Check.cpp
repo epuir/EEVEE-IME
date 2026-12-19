@@ -54,6 +54,11 @@ struct Store final:ITextStoreACP{
   LONG a=0,b=0;
   bool ro=false;
   HWND hwnd=nullptr;
+  void replace(const wstring& value,LONG start,LONG end){
+    TS_TEXTCHANGE update={0,LONG(text.size()),LONG(value.size())};
+    text=value;a=start;b=end;
+    if(sink){sink->OnTextChange(0,&update);sink->OnSelectionChange();}
+  }
   METHOD(QueryInterface)(REFIID id,void** p) override{
     *p=nullptr;if(id!=IID_IUnknown&&id!=__uuidof(ITextStoreACP))return E_NOINTERFACE;
     *p=static_cast<ITextStoreACP*>(this);AddRef();return S_OK;
@@ -225,18 +230,51 @@ int run(int argc,wchar_t** argv){
   auto type=[&](wstring s){for(auto c:s)if(!key(towupper(c)))return false;return true;};
   check(!key(VK_F2)&&!key('4'),"unrelated keys pass through");
   check(type(L"nh")&&key(VK_SPACE)&&store->text==L"你好","TSF insert at selection");
-  store->a=0;store->b=(LONG)store->text.size();
+  keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+  store->a=0;store->b=(LONG)store->text.size();store->sink->OnSelectionChange();
   check(type(L"wx")&&key('2')&&store->text==L"我想","replace selected text with second choice");
   check(type(L"abc")&&key(VK_BACK)&&key(VK_RETURN)&&store->text==L"我想ab","raw and backspace");
   check(type(L"nh")&&key(VK_ESCAPE)&&store->text==L"我想ab","cancel");
   type(L"jh");keys->OnSetFocus(FALSE);check(!key(VK_SPACE)&&store->text==L"我想ab","focus change clears pending text");
-  if(argc>2){
-    store->text.clear();store->a=store->b=0;
-    type(L"wbzdzmb");pump(1400);key(VK_SPACE);pump(220);
+  if(argc>2&&!wcscmp(argv[2],L"local")){
+    keys->OnSetFocus(TRUE);
+    const wstring prefix=L"我们正在测试这款输入法，想知道效果怎么样。";
+    store->replace(prefix,LONG(prefix.size()),LONG(prefix.size()));
+    auto start=GetTickCount64();
+    type(L"wgxzzghptsrfmsmqb");
+    // Do not press Ctrl+G. Wait for the debounced local candidate.
+    pump(2300);key(VK_SPACE);pump(100);
+    check(store->text==prefix+L"我感觉现在这个和普通输入法没什么区别","automatic local completion and direct commit in a real TSF store");
+    printf("elapsed %llu ms\n",GetTickCount64()-start);
+    store->replace(L"",0,0);keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    type(L"jtwsyqcfm");pump(530);key(VK_ESCAPE);
+    type(L"nh");key(VK_SPACE);pump(820);
+    check(store->text==L"你好","cancelled generation cannot overwrite a new choice");
+  }else if(argc>2){
+    store->replace(L"",0,0);
+    type(L"wbzdzmb");pump(850);key(VK_SPACE);pump(240);
+    if(store->text!=L"我不知道怎么办"){printf("Field length %zu\n",store->text.size());}
     check(store->text==L"我不知道怎么办","real broker ONNX candidate committed");
-    store->text.clear();store->a=store->b=0;
-    type(L"w");key(VK_TAB);type(L"oxiangqulvyou");pump(1200);key(VK_SPACE);pump(150);
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"这只股票的出国旅游",5,9);
+    type(L"gj");pump(130);key(VK_SPACE);pump(100);
+    check(store->text==L"这只股票的股价","TSF prefix excludes selected words and suffix");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"出国旅游你最想去哪个",10,10);
+    type(L"gj");key(VK_SPACE);pump(230);
+    check(store->text==L"出国旅游你最想去哪个国家","contextual result on immediate space");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"",0,0);
+    type(L"w");key(VK_TAB);type(L"oxiangqulvyou");pump(850);key(VK_SPACE);pump(150);
+    if(store->text!=L"我想去旅游"){printf("Full pinyin length %zu\n",store->text.size());}
     check(store->text==L"我想去旅游","real full pinyin");
+    store->replace(L"",0,0);
+    type(L"g");key(VK_TAB);type(L"j");pump(165);key(VK_SPACE);pump(90);
+    check(store->text==L"国家","recent EEVEE commit in same empty field");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"",0,0);
+    type(L"gj");pump(130);key(VK_SPACE);pump(85);
+    check(store->text==L"感觉","no carryover after focus loss");
   }
   tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
   check(ready()==S_OK,"COM releases all references");
