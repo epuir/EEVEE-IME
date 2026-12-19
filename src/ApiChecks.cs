@@ -14,6 +14,9 @@ using System.Windows;
 namespace EeveeIme{
   internal partial class PanelApp{
     internal void TestService(ModelService m){service.Dispose();service=m;}
+    internal Task<string> TestIme(char operation,string keys,string choice=""){
+      return Candidates(operation,false,keys,choice,CancellationToken.None);
+    }
   }
   internal static partial class Checks{
     sealed class SimulatedAPI:HttpMessageHandler{
@@ -53,6 +56,12 @@ namespace EeveeIme{
       Box("Keys").Text="jwcdsm";
       await Result();await Task.Delay(840);
       Assert(endpoint.calls==1,"No API call when manual mode is on");
+      var typed=await panel.TestIme('q',"wbzdzmb");
+      Assert(typed.StartsWith("+\t我不知道怎么办")&&endpoint.calls==1,"TSF spelling stays offline");
+      var completion=await panel.TestIme('g',"jwcdsm");
+      Assert(completion.StartsWith("+\t今晚吃点什么？")&&endpoint.calls==2&&endpoint.body.Contains("jwcdsm")&&!endpoint.body.Contains("不要把这句话放入翻译"),"TSF completion excludes panel context");
+      var translation=await panel.TestIme('t',"jwcdsm","今晚吃点什么？");
+      Assert(translation=="+\tLet's go for dinner.\t今晚吃点什么？"&&endpoint.calls==3&&endpoint.body.Contains("今晚吃点什么？")&&!endpoint.body.Contains("jwcdsm"),"TSF translates just the selected candidate");
       Click("Expand");
       await WaitFor(()=>panel.Get<TextBlock>("Caption").Text=="整句候选");
       Assert(endpoint.body.Contains("jwcdsm")&&endpoint.body.Contains("不要把这句话放入翻译")&&await Result()=="今晚吃点什么？","Contextual model candidates override quick choices");
@@ -98,6 +107,10 @@ namespace EeveeIme{
         await WaitFor(()=>panel.Get<TextBlock>("Caption").Text=="整句候选",2500);
         Console.WriteLine("REAL "+string.Join(" / ",List.Items.Cast<Candidate>().Select(c=>c.Text)));
         Assert((List.SelectedItem as Candidate).Kind=="Qwen3-8B","Qwen completion");
+        var imeSentence=await panel.TestIme('g',"jtwsyqcfm");
+        Assert(imeSentence.StartsWith("+\t")&&imeSentence.Split('\t')[1].Contains("吃饭"),"TSF Qwen completion");
+        var imeEnglish=await panel.TestIme('t',"jtwsyqcfm","今天晚上一起吃饭吗？");
+        Assert(imeEnglish.StartsWith("+\t")&&imeEnglish.Split('\t')[1].Any(c=>c>='a'&&c<='z'),"TSF Qwen translation");
         Snap("real-input");
         Click("Translate");await WaitFor(()=>Box("TranslationText").Text.Length>0,1500);
         Box("SourceText").Text="今天的 API 测试通过了。";Click("DoTranslate");

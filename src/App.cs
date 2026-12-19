@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -25,14 +25,28 @@ namespace EeveeIme{
 #if CHECK
         return Checks.Run(app);
 #else
-        bool first;
-        using(var guard=new Mutex(true,@"Local\EeveeIme_AI_20_9F30",out first))
-        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\EeveeIme_ShowAI_20_9F30")){
-          if(!first){signal.Set();return 0;}
+        bool first,background=args.Contains("--ime");
+        using(var guard=new Mutex(true,@"Local\EeveeIme_TS_21_B27D",out first))
+        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\EeveeIme_ShowTS_21_B27D")){
+          if(!first){if(!background)signal.Set();return 0;}
           var newFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
+          var userModel=Path.Combine(newFolder,"llm");
+          if(!ModelService.Installed&&File.Exists(Path.Combine(userModel,"llama-server.exe")))ModelService.Folder=userModel;
+          string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianYu","AI");
+          if(!File.Exists(ModelProfile.SettingsPath(newFolder))&&File.Exists(ModelProfile.SettingsPath(previous))&&!File.Exists(Path.Combine(newFolder,".migrated"))){
+            try{
+              var p=ModelProfile.Load(previous);
+              p.Auto=false;p.Recall=false;
+              p.Save(newFolder);File.WriteAllText(Path.Combine(newFolder,".migrated"),"1");
+            }catch{}
+          }
           var root=new PanelApp(newFolder,true);
           var handle=ThreadPool.RegisterWaitForSingleObject(signal,(o,t)=>app.Dispatcher.BeginInvoke(new Action(root.Reveal)),null,-1,false);
-          int code=app.Run(root.Window);
+          app.MainWindow=root.Window;
+          new WindowInteropHelper(root.Window).EnsureHandle();
+          root.StartIme();
+          if(!background)root.Window.Show();
+          int code=app.Run();
           handle.Unregister(null);
           return code;
         }
@@ -41,7 +55,7 @@ namespace EeveeIme{
 #if CHECK
         Console.WriteLine(e.ToString());
 #else
-        MessageBox.Show("EEVEE输入法启动失败。请将整个文件夹解压后再试。\n"+e.GetBaseException().Message,"EEVEE输入法");
+        if(!args.Contains("--ime"))MessageBox.Show("EEVEE输入法启动失败。请将整个文件夹解压后再试。\n"+e.GetBaseException().Message,"EEVEE输入法");
 #endif
         return 1;
       }
@@ -81,7 +95,7 @@ namespace EeveeIme{
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
       Window.Closed+=(s,e)=>{
-        closing=true;pending?.Cancel();clearNote.Stop();ShutdownAI();
+        closing=true;pending?.Cancel();clearNote.Stop();StopIme();ShutdownAI();
         if(registered)Native.UnregisterHotKey(hwnd,HotId);
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(gate.Wait(0))engine?.Dispose();
@@ -143,6 +157,7 @@ namespace EeveeIme{
       if(!translateHot){translateHot=Native.RegisterHotKey(hwnd,TransHot,0x4003,0x59);transKey=translateHot?"Ctrl + Alt + Y":"翻译热键被占用";}
       var menu=new Forms.ContextMenuStrip();
       menu.Items.Add("打开EEVEE输入法",null,(s,e)=>Reveal());
+      menu.Items.Add("系统输入法帮助",null,(s,e)=>{Reveal();Page("HelpPage");});
       menu.Items.Add("翻译",null,(s,e)=>{Reveal();OpenTranslation("",false);});
       menu.Items.Add("大模型设置",null,(s,e)=>{Reveal();Settings();});
       menu.Items.Add("个人词库",null,(s,e)=>{Reveal();OpenBook(false);});
@@ -197,6 +212,9 @@ namespace EeveeIme{
       foreach(var id in new[]{"Compose","DictionaryPage","HelpPage","TranslationPage","SettingsPage"})Show(id,id==name);
       if(name=="Compose"){Examples();Refresh();FocusKeys();}
       if(name=="HelpPage")Label("HelpText").Text=
+        "系统输入法  ·  Win + 空格切到 EEVEE输入法，直接键入拼音。\n"+
+        "空格或数字 1–3 上屏，回车保留字母，Esc 取消，Tab 切换全拼。\n"+
+        "候选条内 Ctrl + G 补全、Ctrl + T 翻译，Shift + 空格切换中英文。\n\n"+
         "选中文字后按 "+transKey+" 翻译。若未取得选区，请粘贴原文。\n"+
         "Ctrl + T   翻译候选        Ctrl + G   智能补全整句\n"+
         "先点要输入的文本框，再按 "+shortcut+" 唤出EEVEE输入法。\n"+

@@ -1,0 +1,43 @@
+param([switch]$SkipApp,[switch]$CheckOnly)
+$ErrorActionPreference='Stop'
+$root=Split-Path $PSScriptRoot -Parent
+$out=Join-Path $root 'outputs\EEVEE-IME'
+$vc=(Get-ChildItem -Directory 'C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*' | Sort-Object Name -Descending | Select-Object -First 1).FullName
+$sdk=Join-Path $root 'tmp\sdk\c'
+$work=Join-Path $root 'tmp\tsf'
+if(!(Test-Path "$sdk\um\x86\Ole32.lib")){
+ & python "$PSScriptRoot\prepare_sdk.py"
+ if($LASTEXITCODE){throw "SDK preparation failed"}
+}
+if(!$SkipApp -and !$CheckOnly){& "$root\src\build.ps1"}
+$inc="$sdk\Include\10.0.26100.0"
+$rc="$sdk\bin\10.0.26100.0\x64\rc.exe"
+New-Item $work -ItemType Directory -Force | Out-Null
+$lines=foreach($line in Get-Content -Encoding utf8 "$root\src\phrases.tsv"){
+ $row=$line.Split([char]9)
+ if($row.Length -lt 2){continue}
+ if($line -match '["\\]'){throw "Unexpected character in phrases.tsv"}
+ $values=($row[1..([Math]::Min(3,$row.Length-1))]|ForEach-Object{'L"'+$_+'"'}) -join ','
+ '{L"'+$row[0]+'",{'+$values+'}},'
+}
+$lines|Set-Content "$work\words.inc" -Encoding utf8
+Push-Location $PSScriptRoot
+try{
+ & $rc /nologo "/fo$work\icon.res" Tip.rc
+ if($LASTEXITCODE){throw 'Resource compile failed'}
+ foreach($arch in 'x64','x86'){
+  $temp="$work\$arch"
+  New-Item $temp -ItemType Directory -Force | Out-Null
+  $cl="$vc\bin\Hostx64\$arch\cl.exe"
+  $options=@('/nologo','/std:c++17','/EHsc','/W3','/utf-8','/O2','/MT','/DUNICODE','/D_UNICODE',"/I$vc\include","/I$inc\um","/I$inc\shared","/I$inc\ucrt","/I$inc\winrt","/I$work","/Fo$temp\")
+  $libs=@('/link',"/LIBPATH:$vc\lib\$arch","/LIBPATH:$sdk\um\$arch","/LIBPATH:$sdk\ucrt\$arch",'ole32.lib','oleaut32.lib','uuid.lib','gdi32.lib','user32.lib','advapi32.lib','/DYNAMICBASE','/NXCOMPAT','/OPT:REF')
+  if(!$CheckOnly){
+   & $cl @options /LD Module.cpp Tip.cpp "$work\icon.res" @libs /DEF:Tip.def "/OUT:$out\EeveeTip-$arch.dll" "/IMPLIB:$temp\EeveeTip.lib"
+   if($LASTEXITCODE){throw "$arch compile failed"}
+  }
+  if(Test-Path 'Check.cpp'){
+   & $cl @options Check.cpp @libs "/OUT:$temp\Check.exe"
+   if($LASTEXITCODE){throw 'Native test build failed'}
+  }
+ }
+}finally{Pop-Location}

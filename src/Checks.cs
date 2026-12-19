@@ -41,6 +41,18 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
+        panel=new PanelApp(folder,false);app.MainWindow=panel.Window;
+        new WindowInteropHelper(panel.Window).EnsureHandle();
+        panel.StartIme();
+        var runTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int life=45;
+        runTimer.Tick+=(s,e)=>{
+          if(--life<=0||File.Exists(Path.Combine(where,"stop.test"))){
+            runTimer.Stop();panel.Window.Close();app.Shutdown();
+          }
+        };
+        runTimer.Start();return app.Run();
+      }
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="select"){
         var box=new TextBox{Text="We meet at noon.",Margin=new Thickness(10),FontSize=18};
         var test=new Window{Title="EEVEE输入法 · 选区验证",Width=300,Height=103,Left=45,Top=96,WindowStartupLocation=WindowStartupLocation.Manual,Content=box,ShowActivated=false};
