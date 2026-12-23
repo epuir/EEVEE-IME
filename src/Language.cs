@@ -11,7 +11,7 @@ using Microsoft.ML.OnnxRuntime;
 namespace EeveeIme {
   // Autoregressive, prefix-masked beam search over pinyin-compatible characters.
   // Each hypothesis sees the prompt, its own ancestors and itself.
-  internal sealed class Language : IDisposable {
+  internal sealed partial class Language : IDisposable {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool SetDllDirectory(string path);
     static readonly string[] Input={"cache_k","cache_v","cache_h","cache_z","nodes","positions","visible","candidates","steps","lengths"};
@@ -35,18 +35,37 @@ namespace EeveeIme {
       public int[] Prev=Array.Empty<int>();
       public int Last;
     }
+    public readonly Grammar Grammar,WritingGrammar;
+    readonly ReverseLexicon reverse;
+    string priorPlan;
+    public bool ValidPins(string raw,string pins){
+      if(pins==null)return true;
+      if(raw.Length!=pins.Length||pins.All(c=>c=='.'))return false;
+      for(int i=0;i<raw.Length;i++){
+        if(raw[i]<'a'||raw[i]>'z')return false;
+        if(pins[i]!='.'&&(pins[i]<0x3400||pins[i]>0x9fff||!Matches(raw[i],pins[i])))return false;
+      }
+      return true;
+    }
     public Language(){
+      readings=new Dictionary<char,string[]>();
       var folder=Path.Combine(Root,"model");
       foreach(string line in File.ReadLines(Path.Combine(folder,"keys.tsv"))){
         var p=line.Split('\t');int num=int.Parse(p[0]);char ch=(char)int.Parse(p[1]);
         ids[ch]=num; words[num]=ch;
         if(p.Length<3||p[2].Length==0)continue;
+        var sounds=p[2].Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+        if(sounds.Length>0)readings[ch]=sounds;
         initials[ch]=new string(p[2].Split(' ').Where(py=>py.Length>0).Select(py=>py[0]).Distinct().ToArray());
         foreach(var py in p[2].Split(' ')){
           Add(py,num);Add(py.Substring(0,1),num);
           if(py.StartsWith("zh")||py.StartsWith("sh")||py.StartsWith("ch"))Add(py.Substring(0,2),num);
         }
       }
+      IndexPhrases();
+      Grammar=new Grammar(readings);
+      WritingGrammar=new Grammar(readings,true);
+      reverse=new ReverseLexicon(initials);
       enders="。？！，～".Select(c=>(long)Id(c)).ToArray();
       if(!SetDllDirectory(Path.Combine(Root,"runtime")))throw new IOException("模型运行库路径无效");
       using(var opt=new SessionOptions()){
@@ -80,11 +99,28 @@ namespace EeveeIme {
       }
       return path.ToString();
     }
+    // A near-copy that adds a syllable or changes the ending should not
+    // displace a matching draft. Still offer the fuzzy correction below it.
+    public bool KeepExactDraft(string raw,string draft,string revision){
+      if(raw.Length<5||draft==revision)return false;
+      var left=draft.Where(char.IsLetterOrDigit).ToArray();
+      var right=revision.Where(char.IsLetterOrDigit).ToArray();
+      if(left.Length!=raw.Length)return false;
+      int common=0;
+      while(common<left.Length&&common<right.Length&&left[common]==right[common])common++;
+      if(common*2<raw.Length)return false;
+      bool exact=right.Length==raw.Length;
+      for(int i=0;i<raw.Length;i++){
+        if(!Matches(raw[i],left[i]))return false;
+        if(exact&&!Matches(raw[i],right[i]))exact=false;
+      }
+      return !exact;
+    }
     // Screen out repetitions of the prompt and invented continuations.
     // Allow a small number of missing, extra or mistyped initials on long input.
-    public bool Fits(string raw,string output){
+    public bool Fits(string raw,string output,bool exact=false){
       var chars=output.Where(char.IsLetterOrDigit).ToArray();
-      int tolerance=raw.Length<5?0:Math.Min(5,1+raw.Length/12);
+      int tolerance=exact||raw.Length<5?0:Math.Min(5,1+raw.Length/12);
       if(Math.Abs(raw.Length-chars.Length)>tolerance)return false;
       int[] row=Enumerable.Range(0,raw.Length+1).ToArray();
       foreach(char c in chars){
@@ -96,6 +132,29 @@ namespace EeveeIme {
         }
       }
       return row[raw.Length]<=tolerance;
+    }
+    // Trace the same edit costs as Fits. A missing character should not make
+    // every letter to its right look wrong in the correction prompt.
+    public string CorrectionHint(string raw,string output){
+      var chars=output.Where(char.IsLetterOrDigit).ToArray();
+      int n=raw.Length,m=chars.Length;
+      var cost=new int[n+1,m+1];
+      for(int x=0;x<=n;x++)cost[x,0]=x;
+      for(int y=0;y<=m;y++)cost[0,y]=y;
+      for(int x=1;x<=n;x++)for(int y=1;y<=m;y++)
+        cost[x,y]=Math.Min(1+Math.Min(cost[x-1,y],cost[x,y-1]),
+          cost[x-1,y-1]+(Matches(raw[x-1],chars[y-1])?0:1));
+      var edits=new List<string>();
+      for(int i=n,j=m;i>0||j>0;){
+        if(i>0&&j>0&&Matches(raw[i-1],chars[j-1])&&cost[i,j]==cost[i-1,j-1]){i--;j--;continue;}
+        if(i>0&&j>0&&cost[i,j]==cost[i-1,j-1]+1){
+          edits.Add("第"+i+"位“"+chars[j-1]+"”应换成首字母为"+raw[i-1]+"的字");i--;j--;
+        }else if(i>0&&cost[i,j]==cost[i-1,j]+1){
+          edits.Add("第"+i+"位缺首字母为"+raw[i-1]+"的字");i--;
+        }else{edits.Add("原句第"+j+"字“"+chars[j-1]+"”多余");j--;}
+      }
+      edits.Reverse();
+      return string.Join("，",edits.Take(6));
     }
     void Add(string code,int id){
       List<int> values;
@@ -114,7 +173,8 @@ namespace EeveeIme {
       var n=new int[previous.Length+1];Array.Copy(previous,n,previous.Length);n[n.Length-1]=index;return n;
     }
 
-    List<string> Step(int[] options,char literal,string context,bool final){
+    List<string> Step(int[] options,char literal,string context,bool final,
+        HashSet<string> excluded=null,HashSet<string> reused=null,ReverseLexicon.Plan plan=null){
       bool first=cache==null;
       long[] nodes,positions;
       bool[] visible;
@@ -168,8 +228,9 @@ namespace EeveeIme {
             for(int i=0;i<current.Count;i++){
               double p=0;
               for(int k=0;k<options.Length;k++)p+=Math.Exp(lp[i*options.Length+k]);
-              ranked[current[i].Value]=current[i].Score+.83*Math.Log(p+1e-12);
+              ranked[current[i].Value]=current[i].Score+.83*Math.Log(p+1e-12)+(plan?.Joint(current[i].Value)??0);
             }
+            bestScore=ranked.Values.Max();
             return ranked.OrderByDescending(e=>e.Value).Take(8).Select(e=>e.Key).ToList();
           }
         }
@@ -177,12 +238,32 @@ namespace EeveeIme {
         cache=next;
         var scores=cache.First().GetTensorDataAsSpan<float>();
         int width=first?26:14;
+        if(reused!=null)width=first?40:22;
+        if(plan!=null&&plan.Paired)width=80;
+        int pos=current[0].Value.Length;
+        var future=new double[options.Length];
+        if(plan!=null&&literal==0){
+          for(int i=0;i<options.Length;i++)future[i]=plan.Support(pos,words[options[i]]);
+        }
         var best=new double[width];
         var top=new int[width];int kept=0;
+        HashSet<char> allowed=null;
         for(int j=0;j<size;j++){
           int p=j/options.Length;
-          double score=current[p].Score+scores[j];
+          double score=current[p].Score+scores[j]+future[j%options.Length];
+          if(plan!=null&&plan.Paired){
+            if(j%options.Length==0)allowed=plan.Following(pos,current[p].Value);
+            if(allowed!=null&&!allowed.Contains(literal!=0?literal:words[(int)candidates[j]]))continue;
+          }
           if(kept==width&&best[kept-1]>=score)continue;
+          if(reused!=null){
+            string option=Lexicon.Identity(current[p].Value+(literal!=0?literal:words[(int)candidates[j]]));
+            // During regeneration, prune rejected completions BEFORE beam selection
+            // and gently discount prefixes that already appeared on earlier pages.
+            if(excluded!=null&&excluded.Contains(option))continue;
+            if(reused.Contains(option))score-=0.46;
+            if(kept==width&&best[kept-1]>=score)continue;
+          }
           int place=Math.Min(kept,width-1);
           while(place>0&&best[place-1]<score){
             best[place]=best[place-1];top[place]=top[place-1];place--;
@@ -201,12 +282,27 @@ namespace EeveeIme {
       }
     }
     // Look ahead to punctuation so that complete thoughts beat dangling prefixes.
-    public List<string> Decode(string text,string context,bool full,CancellationToken ct){
+    public List<string> Decode(string text,string context,bool full,CancellationToken ct,HashSet<string> exclude=null,string pins=null,bool parallel=true){
       context=context??"";
       if(context.Length>48)context=context.Substring(context.Length-48);
       if(text.Length==0)return new List<string>();
+      if(pins!=null&&(full||!ValidPins(text,pins)))return new List<string>();
+      bool eligible=!full&&(text.Length>=4||pins!=null)&&text.All(c=>c>='a'&&c<='z');
+      var plan=eligible?reverse.Build(text,pins,Grammar,ct,parallel):null;
       var keys=Tokens(text,full);
       if(keys.Count==0||keys.Count>78)return new List<string>();
+      if(full&&plan==null)plan=MixedSupport(keys);
+      // Suffixes can change the scores of earlier characters. Never reuse
+      // cached branches scored under a different suffix or pin mask.
+      string planKey=plan==null?null:text+"|"+pins+"|"+parallel+"|"+full;
+      if(priorPlan!=planKey){Clear();priorPlan=planKey;}
+      HashSet<string> reused=null;
+      if(exclude!=null){
+        Clear();
+        reused=new HashSet<string>();
+        foreach(var s in exclude)
+          for(int n=2;n<s.Length&&n<=keys.Count;n++)reused.Add(s.Substring(0,n));
+      }
       string path=string.Join("\u001f",keys)+"\u001f";
       if(cache==null||priorContext!=context||previous.Length<1||!path.StartsWith(previous,StringComparison.Ordinal))Clear();
       priorContext=context;
@@ -215,16 +311,28 @@ namespace EeveeIme {
         for(int i=skip;i<keys.Count;i++){
           ct.ThrowIfCancellationRequested();
           var code=keys[i];List<int> opts;
-          if(code.StartsWith("=")||!syllable.TryGetValue(code,out opts)){
-            char literal=code[code.Length-1];
-            Step(new int[]{Id(literal)},literal,context,false);
-          }else Step(opts.Take(220).ToArray(),'\0',context,false);
+          var reject=i==keys.Count-1?exclude:null;
+          char fixedChar=pins!=null&&pins[i]!='.'?pins[i]:(plan?.Fixed[i]??'\0');
+          if(fixedChar!=0||code.StartsWith("=")||!syllable.TryGetValue(code,out opts)){
+            char literal=fixedChar!=0?fixedChar:code[code.Length-1];
+            Step(new int[]{Id(literal)},literal,context,false,reject,reused,plan);
+          }else{
+            var candidates=opts.Take(220+(reject?.Count??0));
+            // Remove impossible characters before allocating the ONNX tensors.
+            var column=plan?.Column(i);
+            if(column!=null)candidates=candidates.Where(id=>column.Contains(words[id]));
+            var options=candidates.ToArray();
+            if(options.Length==0){Clear();return new List<string>();}
+            Step(options,'\0',context,false,reject,reused,plan);
+          }
+          if(current.Count==0){Clear();return new List<string>();}
           previous+=code+"\u001f";
         }
         ct.ThrowIfCancellationRequested();
-        return Step(enders.Select(c=>(int)c).ToArray(),'\0',context,true);
+        return Step(enders.Select(c=>(int)c).ToArray(),'\0',context,true,plan:plan);
       }catch(OperationCanceledException){throw;}
        catch{Clear();throw;}
+       finally{if(exclude!=null)Clear();}
     }
     // Full pinyin can be continuous or broken up by apostrophes.
     List<string> Tokens(string text,bool full){

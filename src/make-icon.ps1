@@ -1,27 +1,4 @@
+# Compatibility entry point for exporting the desktop and keyboard artwork.
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Drawing
-$bmp = [Drawing.Bitmap]::new(128,128)
-$g=[Drawing.Graphics]::FromImage($bmp)
-$g.SmoothingMode='AntiAlias'
-$brush=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.Rectangle]::new(0,0,128,128),[Drawing.Color]::FromArgb(87,123,255),[Drawing.Color]::FromArgb(39,67,192),50.0)
-$path=[Drawing.Drawing2D.GraphicsPath]::new()
-$path.AddArc(2,2,72,72,180,90)
-$path.AddArc(54,2,72,72,270,90)
-$path.AddArc(54,54,72,72,0,90)
-$path.AddArc(2,54,72,72,90,90)
-$path.CloseFigure()
-$g.FillPath($brush,$path)
-$pen=[Drawing.Pen]::new([Drawing.Color]::White,10)
-$pen.StartCap='Round';$pen.EndCap='Round'
-$g.DrawLine($pen,34,39,34,76)
-$g.DrawBezier($pen,34,76,34,94,42,94,69,94)
-$g.DrawLine($pen,55,39,55,62)
-$g.DrawBezier($pen,55,62,55,83,96,84,96,55)
-$g.DrawLine($pen,96,55,96,40)
-$g.FillEllipse([Drawing.Brushes]::LightCyan,69,28,14,14)
-$ms=[IO.MemoryStream]::new()
-$bmp.Save($ms,[Drawing.Imaging.ImageFormat]::Png)
-$stream=[IO.BinaryWriter]::new([IO.File]::Create((Join-Path $PSScriptRoot 'app.ico')))
-$stream.Write([byte[]]@(0,0,1,0,1,0,128,128,0,0,1,0,32,0))
-$stream.Write([int]$ms.Length);$stream.Write([int]22);$stream.Write($ms.ToArray())
-$stream.Close();$ms.Dispose();$pen.Dispose();$brush.Dispose();$path.Dispose();$g.Dispose();$bmp.Dispose()
+& "$PSScriptRoot\theme\Pack.ps1"
+Copy-Item -LiteralPath "$PSScriptRoot\..\tmp\theme\Face.ico" -Destination "$PSScriptRoot\app.ico" -Force

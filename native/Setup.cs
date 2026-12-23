@@ -13,11 +13,14 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.2.1.0")]
+[assembly:AssemblyVersion("2.65.0.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
-    const string tip="0804:{04C7D8E6-9D84-4B79-A9E1-EF0C22149812}{F613CDB3-1950-4D6E-9D03-C77F997263A4}";
+    const string live="EeveeLive.v1";
+    static readonly string version=Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+    const string tip="0804:{B55D4C55-1236-433C-B488-8057953375BF}{5DCE4474-CAEC-4188-B391-7F95F6D2995F}";
+    const string legacy="0804:{04C7D8E6-9D84-4B79-A9E1-EF0C22149812}{F613CDB3-1950-4D6E-9D03-C77F997263A4}";
     const string uninstall=@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EEVEE-IME-21";
     static readonly string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"EEVEE-IME");
     static readonly string app=Path.Combine(dir,"EEVEE-IME.exe");
@@ -28,6 +31,9 @@ static class Setup {
     [DllImport("input.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern bool InstallLayoutOrTip(string psz,uint flags);
+    [DllImport("input.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool SetDefaultLayoutOrTip(string psz,uint flags);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool MoveFileEx(string from,string to,uint flags);
     delegate bool VisitWindow(IntPtr window,IntPtr parameter);
@@ -41,8 +47,7 @@ static class Setup {
         foreach(var p in Process.GetProcessesByName("EEVEE-IME")){
             try{
                 if(p.SessionId==Process.GetCurrentProcess().SessionId&&
-                   String.Equals(p.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase)&&
-                   new[]{"2.1.0.0","2.2.0.0"}.Contains(p.MainModule.FileVersionInfo.ProductVersion))return p;
+                   String.Equals(p.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase))return p;
             }catch{}
             p.Dispose();
         }
@@ -52,19 +57,22 @@ static class Setup {
         if(previous==null)return;
         try{
             if(previous.HasExited)return;
-            bool sent=false;
+            IntPtr hidden=IntPtr.Zero;
+            bool chatting=false;
             foreach(ProcessThread thread in previous.Threads){
                 EnumThreadWindows((uint)thread.Id,(window,param)=>{
                     var text=new System.Text.StringBuilder(120);
                     GetWindowText(window,text,text.Capacity);
-                    if(text.ToString()=="EEVEE输入法 · 输入和翻译"&&!IsWindowVisible(window)){
-                        sent=PostMessage(window,0x0010,IntPtr.Zero,IntPtr.Zero);return false;
-                    }
+                    if(text.ToString()=="EEVEE · 聊天"&&IsWindowVisible(window))chatting=true;
+                    // Accept the old window title when upgrading a pre-2.65 background instance.
+                    string title=text.ToString();
+                    if((title=="EEVEE输入法 · 输入面板"||title=="EEVEE输入法 · 输入和翻译")&&!IsWindowVisible(window))hidden=window;
                     return true;
                 },IntPtr.Zero);
-                if(sent)break;
+                if(chatting)return;
             }
-            if(sent)previous.WaitForExit(2500);
+            if(hidden!=IntPtr.Zero&&!IsWindowVisible(hidden)&&PostMessage(hidden,0x0010,IntPtr.Zero,IntPtr.Zero))
+                previous.WaitForExit(2500);
         }catch{}finally{previous.Dispose();}
     }
     static bool Admin(){
@@ -86,36 +94,127 @@ static class Setup {
         if((File.Exists(path)||Directory.Exists(path))&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
             throw new IOException("安装路径包含链接，请先检查安装目录。");
     }
+    static string[] EngineNames(string ids){
+        if(ids==null||ids.Length!=64||ids.Any(c=>!(c>='0'&&c<='9'||c>='A'&&c<='F')))throw new InvalidDataException("输入组件的版本信息无效。");
+        return new[]{"EeveeCore-x64-"+ids.Substring(0,32)+".dll","EeveeCore-x86-"+ids.Substring(32)+".dll"};
+    }
+    static string[] PreviousEngines(){
+        string file=Target(live);CheckPath(file);
+        if(!File.Exists(file)||new FileInfo(file).Length!=64)return new string[0];
+        try{return EngineNames(File.ReadAllText(file));}catch(InvalidDataException){return new string[0];}
+    }
+    static string ReadVersions(ZipArchive z){
+        var e=z.GetEntry(live);
+        if(e==null||e.Length!=64)throw new InvalidDataException();
+        using(var stream=e.Open())using(var reader=new StreamReader(stream,System.Text.Encoding.ASCII,false))return reader.ReadToEnd();
+    }
+    // Publish only after extraction succeeds for both architectures. Existing
+    // clients may read the old file until this same-directory replacement.
+    static void Publish(string ids){
+        var path=Target(live);CheckPath(path);
+        if(File.Exists(path)&&File.ReadAllText(path)==ids)return;
+        var next=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            using(var stream=new FileStream(next,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                var data=System.Text.Encoding.ASCII.GetBytes(ids);stream.Write(data,0,data.Length);stream.Flush(true);
+            }
+            if(!MoveFileEx(next,path,1|8))throw new Win32Exception(Marshal.GetLastWin32Error());
+        }finally{if(File.Exists(next))File.Delete(next);}
+    }
     static void Verify(){
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using(var z=Bundle())foreach(var e in z.Entries){
             if(!names.Add(Target(e.FullName)))throw new InvalidDataException();
             using(var s=e.Open())s.CopyTo(Stream.Null);
         }
-        if(!names.Contains(app)||!names.Contains(Target("EeveeTip-x64.dll"))||!names.Contains(Target("EeveeTip-x86.dll"))||!names.Contains(Target(@"model\lm_step.ort")))throw new InvalidDataException();
+        if(!names.Contains(app)||!names.Contains(Target("EeveeBridge-x64.dll"))||!names.Contains(Target("EeveeBridge-x86.dll"))||!names.Contains(Target(@"model\lm_step.ort")))throw new InvalidDataException();
+        using(var z=Bundle()){
+            var ids=ReadVersions(z);var cores=EngineNames(ids);
+            for(int i=0;i<cores.Length;i++){
+                var file=z.GetEntry(cores[i]);
+                if(file==null)throw new InvalidDataException("缺少输入组件。");
+                using(var s=file.Open())using(var hash=System.Security.Cryptography.SHA256.Create()){
+                    var digest=BitConverter.ToString(hash.ComputeHash(s)).Replace("-","");
+                    if(!digest.StartsWith(ids.Substring(i*32,32),StringComparison.Ordinal))throw new InvalidDataException("输入组件校验失败。");
+                }
+            }
+        }
     }
-    static void Register(bool x64,bool remove){
+    static void Register(bool x64,bool remove,bool old=false){
         string system=x64?Environment.SystemDirectory:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"SysWOW64");
         var exe=Path.Combine(system,"regsvr32.exe");
-        var dll=Target(x64?"EeveeTip-x64.dll":"EeveeTip-x86.dll");
+        var dll=Target((old?"EeveeTip-":"EeveeBridge-")+(x64?"x64.dll":"x86.dll"));CheckPath(dll);
         if(remove&&!File.Exists(dll))return;
         using(var p=Process.Start(new ProcessStartInfo(exe,"/s "+(remove?"/u ":"")+"\""+dll+"\""){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=system})){
             if(!p.WaitForExit(30000)||p.ExitCode!=0)throw new InvalidOperationException(Path.GetFileName(dll)+(remove?" 注销失败。":" 注册失败。"));
         }
     }
+    // Windows persists a separate icon for the keyboard switcher. Keep the
+    // loaded COM bridge, profile ID, enabled state and user preferences intact.
+    static readonly string keyboardKey=@"SOFTWARE\Microsoft\CTF\TIP\"+tip.Substring(5,38)+
+        @"\LanguageProfile\0x00000804\"+tip.Substring(43,38);
+    const int keyboardIconIndex=-101; // negative resource ID from Brand.h
+    static readonly RegistryView[] views={RegistryView.Registry64,RegistryView.Registry32};
+    static string Bridge(RegistryView view)=>Target(view==RegistryView.Registry64?"EeveeBridge-x64.dll":"EeveeBridge-x86.dll");
+    sealed class KeyboardIcon {
+        public string File;
+        public int? Index;
+        // Some Windows versions share the brand between the two registry
+        // views. The shell reads an icon resource, not the DLL's machine code.
+        public bool Current=>Index==keyboardIconIndex&&views.Any(v=>string.Equals(File,Bridge(v),StringComparison.OrdinalIgnoreCase));
+    }
+    static KeyboardIcon ReadKeyboardIcon(RegistryView view){
+        using(var machine=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view))
+        using(var key=machine.OpenSubKey(keyboardKey)){
+            return new KeyboardIcon{File=key?.GetValue("IconFile") as string,Index=key?.GetValue("IconIndex") as int?};
+        }
+    }
+    // RegisterProfile can succeed without replacing the icon of an existing
+    // profile. Migrate only these two values, never remove/disable the TIP.
+    static void SetKeyboardIcon(RegistryView view,string file,int index){
+        using(var machine=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view))
+        using(var key=machine.OpenSubKey(keyboardKey,true)){
+            if(key==null)throw new InvalidOperationException("未找到 EEVEE 输入法注册项。");
+            key.SetValue("IconFile",file,RegistryValueKind.String);
+            key.SetValue("IconIndex",index,RegistryValueKind.DWord);
+        }
+    }
+    static void CheckKeyboardIcons(){
+        foreach(var view in views){
+            if(!ReadKeyboardIcon(view).Current)SetKeyboardIcon(view,Bridge(view),keyboardIconIndex);
+        }
+        if(views.Any(view=>!ReadKeyboardIcon(view).Current))
+            throw new InvalidOperationException("Windows 未能更新 EEVEE 输入法图标。");
+    }
+    static void RestoreKeyboardIcon(Dictionary<RegistryView,KeyboardIcon> previous){
+        foreach(var pair in previous){
+            var saved=pair.Value;
+            if(saved.File!=null&&saved.Index.HasValue)SetKeyboardIcon(pair.Key,saved.File,saved.Index.Value);
+        }
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern void SHChangeNotify(int change,uint flags,string path,IntPtr unused);
     static void MachineInstall(){
         if(!Admin())throw new UnauthorizedAccessException();
         Verify();CheckPath(dir);Directory.CreateDirectory(dir);
         bool updating=File.Exists(installer);
         if(!updating&&Directory.EnumerateFileSystemEntries(dir).Any())throw new IOException("目标目录已包含其他文件，未覆盖。");
         CheckPath(installer);
+        string previousVersion=null;
         if(updating){
             using(var settings=Registry.LocalMachine.OpenSubKey(uninstall)){
+                previousVersion=settings?.GetValue("DisplayVersion") as string;
+                Version priorVersion;
                 if(settings==null||!String.Equals(settings.GetValue("InstallLocation") as string,dir,StringComparison.OrdinalIgnoreCase)
-                    ||!new[]{"2.1.0","2.2.0","2.2.1"}.Contains(settings.GetValue("DisplayVersion") as string))
+                    ||!Version.TryParse(previousVersion,out priorVersion)||priorVersion<new Version(2,1,0)||priorVersion>new Version(version))
                     throw new IOException("未识别现有安装版本，未覆盖文件。");
             }
         }
+        var prior=PreviousEngines();
+        bool migrating=updating&&File.Exists(Target("EeveeTip-x64.dll"))&&!File.Exists(Target("EeveeBridge-x64.dll"));
+        string ids;using(var z=Bundle())ids=ReadVersions(z);
+        var names=EngineNames(ids);
+        var oldIcons=views.ToDictionary(view=>view,ReadKeyboardIcon);
         var moved=new Dictionary<string,string>();
         var added=new List<string>();
         bool started=false;
@@ -129,6 +228,7 @@ static class Setup {
         };
         try{
             using(var z=Bundle())foreach(var e in z.Entries){
+                if(e.FullName==live)continue;
                 var path=Target(e.FullName);var parent=Path.GetDirectoryName(path);CheckPath(parent);CheckPath(path);Directory.CreateDirectory(parent);
                 if(File.Exists(path)){
                     using(var a=e.Open())using(var b=File.OpenRead(path))using(var hash=System.Security.Cryptography.SHA256.Create()){
@@ -142,23 +242,42 @@ static class Setup {
             }
             started=true;
             Register(true,false);Register(false,false);
+            CheckKeyboardIcons();
+            if(migrating){Register(true,true,true);Register(false,true,true);}
             using(var settings=Registry.LocalMachine.CreateSubKey(uninstall)){
                 settings.SetValue("DisplayName",name);
-                settings.SetValue("DisplayVersion","2.2.1");
+                settings.SetValue("DisplayVersion",version);
                 settings.SetValue("InstallLocation",dir);
                 settings.SetValue("DisplayIcon",app+",0");
                 settings.SetValue("UninstallString","\""+installer+"\" --remove");
                 settings.SetValue("NoModify",1,RegistryValueKind.DWord);
                 settings.SetValue("NoRepair",1,RegistryValueKind.DWord);
             }
+            Publish(ids);
         }catch{
-            if(started&&!updating){try{Register(true,true);}catch{}try{Register(false,true);}catch{}}
+            if(started&&(!updating||migrating)){try{Register(true,true);}catch{}try{Register(false,true);}catch{}}
             foreach(var path in added.AsEnumerable().Reverse()){
                 if(File.Exists(path))File.Delete(path);
                 if(moved.ContainsKey(path))File.Move(moved[path],path);
             }
-            if(started&&updating){Register(true,false);Register(false,false);}
+            if(started&&updating){
+                using(var settings=Registry.LocalMachine.CreateSubKey(uninstall))settings.SetValue("DisplayVersion",previousVersion);
+                Register(true,false,migrating);Register(false,false,migrating);
+                try{RestoreKeyboardIcon(oldIcons);}catch{Log("Unable to restore keyboard icon.");}
+            }else if(started)Registry.LocalMachine.DeleteSubKeyTree(uninstall,false);
             throw;
+        }
+        var retired=prior.Except(names).ToList();
+        if(migrating)retired.AddRange(new[]{"EeveeTip-x64.dll","EeveeTip-x86.dll"});
+        foreach(var old in retired){
+            try{
+                var path=Target(old);CheckPath(path);
+                if(!File.Exists(path))continue;
+                // Retire under a unique name. A reboot must never delete a
+                // future build that happens to reuse the same content ID.
+                var saved=path+"."+Guid.NewGuid().ToString("N")+".old";
+                File.Move(path,saved);DeleteInstalledFile(saved);
+            }catch{Log("Previous component still in use.");}
         }
         foreach(var saved in moved.Values){try{DeleteInstalledFile(saved);}catch{Log("Old version retained until cleanup.");}}
     }
@@ -183,6 +302,66 @@ static class Setup {
         }
         Registry.LocalMachine.DeleteSubKeyTree(uninstall,false);
     }
+
+    // Migrate the pre-bridge keyboard once. Never activate EEVEE over another
+    // keyboard, and never rewrite an unrelated default language preference.
+    [StructLayout(LayoutKind.Sequential)]
+    struct InputProfile {
+        public uint type;
+        public ushort language;
+        public Guid cls,profile,category;
+        public IntPtr substitute;
+        public uint caps;
+        public IntPtr layout;
+        public uint flags;
+    }
+    [ComImport,Guid("71C6E74C-0F28-11D8-A82A-00065B84435C"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IProfiles {
+        [PreserveSig] int ActivateProfile(uint type,ushort language,ref Guid cls,ref Guid profile,IntPtr layout,uint flags);
+        [PreserveSig] int DeactivateProfile(uint type,ushort language,ref Guid cls,ref Guid profile,IntPtr layout,uint flags);
+        [PreserveSig] int GetProfile(uint type,ushort language,ref Guid cls,ref Guid profile,IntPtr layout,out InputProfile result);
+    }
+    [ComImport,Guid("AA80E801-2021-11D2-93E0-0060B067B86E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IThreadManager {
+        [PreserveSig] int Activate(out uint client);
+        [PreserveSig] int Deactivate();
+    }
+    static bool RestoreSelected(){
+        // Use a fresh TSF apartment. The instance queried before elevation can
+        // still have only the old profile in its cache during the migration.
+        try{
+            var manager=(IThreadManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("529A9E6B-6587-4F23-AB9E-9C7D683E3C50")));
+            uint client;
+            if(manager.Activate(out client)<0)return false;
+            try{
+                for(int i=0;i<5;i++){
+                    if(Profile(tip,false))return true;
+                    if(i==0||i==3)Profile(tip,true);
+                    System.Windows.Forms.Application.DoEvents();
+                    System.Threading.Thread.Sleep(120);
+                }
+                return Profile(tip,false);
+            }finally{manager.Deactivate();Marshal.ReleaseComObject(manager);}
+        }catch{return false;}
+    }
+    static bool Profile(string id,bool select,uint mask=1){
+        try{
+            var cls=new Guid(id.Substring(5,38));
+            var profile=new Guid(id.Substring(43,38));
+            var mgr=(IProfiles)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("33C53A50-F456-4884-B049-85FD643ECFED")));
+            try{
+                if(select)return mgr.ActivateProfile(1,0x0804,ref cls,ref profile,IntPtr.Zero,0x20000000|0x00000004)==0;
+                InputProfile info;
+                return mgr.GetProfile(1,0x0804,ref cls,ref profile,IntPtr.Zero,out info)==0&&(info.flags&mask)!=0;
+            }finally{Marshal.ReleaseComObject(mgr);}
+        }catch{return false;}
+    }
+    static bool HasLegacyDefault(){
+        try{
+            using(var key=Registry.CurrentUser.OpenSubKey(@"Control Panel\International\User Profile"))
+                return string.Equals(key?.GetValue("InputMethodOverride") as string,legacy,StringComparison.OrdinalIgnoreCase);
+        }catch{return false;}
+    }
     static void Shortcut(bool remove){
         try{
             if(remove){if(File.Exists(link))File.Delete(link);return;}
@@ -194,12 +373,20 @@ static class Setup {
         bool remove=args.Contains("--remove");
         bool automatic=args.Contains("--install");
         try{
+            if(args.Length==1&&args[0]=="--restore-selected")return RestoreSelected()?0:5;
             if(args.Contains("--verify")){Verify();return 0;}
             if(args.Contains("--machine-add")){MachineInstall();return 0;}
             if(args.Contains("--machine-remove")){MachineRemove();return 0;}
             if(!automatic&&!args.Contains("--enable")){
                 if(MessageBox.Show(remove?"要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。":"将 EEVEE输入法安装到 Program Files 并加入简体中文输入法列表。现有输入法会保留。是否继续？",name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
             }
+            bool migrate=!remove&&File.Exists(Target("EeveeTip-x64.dll"))&&!File.Exists(Target("EeveeBridge-x64.dll"));
+            // Once the stable keyboard is enabled, an engine update needs no
+            // user-profile change. Avoid interrupting an active composition.
+            bool alreadyEnabled=!remove&&!migrate&&File.Exists(Target(live))&&Profile(tip,false,2);
+            bool refreshBrand=alreadyEnabled&&views.Any(view=>!ReadKeyboardIcon(view).Current);
+            bool selected=migrate&&Profile(legacy,false);
+            bool wasDefault=migrate&&HasLegacyDefault();
             var previous=PreviousHelper();
             if(!args.Contains("--enable")){
                 Log(remove?"Requesting removal":"Requesting TSF installation");
@@ -218,11 +405,29 @@ static class Setup {
                 MessageBox.Show("已取消注册。部分被占用的文件会在重启后移除。",name);return 0;
             }
             if(!File.Exists(app))throw new IOException("找不到输入法安装目录。");
-            bool active=InstallLayoutOrTip(tip,0);
+            bool active=alreadyEnabled||InstallLayoutOrTip(tip,0);
+            if(refreshBrand){
+                // Refresh just this enabled TIP once. Do not remove the keyboard,
+                // change the default language, or restart the user's shell.
+                foreach(var view in views)SHChangeNotify(0x2000,5,Bridge(view),IntPtr.Zero);
+                Log("Keyboard icon refresh="+InstallLayoutOrTip(tip,0));
+            }
+            if(migrate&&active){
+                InstallLayoutOrTip(legacy,1);
+                if(wasDefault)Log("Restore EEVEE default="+SetDefaultLayoutOrTip(tip,1));
+                if(selected){
+                    using(var restore=Process.Start(new ProcessStartInfo(self,"--restore-selected"){UseShellExecute=false,CreateNoWindow=true}))
+                        Log("Restore selected EEVEE keyboard="+(restore.WaitForExit(4500)&&restore.ExitCode==0));
+                }
+                Log("Migrated legacy keyboard to live updates.");
+            }
             Log("Registration complete. User profile enabled="+active);
             Shortcut(false);
+            // Refresh the desktop app and its shortcut. Do not reset the global icon cache.
+            SHChangeNotify(0x2000,5,app,IntPtr.Zero); // SHCNE_UPDATEITEM, SHCNF_PATHW
+            SHChangeNotify(0x2000,5,link,IntPtr.Zero);
             if(!Admin())Process.Start(new ProcessStartInfo(app,"--ime"){UseShellExecute=false,WorkingDirectory=dir,CreateNoWindow=true});
-            if(!automatic)MessageBox.Show(active?"安装完成。按 Win + 空格选择 EEVEE输入法。":"组件注册已完成，请在 Windows 简体中文的键盘设置中添加 EEVEE输入法。",name);
+            if(!automatic)MessageBox.Show(active?"安装完成。使用 Win + 空格选择 EEVEE输入法，后续输入组件更新将在下一次输入时生效。":"组件注册已完成，请在 Windows 简体中文的键盘设置中添加 EEVEE输入法。",name);
             return active?0:3;
         }catch(Win32Exception ex)when(ex.NativeErrorCode==1223){Log("User cancelled");return 1223;}
         catch(Exception ex){

@@ -1,6 +1,10 @@
 // Test harness: a real TSF context backed by an isolated in-memory text store.
 // Key calls target only the test document, never another application.
 #include "Identity.h"
+#include <ctffunc.h>
+#include "Shortcuts.h"
+#include "Theme.h"
+#include "Writing.h"
 #include <cstdio>
 #include <stdexcept>
 #define METHOD(name) HRESULT STDMETHODCALLTYPE name
@@ -111,7 +115,21 @@ void pump(DWORD ms){
   ULONGLONG end=GetTickCount64()+ms;MSG msg;
   do{while(PeekMessage(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessage(&msg);}Sleep(5);}while(GetTickCount64()<end);
 }
-int installed(bool live){
+HWND candidateWindow(HWND except=nullptr){
+  HWND found=except;
+  EnumThreadWindows(GetCurrentThreadId(),[](HWND window,LPARAM value)->BOOL{
+    wchar_t name[64]={};
+    GetClassNameW(window,name,64);
+    if(window!=*reinterpret_cast<HWND*>(value)&&IsWindowVisible(window)&&!wcsncmp(name,L"EEVEE.Input.",12)){
+      *reinterpret_cast<HWND*>(value)=window;return FALSE;
+    }
+    return TRUE;
+  },reinterpret_cast<LPARAM>(&found));
+  return found==except?nullptr:found;
+}
+// This uses a process-local TSF profile and the isolated test document.
+// It never injects keys into another application or submits the draft.
+int installed(bool live,bool checkMode=false){
   HWND host=nullptr;
   LASTINPUTINFO initial={sizeof(initial)};
   if(live){
@@ -176,6 +194,58 @@ int installed(bool live){
     VERIFY(keys->TestKeyUp(k,bits,&eat));if(eat)VERIFY(keys->KeyUp(k,bits,&eat));
     pump(22);return 0;
   };
+  if(checkMode){
+    ComPtr<ITfLangBarItemMgr> items;VERIFY(manager.As(&items));
+    ComPtr<ITfLangBarItem> slot;VERIFY(items->GetItem(GUID_LBI_INPUTMODE,&slot));if(!slot)return 12;
+    TF_LANGBARITEMINFO info={};VERIFY(slot->GetInfo(&info));
+    if(info.clsidService!=CLSID_Eevee||info.guidItem!=GUID_LBI_INPUTMODE)return 13;
+    ComPtr<ITfLangBarItemButton> button;VERIFY(slot.As(&button));
+    auto current=[&](LPCWSTR expected){
+      DWORD status=0;
+      HICON icon=nullptr;BSTR text=nullptr;
+      auto st=button->GetStatus(&status),tx=button->GetText(&text),ic=button->GetIcon(&icon);
+      bool ok=SUCCEEDED(st)&&!status&&SUCCEEDED(tx)&&text&&wcscmp(expected,text)==0&&SUCCEEDED(ic)&&icon;
+      printf("Windows input mode status=%lx, expected=%x, actual=%x, icon=%d, hr=%lx/%lx/%lx\n",
+        status,*expected,text?*text:0,icon!=nullptr,st,tx,ic);
+      if(icon)DestroyIcon(icon);SysFreeString(text);
+      return ok;
+    };
+    RECT anchor={};
+    if(!current(L"中"))return 14;
+    if(!uninterrupted()){
+      LASTINPUTINFO last={sizeof(last)};GetLastInputInfo(&last);
+      printf("Active keyboard slot confirmed. Skipping keyboard checks: idle=%d, foreground=%d, focus=%d\n",
+        last.dwTime==initial.dwTime,GetForegroundWindow()==host,GetFocus()==host);
+      return 11;
+    }
+    VERIFY(button->OnClick(TF_LBI_CLK_LEFT,{},&anchor));
+    pump(45);
+    BOOL eaten=TRUE;
+    VERIFY(keys->TestKeyDown('A',1,&eaten));
+    if(!uninterrupted())return 11;
+    if(!current(L"英")||eaten)return 15;
+    printf("OK installed indicator and click to English\n");
+    BYTE original[256]={},modified[256]={};
+    if(!GetKeyboardState(original))return 16;
+    memcpy(modified,original,sizeof(original));modified[VK_SHIFT]|=0x80;
+    if(!SetKeyboardState(modified))return 16;
+    int result=send(VK_OEM_COMMA);
+    SetKeyboardState(original);
+    if(result)return result;
+    if(!candidateWindow()||!store->text.empty())return 17;
+    if(int error=send(VK_ESCAPE))return error;
+    if(candidateWindow()||!current(L"英")||!store->text.empty())return 18;
+    memcpy(modified,original,sizeof(original));modified[VK_CONTROL]|=0x80;
+    if(!SetKeyboardState(modified))return 16;
+    result=send(VK_SPACE);
+    SetKeyboardState(original);
+    if(result)return result;
+    if(!current(L"中"))return 19;
+    printf("OK installed English draft opens, cancels, Ctrl+Space restores Chinese\n");
+    button.Reset();slot.Reset();items.Reset();
+    DestroyWindow(host);manager->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();manager->Deactivate();
+    return 0;
+  }
   for(int k:{int('N'),int('H'),VK_SPACE})if(int error=send(k))return error;
   bool ok=store->text==L"你好";
   printf("%s nh followed by space, text length %zu\n",ok?"OK":"FAIL",store->text.size());
@@ -195,8 +265,57 @@ int installed(bool live){
   printf("%s Windows TSF keyboard manager -> EEVEE -> document\n",ok?"OK":"FAIL");
   return ok?0:8;
 }
+// Only Check.exe sees this HKCU replacement. Write through explicit handles
+// below a freshly created volatile root, never through the predefined key.
+class TestShortcutHive {
+  HKEY parent=nullptr,root=nullptr;
+  wchar_t name[40]={};
+  bool redirected=false;
+public:
+  TestShortcutHive()=default;
+  TestShortcutHive(const TestShortcutHive&)=delete;
+  TestShortcutHive& operator=(const TestShortcutHive&)=delete;
+  ~TestShortcutHive(){restore();}
+  bool start(){
+    GUID guid={};
+    if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,name,_countof(name)))return false;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_CREATE_SUB_KEY,&parent)!=ERROR_SUCCESS)return false;
+    DWORD disposition=0;
+    HKEY fresh=nullptr;
+    if(RegCreateKeyExW(parent,name,0,nullptr,REG_OPTION_VOLATILE,KEY_ALL_ACCESS,nullptr,
+                       &fresh,&disposition)!=ERROR_SUCCESS)return false;
+    if(disposition!=REG_CREATED_NEW_KEY){RegCloseKey(fresh);return false;}
+    root=fresh;
+    HKEY software=nullptr,settings=nullptr;
+    if(RegCreateKeyExW(root,L"Software",0,nullptr,REG_OPTION_VOLATILE,KEY_CREATE_SUB_KEY,
+                       nullptr,&software,nullptr)!=ERROR_SUCCESS)return false;
+    auto rc=RegCreateKeyExW(software,L"EEVEE-IME",0,nullptr,REG_OPTION_VOLATILE,
+                            KEY_SET_VALUE,nullptr,&settings,nullptr);
+    RegCloseKey(software);
+    if(rc!=ERROR_SUCCESS)return false;
+    constexpr wchar_t profile[]=L"Language=24C;Command=77;Cancel=78;";
+    rc=RegSetValueExW(settings,L"ShortcutsV1",0,REG_SZ,reinterpret_cast<const BYTE*>(profile),sizeof(profile));
+    RegCloseKey(settings);
+    if(rc!=ERROR_SUCCESS)return false;
+    redirected=RegOverridePredefKey(HKEY_CURRENT_USER,root)==ERROR_SUCCESS;
+    return redirected;
+  }
+  bool restore(){
+    if(redirected&&RegOverridePredefKey(HKEY_CURRENT_USER,nullptr)!=ERROR_SUCCESS)return false;
+    redirected=false;
+    bool cleaned=true;
+    if(root){
+      cleaned=RegDeleteTreeW(root,nullptr)==ERROR_SUCCESS;
+      RegCloseKey(root);root=nullptr;
+      cleaned=RegDeleteKeyW(parent,name)==ERROR_SUCCESS&&cleaned;
+    }
+    if(parent){RegCloseKey(parent);parent=nullptr;}
+    return cleaned;
+  }
+};
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
+  if(!wcscmp(argv[1],L"--live-mode"))return installed(true,true);
   if(!wcscmp(argv[1],L"--installed")||!wcscmp(argv[1],L"--live"))return installed(!wcscmp(argv[1],L"--live"));
   auto mod=LoadLibraryW(argv[1]);if(!mod)return 2;
   auto get=(HRESULT(__stdcall*)(REFCLSID,REFIID,void**))GetProcAddress(mod,"DllGetClassObject");
@@ -220,23 +339,743 @@ int run(int argc,wchar_t** argv){
   if(test->keys.Get()!=keys.Get())return 9;
   int errors=0;
   auto check=[&](bool success,const char* n){printf("%s %s\n",success?"OK":"FAIL",n);fflush(stdout);if(!success)errors++;};
-  auto key=[&](int k){
+  auto key=[&](int k,LPARAM flags=0){
     BOOL test=FALSE,used=FALSE;
-    keys->OnTestKeyDown(ctx.Get(),k,0,&test);
-    if(test)keys->OnKeyDown(ctx.Get(),k,0,&used);
+    keys->OnTestKeyDown(ctx.Get(),k,flags,&test);
+    if(test)keys->OnKeyDown(ctx.Get(),k,flags,&used);
     BOOL u=FALSE;keys->OnKeyUp(ctx.Get(),k,0,&u);
     return test&&used;
   };
   auto type=[&](wstring s){for(auto c:s)if(!key(towupper(c)))return false;return true;};
+  auto modified=[&](int vk,int mod=VK_SHIFT,LPARAM flags=0){
+    BYTE original[256]={},state[256]={};
+    if(!GetKeyboardState(original))return false;
+    memcpy(state,original,sizeof(state));state[mod]|=0x80;
+    if(!SetKeyboardState(state))return false;
+    bool result=key(vk,flags);SetKeyboardState(original);return result;
+  };
+  auto less=[&](){return modified(VK_OEM_COMMA);};
+  if(argc==3&&!wcscmp(argv[2],L"command-smoke")){
+    // Use the loaded text service and a private text store, without requesting
+    // desktop focus, submitting an instruction, or sending keys to other apps.
+    check(!modified('T',VK_CONTROL),"Ctrl+T is free in the host editor");
+    check(less()&&candidateWindow(),"AI command editor opens");
+    check(!modified('T',VK_CONTROL)&&candidateWindow(),"Ctrl+T does not trigger a prompt action");
+    check(key(VK_ESCAPE)&&!candidateWindow()&&store->text.empty(),"cancel leaves the document unchanged");
+    tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
+  if(argc==3&&!wcscmp(argv[2],L"chatinput")){
+    // Test a disposable helper-shaped host. Only this synthetic document
+    // receives keys. Never start another helper or generate a model query.
+    if(_wcsicmp(modulePath(nullptr).c_str(),(wstring(argv[1]).substr(0,wstring(argv[1]).find_last_of(L"\\/")+1)+L"EEVEE-IME.exe").c_str())||
+       GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
+    auto host=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 聊天测试",WS_POPUP|WS_CAPTION|WS_VISIBLE,40,80,240,70,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
+    if(!host)return 9;
+    SetActiveWindow(host);SetFocus(host);pump(50);
+    store->hwnd=host;
+    check(!key('N'),"settings and helper controls bypass composition");
+    auto opt=SetPropW(host,L"EEVEE.Discussion.Input.v1",host);
+    printf("chat fixture: active=%d focused=%d marker=%d\n",GetActiveWindow()==host,GetFocus()==host,
+           GetPropW(host,L"EEVEE.Discussion.Input.v1")==host);
+    const bool nKey=key('N'),hKey=key('H');
+    printf("chat fixture: n=%d h=%d popup=%d\n",nKey,hKey,candidateWindow()!=nullptr);
+    check(opt&&nKey&&hKey&&candidateWindow(),
+          "editable chat composer accepts pinyin and opens candidates");
+    check(key(VK_ESCAPE)&&!candidateWindow(),"escape clears only the pinyin");
+    RemovePropW(host,L"EEVEE.Discussion.Input.v1");
+    check(!key('N')&&store->text.empty(),"read-only chat and other controls remain untouched");
+    DestroyWindow(host);tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
+  if(argc==5&&!wcscmp(argv[2],L"reload")){
+    // All files belong to Test-Refresh.ps1's disposable directory. Never switch
+    // the pointer in the installed directory or make real learning requests.
+    if(GetFileAttributesW(L"EEVEE-IME.exe")!=INVALID_FILE_ATTRIBUTES||
+       GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
+    auto publish=[&](LPCWSTR file){
+      return MoveFileExW(file,L"EeveeLive.v1",MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    };
+    auto loaded=[&](int i){return GetModuleHandleW(argv[i])!=nullptr;};
+    const TfClientId keyboardClient=id;
+    // Use an independent, in-memory map, never reading or writing the user's
+    // shortcuts. Dispatch values are the original internal key combinations.
+    ShortcutMap map;
+    check(map.translate(VK_SPACE,MOD_CONTROL,Host)==0x420&&
+          map.translate(VK_SPACE,MOD_SHIFT,Host)==0,"default language shortcut replaces Shift+Space");
+    map.codes[unsigned(Shortcut::Language)]=0x254;
+    check(map.translate('T',MOD_CONTROL,Host)==0x420&&map.translate('T',MOD_CONTROL,Compose)==0x420,
+          "the retired Ctrl+T binding is available for another shortcut");
+    map.codes[unsigned(Shortcut::Language)]=0x24C;
+    check(map.translate('L',MOD_CONTROL,Host)==0x420&&
+          map.translate('L',MOD_CONTROL,Compose)==0x420&&
+          map.translate(VK_SPACE,MOD_CONTROL,Host)!=0x420&&map.label(Shortcut::Language)==L"Ctrl+L"&&
+          map.translate('L',MOD_CONTROL,Draft)!=0x420,
+          "custom Ctrl+L replaces Ctrl+Space without capturing the prompt editor");
+    map.codes[unsigned(Shortcut::Command)]=VK_F8;
+    check(map.translate(VK_F8,0,Host)==0x4BC&&map.translate(VK_F8,0,Draft)==0x4BC&&
+          map.translate(VK_OEM_COMMA,MOD_SHIFT,Host)==0,
+          "custom command opener also works for a literal delimiter");
+    map.codes[unsigned(Shortcut::Pick1)]='2';
+    map.codes[unsigned(Shortcut::Pick2)]='1';
+    check(map.translate('1',0,Compose)=='2'&&map.translate('2',0,Compose)=='1'&&
+          map.translate(VK_NUMPAD1,0,Answer)=='2'&&map.translate('2',0,Answer)=='1',
+          "swapping occupied number shortcuts remaps both candidates and answers");
+    map.reset();
+    check(map.translate(VK_SPACE,MOD_CONTROL,Host)==0x420&&map.translate('L',MOD_CONTROL,Host)!=0x420&&
+          map.translate(VK_OEM_COMMA,MOD_SHIFT,Host)==0x4BC&&map.translate(VK_NUMPAD1,0,Answer)=='1',
+          "restoring defaults removes custom bindings");
+    BuddySpeech speech;
+    speech.say(BuddySpeech::Options,1000);
+    speech.say(BuddySpeech::Browse,1100);
+    wstring chosen=speech.line;
+    speech.say(BuddySpeech::Browse,1300);
+    check(*speech.shortLine&&chosen==speech.line,"fast browsing keeps one reaction");
+    speech.say(BuddySpeech::Browse,3100);
+    check(chosen!=speech.line,"later selection rotates the line");
+    for(unsigned i=0;i<6;i++)speech.typed(9000+i*80);
+    check(speech.shortLineUntil>9400&&speech.burst==6,"typing has a short lived reaction");
+    speech={};speech.enabled=false;speech.typed(400);speech.say(BuddySpeech::Copied,800);
+    check(!*speech.line&&!speech.shortLineUntil,"quiet mode suppresses both speech surfaces");
+    WritingDraft draft;
+    check(draft.height(nullptr,480,96,true)==draft.height(nullptr,480,96,false)+draft.companionHeight,
+          "muted drafts keep the original height");
+    draft.picks.rows={{L"One",L"https://example.com/a",L"A"},{L"Two",L"https://example.com/b",L"B"}};
+    auto band=draft.height(nullptr,480,96,true);
+    draft.picks.choose(1,draft.answer);
+    check(band==draft.height(nullptr,480,96,false)&&band==draft.height(nullptr,480,96,true)&&
+      draft.answer==L"https://example.com/b","companion does not change option positions or inserted text");
+    CommandChoices offers;
+    wstring id,scope,value;
+    check(offers.read(L"~@\t0123456789abcdef0123456789abcdef\t网址 · 已联网\t甲\thttps://example.com/a\t乙\thttps://example.com/b",id,scope)
+      &&offers.choose(1,value)&&value==L"https://example.com/b"&&!offers.choose(2,value),"answer picks expose exactly the selected value");
+    const wstring expanded=L"~@\t"+id+L"\t网址 · 已联网\t甲\thttps://example.com/a\t乙\thttps://example.com/b\t丙\thttps://example.com/c";
+    check(!offers.extend(expanded,L"123",value)&&!offers.extend(expanded,id,L"changed")&&
+      offers.extend(expanded,id,value)&&offers.current==1&&offers.rows.size()==3&&offers.rows[1].value==value,
+      "late choices preserve the selected row and require the same turn");
+    CommandChoices links;
+    const wstring first=L"~#\t"+id+L"\t网址 · 已联网\t甲\thttps://example.com/a\t简介";
+    check(links.read(first,id,scope)&&links.choose(0,value)&&value==L"https://example.com/a"&&
+      links.extend(first+L"\t乙\thttps://example.com/b\t介绍",id,value)&&links.choose(1,value)&&
+      links.extend(expanded,id,value)&&links.current==1&&value==L"https://example.com/b"&&
+      !links.extend(first,id,value)&&!links.read(L"~@\t"+id+L"\t网址 · 已联网\t甲\tfile:///x",id,scope),
+      "one verified URL is selectable before two later batches and keeps selection");
+    CommandChoices single;
+    check(!single.extend(expanded,id,value)&&single.extend(expanded,id,L"https://example.com/a")&&
+      single.current==0&&!single.extend(expanded,id,value),"a scalar grows in place only when the first answer matches");
+    offers.rows[1].hit={10,10,60,40};
+    check(offers.rowAt({50,19})==1&&offers.rowAt({2,1})==-1&&!offers.read(L"~@\t\tText\t\tbad",id,scope),"answer row hit testing and malformed wire");
+    check(offers.read(L"~#\t\t项目\t\tSampleMap.ts\t世界地图脚本\t\tSampleMapController\t地图调度入口",id,scope)
+          &&offers.described()&&!offers.preview()&&offers.choose(1,value)&&value==L"SampleMapController"&&offers.rows[offers.current].intro==L"地图调度入口"
+          &&offers.choose(0,value)&&value==L"SampleMap.ts"&&offers.rows[offers.current].intro==L"世界地图脚本","switch descriptions without inserting metadata");
+    check(!offers.read(L"~#\t\tTest\t\tA\tbrief\t\tB",id,scope)&&!offers.read(L"~#\t\tTest\t\tA\tbrief\t\tB\t"+wstring(49,L'x'),id,scope),
+          "reject truncated or excessive descriptions");
+    check(loaded(3)&&!loaded(4),"first generation loaded");
+    check(type(L"nh"),"start a composition with the previous default");
+    if(!CopyFileW(L"second.manifest",L"retry.manifest",FALSE))return 16;
+    check(publish(L"second.manifest")&&type(L"abc")&&!loaded(4),"active input keeps its engine");
+    check(key(VK_RETURN)&&store->text==L"nhabc","typed letters survive publication");
+    check(type(L"w")&&loaded(4)&&!loaded(3),"next spelling switches engine in the same TSF instance");
+    check(key(VK_OEM_7)&&key(VK_RETURN)&&store->text==L"nhabcw'","hot update starts mixed pinyin without Tab");
+    check(publish(L"bad.manifest")&&type(L"y")&&key(VK_RETURN)&&loaded(4),"invalid release keeps working engine");
+    check(publish(L"missing.manifest")&&type(L"z")&&key(VK_RETURN)&&loaded(4),"missing binary keeps working engine");
+    check(publish(L"first.manifest")&&type(L"x")&&key(VK_RETURN)&&loaded(3)&&!loaded(4),"rollback without reactivation");
+    check(store->text==L"nhabcw'yzx","no lost or duplicated characters");
+    // A fresh prompt, with no ordinary typing since publication, must see
+    // the new version even when the user never types a Latin letter.
+    BYTE saved[256]={},pressed[256]={};
+    if(!GetKeyboardState(saved))return 17;
+    memcpy(pressed,saved,sizeof(saved));pressed[VK_SHIFT]|=0x80;
+    if(!publish(L"retry.manifest")||!SetKeyboardState(pressed))return 17;
+    BOOL consumed=FALSE;
+    keys->OnTestKeyDown(ctx.Get(),VK_OEM_COMMA,0,&consumed);
+    SetKeyboardState(saved);
+    check(loaded(4)&&!loaded(3),"opening '<' refreshes before a command owns the editor");
+    check(type(L"n")&&key(VK_TAB)&&!key(VK_OEM_7),"Tab switches to initials");
+    key(VK_ESCAPE);
+    check(type(L"n")&&!key(VK_OEM_7),"manual initials persist for the next spelling");
+    key(VK_ESCAPE);
+    check(type(L"n")&&key(VK_TAB)&&key(VK_OEM_7),"Tab switches back to mixed pinyin");
+    key(VK_ESCAPE);
+    // Exercise the published core through the key sink in this disposable
+    // directory. The draft never submits a request or changes the desktop.
+    ComPtr<ITfLangBarItemMgr> bar;
+    VERIFY(mgr.As(&bar));
+    auto indicator=[&](){
+      ComPtr<ITfLangBarItem> item;ComPtr<ITfLangBarItemButton> button;
+      TF_LANGBARITEMINFO info={};
+      if(SUCCEEDED(bar->GetItem(GUID_LBI_INPUTMODE,&item))&&item&&SUCCEEDED(item->GetInfo(&info))&&
+         info.clsidService==CLSID_Eevee&&info.guidItem==GUID_LBI_INPUTMODE&&
+         (info.dwStyle&TF_LBI_STYLE_BTN_BUTTON))item.As(&button);
+      return button;
+    };
+    auto shows=[&](LPCWSTR text){
+      auto b=indicator();if(!b)return false;
+      BSTR label=nullptr,tooltip=nullptr;HICON glyph=nullptr;
+      DWORD status=0;
+      bool ok=SUCCEEDED(b->GetText(&label))&&label&&wcscmp(label,text)==0&&
+              SUCCEEDED(b->GetTooltipString(&tooltip))&&tooltip&&wcsstr(tooltip,text)&&
+              SUCCEEDED(b->GetStatus(&status))&&!status&&SUCCEEDED(b->GetIcon(&glyph))&&glyph;
+      if(glyph)DestroyIcon(glyph);SysFreeString(label);SysFreeString(tooltip);return ok;
+    };
+    auto clickMode=[&](){
+      auto b=indicator();RECT rect={};
+      return b&&b->OnClick(TF_LBI_CLK_LEFT,{},&rect)==S_OK;
+    };
+    check(shows(L"中"),"native mode indicator registered in the TSF language bar");
+    check(clickMode()&&shows(L"英")&&!key('N'),"mode icon switches to English passthrough");
+    check(clickMode()&&shows(L"中")&&key('N')&&key(VK_ESCAPE),"mode icon switches back to Chinese");
+    store->replace(L"",0,0);
+    check(!modified('T',VK_CONTROL)&&key('N')&&!modified('T',VK_CONTROL)&&!candidateWindow()&&store->text.empty(),
+          "Ctrl+T passes through both at rest and during composition without committing");
+    check(!modified(VK_SPACE)&&shows(L"中"),"Shift+Space is no longer a language switch");
+    check(modified(VK_SPACE,VK_CONTROL)&&!key('A')&&!key(VK_OEM_COMMA)&&!modified(VK_OEM_PERIOD),
+          "Ctrl+Space switches to English and leaves letters and punctuation alone");
+    check(shows(L"英"),"keyboard switch refreshes the mode indicator");
+    check(modified(VK_SPACE,VK_CONTROL,1L<<30)&&shows(L"英"),"holding Ctrl+Space does not toggle repeatedly");
+    if(!privileged()){
+      ComPtr<ITfCompartmentMgr> compartments;
+      ComPtr<ITfCompartment> gate;
+      VERIFY(ctx.As(&compartments));
+      VERIFY(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_DISABLED,&gate));
+      VARIANT block={};block.vt=VT_I4;block.lVal=1;
+      VERIFY(gate->SetValue(keyboardClient,&block));
+      check(!less()&&!candidateWindow(),"disabled fields reject commands even in English");
+      block.lVal=0;VERIFY(gate->SetValue(keyboardClient,&block));
+      check(less()&&!modified('T',VK_CONTROL)&&key('N')&&!modified('T',VK_CONTROL)&&
+            candidateWindow()&&key(VK_ESCAPE)&&!candidateWindow()&&store->text.empty(),
+            "Ctrl+T passes through the prompt and its pinyin candidates without submitting");
+      check(less()&&candidateWindow()&&modified('G',VK_CONTROL)&&modified(VK_OEM_PERIOD)&&key(VK_RETURN)&&
+            key(VK_ESCAPE)&&!candidateWindow()&&!key('A')&&store->text.empty(),
+            "English '<' opens a draft, empty actions stay local, Escape restores passthrough");
+      check(less()&&type(L"nh")&&key('1')&&store->text.empty()&&modified(VK_RETURN,VK_CONTROL)&&
+            store->text==L"<你好>"&&!candidateWindow()&&!key('A'),
+            "English draft accepts Chinese candidates and literal commit without changing language");
+      store->replace(L"",0,0);
+      check(less()&&type(L"nh")&&key(VK_NEXT)&&key(VK_ESCAPE)&&!key('A')&&store->text.empty(),
+            "English draft supports candidate paging and cancellation");
+      check(less()&&less()&&store->text==L"<"&&!candidateWindow()&&!key('A'),
+            "English double '<' inserts one literal less-than");
+    }else check(!less(),"elevated English host rejects commands");
+    check(shows(L"英"),"English command retains its host mode icon");
+    check(modified(VK_SPACE,VK_CONTROL)&&key('N')&&key(VK_ESCAPE)&&shows(L"中"),"Ctrl+Space restores Chinese after an English command");
+    if(!errors){
+      store->replace(L"",0,0);
+      TestShortcutHive profile;
+      bool started=profile.start();
+      check(started,"temporary shortcut profile is isolated to this test process");
+      if(started){
+        pump(300);
+        check(!modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),"old Ctrl+Space binding is inactive");
+        check(modified('L',VK_CONTROL)&&shows(L"英")&&!key('N'),"live Ctrl+L switches to English");
+        if(!privileged()){
+          check(!less()&&!candidateWindow(),"old command opener is inactive");
+          check(key(VK_F8)&&candidateWindow(),"live F8 opens a prompt in English");
+          check(!key(VK_ESCAPE)&&candidateWindow(),"old cancel key leaves the prompt open");
+          check(key(VK_F9)&&!candidateWindow()&&shows(L"英")&&store->text.empty(),
+                "live F9 cancels without committing or changing host language");
+        }else check(!key(VK_F8),"custom command key respects elevated host restrictions");
+        check(modified('L',VK_CONTROL)&&shows(L"中"),"live Ctrl+L switches back to Chinese");
+      }
+      check(profile.restore(),"original HKCU restored and only the temporary hive removed");
+    }
+    if(!errors){
+      pump(300);
+      check(!modified('L',VK_CONTROL)&&modified(VK_SPACE,VK_CONTROL)&&shows(L"英"),
+            "original Ctrl+Space works again in the same TSF instance");
+      if(!privileged())check(!key(VK_F8)&&less()&&candidateWindow()&&key(VK_ESCAPE)&&!candidateWindow(),
+                             "original opener and cancel keys work after profile restoration");
+      check(modified(VK_SPACE,VK_CONTROL)&&shows(L"中")&&store->text.empty()&&loaded(4),
+            "shortcut changes preserve the text store and loaded engine");
+    }
+    tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    check(!indicator(),"mode indicator removed on detach");
+    check(ready()==S_OK&&!loaded(3)&&!loaded(4),"clean detach");
+    mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
+  check(type(L"ni")&&key(VK_OEM_7)&&type(L"hao")&&key(VK_ESCAPE),"fresh activation defaults to mixed pinyin");
+  if(argc==3&&!wcscmp(argv[2],L"default-pinyin")){
+    check(type(L"nihaosj")&&key(VK_ESCAPE)&&type(L"srf")&&key(VK_ESCAPE)&&
+          type(L"woxiangqly")&&key(VK_ESCAPE),"accept mixed and abbreviated spellings without Tab");
+    tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
+  // Existing shortcut and ranking fixtures intentionally use initials.
+  check(type(L"w")&&key(VK_TAB)&&key(VK_ESCAPE),"enable initials for abbreviation fixtures");
+  // Use a simulated clock, independent of desktop FPS or focus.
+  auto cycles=[](int period){
+    BuddyMotion b;int travel=0;
+    for(int t=0;t<5120;t+=16){
+      int before=b.tail;
+      if(t%period==0)b.press(1000+t);else b.advance(1000+t);
+      travel+=abs(b.tail-before);
+    }
+    return double(travel)/(2*BuddyMotion::steps);
+  };
+  auto slow=cycles(320),normal=cycles(160),fast=cycles(80);
+  printf("Measured tail cycles in 5.12 seconds: %.2f / %.2f / %.2f\n",slow,normal,fast);
+  check(slow>4&&normal>slow+1&&fast>normal+2&&fast<16.5,"typing faster speeds up the tail within bounds");
+  BuddyMotion motion;
+  motion.press(1000);motion.press(1080);motion.press(1160);
+  motion.advance(1350);
+  bool swings=motion.tail>=5;
+  motion.advance(1990);int before=motion.tail;motion.press(1990);motion.advance(1990);
+  check(swings&&before<=3&&motion.tail==before,"tail eases home and resumes without jumping");
+  motion.advance(3000);
+  check(motion.tail==0&&!motion.lastPress,"tail settles within a second");
+  BuddyMotion idle;idle.advance(1000);auto blink=idle.blinkAt;idle.earAt=blink+3500;idle.firstEar=false;
+  idle.press(blink-130);idle.advance(blink+80);
+  bool closed=idle.lid==3&&idle.tail>0;
+  idle.press(blink+100);idle.advance(blink+200);
+  check(closed&&idle.lid==0&&idle.blinkAt>blink+2200,"blink closes and opens independently during typing");
+  idle.advance(blink+1400);
+  check(idle.tail==0&&idle.delay(blink+1400)>500,"idle timer sleeps until the next blink");
+  BuddyMotion ears;ears.advance(1000);
+  auto when=ears.earAt;
+  check(when>=2500&&when<3700,"initial idle ear twitch is delayed and bounded");
+  ears.blinkAt=when+7000;
+  check(ears.delay(when-400)==400,"idle clock wakes for whichever gesture is next");
+  ears.advance(when+82);int firstEar=ears.ear;
+  ears.advance(when+292);int rebound=ears.ear;
+  ears.advance(when+365);
+  check(abs(firstEar)==5&&abs(rebound)==2&&ears.ear==0&&ears.delay(when+365)>=3500,
+        "ear flick rebounds and rests between twitches");
+  ears.advance(ears.earAt+82);
+  check(ears.ear==-firstEar,"successive ear twitches alternate sides");
+  BuddyMotion typing;typing.press(2000);typing.press(2380);typing.press(2750);
+  check(!typing.nodAt,"slow letters do not keep bobbing the head");
+  typing.press(2850);typing.press(2950);typing.advance(3090);
+  check(typing.nod==8&&typing.glint>0&&typing.tail>0,"quick burst nods over the ruff while wagging");
+  typing.press(3130);typing.press(3220);
+  check(typing.nodAt==2950&&typing.glint==4,"star accent peaks after the nod without retriggering");
+  typing.advance(3470);typing.press(3480);
+  check(!typing.nodAt&&!typing.glint&&!typing.nod,"nod settles during its cooldown");
+  typing.press(4390);typing.press(4490);typing.press(4590);
+  check(typing.nodAt==4590,"a later typing burst can trigger another nod");
+  PawHop hop;
+  hop.press(1000);hop.press(1070);
+  check(hop.lift(1000)==0&&hop.lift(1120)==5&&hop.lift(1240)==0&&hop.lift(1280)>0&&
+        !hop.active(1320)&&hop.lift(1500)==0,"paw hop coalesces key repeats and returns to rest");
   check(!key(VK_F2)&&!key('4'),"unrelated keys pass through");
-  check(type(L"nh")&&key(VK_SPACE)&&store->text==L"你好","TSF insert at selection");
+  bool confirmed=type(L"nh")&&key(VK_SPACE);
+  for(int i=0;i<60&&store->text.empty();i++)pump(20);
+  check(confirmed&&store->text==L"你好","TSF insert at selection");
   keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
   store->a=0;store->b=(LONG)store->text.size();store->sink->OnSelectionChange();
   check(type(L"wx")&&key('2')&&store->text==L"我想","replace selected text with second choice");
   check(type(L"abc")&&key(VK_BACK)&&key(VK_RETURN)&&store->text==L"我想ab","raw and backspace");
   check(type(L"nh")&&key(VK_ESCAPE)&&store->text==L"我想ab","cancel");
   type(L"jh");keys->OnSetFocus(FALSE);check(!key(VK_SPACE)&&store->text==L"我想ab","focus change clears pending text");
-  if(argc>2&&!wcscmp(argv[2],L"local")){
+  if(argc>2&&!wcscmp(argv[2],L"pins")){
+    // Disposable test profile only. No desktop keyboard or mouse injection.
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+    check(type(L"clzqwhxhpq"),"start a pair");pump(680);
+    auto w=candidateWindow();if(!w)return 19;
+    auto px=[&](int dip){return MulDiv(dip,GetDpiForWindow(w),96);};
+    auto hit=[&](int n){return MAKELPARAM(px(41)+n*px(16)+px(8),px(57));};
+    auto pinned=[&](int n){
+      UpdateWindow(w);auto dc=GetDC(w);
+      COLORREF pixel=GetPixel(dc,px(41)+n*px(16)+px(7),px(69));
+      ReleaseDC(w,dc);return pixel==RGB(0,144,114);
+    };
+    auto drag=[&](int start,int end){
+      SendMessage(w,WM_LBUTTONDOWN,MK_LBUTTON,hit(start));
+      SendMessage(w,WM_MOUSEMOVE,MK_LBUTTON,hit(end));
+      SendMessage(w,WM_LBUTTONUP,0,hit(end));pump(550);
+    };
+    auto art=MAKELPARAM(px(330),px(146));
+    SendMessage(w,WM_LBUTTONDOWN,MK_LBUTTON,art);SendMessage(w,WM_LBUTTONUP,0,art);
+    SendMessage(w,WM_LBUTTONDOWN,MK_LBUTTON,art);SendMessage(w,WM_LBUTTONUP,0,hit(3));pump(50);
+    check(store->text.empty()&&candidateWindow()==w,"Eevee art never selects a row on click or drag out");
+    drag(9,8);
+    check(store->text.empty()&&pinned(8)&&pinned(9)&&!pinned(7),"drag backwards pins a suffix without committing");
+    check(key(VK_DOWN)&&key(VK_UP)&&key(VK_NEXT),"navigate while pinned");pump(630);
+    check(pinned(8)&&pinned(9)&&key(VK_PRIOR),"paging preserves locked suffix");pump(120);
+    SendMessage(w,WM_RBUTTONDOWN,0,hit(2));pump(500);
+    check(pinned(2)&&pinned(8)&&!pinned(3),"right click adds a separate pin");
+    SendMessage(w,WM_RBUTTONDOWN,0,hit(2));pump(500);
+    check(!pinned(2)&&pinned(8),"right click toggles only one position");
+    check(key(VK_F3),"clear all pins");pump(400);
+    check(!pinned(2)&&!pinned(8)&&!pinned(9),"all positions released");
+    check(key(VK_F2)&&key(VK_RIGHT)&&key(VK_RIGHT),"start a keyboard range");
+    BYTE saved[256]={},down[256]={};GetKeyboardState(saved);CopyMemory(down,saved,sizeof(down));
+    down[VK_SHIFT]=0x80;SetKeyboardState(down);bool extend=key(VK_RIGHT);SetKeyboardState(saved);
+    check(extend&&key(VK_SPACE),"extend and lock keyboard range");pump(530);
+    check(pinned(2)&&pinned(3)&&!pinned(1)&&!pinned(4)&&store->text.empty(),"keyboard range covers only intended positions");
+    check(key(VK_F2)&&key(VK_ESCAPE)&&pinned(2),"cancel range preserves pins");
+    check(key(VK_BACK),"edit spelling");pump(330);
+    check(pinned(2)&&type(L"q"),"suffix edit keeps existing locks");pump(530);
+    check(key(VK_SPACE),"commit pinned candidate");pump(250);
+    check(store->text==L"除了足球我还喜欢排球","commit exactly once");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+    type(L"clzqwhxhpq");pump(540);
+    check(!pinned(2)&&!key(VK_F3),"no pins leaked to next composition");
+    key(VK_ESCAPE);
+  }else if(argc>2&&!wcscmp(argv[2],L"writing")){
+    // Only our synthetic TSF context receives keys. SetKeyboardState changes
+    // this test thread's modifier state, without sending desktop input.
+    auto shifted=[&](int k,int modifier=VK_SHIFT){
+      BYTE save[256]={},state[256]={};
+      if(!GetKeyboardState(save))return false;
+      memcpy(state,save,sizeof(state));state[modifier]|=0x80;
+      if(!SetKeyboardState(state))return false;
+      bool used=key(k);SetKeyboardState(save);return used;
+    };
+    auto reset=[&](){keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);pump(50);};
+    auto open=[&](){return shifted(VK_OEM_COMMA);};
+    auto closePrompt=[&](){return shifted(VK_OEM_PERIOD);};
+    reset();
+    check(!closePrompt(),"standalone greater-than stays literal");
+    check(open()&&open()&&store->text==L"<","double less-than escapes a literal");
+    reset();
+    check(open()&&closePrompt()&&store->text.empty()&&candidateWindow(),"empty command remains editable");
+    check(key(VK_ESCAPE)&&!candidateWindow(),"escape clears empty command");
+    // Post to an inert test window on this queue. No clicks are injected into the desktop.
+    auto outside=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    auto clickAway=[&](){
+      MSG msg={};
+      if(!outside||!PostMessageW(outside,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(3,4))||
+         !PeekMessageW(&msg,outside,WM_LBUTTONDOWN,WM_LBUTTONDOWN,PM_REMOVE))return false;
+      DispatchMessageW(&msg);
+      return msg.hwnd==outside&&msg.message==WM_LBUTTONDOWN;
+    };
+    open();pump(45);
+    if(auto empty=candidateWindow()){
+      PostMessageW(empty,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(62,65));
+      PostMessageW(empty,WM_LBUTTONUP,0,MAKELPARAM(62,65));pump(40);
+    }
+    check(candidateWindow()&&clickAway(),"inside click retains blank prompt and outside click reaches host");
+    pump(35);check(!candidateWindow()&&store->text.empty(),"same-field outside click closes empty command");
+    open();type(L"x");key(VK_BACK);clickAway();pump(35);
+    check(!candidateWindow(),"outside click after erasing final spelling closes prompt");
+    open();key('9');clickAway();pump(35);
+    check(candidateWindow()!=nullptr,"outside click preserves a typed draft");
+    key(VK_BACK);clickAway();pump(35);check(!candidateWindow(),"outside click after erasing body closes prompt");
+    open();key(VK_SPACE);keys->OnSetFocus(FALSE);pump(35);
+    check(!candidateWindow(),"blank spaces do not pin an empty command");
+    keys->OnSetFocus(TRUE);open();clickAway();type(L"x");pump(50);
+    check(candidateWindow()&&key(VK_ESCAPE),"queued outside click cannot clear new spelling");
+    open();clickAway();key(VK_ESCAPE);open();pump(40);
+    check(candidateWindow()&&key(VK_ESCAPE),"stale outside click cannot close a reused window");
+    if(outside)DestroyWindow(outside);
+    check(open()&&type(L"nh")&&key(VK_SPACE),"compose a Chinese word into a prompt");
+    pump(400);
+    check(store->text.empty()&&candidateWindow(),"a prompt word never reaches the editor");
+    check(closePrompt(),"submit a local prompt");
+    check(key(VK_RETURN)&&store->text.empty(),"ignore confirmation during generation");
+    pump(540);
+    check(store->text.empty()&&candidateWindow(),"preview is uncommitted");
+    check(key(VK_RETURN)&&store->text==L"风吹树梢\n月照小桥"&&!candidateWindow(),"insert a multiline answer exactly once");
+    reset();
+    check(open()&&type(L"scyssg")&&key(VK_SPACE),"select a full writing command");
+    pump(380);
+    check(shifted(VK_RETURN,VK_CONTROL)&&store->text==L"<生成一首诗歌>","writing candidates prefer actions to ordinary phrases");
+    reset();
+    check(open()&&type(L"scyssg")&&closePrompt(),"send a pending spelling");
+    pump(560);
+    check(key(VK_BACK)&&candidateWindow()&&store->text.empty(),"backspace edits the uncommitted prompt");
+    check(closePrompt(),"regenerate edited prompt");pump(550);
+    check(key(VK_RETURN)&&store->text==L"微光\n\n花开","preserve empty verse line");
+    reset();open();type(L"scyssg");closePrompt();pump(55);
+    check(key(VK_ESCAPE),"cancel before an answer arrives");pump(360);
+    check(!candidateWindow()&&store->text.empty(),"late result cannot reopen or commit");
+    open();type(L"scyssg");closePrompt();pump(45);
+    auto card=candidateWindow();
+    keys->OnSetFocus(FALSE);pump(550);
+    check(card&&candidateWindow()==card&&store->text.empty()&&(GetWindowLongW(card,GWL_EXSTYLE)&WS_EX_TOPMOST),
+          "loss of focus during generation retains a floating, uncommitted result");
+    if(card){
+      auto point=[&](int x,int y){auto dpi=GetDpiForWindow(card);return MAKELPARAM(MulDiv(x,dpi,96),MulDiv(y,dpi,96));};
+      SendMessage(card,WM_LBUTTONDOWN,MK_LBUTTON,point(66,65));
+      SendMessage(card,WM_LBUTTONUP,0,point(66,65));
+      check(candidateWindow()==card&&store->text.empty(),"click in preview text does not dismiss or insert");
+    }
+    ComPtr<ITfDocumentMgr> second;ComPtr<ITfContext> alt;ComPtr<Store> other;other.Attach(new Store);
+    VERIFY(mgr->CreateDocumentMgr(&second));
+    VERIFY(second->CreateContext(id,0,other.Get(),&alt,&cookie));VERIFY(second->Push(alt.Get()));
+    VERIFY(mgr->SetFocus(second.Get()));keys->OnSetFocus(FALSE);
+    ctx.Swap(alt);
+    check(!key(VK_RETURN)&&store->text.empty()&&other->text.empty(),"enter in a different editor cannot accept a floating result");
+    check(type(L"abc")&&key(VK_RETURN)&&other->text==L"abc"&&store->text.empty()&&candidateWindow()==card,
+          "another editor on the same thread keeps its normal TSF input");
+    check(open()&&type(L"tag"),"second editor accepts an independent command");
+    auto draft=candidateWindow(card);
+    keys->OnSetFocus(FALSE);pump(85);
+    RECT firstRect={},secondRect={},intersection={};
+    check(card&&draft&&IsWindowVisible(card)&&IsWindowVisible(draft)&&GetWindowRect(card,&firstRect)&&
+          GetWindowRect(draft,&secondRect)&&!IntersectRect(&intersection,&firstRect,&secondRect),
+          "separate floating cards at the same caret do not overlap");
+    keys->OnSetFocus(TRUE);
+    check(shifted(VK_RETURN,VK_CONTROL)&&other->text==L"abc<tag>"&&store->text.empty()&&
+          !IsWindowVisible(draft)&&IsWindowVisible(card),"committing a second draft preserves the first preview");
+    check(open(),"second editor opens a blank card");
+    keys->OnSetFocus(FALSE);pump(45);
+    check(IsWindowVisible(card)&&!candidateWindow(card),"focus loss dismisses only the blank sibling");
+    ctx.Swap(alt);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);pump(40);
+    check(key(VK_RETURN)&&store->text==L"微光\n\n花开"&&!candidateWindow(),"return to the original editor to commit exactly once");
+    second->Pop(TF_POPF_ALL);alt.Reset();second.Reset();
+    reset();open();type(L"scyssg");closePrompt();
+    auto first=candidateWindow();
+    check(open()&&key('9')&&closePrompt(),"same editor starts a second command during generation");
+    auto next=candidateWindow(first);
+    keys->OnSetFocus(FALSE);pump(620);keys->OnSetFocus(TRUE);
+    check(first&&next&&IsWindowVisible(first)&&IsWindowVisible(next)&&store->text.empty(),
+          "multiple pending cards finish independently while detached");
+    check(key(VK_RETURN)&&store->text==L"意外输入"&&IsWindowVisible(first)&&!IsWindowVisible(next),
+          "only the second answer is committed to the same editor");
+    check(!key(VK_RETURN)&&IsWindowVisible(first),"enter cannot accidentally accept a parked sibling");
+    if(first){
+      RECT r={};GetClientRect(first,&r);int dpi=GetDpiForWindow(first);
+      auto pt=MAKELPARAM(r.right-MulDiv(64,dpi,96),r.bottom-MulDiv(26,dpi,96));
+      SendMessage(first,WM_LBUTTONDOWN,MK_LBUTTON,pt);SendMessage(first,WM_LBUTTONUP,0,pt);
+      pump(50);
+    }
+    check(key(VK_RETURN)&&store->text==L"意外输入微光\n\n花开"&&!candidateWindow(),
+          "return button restores the independent earlier answer");
+    reset();open();type(L"tag");first=candidateWindow();
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);key(VK_SHIFT);
+    check(open()&&key('8'),"same editor can open another draft after focus loss");
+    next=candidateWindow(first);keys->OnSetFocus(FALSE);pump(85);
+    check(next&&first&&IsWindowVisible(first)&&IsWindowVisible(next),"multiple drafts survive focus loss");
+    if(next)SendMessageW(next,WM_CLOSE,0,0);
+    check(first&&IsWindowVisible(first)&&!candidateWindow(first),"closing one draft leaves the other visible");
+    if(first)SendMessageW(first,WM_CLOSE,0,0);
+    keys->OnSetFocus(TRUE);
+    reset();open();type(L"tag");keys->OnSetFocus(FALSE);pump(180);
+    check(candidateWindow()&&store->text.empty(),"unconfirmed draft survives focus loss");
+    keys->OnSetFocus(TRUE);
+    check(shifted(VK_RETURN,VK_CONTROL)&&store->text==L"<tag>","restore unfinished spelling on return");
+    reset();open();type(L"scyssg");closePrompt();pump(570);
+    card=candidateWindow();keys->OnSetFocus(FALSE);pump(120);
+    check(card&&candidateWindow()==card&&store->text.empty(),"completed preview stays visible across focus changes");
+    if(card){
+      RECT rect={};GetClientRect(card,&rect);
+      auto dpi=GetDpiForWindow(card);auto close=MAKELPARAM(rect.right-MulDiv(20,dpi,96),MulDiv(20,dpi,96));
+      SendMessage(card,WM_LBUTTONDOWN,MK_LBUTTON,close);SendMessage(card,WM_LBUTTONUP,0,close);
+    }
+    check(!candidateWindow()&&store->text.empty(),"close floating card without committing");
+    reset();open();type(L"scyssg");key(VK_SPACE);pump(430);
+    auto actionClick=[&](){
+      auto target=candidateWindow();if(!target)return;
+      RECT rect={};GetClientRect(target,&rect);int dpi=GetDpiForWindow(target);
+      auto click=MAKELPARAM(rect.right-MulDiv(64,dpi,96),rect.bottom-MulDiv(26,dpi,96));
+      SendMessage(target,WM_LBUTTONDOWN,MK_LBUTTON,click);
+      SendMessage(target,WM_LBUTTONUP,0,click);
+    };
+    actionClick();pump(540);actionClick();pump(80);
+    check(!candidateWindow()&&store->text==L"微光\n\n花开","mouse generation and insertion verify the original TSF document");
+    if(candidateWindow())key(VK_ESCAPE);
+    reset();open();type(L"tag");
+    check(shifted(VK_RETURN,VK_CONTROL)&&store->text==L"<tag>","literal bracket fallback");
+    reset();open();type(L"w");key(VK_BACK);
+    check(candidateWindow()&&key(VK_BACK)&&!candidateWindow(),"backspace edits spelling before leaving command");
+    reset();open();type(L"scyssg");closePrompt();pump(545);
+    auto ask=[&](){
+      auto w=candidateWindow();if(!w)return;
+      auto dpi=GetDpiForWindow(w);
+      auto at=MAKELPARAM(MulDiv(152,dpi,96),MulDiv(21,dpi,96));
+      SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,at);SendMessageW(w,WM_LBUTTONUP,0,at);
+      pump(60);
+    };
+    ask();check(type(L"tag")&&key(VK_ESCAPE)&&candidateWindow(),"follow-up Escape restores the original preview");
+    check(shifted(VK_RETURN,VK_CONTROL)&&key('9')&&closePrompt(),"Ctrl+Enter starts a follow-up without inserting");
+    pump(560);
+    ask();check(type(L"nh")&&key(VK_SPACE),"follow-up button opens another Chinese composition");
+    pump(360);closePrompt();keys->OnSetFocus(FALSE);pump(550);keys->OnSetFocus(TRUE);
+    check(store->text.empty()&&key(VK_RETURN)&&store->text==L"风吹树梢\n月照小桥"&&!candidateWindow(),
+          "follow-up chain across focus changes inserts only the final answer");
+    reset();open();type(L"scyssg");closePrompt();pump(550);ask();
+    keys->OnSetFocus(FALSE);pump(85);keys->OnSetFocus(TRUE);
+    check(key(VK_RETURN)&&store->text==L"微光\n\n花开","blank follow-up losing focus preserves original answer");
+    reset();
+    wstring longText=L"截去"+wstring(1998,L'远')+L"近处";
+    store->replace(longText,LONG(longText.size()),LONG(longText.size()));
+    check(type(L"czqw")&&shifted('G',VK_CONTROL),"request expanded manual context in a TSF store");
+    pump(460);
+    check(key(VK_SPACE)&&store->text==longText+L"长前文完整","expanded foreground prefix crosses the pipe intact");
+  }else if(argc>2&&!wcscmp(argv[2],L"streaming")){
+    // Isolated CHECK broker only. The final reply is deliberately 960 ms late.
+    auto eventName=L"Local\\EEVEE.TestStream."+to_wstring(GetCurrentProcessId());
+    auto marker=CreateEventW(nullptr,FALSE,FALSE,eventName.c_str());
+    if(!marker)return 19;
+    auto start=[&](bool manual,bool batch=false){
+      keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+      check(type(batch?L"llms":L"llcs"),"start streaming composition");
+      pump(180);
+      if(manual){
+        BYTE save[256]={},state[256]={};
+        GetKeyboardState(save);memcpy(state,save,sizeof(state));state[VK_CONTROL]|=0x80;
+        SetKeyboardState(state);bool ok=key('G');SetKeyboardState(save);
+        check(ok,"request manual stream");
+      }
+      auto until=GetTickCount64()+3300;
+      bool arrived=false;
+      while(GetTickCount64()<until){
+        if(WaitForSingleObject(marker,0)==WAIT_OBJECT_0){arrived=true;break;}
+        pump(12);
+      }
+      check(arrived,"broker sent first row");
+      pump(165);
+    };
+    start(false);
+    check(key(VK_SPACE)&&store->text==L"流式首条","space selects first automatic result before completion");
+    start(true);
+    check(key('1')&&store->text==L"流式首条","manual streamed first candidate immediately selectable");
+    pump(1060);
+    check(store->text==L"流式首条"&&!candidateWindow(),"late final cannot duplicate a commit");
+    start(true);
+    auto w=candidateWindow();pump(1100);
+    check(w&&candidateWindow()==w&&key('7')&&store->text==L"原句乙","seventh result arrives on the same popup");
+    start(true,true);
+    check(key('6')&&store->text==L"原句甲","back-to-back pipe messages stay separate");
+    start(true);key(VK_ESCAPE);pump(1070);
+    check(store->text.empty()&&!candidateWindow(),"escape cancels the remaining stream");
+    start(true);key('M');pump(1060);
+    check(key(VK_RETURN)&&store->text==L"llcsm","a new letter invalidates a streaming spelling");
+    start(true);keys->OnSetFocus(FALSE);pump(1070);
+    check(!candidateWindow()&&store->text.empty(),"focus loss discards the late page");
+    CloseHandle(marker);
+  }else if(argc>2&&!wcscmp(argv[2],L"readings")){
+    // Run only with the isolated CHECK broker's readings fixture.
+    auto start=[&](){
+      keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+      check(type(L"qwnb"),"start sparse page");pump(540);
+    };
+    start();
+    auto w=candidateWindow();if(!w)return 19;
+    auto px=[&](int dip){return MulDiv(dip,GetDpiForWindow(w),96);};
+    RECT first={};GetWindowRect(w,&first);
+    check(first.bottom-first.top==px(316),"two extra slots have fixed height");
+    check(key('4')&&store->text.empty()&&candidateWindow()==w,"empty fourth slot cannot commit");
+    check(key('6')&&store->text==L"原句甲","6 commits first unfiltered reading");
+    start();
+    check(key('7')&&store->text==L"原句乙","7 commits second unfiltered reading");
+    start();
+    check(key(VK_DOWN)&&key(VK_DOWN)&&key(VK_SPACE)&&store->text==L"原句甲","arrow keys skip empty slots");
+    start();
+    check(key(VK_NEXT),"request fresh page");pump(480);
+    check(key(VK_PRIOR),"return to cached page");pump(90);
+    w=candidateWindow();if(!w)return 19;
+    auto target=MAKELPARAM(px(55),px(40+6*34+17));
+    SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,target);
+    SendMessageW(w,WM_LBUTTONUP,0,target);pump(120);
+    check(store->text==L"原句乙","click on restored seventh row");
+    start();
+    check(key(VK_SPACE)&&store->text==L"千问内部","space keeps the regular first candidate");
+  }else if(argc>2&&!wcscmp(argv[2],L"stable")){
+    // Only run against an isolated broker and disposable learning store.
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+    check(type(L"j"),"start stable popup");pump(380);
+    auto w=candidateWindow();if(!w)return 19;
+    RECT first={};GetWindowRect(w,&first);
+    auto px=[&](int n){return MulDiv(n,GetDpiForWindow(w),96);};
+    bool stable=first.bottom-first.top==px(248)||first.bottom-first.top==px(316);
+    auto inspect=[&](){
+      RECT rect={};
+      if(w!=candidateWindow()||!GetWindowRect(w,&rect)||!EqualRect(&first,&rect))stable=false;
+    };
+    check(key('T'),"edit after the first page is visible");inspect();
+    auto hit=MAKELPARAM(px(49),px(56));
+    SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,hit);
+    SendMessageW(w,WM_LBUTTONUP,0,hit);
+    check(store->text.empty()&&candidateWindow()==w,"old visual page cannot be clicked");
+    for(wchar_t c:wstring(L"WSYQCFM")){
+      pump(125);inspect();check(key(c),"continue composition");inspect();
+    }
+    pump(400);inspect();
+    check(key(VK_BACK),"backspace with an existing page");inspect();pump(230);inspect();
+    check(key('M')&&key(VK_SPACE),"queue commit for latest spelling");
+    for(int i=0;i<80&&store->text.empty();++i)pump(20);
+    check(stable,"one stable popup through transient, empty and full results");
+    check(store->text==L"今天晚上一起吃饭吗？"&&!candidateWindow(),"queued commit never uses the old spelling");
+  }else if(argc>2&&!wcscmp(argv[2],L"paging")){
+    // Only run this option with an isolated broker, since it commits choices.
+    auto start=[&](wstring spelling){
+      keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+      pump(110);check(type(spelling),"test document accepts spelling");pump(310);
+    };
+    auto clickPage=[&](int direction){
+      auto w=candidateWindow();if(!w)return false;
+      RECT r={};GetClientRect(w,&r);int dpi=GetDpiForWindow(w);
+      LPARAM point=MAKELPARAM(r.right-MulDiv(direction>0?34:119,dpi,96),r.bottom-MulDiv(19,dpi,96));
+      SendMessage(w,WM_MOUSEMOVE,0,point);SendMessage(w,WM_LBUTTONDOWN,MK_LBUTTON,point);
+      SendMessage(w,WM_LBUTTONUP,0,point);pump(290);return true;
+    };
+    check(!key(VK_NEXT)&&!key(VK_PRIOR)&&!key(VK_OEM_PLUS)&&!key(VK_OEM_MINUS),"paging keys pass through outside composition");
+    start(L"w");
+    auto w=candidateWindow();RECT box={};
+    if(!w)printf("No visible candidate window for initial w\n");
+    else{GetClientRect(w,&box);printf("Candidate size %ld x %ld, DPI %u\n",box.right,box.bottom,GetDpiForWindow(w));}
+    check(w&&GetClientRect(w,&box)&&(box.bottom==MulDiv(248,GetDpiForWindow(w),96)||box.bottom==MulDiv(316,GetDpiForWindow(w),96)),"popup reserves five regular rows and optionally two local rows");
+    check(clickPage(1)&&clickPage(-1)&&store->text.empty(),"page controls do not commit");
+    check(key(VK_NEXT)&&key('5'),"Page Down and number 5");
+    pump(420);check(store->text==L"问","fifth candidate of the new page is committed");
+    start(L"wx");
+    check(key(VK_OEM_PLUS),"equals requests another page");pump(320);
+    check(key(VK_OEM_MINUS)&&key('4'),"minus returns, number 4 selects");pump(210);
+    check(store->text==L"玩笑","fourth candidate of restored page");
+    start(L"nh");key(VK_NEXT);pump(300);key(VK_PRIOR);key(VK_SPACE);pump(200);
+    check(store->text==L"你好","Page Up restores first candidate");
+    start(L"zgsdyymxm");key(VK_NEXT);key(VK_ESCAPE);pump(420);
+    check(!candidateWindow()&&store->text.empty(),"late regeneration cannot reopen or commit after Escape");
+  }else if(argc>2&&!wcscmp(argv[2],L"habits")){
+    // Run against an isolated helper and store. The earlier wx choice was 我想.
+    pump(200);keys->OnSetFocus(TRUE);store->replace(L"",0,0);
+    check(type(L"wx")&&key(VK_SPACE),"immediate space after learning");
+    pump(500);
+    check(store->text==L"我想","committed second choice becomes first across focus changes");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"",0,0);
+    type(L"wx");pump(250);key(VK_OEM_COMMA);pump(220);
+    check(store->text==L"我想，","punctuation is inserted separately from the learned choice");
+    keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+    store->replace(L"",0,0);
+    type(L"wx");pump(250);
+    auto win=candidateWindow();
+    if(win){
+      int dpi=GetDpiForWindow(win);
+      SendMessage(win,WM_LBUTTONUP,0,MAKELPARAM(50,MulDiv(56,dpi,96)));
+    }
+    pump(160);
+    check(store->text==L"我想","learned first candidate via mouse");
+  }else if(argc>2&&(!wcscmp(argv[2],L"settings")||!wcscmp(argv[2],L"settings-key"))){
+    keys->OnSetFocus(TRUE);
+    auto before=store->text;
+    bool byKey=!wcscmp(argv[2],L"settings-key");
+    auto shortcut=[&](){
+      BYTE state[256],saved[256];
+      if(!GetKeyboardState(saved))return false;
+      CopyMemory(state,saved,sizeof(state));state[VK_CONTROL]=0x80;
+      if(!SetKeyboardState(state))return false;
+      bool result=key(VK_OEM_COMMA);SetKeyboardState(saved);return result;
+    };
+    check(!shortcut(),"Ctrl+comma outside composition passes through");
+    check(type(L"w"),"settings test composition");
+    pump(320);
+    auto win=candidateWindow();
+    check(win!=nullptr,"candidate popup found");
+    if(win){
+      RECT rect={};GetClientRect(win,&rect);
+      int dpi=GetDpiForWindow(win);
+      auto button=MAKELPARAM(rect.right-MulDiv(39,dpi,96),MulDiv(20,dpi,96));
+      if(byKey){
+        check(key(VK_TAB)&&shortcut(),"Ctrl+comma in full pinyin");
+      }else{
+        SendMessage(win,WM_LBUTTONDOWN,MK_LBUTTON,button);
+        SendMessage(win,WM_LBUTTONUP,0,MAKELPARAM(36,MulDiv(56,dpi,96)));
+        check(store->text==before&&candidateWindow()==win,"drag off settings does not choose text");
+        SendMessage(win,WM_MOUSEMOVE,0,button);
+        SendMessage(win,WM_LBUTTONDOWN,MK_LBUTTON,button);
+        SendMessage(win,WM_LBUTTONUP,0,button);
+      }
+      for(int i=0;i<100&&candidateWindow();i++)pump(50);
+      check(!candidateWindow()&&store->text==before&&!key(VK_SPACE),"settings closes popup without committing");
+    }
+  }else if(argc>2&&!wcscmp(argv[2],L"local")){
     keys->OnSetFocus(TRUE);
     const wstring prefix=L"我们正在测试这款输入法，想知道效果怎么样。";
     store->replace(prefix,LONG(prefix.size()),LONG(prefix.size()));

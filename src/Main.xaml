@@ -1,10 +1,10 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="EEVEE输入法 · 输入和翻译" Width="636" SizeToContent="Height" WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#1F2C44" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+ Title="EEVEE输入法 · 输入面板" Width="636" SizeToContent="Height" WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#472B20" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
-  <SolidColorBrush x:Key="Blue" Color="#3457D5"/>
-  <SolidColorBrush x:Key="Muted" Color="#64738A"/>
+  <SolidColorBrush x:Key="Accent" Color="#A24B20"/>
+  <SolidColorBrush x:Key="Muted" Color="#79583E"/>
   <Style TargetType="Button">
-   <Setter Property="Foreground" Value="#46536B"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Foreground" Value="#684530"/><Setter Property="Background" Value="Transparent"/>
    <Setter Property="BorderBrush" Value="Transparent"/><Setter Property="BorderThickness" Value="1"/>
    <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="10,6"/>
    <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
@@ -14,8 +14,8 @@
       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="True"/>
      </Border>
      <ControlTemplate.Triggers>
-      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="back" Property="Background" Value="#E7EDFD"/><Setter Property="Foreground" Value="#2748C2"/></Trigger>
-      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="back" Property="BorderBrush" Value="#6986EE"/></Trigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="back" Property="Background" Value="#FBE7C9"/><Setter Property="Foreground" Value="#6C341D"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="back" Property="BorderBrush" Value="#B65D25"/></Trigger>
       <Trigger Property="IsPressed" Value="True"><Setter TargetName="back" Property="Opacity" Value=".72"/></Trigger>
       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="back" Property="Opacity" Value=".42"/></Trigger>
      </ControlTemplate.Triggers>
@@ -23,172 +23,535 @@
    </Setter.Value></Setter>
   </Style>
   <Style x:Key="primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="Background" Value="{StaticResource Blue}"/><Setter Property="Foreground" Value="White"/><Setter Property="Padding" Value="17,9"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Background" Value="{StaticResource Accent}"/><Setter Property="Foreground" Value="White"/><Setter Property="Padding" Value="17,9"/><Setter Property="FontWeight" Value="SemiBold"/>
   </Style>
   <Style x:Key="icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="15"/><Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="1"/>
   </Style>
   <Style TargetType="TextBox">
-   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="{StaticResource Blue}"/><Setter Property="SelectionBrush" Value="#8CA7F7"/><Setter Property="Foreground" Value="#152239"/>
+   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="{StaticResource Accent}"/><Setter Property="SelectionBrush" Value="#EDA34C"/><Setter Property="Foreground" Value="#412419"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
     <Border x:Name="box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
      <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
     </Border>
-    <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Blue}"/></Trigger></ControlTemplate.Triggers>
+    <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger></ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="field" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-   <Setter Property="Padding" Value="6,5"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#D7DFEB"/><Setter Property="Background" Value="#FCFDFF"/>
+   <Setter Property="Padding" Value="6,5"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#E3CCAD"/><Setter Property="Background" Value="#FFFEFA"/>
   </Style>
   <Style x:Key="label" TargetType="TextBlock"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
   <Style x:Key="listRow" TargetType="ListBoxItem">
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
     <Border Background="Transparent" Padding="0,1">
-     <Border x:Name="row" Background="Transparent" CornerRadius="9" BorderBrush="Transparent" BorderThickness="1" Padding="11,8"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/></Border>
+     <Border x:Name="row" Background="Transparent" CornerRadius="9" BorderBrush="Transparent" BorderThickness="1" Padding="11,4"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/></Border>
     </Border>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#F5F7FC"/></Trigger>
-     <Trigger Property="IsSelected" Value="True"><Setter TargetName="row" Property="Background" Value="#ECF1FF"/><Setter TargetName="row" Property="BorderBrush" Value="#DDE7FF"/><Setter Property="Foreground" Value="#2141AA"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#FCF0DC"/></Trigger>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="row" Property="Background" Value="#FFE2A9"/><Setter TargetName="row" Property="BorderBrush" Value="#F4C57D"/><Setter Property="Foreground" Value="#612F14"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="ListBox">
-   <Setter Property="Foreground" Value="#28364D"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ItemContainerStyle" Value="{StaticResource listRow}"/>
+   <Setter Property="Foreground" Value="#502E21"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ItemContainerStyle" Value="{StaticResource listRow}"/>
   </Style>
   <Style x:Key="example" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Padding" Value="9,9"/><Setter Property="Margin" Value="0,0,0,2"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
   </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="13"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Grid Background="Transparent">
+     <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+      <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0"/></Track.DecreaseRepeatButton>
+      <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+       <Border x:Name="trackThumb" Background="#E2CAAB" CornerRadius="4" Margin="6,1,0,1" MinHeight="16"/>
+       <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="trackThumb" Property="Background" Value="#BC8046"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"/></Track.IncreaseRepeatButton>
+     </Track>
+    </Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Background" Value="#FFFDF8"/><Setter Property="Foreground" Value="#4A2D22"/>
+   <Setter Property="BorderBrush" Value="#DFCCB5"/><Setter Property="MinHeight" Value="29"/>
+   <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+    <Grid>
+     <Border x:Name="Shell" CornerRadius="8" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+      <Grid><ContentPresenter x:Name="SelectionLabel" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center" Margin="11,3,29,3"/>
+       <Path Stroke="#91512A" StrokeThickness="1.5" StrokeLineJoin="Round" Data="M0,0 L4,4 8,0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/>
+      </Grid>
+     </Border>
+     <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" ClickMode="Press" Cursor="Hand">
+      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
+     </ToggleButton>
+     <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="8,2,27,2" Background="#FFFDF8" VerticalContentAlignment="Center" IsReadOnly="{TemplateBinding IsReadOnly}"/>
+     <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
+      <Border Background="#FFFCF6" CornerRadius="8" BorderBrush="#DFCCB5" BorderThickness="1" Padding="4" Margin="0,2"
+              MinWidth="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+       <ScrollViewer CanContentScroll="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+      </Border>
+     </Popup>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsEditable" Value="True"><Setter TargetName="SelectionLabel" Property="Visibility" Value="Collapsed"/><Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="#CD8B49"/></Trigger>
+     <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="#B35B22"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shell" Property="Opacity" Value=".55"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBoxItem">
+   <Setter Property="Foreground" Value="#503022"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+    <Border x:Name="item" Background="Transparent" CornerRadius="6" Padding="9,6"><ContentPresenter/></Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="item" Property="Background" Value="#FFEACA"/></Trigger>
+     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="item" Property="Background" Value="#FFDB9D"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="#4E3023"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <DockPanel Background="Transparent">
+     <Border x:Name="mark" Height="16" Width="16" BorderThickness="1" CornerRadius="5" VerticalAlignment="Center" Background="#FFFDF8" BorderBrush="#C6A786" Margin="0,0,7,0">
+      <Path x:Name="tick" Stroke="#FFFFFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M0,4 L3,7 9,0" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Hidden"/>
+     </Border>
+     <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+    </DockPanel>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="mark" Property="Background" Value="#AD5627"/><Setter TargetName="mark" Property="BorderBrush" Value="#AD5627"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="mark" Property="BorderBrush" Value="#6B341D"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="mark" Property="BorderBrush" Value="#371908"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".48"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
  </Window.Resources>
- <Border Background="White" BorderThickness="1" BorderBrush="#D8E0F0" CornerRadius="18" Margin="13">
-  <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="3" Color="#24385F" Opacity=".18"/></Border.Effect>
+ <Border Background="#FFFBF4" BorderThickness="1" BorderBrush="#D9B582" CornerRadius="18" Margin="13">
+  <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="3" Color="#472615" Opacity=".18"/></Border.Effect>
   <Grid>
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Grid x:Name="TitleArea" Background="Transparent" Height="67" Margin="20,0,13,0">
+   <Border Height="64" VerticalAlignment="Top" CornerRadius="17,17,0,0" BorderThickness="0,0,0,1" BorderBrush="#EFDEC6">
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFE5B8" Offset="0"/><GradientStop Color="#FFF4DF" Offset="0.6"/><GradientStop Color="#FAECD7" Offset="1"/></LinearGradientBrush></Border.Background>
+   </Border>
+   <Grid x:Name="TitleArea" Background="Transparent" Height="63" Margin="20,0,13,12">
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-     <Border Height="35" Width="35" CornerRadius="11">
-      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#577BFF" Offset="0"/><GradientStop Color="#2743C0" Offset="1"/></LinearGradientBrush></Border.Background>
-      <Canvas Width="24" Height="24"><Path Data="M4,5 L4,16 C4,18 6,19 8,19 L13,19 M9,5 L9,12 C9,15 11,15 13,15 L15,15 C18,15 20,13 20,10 L20,6" Stroke="White" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/><Ellipse Canvas.Left="13" Canvas.Top="3" Height="3.8" Width="3.8" Fill="#A6E6FF"/></Canvas>
-     </Border>
-     <TextBlock Text="EEVEE输入法" FontSize="18" FontWeight="Bold" Margin="10,0,0,1" VerticalAlignment="Center"/>
-     <Button x:Name="ModelMenu" Background="#EFF3FF" ToolTip="设置大语言模型与 API 密钥" Padding="9,5" Margin="12,0,0,0"><StackPanel Orientation="Horizontal"><TextBlock x:Name="ActiveName" Text="模型设置" Foreground="#2943AC" FontSize="13"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" FontSize="10" Foreground="#4962BD" VerticalAlignment="Center"/></StackPanel></Button>
+     <Image x:Name="EeveeLogo" Width="48" Height="48" Margin="-5,0,0,0" IsHitTestVisible="False"/>
+     <Grid IsHitTestVisible="False" Width="124" VerticalAlignment="Center">
+      <TextBlock Name="BuddyHeading" FontWeight="Bold" Margin="7,0,0,1" VerticalAlignment="Center"><Run FontFamily="Segoe UI" FontSize="20">EEVEE</Run><Run FontSize="17">&#x2006;输入法</Run></TextBlock>
+      <Grid Name="BuddyCallout" Visibility="Hidden" VerticalAlignment="Center" Height="28">
+       <Border Background="#FFEAC6" CornerRadius="10" Margin="3,0,0,0">
+        <TextBlock Name="BuddyLine" TextTrimming="CharacterEllipsis" Foreground="#88401F" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="13" FontWeight="SemiBold"/>
+       </Border>
+       <Path Data="M0,6 L8,0 L8,12 Z" Fill="#FFEAC6" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="-4,0,0,0"/>
+      </Grid>
+     </Grid>
+     <Button x:Name="ModelMenu" VerticalAlignment="Center" Background="#FFF9EB" BorderBrush="#EECF9F" ToolTip="设置大语言模型与 API 密钥" Padding="9,5" Margin="12,0,0,0"><StackPanel Orientation="Horizontal"><TextBlock x:Name="ActiveName" MaxWidth="118" TextTrimming="CharacterEllipsis" Text="模型设置" Foreground="#87401E" FontSize="13"/><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" Margin="7,0,0,0" FontSize="10" Foreground="#904D25" VerticalAlignment="Center"/></StackPanel></Button>
      <StackPanel Visibility="Collapsed"><Ellipse x:Name="EngineDot"/><TextBlock x:Name="EngineState" Text="加载中"/></StackPanel>
     </StackPanel>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-     <Button x:Name="Translate" ToolTip="翻译当前候选或粘贴文字  Ctrl+T" Foreground="{StaticResource Blue}"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Text="&#xE12B;" Margin="0,0,6,0"/><TextBlock Text="翻译" FontWeight="SemiBold"/></StackPanel></Button>
      <Button x:Name="Book" ToolTip="管理个人词库"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Text="&#xE8F1;" Margin="0,0,6,0"/><TextBlock Text="词库"/></StackPanel></Button>
-     <Button x:Name="Help" Style="{StaticResource icon}" ToolTip="使用帮助  F1" Content="&#xE897;" AutomationProperties.Name="使用帮助"/>
-     <Rectangle Width="1" Height="17" Fill="#DFE5EF" Margin="8,0"/>
-     <Button x:Name="Hide" Style="{StaticResource icon}" ToolTip="隐藏到托盘  Esc" Content="&#xE921;" AutomationProperties.Name="隐藏到托盘"/>
+     <Button x:Name="Help" Style="{StaticResource icon}" ToolTip="使用帮助" Content="&#xE897;" AutomationProperties.Name="使用帮助"/>
+     <Rectangle Width="1" Height="17" Fill="#E4CBAA" Margin="8,0"/>
+     <Button x:Name="Hide" Style="{StaticResource icon}" ToolTip="隐藏到托盘" Content="&#xE921;" AutomationProperties.Name="隐藏到托盘"/>
      <Button x:Name="Quit" Style="{StaticResource icon}" ToolTip="退出EEVEE输入法" Content="&#xE8BB;" AutomationProperties.Name="退出EEVEE输入法"/>
     </StackPanel>
    </Grid>
    <StackPanel Grid.Row="1" Margin="20,1,20,0" x:Name="Compose">
     <Grid Margin="0,0,0,12">
-     <Border HorizontalAlignment="Left" Background="#F0F3F9" CornerRadius="9" Padding="3">
-      <StackPanel Orientation="Horizontal"><Button x:Name="Initials" Content="首字母" Padding="14,5" FontSize="13" ToolTip="每个字输入一个首字母"/><Button x:Name="Pinyin" Content="全拼" Padding="16,5" FontSize="13" ToolTip="输入连续拼音，可用单引号分隔"/></StackPanel>
+     <Border HorizontalAlignment="Left" Background="#F4E5D0" CornerRadius="9" Padding="3">
+      <StackPanel Orientation="Horizontal"><Button x:Name="Initials" Content="首字母" Padding="14,5" FontSize="13" ToolTip="每个字输入一个首字母"/><Button x:Name="Pinyin" Content="混拼" Padding="16,5" FontSize="13" ToolTip="自动识别全拼、简拼和混合输入，单引号可分词"/></StackPanel>
      </Border>
+     <Button x:Name="TaskButton" HorizontalAlignment="Center" Background="#F9EEDC" Padding="10,5" AutomationProperties.Name="对话任务">
+      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Foreground="#A04F21" Text="&#xE8F4;" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock x:Name="WorkBadge" FontSize="13" VerticalAlignment="Center" MaxWidth="133" TextTrimming="CharacterEllipsis" Text="对话任务"/><TextBlock Text="⌄" Margin="5,0,0,0"/></StackPanel>
+     </Button>
      <Button x:Name="ContextButton" HorizontalAlignment="Right" FontSize="13" ToolTip="手动提供上文，帮助判断同音缩写" Content="＋ 添加上文"/>
     </Grid>
     <Grid x:Name="ContextPanel" Visibility="Collapsed" Margin="0,0,0,9">
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBox x:Name="Context" Style="{StaticResource field}" MaxLength="140" AutomationProperties.Name="上文，不保存"/>
-     <TextBlock x:Name="ContextHint" Margin="12,0" VerticalAlignment="Center" Text="仅本次使用，例如「这只股票的」" Foreground="#818DA1" IsHitTestVisible="False"/>
-     <Button Grid.Column="1" x:Name="UseContext" Content="完成" Foreground="{StaticResource Blue}"/>
+     <TextBlock x:Name="ContextHint" Margin="12,0" VerticalAlignment="Center" Text="仅本次使用，例如「这只股票的」" Foreground="#906F52" IsHitTestVisible="False"/>
+     <Button Grid.Column="1" x:Name="UseContext" Content="完成" Foreground="{StaticResource Accent}"/>
     </Grid>
-    <Border x:Name="InputBox" BorderBrush="#577BDF" BorderThickness="1.5" Background="#FCFDFF" Padding="14,4,8,4" CornerRadius="11">
+    <Border x:Name="InputBox" BorderBrush="#CC8743" BorderThickness="1.5" Background="#FFFEFA" Padding="40,4,8,4" CornerRadius="11">
      <Grid Height="45">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBox x:Name="Keys" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="22" MaxLength="80" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="输入拼音或首字母" SpellCheck.IsEnabled="False"/>
-      <TextBlock x:Name="Placeholder" IsHitTestVisible="False" VerticalAlignment="Center" FontSize="16" Foreground="#8793A9" Text="输入首字母，例如 jtwsyqcfm"/>
+      <Image x:Name="InputBall" HorizontalAlignment="Left" Width="21" Height="21" IsHitTestVisible="False" Margin="-29,0,0,0"/>
+      <TextBox x:Name="Keys" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="22" MaxLength="722" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="输入拼音、首字母或尖括号指令" SpellCheck.IsEnabled="False"/>
+      <TextBlock x:Name="Placeholder" IsHitTestVisible="False" VerticalAlignment="Center" FontSize="16" Foreground="#906F52" Text="全拼、简拼混着打，例如 nihaosj"/>
       <Button x:Name="Clear" Grid.Column="1" Style="{StaticResource icon}" FontSize="12" Content="&#xE711;" Visibility="Collapsed" ToolTip="清空输入" AutomationProperties.Name="清空输入"/>
      </Grid>
     </Border>
     <Grid Margin="2,12,0,5" Height="28">
      <TextBlock x:Name="Caption" Style="{StaticResource label}" Text="点一个例子试试" HorizontalAlignment="Left"/>
+     <StackPanel x:Name="Pager" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,34,0">
+      <Button x:Name="PreviousPage" Content="‹ 上页" ToolTip="查看上一页" Padding="9,3" FontSize="12" Foreground="{StaticResource Accent}" Background="#F9E7CD"/>
+      <TextBlock x:Name="PageNumber" Text="1" MinWidth="34" TextAlignment="Center" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Foreground="#743B22"/>
+      <Button x:Name="NextPage" Content="下页 ›" ToolTip="生成不同的候选" Padding="9,3" FontSize="12" Foreground="{StaticResource Accent}" Background="#F9E7CD"/>
+     </StackPanel>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-      <Button x:Name="Edit" Padding="8,3" FontSize="12" Foreground="{StaticResource Blue}" Content="修改并记住" Visibility="Collapsed" ToolTip="将缩写与改好的文字保存在个人词库  Ctrl+E"/>
-      <Button x:Name="Expand" Margin="5,0,0,0" FontSize="12" Foreground="#324FBF" FontWeight="SemiBold" Background="#EDF1FF" Content="智能补全" Padding="9,3" Visibility="Collapsed" ToolTip="调用大模型还原整句  Ctrl+G"/>
+      <Button x:Name="Edit" Padding="8,3" FontSize="12" Foreground="{StaticResource Accent}" Content="修改并记住" Visibility="Collapsed" ToolTip="将缩写与改好的文字保存在个人词库"/>
+      <Button x:Name="Follow" Content="＋ 追问" Padding="10,3" FontSize="13" FontWeight="SemiBold" Background="#FFDEAA" Foreground="#914A21" Visibility="Collapsed" ToolTip="接着本次结果继续提问"/>
+      <Button x:Name="Expand" Margin="5,0,0,0" FontSize="12" Foreground="#914A21" FontWeight="SemiBold" Background="#FFDEAA" Content="智能补全" Padding="9,3" Visibility="Collapsed" ToolTip="调用大模型还原整句"/>
      </StackPanel>
     </Grid>
     <Grid MinHeight="151">
-     <StackPanel x:Name="Examples">
-      <Button Style="{StaticResource example}" x:Name="Example1"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#375AC7" x:Name="Key1" Text="jtwsyqcfm"/><TextBlock Grid.Column="1" x:Name="Word1" Text="今天晚上一起吃饭吗？" FontSize="16"/></Grid></Button>
-      <Button Style="{StaticResource example}" x:Name="Example2"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#375AC7" x:Name="Key2" Text="gj"/><StackPanel Grid.Column="1" Orientation="Horizontal"><TextBlock Text="股价" FontSize="16"/><TextBlock Text="带上文" VerticalAlignment="Center" Foreground="#7786A0" FontSize="12" Margin="12,0,0,0"/></StackPanel></Grid></Button>
-      <Button Style="{StaticResource example}" x:Name="Example3"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#375AC7" x:Name="Key3" Text="shlx"/><TextBlock Grid.Column="1" x:Name="ExampleWord" TextTrimming="CharacterEllipsis" Text="稍后联系" FontSize="16"/></Grid></Button>
+     <Image x:Name="ExampleBuddy" IsHitTestVisible="False" Width="139" Height="139" HorizontalAlignment="Right" Margin="0,0,8,8" Visibility="{Binding ElementName=Examples, Path=Visibility}"/>
+     <StackPanel x:Name="Examples" Margin="0,0,147,0">
+      <Button Style="{StaticResource example}" x:Name="Example1"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#9C4B22" x:Name="Key1" Text="nihaoshijie"/><TextBlock Grid.Column="1" x:Name="Word1" Text="你好世界" FontSize="16"/></Grid></Button>
+      <Button Style="{StaticResource example}" x:Name="Example2"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#9C4B22" x:Name="Key2" Text="gujia"/><StackPanel Grid.Column="1" Orientation="Horizontal"><TextBlock Text="股价" FontSize="16"/><TextBlock Text="带上文" VerticalAlignment="Center" Foreground="#85684C" FontSize="12" Margin="12,0,0,0"/></StackPanel></Grid></Button>
+      <Button Style="{StaticResource example}" x:Name="Example3"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="149"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock FontFamily="Consolas" FontSize="16" VerticalAlignment="Center" Foreground="#9C4B22" x:Name="Key3" Text="woxiangqulvyou"/><TextBlock Grid.Column="1" x:Name="ExampleWord" TextTrimming="CharacterEllipsis" Text="我想去旅游" FontSize="16"/></Grid></Button>
      </StackPanel>
-     <ListBox x:Name="Options" MaxHeight="206" Visibility="Collapsed" AutomationProperties.Name="候选句子" ScrollViewer.CanContentScroll="False">
+     <DockPanel Height="298" Visibility="{Binding ElementName=Options,Path=Visibility}">
+    <Button DockPanel.Dock="Bottom" x:Name="RejectOptions" Visibility="Collapsed" Margin="0,5,0,0" Height="32"
+      HorizontalContentAlignment="Stretch" Padding="10,3" Background="#F8EDDC" Foreground="#824326"
+      AutomationProperties.Name="都不是我想要的" ToolTip="按 0 补充要求，保留原问题">
+      <DockPanel><TextBlock DockPanel.Dock="Right" Text="补充要求  ›" VerticalAlignment="Center" FontSize="13"/>
+       <TextBlock x:Name="RejectShortcut" Text="都不是我想要的" VerticalAlignment="Center" FontSize="14"/></DockPanel>
+    </Button>
+    <Border DockPanel.Dock="Bottom" x:Name="ChoiceIntro" Background="#FFFEF9" BorderBrush="#EBC688" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="0,6,0,0" IsHitTestVisible="False">
+     <Border.Style><Style TargetType="Border">
+      <Setter Property="Visibility" Value="Collapsed"/>
+      <Style.Triggers><MultiDataTrigger>
+       <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding ElementName=Options,Path=IsVisible}" Value="True"/>
+        <Condition Binding="{Binding ElementName=Options,Path=SelectedItem.HasIntro}" Value="True"/>
+       </MultiDataTrigger.Conditions>
+       <Setter Property="Visibility" Value="Visible"/>
+      </MultiDataTrigger></Style.Triggers>
+     </Style></Border.Style>
+     <DockPanel>
+      <Border Background="#FCEBD1" CornerRadius="7" VerticalAlignment="Center" Padding="9,4" Margin="0,0,10,0">
+       <TextBlock Foreground="#8E411C" FontWeight="SemiBold" FontSize="13"><Run Text="{Binding ElementName=Options,Path=SelectedItem.Number,Mode=OneWay}"/>  简介</TextBlock>
+      </Border>
+      <TextBlock FontSize="14" Foreground="#492B20" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding ElementName=Options,Path=SelectedItem.Intro}"/>
+     </DockPanel>
+    </Border>
+     <ListBox x:Name="Options" Visibility="Collapsed" AutomationProperties.Name="候选句子" ScrollViewer.CanContentScroll="False">
       <ListBox.ItemTemplate><DataTemplate>
        <Grid MinHeight="30" AutomationProperties.Name="{Binding Access}">
         <Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Border Width="23" Height="23" HorizontalAlignment="Left" Background="#F7F9FD" BorderBrush="#DDE4F0" BorderThickness="1" CornerRadius="5"><TextBlock Text="{Binding Number}" Foreground="#536484" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12"/></Border>
-        <TextBlock Grid.Column="1" Text="{Binding Text}" FontSize="16" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        <Border x:Name="numberKey" Width="23" Height="23" HorizontalAlignment="Left" Background="#F5E8D2" CornerRadius="7"><TextBlock x:Name="number" Text="{Binding Number}" Foreground="#764A2B" HorizontalAlignment="Center" VerticalAlignment="Center" FontFamily="Segoe UI" FontSize="13" FontWeight="SemiBold"/></Border>
+        <TextBlock Grid.Column="1" x:Name="sentence" Text="{Binding Text}" FontSize="16" VerticalAlignment="Center" TextWrapping="Wrap"/>
         <TextBlock Grid.Column="2" Text="{Binding Kind}" Margin="11,0,1,0" Style="{StaticResource label}"/>
        </Grid>
+       <DataTemplate.Triggers><DataTrigger Binding="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+        <Setter TargetName="numberKey" Property="Background" Value="#A14A21"/>
+        <Setter TargetName="number" Property="Foreground" Value="#FFF9ED"/>
+        <Setter TargetName="sentence" Property="FontWeight" Value="SemiBold"/>
+       </DataTrigger></DataTemplate.Triggers>
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
+     </DockPanel>
     </Grid>
-    <Border Background="#F3F6FE" CornerRadius="9" Margin="0,6,0,0" Padding="11,8" x:Name="ModelBar">
+    <Border Background="#FAEEDB" CornerRadius="9" Margin="0,6,0,0" Padding="11,8" x:Name="ModelBar">
      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock x:Name="ModelTip" Foreground="#425987" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Text="选择模型，智能补全整句。"/>
-      <Button Grid.Column="1" x:Name="Configure" Content="模型设置" Padding="8,2" FontSize="12" Foreground="{StaticResource Blue}"/>
+      <TextBlock x:Name="ModelTip" Foreground="#704729" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Text="选择模型，智能补全整句。"/>
+      <Button Grid.Column="1" x:Name="Configure" Content="模型设置" Padding="8,2" FontSize="12" Foreground="{StaticResource Accent}"/>
      </Grid>
     </Border>
     <Grid Height="64" Margin="0,3,0,0">
-     <TextBlock x:Name="Guide" Style="{StaticResource label}" Text="↑ ↓ 选词     空格 确认     Esc 收起"/>
+     <TextBlock x:Name="Guide" Style="{StaticResource label}" TextTrimming="CharacterEllipsis" MaxWidth="265" HorizontalAlignment="Left"/>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
       <Button x:Name="Copy" FontSize="13" Margin="0,0,7,0" Content="复制" Visibility="Collapsed" ToolTip="只复制，不切换窗口"/>
       <Button x:Name="Confirm" Style="{StaticResource primary}" Content="复制所选" IsEnabled="False"/>
      </StackPanel>
     </Grid>
    </StackPanel>
-   <StackPanel Grid.Row="1" x:Name="TranslationPage" Visibility="Collapsed" Margin="22,0,22,18">
-    <Grid Height="37"><TextBlock Text="翻译" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/><Button x:Name="TranslationBack" Content="返回输入" Foreground="{StaticResource Blue}" HorizontalAlignment="Right"/></Grid>
-    <Grid Margin="0,9,0,8">
-     <StackPanel Orientation="Horizontal">
-      <TextBlock Text="自动识别" VerticalAlignment="Center" Margin="0,0,12,0"/>
-      <TextBlock Text="→" Foreground="#60749F" FontSize="19" VerticalAlignment="Center" Margin="0,0,12,0"/>
-      <ComboBox x:Name="Language" AutomationProperties.Name="译文语言" MinWidth="120" FontSize="14" Padding="10,5"/>
-     </StackPanel>
-     <Button x:Name="TransClear" Content="清空" HorizontalAlignment="Right" FontSize="13"/>
+   <Grid Grid.Row="1" x:Name="ShortcutPage" Visibility="Collapsed" Margin="22,0,22,16" Height="568">
+    <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="52"/><RowDefinition/><RowDefinition Height="58"/></Grid.RowDefinitions>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+     <Image x:Name="ShortcutPaw" Width="20" Height="20" Margin="0,0,9,0"/>
+     <TextBlock Text="快捷键" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
+     <TextBlock x:Name="ShortcutCount" Style="{StaticResource label}" Margin="14,3,0,0"/>
+    </StackPanel>
+    <Button x:Name="ShortcutBack" Content="返回设置" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Accent}"/>
+    <Grid Grid.Row="1" Margin="0,5,0,10">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="174"/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
+     <ComboBox x:Name="ShortcutGroup" Padding="9,5" VerticalContentAlignment="Center" AutomationProperties.Name="按场景筛选"/>
+     <TextBox x:Name="ShortcutSearch" Grid.Column="2" Style="{StaticResource field}" MaxLength="60" Padding="11,5" AutomationProperties.Name="搜索功能或按键"/>
+     <TextBlock x:Name="ShortcutPlaceholder" Grid.Column="2" Margin="12,0" Text="搜索功能或按键，例如补全、Ctrl" VerticalAlignment="Center" Foreground="#97745A" IsHitTestVisible="False"/>
     </Grid>
-    <Grid><TextBox x:Name="SourceText" VerticalContentAlignment="Stretch" Style="{StaticResource field}" MaxLength="2000" Height="113" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" FontSize="16" AutomationProperties.Name="翻译原文"/>
-     <TextBlock x:Name="SourceTip" Text="输入或粘贴原文，按 Ctrl + Enter 翻译" Margin="13,12,0,0" Foreground="#7D8AA2" VerticalAlignment="Top" IsHitTestVisible="False"/></Grid>
-    <Grid Margin="0,10,0,10"><TextBlock x:Name="TranslationStatus" Style="{StaticResource label}" HorizontalAlignment="Left" TextWrapping="Wrap" MaxWidth="395"/><Button x:Name="DoTranslate" Content="翻译" Style="{StaticResource primary}" MinWidth="96" HorizontalAlignment="Right"/></Grid>
-    <Grid><TextBox x:Name="TranslationText" VerticalContentAlignment="Stretch" Style="{StaticResource field}" Background="#F2F6FF" BorderBrush="#DFE8FC" Height="133" MaxLength="6000" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" FontSize="16" AutomationProperties.Name="可编辑的译文"/>
-     <TextBlock x:Name="OutputTip" Text="译文会显示在这里，可直接修改" Margin="13,12,0,0" Foreground="#7D8AA2" VerticalAlignment="Top" IsHitTestVisible="False"/></Grid>
-    <Grid Margin="0,15,0,0"><Button x:Name="Reverse" Foreground="{StaticResource Blue}" Content="用译文作原文" HorizontalAlignment="Left"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="PasteBack" Content="填入原窗口" Margin="0,0,8,0" Visibility="Collapsed"/><Button x:Name="CopyTranslation" Style="{StaticResource primary}" Content="复制译文"/></StackPanel></Grid>
-   </StackPanel>
-   <ScrollViewer Grid.Row="1" x:Name="SettingsPage" Visibility="Collapsed" MaxHeight="610" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="22,0,22,18">
+    <Border Grid.Row="2" CornerRadius="12" Background="#FFFEFB" BorderBrush="#ECD6BC" BorderThickness="1" Padding="6">
+     <ScrollViewer x:Name="ShortcutScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="ShortcutRows" Margin="4,0,6,0"/>
+     </ScrollViewer>
+    </Border>
+    <Grid Grid.Row="3" Margin="0,10,0,0">
+     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBlock x:Name="ShortcutStatus" Style="{StaticResource label}" TextWrapping="Wrap" Margin="1,0,8,0" AutomationProperties.LiveSetting="Polite"/>
+     <Button Grid.Column="1" x:Name="ShortcutReset" Content="全部恢复默认" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center" Height="36"/>
+     <Button Grid.Column="2" x:Name="ShortcutSave" Style="{StaticResource primary}" Content="保存快捷键" VerticalAlignment="Center" Height="36" Padding="17,4"/>
+    </Grid>
+   </Grid>
+   <ScrollViewer Grid.Row="1" x:Name="SettingsPage" Visibility="Collapsed" MaxHeight="596" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="22,0,22,18">
     <StackPanel>
-    <Grid Height="38"><TextBlock Text="大模型设置" FontWeight="Bold" VerticalAlignment="Center" FontSize="19"/><Button x:Name="SettingsBack" Content="返回" HorizontalAlignment="Right" Foreground="{StaticResource Blue}"/></Grid>
+    <Grid Height="38"><Image x:Name="SettingsPaw" HorizontalAlignment="Left" Width="20" Height="20"/><TextBlock Margin="29,0,0,0" Text="大模型设置" FontWeight="Bold" VerticalAlignment="Center" FontSize="19"/><Button x:Name="ShortcutSettings" Content="快捷键" Background="#FAEACF" Foreground="#8C441A" Padding="12,5" Margin="0,0,158,0" HorizontalAlignment="Right" FontSize="13"/><Button x:Name="TaskSettings" Content="对话任务" Background="#FAEACF" Foreground="#8C441A" Padding="10,5" Margin="0,0,74,0" HorizontalAlignment="Right" FontSize="13"/><Button x:Name="SettingsBack" Content="返回" HorizontalAlignment="Right" Foreground="{StaticResource Accent}"/></Grid>
     <Grid Margin="0,9,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="175"/><ColumnDefinition Width="14"/><ColumnDefinition/></Grid.ColumnDefinitions>
      <StackPanel><TextBlock Text="服务商" Style="{StaticResource label}" Margin="0,0,0,6"/><ComboBox x:Name="Provider" Height="39" Padding="9,6" AutomationProperties.Name="服务商" VerticalContentAlignment="Center"/></StackPanel>
-     <StackPanel Grid.Column="2"><TextBlock Text="模型名称" Style="{StaticResource label}" Margin="0,0,0,6"/><TextBox x:Name="ModelId" Style="{StaticResource field}" Height="39" AutomationProperties.Name="模型名称" MaxLength="128"/></StackPanel>
+     <StackPanel Grid.Column="2"><TextBlock Text="模型名称" Style="{StaticResource label}" Margin="0,0,0,6"/><TextBox x:Name="ModelId" Style="{StaticResource field}" Padding="6,2" Height="39" AutomationProperties.Name="模型名称" MaxLength="128"/></StackPanel>
     </Grid>
     <StackPanel x:Name="ApiFields">
      <TextBlock Text="接口地址" Style="{StaticResource label}" Margin="0,0,0,5"/>
      <TextBox x:Name="ApiBase" Style="{StaticResource field}" AutomationProperties.Name="API 地址" MaxLength="512"/>
      <TextBlock Text="API 密钥 · 由 Windows 当前账户加密保存" Style="{StaticResource label}" Margin="0,13,0,5"/>
-     <Border Background="#FCFDFF" BorderBrush="#D7DFEB" BorderThickness="1" CornerRadius="8" Padding="10,8"><PasswordBox x:Name="ApiKey" MaxLength="2048" Background="Transparent" BorderThickness="0" AutomationProperties.Name="API 密钥"/></Border>
+     <Border Background="#FFFEFA" BorderBrush="#E3CCAD" BorderThickness="1" CornerRadius="8" Padding="10,8"><PasswordBox x:Name="ApiKey" MaxLength="2048" Background="Transparent" BorderThickness="0" AutomationProperties.Name="API 密钥"/></Border>
     </StackPanel>
-    <TextBlock x:Name="LocalInfo" TextWrapping="Wrap" LineHeight="23" Foreground="#425987" Margin="0,6,0,6" Visibility="Collapsed"/>
-    <Border Background="#F0F5FF" CornerRadius="9" Padding="13,10" Margin="0,12,0,3">
+    <TextBlock x:Name="LocalInfo" TextWrapping="Wrap" LineHeight="23" Foreground="#704729" Margin="0,6,0,6" Visibility="Collapsed"/>
+    <Border Background="#FBECD5" CornerRadius="9" Padding="13,10" Margin="0,12,0,3">
      <StackPanel>
-      <TextBlock Text="系统输入法   ·   修改立即保存" Foreground="#2943AC" FontWeight="SemiBold" FontSize="13"/>
+      <TextBlock Text="系统输入法   ·   修改立即保存" Foreground="#87401E" FontWeight="SemiBold" FontSize="13"/>
+      <CheckBox x:Name="BuddySpeech" Content="伊布偶尔说话和吐槽" ToolTip="根据打字、切换候选等操作在本机显示。关闭后，保留伊布和选项简介。新打开的输入框生效。" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+      <CheckBox x:Name="ImeHints" Content="点击输入框时显示用途提示（仅本机）" VerticalContentAlignment="Center" Margin="0,8,0,0" ToolTip="点击后稍停，显示已识别的输入框用途。开始打字即收起。不截图，不调用模型。"/>
       <CheckBox x:Name="ImeContext" Content="参考光标前的文字和同一输入框近 2 分钟的上屏内容" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+      <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对 deepseek-v4-pro 生效。截图补全在预览中单独选择，自动快选不变。">
+       <TextBlock x:Name="ThinkingShortcut" Text="DeepSeek Pro 纯文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
+       <ComboBox x:Name="ImeProThinking" Width="126" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
+      </WrapPanel>
+      <CheckBox x:Name="WritingShot" Content="使用 AI 指令时，向 Codex 附加当前应用的完整窗口截图" VerticalContentAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
       <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
      </StackPanel>
     </Border>
-    <CheckBox x:Name="Automatic" Content="独立面板停顿后自动使用所选服务补全（至少 3 个字符）" VerticalContentAlignment="Center" Margin="0,9,0,0"/>
+    <Border x:Name="HabitCard" Background="#ECF2E6" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
+     <StackPanel>
+      <Grid>
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock Text="长期记忆" Foreground="#40644D" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+        <CheckBox x:Name="LearnHabits" Content="按软件学习常用选词" VerticalContentAlignment="Center" Margin="16,0,0,0"/>
+       </StackPanel>
+       <Button x:Name="ManageHabits" Content="管理记录" Foreground="#40644D" Background="#DCEBD9" Padding="10,5" FontSize="13" HorizontalAlignment="Right"/>
+      </Grid>
+      <TextBlock x:Name="HabitStatus" TextWrapping="Wrap" FontSize="12" Foreground="#4D634C" LineHeight="19" Margin="0,5,0,0"/>
+      <StackPanel x:Name="HabitDetails" Visibility="Collapsed" Margin="0,10,0,0">
+       <Grid Margin="0,0,0,6">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="搜索软件、拼音或候选" FontSize="13" VerticalAlignment="Center" Margin="0,0,9,0"/>
+        <TextBox x:Name="HabitSearch" Grid.Column="1" Style="{StaticResource field}" AutomationProperties.Name="搜索软件、拼音或候选" MaxLength="96" IsUndoEnabled="False"/>
+        <Button Grid.Column="2" x:Name="RefreshHabits" Content="刷新" Foreground="#40644D" Margin="6,0,0,0"/>
+       </Grid>
+       <Border Background="White" CornerRadius="7" Padding="4">
+        <StackPanel>
+         <Grid Margin="10,5,14,4">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="118"/><ColumnDefinition/><ColumnDefinition Width="44"/></Grid.ColumnDefinitions>
+          <TextBlock Text="软件" Style="{StaticResource label}"/>
+          <TextBlock Grid.Column="1" Text="拼音" Style="{StaticResource label}"/>
+          <TextBlock Grid.Column="2" Text="确认的候选" Style="{StaticResource label}"/>
+          <TextBlock Grid.Column="3" HorizontalAlignment="Right" Text="次数" Style="{StaticResource label}"/>
+         </Grid>
+         <ListBox x:Name="HabitRows" MaxHeight="175" AutomationProperties.Name="长期记忆记录" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+          <ListBox.ItemTemplate>
+           <DataTemplate>
+            <Grid>
+             <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="118"/><ColumnDefinition/><ColumnDefinition Width="44"/></Grid.ColumnDefinitions>
+             <TextBlock Text="{Binding AppName}" ToolTip="{Binding AppName}" Margin="0,0,8,0" FontSize="13" Foreground="#59412D" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+             <TextBlock Text="{Binding Spelling}" Grid.Column="1" Margin="0,0,8,0" TextTrimming="CharacterEllipsis" FontSize="13" Foreground="#40644D" ToolTip="{Binding Spelling}" VerticalAlignment="Center"/>
+             <TextBlock Text="{Binding Text}" Grid.Column="2" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text}" VerticalAlignment="Center"/>
+             <TextBlock Text="{Binding Count}" Grid.Column="3" HorizontalAlignment="Right" Margin="0,0,5,0" VerticalAlignment="Center" Foreground="#524333"/>
+            </Grid>
+           </DataTemplate>
+          </ListBox.ItemTemplate>
+         </ListBox>
+         <TextBlock x:Name="HabitEmpty" Text="还没有学习记录" Foreground="#5C715B" HorizontalAlignment="Center" Margin="0,12,0,14"/>
+        </StackPanel>
+       </Border>
+       <Grid Margin="0,6,0,0">
+        <TextBlock x:Name="HabitCount" VerticalAlignment="Center" FontSize="12" Foreground="#4D634C"/>
+        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+         <Button x:Name="ForgetHabit" Content="忘记选中项" FontSize="13" Foreground="#40644D" IsEnabled="False"/>
+         <Button x:Name="EraseHabits" Content="清空长期记忆" FontSize="13" Foreground="#A53C28" IsEnabled="False"/>
+        </StackPanel>
+       </Grid>
+      </StackPanel>
+     </StackPanel>
+    </Border>
+    <CheckBox x:Name="Automatic" Content="独立面板停顿后自动使用所选服务补全" VerticalContentAlignment="Center" Margin="0,9,0,0"/>
     <CheckBox x:Name="Remember" Content="独立面板参考同一窗口 10 分钟内确认的文字" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
-    <Border Background="#F2F5FC" CornerRadius="8" Padding="11,9" Margin="0,14,0,8"><TextBlock x:Name="DataUse" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="#415780"/></Border>
-    <TextBlock x:Name="ProfileStatus" TextWrapping="Wrap" Foreground="#3853AA" FontSize="13" Margin="0,3,0,10" MinHeight="19"/>
+    <Border Background="#FFF5E3" CornerRadius="8" Padding="11,9" Margin="0,14,0,8"><TextBlock x:Name="DataUse" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="#6D462D"/></Border>
+    <TextBlock x:Name="ProfileStatus" TextWrapping="Wrap" Foreground="#8D4320" FontSize="13" Margin="0,1,0,4" MinHeight="19"/>
     <Grid><Button x:Name="ClearRecall" HorizontalAlignment="Left" Content="清除短期记忆"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="TestModel" Content="测试连接" Margin="0,0,12,0"/><Button x:Name="SaveModel" Style="{StaticResource primary}" Content="保存并启用"/></StackPanel></Grid>
     </StackPanel>
    </ScrollViewer>
+   <ScrollViewer Grid.Row="1" x:Name="TasksPage" Visibility="Collapsed" MaxHeight="604" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="22,0,22,14">
+    <StackPanel>
+     <Grid Height="38"><TextBlock Text="对话任务" FontWeight="Bold" VerticalAlignment="Center" FontSize="19"/>
+      <CheckBox x:Name="WorkEnabled" Content="启用跨软件任务记忆" Margin="110,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" VerticalContentAlignment="Center"/>
+      <Button x:Name="WorkBack" Content="返回" HorizontalAlignment="Right" Foreground="{StaticResource Accent}"/>
+     </Grid>
+     <Border Background="#F0F5EA" CornerRadius="11" Padding="14,11" Margin="0,6,0,4">
+      <StackPanel>
+       <Grid>
+        <CheckBox x:Name="TopicEnabled" Content="Codex 自动归类话题" VerticalContentAlignment="Center" FontWeight="SemiBold" Foreground="#355C42"/>
+        <CheckBox x:Name="TopicRelated" Content="参考相关话题短摘要" HorizontalAlignment="Right" VerticalContentAlignment="Center"/>
+       </Grid>
+       <TextBlock Text="上屏选词和主动提交的指令会发给 OpenAI 归类，消耗 Codex 额度。普通打字不截图，地址栏只用指令文字。" FontSize="12" LineHeight="18" TextWrapping="Wrap" Margin="0,6,0,6" Foreground="#475E46"/>
+       <StackPanel x:Name="TopicBody">
+        <Grid>
+         <CheckBox x:Name="TopicAll" Content="所有软件和网页" VerticalContentAlignment="Center"/>
+         <Button x:Name="TopicExclude" Content="＋ 排除软件" HorizontalAlignment="Right" Background="#DCEADA" Padding="10,4" FontSize="12"/>
+        </Grid>
+        <WrapPanel x:Name="TopicBlocked" Margin="0,3,0,0"/>
+        <TextBlock x:Name="TopicNow" FontWeight="SemiBold" Margin="0,5,0,5" Foreground="#355C42" TextTrimming="CharacterEllipsis"/>
+        <ComboBox x:Name="TopicPicker" Height="34" Padding="9,5" VerticalContentAlignment="Center" AutomationProperties.Name="查看近期和归档的话题"/>
+        <TextBlock x:Name="TopicNote" Foreground="#354E3B" FontSize="13" LineHeight="20" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        <WrapPanel Margin="0,7,0,0">
+         <Button x:Name="TopicUse" Content="设为当前" Background="#DCEADA" Padding="9,5" FontSize="12"/>
+         <Button x:Name="TopicKeep" Content="长期保留" Margin="6,0,0,0" Padding="9,5" FontSize="12"/>
+         <Button x:Name="TopicArchive" Content="归档" Margin="6,0,0,0" Padding="9,5" FontSize="12"/>
+         <Button x:Name="TopicCorrect" Content="修正" Margin="6,0,0,0" Padding="9,5" FontSize="12"/>
+         <Button x:Name="TopicDelete" Content="删除" Margin="6,0,0,0" Foreground="#9F432A" Padding="9,5" FontSize="12"/>
+        </WrapPanel>
+        <StackPanel x:Name="TopicEditBox" Visibility="Collapsed">
+         <TextBox x:Name="TopicTitle" Style="{StaticResource field}" Margin="0,6,0,0" MaxLength="32" AutomationProperties.Name="话题名"/>
+         <TextBox x:Name="TopicSummary" Style="{StaticResource field}" Margin="0,5,0,0" MaxLength="2000" TextWrapping="Wrap" MaxHeight="110" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="话题摘要"/>
+         <TextBlock Text="个人偏好（可清空）" FontSize="12" Margin="0,4,0,2"/>
+         <TextBox x:Name="TopicPreference" Style="{StaticResource field}" MaxLength="100" AutomationProperties.Name="个人偏好"/>
+         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,5,0,0">
+          <Button x:Name="TopicCancel" Content="取消" Padding="10,5"/>
+          <Button x:Name="TopicSave" Content="保存修正" Style="{StaticResource primary}" Padding="11,5" Margin="8,0,0,0"/>
+         </StackPanel>
+        </StackPanel>
+       </StackPanel>
+      </StackPanel>
+     </Border>
+     <TextBlock Text="固定任务与项目" FontWeight="SemiBold" Margin="0,8,0,0"/>
+     <Grid Margin="0,9,0,12">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <ComboBox x:Name="WorkPicker" Padding="10,6" VerticalContentAlignment="Center" Height="38" FontSize="14" AutomationProperties.Name="选择并固定任务，或恢复自动识别"/>
+      <Button Grid.Column="1" x:Name="WorkNow" Content="立即整理" Background="#F6E4CA" Padding="16,6" Margin="9,0,0,0" Foreground="#864619"/>
+     </Grid>
+     <Border Background="#FBECD5" CornerRadius="11" Padding="15,12">
+      <StackPanel>
+       <Grid>
+        <TextBlock x:Name="WorkCurrent" VerticalAlignment="Center" FontWeight="Bold" FontSize="15" Foreground="#803E1B" Margin="0,0,96,0" TextTrimming="CharacterEllipsis"/>
+        <Button x:Name="WorkDelete" Content="删除任务" Padding="8,4" Foreground="#9F432A" FontSize="13" HorizontalAlignment="Right"/>
+       </Grid>
+       <ScrollViewer MaxHeight="138" VerticalScrollBarVisibility="Auto" Margin="0,7,0,3">
+        <TextBlock x:Name="WorkSummary" LineHeight="23" TextWrapping="Wrap"/>
+       </ScrollViewer>
+       <Grid Margin="0,6,0,1">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="WorkDialogue" TextWrapping="Wrap" Foreground="#804622" FontSize="12" LineHeight="18" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" x:Name="WorkForget" Content="清空对话" Padding="8,4" Margin="8,0,0,0" Foreground="#9F432A" FontSize="13"/>
+       </Grid>
+       <TextBlock x:Name="WorkStatus" Foreground="#795037" LineHeight="19" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+      </StackPanel>
+     </Border>
+     <Grid Margin="0,15,0,5">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBox x:Name="WorkTitle" Style="{StaticResource field}" VerticalContentAlignment="Center" Padding="7,4" FontSize="14" MaxLength="32" AutomationProperties.Name="新任务名称"/>
+      <TextBlock Text="新任务名，例如「游园会活动换皮」" Margin="12,0,0,0" FontSize="13" Foreground="#8C7059" VerticalAlignment="Center" IsHitTestVisible="False">
+       <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding ElementName=WorkTitle, Path=Text}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+      </TextBlock>
+      <Button Grid.Column="1" x:Name="WorkNew" Content="新建并固定" Style="{StaticResource primary}" Margin="9,0,0,0"/>
+     </Grid>
+     <TextBlock Text="固定任务保留项目绑定。启用自动归类后，可以同时聊其他话题。选「自动识别任务」暂停文件引用。" TextWrapping="Wrap" FontSize="12" Foreground="#795037" LineHeight="20"/>
+     <Border Background="#FFF7E9" BorderBrush="#EDD5AF" BorderThickness="1" CornerRadius="10" Padding="13,9" Margin="0,11,0,0">
+      <StackPanel>
+       <Grid>
+        <TextBlock Text="项目资料" FontSize="15" FontWeight="SemiBold" Foreground="#88471C" VerticalAlignment="Center"/>
+        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+         <Button x:Name="ProjectAddFile" Content="＋ 文件" Padding="11,5" Background="#F8E5C9" Foreground="#87401E" FontSize="13"/>
+         <Button x:Name="ProjectAddFolder" Content="＋ 文件夹" Padding="11,5" Margin="8,0,0,0" Background="#F8E5C9" Foreground="#87401E" FontSize="13"/>
+        </StackPanel>
+       </Grid>
+       <Grid x:Name="ProjectRow" Margin="0,8,0,0" Visibility="Collapsed">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ComboBox x:Name="ProjectPicker" Padding="8,4" Height="32" MaxDropDownHeight="175" VerticalContentAlignment="Center" FontSize="13" AutomationProperties.Name="当前任务绑定的文件及文件夹">
+         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" ToolTip="{Binding Path}" MaxWidth="325" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
+        </ComboBox>
+        <Button x:Name="ProjectRefresh" Grid.Column="1" Content="刷新" Padding="10,4" Foreground="#824318" FontSize="13"/>
+        <Button x:Name="ProjectRemove" Grid.Column="2" Content="解除绑定" Padding="8,4" Foreground="#9F432A" FontSize="13"/>
+       </Grid>
+       <TextBlock x:Name="ProjectNote" FontSize="12" Foreground="#794E2B" LineHeight="18" Margin="0,6,0,0" TextWrapping="Wrap"/>
+       <Border x:Name="GitNamesSection" Margin="0,8,0,3" Padding="11,8" Background="#FFFDFA" BorderBrush="#F1DFC4" BorderThickness="1" CornerRadius="9" Visibility="Collapsed">
+        <StackPanel>
+         <Grid>
+          <StackPanel Orientation="Horizontal">
+           <TextBlock Text="钉钉姓名与 Git 账号" VerticalAlignment="Center" Foreground="#743B20" FontWeight="SemiBold"/>
+           <TextBlock x:Name="GitNameCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="#956543" FontSize="12"/>
+          </StackPanel>
+          <Button x:Name="GitManage" HorizontalAlignment="Right" Content="管理" Padding="13,4" FontSize="13" Background="#F8E5C9" Foreground="#87401E"/>
+         </Grid>
+         <StackPanel x:Name="GitNameEditor" Visibility="Collapsed" Margin="0,5,0,1">
+          <TextBlock Text="手选确认后记在本项目，重启后仍可用。名单仅保存在本机。" TextWrapping="Wrap" FontSize="12" Foreground="#795037" Margin="0,0,0,8"/>
+          <Grid>
+           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <Grid>
+            <TextBox x:Name="GitFilter" Padding="9,4" Height="30" FontSize="13" BorderBrush="#E8D3B8" BorderThickness="1" AutomationProperties.Name="查找已绑定的钉钉姓名或 Git 账号"/>
+            <TextBlock Text="搜索已绑定的姓名或账号" FontSize="12" Margin="10,0" Foreground="#98765B" VerticalAlignment="Center" IsHitTestVisible="False">
+             <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding ElementName=GitFilter, Path=Text}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+            </TextBlock>
+           </Grid>
+           <Button x:Name="GitNew" Content="＋ 新增" Grid.Column="1" Padding="10,4" FontSize="13" Foreground="#87401E"/>
+          </Grid>
+          <ListBox x:Name="GitNameRows" Margin="0,5,0,3" MaxHeight="133" FontSize="13" AutomationProperties.Name="当前项目已保存的姓名和账号">
+           <ListBox.ItemTemplate>
+            <DataTemplate>
+             <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center">
+               <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+               <TextBlock Text="{Binding Qualifier}" FontSize="11" Foreground="#86624C" TextTrimming="CharacterEllipsis" ToolTip="{Binding Qualifier}">
+                <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding Qualifier}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+               </TextBlock>
+              </StackPanel>
+              <TextBlock Grid.Column="1" Text="→" Foreground="#AD7446" VerticalAlignment="Center"/>
+              <TextBlock Grid.Column="2" Text="{Binding Account}" ToolTip="{Binding Account}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+             </Grid>
+            </DataTemplate>
+           </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock x:Name="GitEmpty" Text="尚无绑定，可手动添加或在查提交时选人。" FontSize="12" Foreground="#926344" Margin="4,6,0,9"/>
+          <Grid Margin="0,4,0,0">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="1.65*"/></Grid.ColumnDefinitions>
+           <StackPanel Margin="0,0,7,0">
+            <TextBlock Text="钉钉姓名" Foreground="#795037" FontSize="12" Margin="0,0,0,5"/>
+            <TextBox x:Name="GitName" MaxLength="48" Height="32" FontSize="13" BorderBrush="#E8D3B8" BorderThickness="1" Padding="7,3" AutomationProperties.Name="钉钉显示姓名"/>
+           </StackPanel>
+           <StackPanel Grid.Column="1" Margin="0,0,7,0">
+            <TextBlock Text="单位或标识（选填）" Foreground="#795037" FontSize="12" Margin="0,0,0,5"/>
+            <TextBox x:Name="GitQualifier" Height="32" MaxLength="100" FontSize="13" BorderBrush="#E8D3B8" BorderThickness="1" Padding="7,3" AutomationProperties.Name="区分同名的单位或账号标识"/>
+           </StackPanel>
+           <StackPanel Grid.Column="2">
+            <TextBlock Text="Git 作者" Foreground="#795037" FontSize="12" Margin="0,0,0,5"/>
+            <ComboBox x:Name="GitAccount" FontSize="13" IsEditable="True" Height="32" MaxDropDownHeight="175" Padding="7,4" VerticalContentAlignment="Center" AutomationProperties.Name="输入或选择仓库里的 Git 作者"/>
+           </StackPanel>
+          </Grid>
+          <Grid Margin="0,9,0,0">
+           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <TextBlock x:Name="GitNameNote" Foreground="#795037" FontSize="12" LineHeight="17" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,5,0"/>
+           <Button x:Name="GitRemove" Grid.Column="1" Content="删除" FontSize="13" Foreground="#A4371C" Padding="8,6" Visibility="Collapsed"/>
+           <Button x:Name="GitSave" Grid.Column="2" Content="添加绑定" Style="{StaticResource primary}" Padding="13,6" FontSize="13" Margin="5,0,0,0"/>
+          </Grid>
+         </StackPanel>
+        </StackPanel>
+       </Border>
+       <StackPanel x:Name="OtherCommandProjects" Visibility="Collapsed" Margin="0,7,0,4">
+        <TextBlock Text="指令还可选择的项目" FontSize="13" Foreground="#88471C" FontWeight="SemiBold"/>
+        <TextBlock Text="只在允许的软件中生效。Codex 每次选一个项目查证，项目问答分别保存。普通打字仍用原来的任务。" FontSize="12" Foreground="#754321" LineHeight="18" TextWrapping="Wrap" Margin="0,3,0,1"/>
+        <WrapPanel x:Name="CommandProjectChoices"/>
+       </StackPanel>
+       <TextBlock Text="自动归类话题时仍可查固定项目。Codex 会收到可选项目名和来源标签，查询时还会将相关原文、提交记录和代码差异发给 OpenAI。普通补全仅参考文件片段。选「自动识别任务」可暂停项目访问。" FontSize="12" LineHeight="18" Foreground="#754321" TextWrapping="Wrap" Margin="0,3,0,0"/>
+      </StackPanel>
+     </Border>
+     <CheckBox x:Name="WorkCloud" Content="用 Codex 整理任务，将近期确认的选词发给 OpenAI" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
+     <Border Background="#EDF2E8" CornerRadius="10" Padding="14,10" Margin="0,11,0,9">
+      <StackPanel>
+       <Grid><TextBlock x:Name="WorkAppsTitle" Text="允许使用任务记忆的软件" FontSize="14" VerticalAlignment="Center" Foreground="#355C42" FontWeight="SemiBold"/><Button x:Name="WorkAddApp" FontSize="13" Content="＋ 添加软件" Foreground="#355C42" Background="#DCEADA" HorizontalAlignment="Right" Padding="10,5"/></Grid>
+       <WrapPanel x:Name="WorkApps" Margin="0,6,0,3"/>
+       <TextBlock x:Name="WorkAppsHelp" Text="按程序名识别。取消勾选后停止在该程序中整理和使用任务，已有摘要保留。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="#475E46"/>
+      </StackPanel>
+     </Border>
+     <TextBlock Text="任务名、摘要、绑定路径与任务问答在本机加密保存。补全参考摘要，指令可共享历史问答。解绑会移除关联的项目问答。关闭 Codex 整理时由本机千问整理。暂停任务记忆会停止整理与文件引用。" FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="#73503A"/>
+    </StackPanel>
+   </ScrollViewer>
    <StackPanel Grid.Row="1" x:Name="DictionaryPage" Visibility="Collapsed" Margin="22,0,22,18">
-    <Grid Height="40"><TextBlock x:Name="DictTitle" FontWeight="Bold" Text="个人词库" FontSize="18" VerticalAlignment="Center"/><Button x:Name="Back" Content="返回输入" Foreground="{StaticResource Blue}" HorizontalAlignment="Right"/></Grid>
+    <Grid Height="40"><TextBlock x:Name="DictTitle" FontWeight="Bold" Text="个人词库" FontSize="18" VerticalAlignment="Center"/><Button x:Name="Back" Content="返回输入" Foreground="{StaticResource Accent}" HorizontalAlignment="Right"/></Grid>
     <TextBlock x:Name="BookHint" Style="{StaticResource label}" Text="只在本机保存你主动添加的内容。相同缩写会更新已有记录。" TextWrapping="Wrap" Margin="0,5,0,12"/>
     <Grid>
      <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -196,23 +559,23 @@
      <StackPanel Grid.Column="2"><TextBlock Text="完整表达" Margin="1,0,0,6" Style="{StaticResource label}"/><TextBox x:Name="NewText" MaxLength="240" Style="{StaticResource field}" AutomationProperties.Name="完整表达"/></StackPanel>
     </Grid>
     <Grid Margin="0,12,0,10">
-     <Button x:Name="Delete" HorizontalAlignment="Left" Content="删除选中项" Foreground="#B33B32" IsEnabled="False"/>
+     <Button x:Name="Delete" HorizontalAlignment="Left" Content="删除选中项" Foreground="#A63925" IsEnabled="False"/>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="NewEntry" Content="清空" Margin="0,0,6,0"/><Button x:Name="Save" Style="{StaticResource primary}" Content="保存词条"/></StackPanel>
     </Grid>
-    <Border Height="1" Background="#E5E9F3" Margin="0,5"/>
+    <Border Height="1" Background="#EFDFCB" Margin="0,5"/>
     <ListBox x:Name="Entries" MaxHeight="190" MinHeight="80" AutomationProperties.Name="个人词条" ScrollViewer.CanContentScroll="False">
-     <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="15" VerticalAlignment="Center" Foreground="{StaticResource Blue}"/><TextBlock Text="{Binding Value}" Grid.Column="1" TextWrapping="Wrap"/></Grid></DataTemplate></ListBox.ItemTemplate>
+     <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="15" VerticalAlignment="Center" Foreground="{StaticResource Accent}"/><TextBlock Text="{Binding Value}" Grid.Column="1" TextWrapping="Wrap"/></Grid></DataTemplate></ListBox.ItemTemplate>
     </ListBox>
    </StackPanel>
    <StackPanel Grid.Row="1" x:Name="HelpPage" Visibility="Collapsed" Margin="23,0,23,20">
-    <Grid Height="41"><TextBlock FontSize="18" Text="如何使用EEVEE输入法" FontWeight="Bold" VerticalAlignment="Center"/><Button x:Name="HelpBack" Content="返回输入" Foreground="{StaticResource Blue}" HorizontalAlignment="Right"/></Grid>
+    <Grid Height="41"><TextBlock FontSize="18" Text="如何使用EEVEE输入法" FontWeight="Bold" VerticalAlignment="Center"/><Button x:Name="HelpBack" Content="返回输入" Foreground="{StaticResource Accent}" HorizontalAlignment="Right"/></Grid>
     <TextBlock x:Name="HelpText" LineHeight="25" TextWrapping="Wrap" Margin="0,10,0,15"/>
-    <TextBlock TextWrapping="Wrap" Foreground="#56677F" LineHeight="21" FontSize="13" Text="点左上角切换模型。API 请求会把本次文本发给所选服务商。EEVEE输入法只在你按下划词翻译快捷键时获取选中的文字。请先核对候选与回填目标。"/>
+    <TextBlock TextWrapping="Wrap" Foreground="#73523E" LineHeight="21" FontSize="13" Text="点左上角切换模型。云端请求会把本次文本发给所选服务商。提交 AI 指令前，请检查截图开关。填入前请核对内容与目标窗口。"/>
    </StackPanel>
-   <Border Grid.Row="2" CornerRadius="0,0,17,17" Background="#F6F8FC" Padding="20,11">
+   <Border Grid.Row="2" CornerRadius="0,0,17,17" Background="#F7E9D4" Padding="20,11">
     <Grid>
-     <TextBlock Text="在其他应用里唤起" x:Name="Note" FontSize="12" Foreground="#536580" TextWrapping="Wrap" VerticalAlignment="Center" MaxWidth="350" HorizontalAlignment="Left"/>
-     <Border Background="White" HorizontalAlignment="Right" BorderBrush="#D9E0EB" CornerRadius="5" BorderThickness="1" Padding="7,3"><TextBlock x:Name="Shortcut" FontFamily="Segoe UI" FontWeight="SemiBold" Text="Ctrl + Alt + Space" FontSize="12" Foreground="#4C6083"/></Border>
+     <TextBlock Text="在其他应用里唤起" x:Name="Note" FontSize="12" Foreground="#775138" TextWrapping="Wrap" VerticalAlignment="Center" MaxWidth="350" HorizontalAlignment="Left"/>
+     <Border Background="White" HorizontalAlignment="Right" BorderBrush="#E7CDA8" CornerRadius="5" BorderThickness="1" Padding="7,3"><TextBlock x:Name="Shortcut" FontFamily="Segoe UI" FontWeight="SemiBold" Text="" FontSize="12" Foreground="#74411E"/></Border>
     </Grid>
    </Border>
   </Grid>

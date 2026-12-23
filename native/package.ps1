@@ -2,17 +2,21 @@ param([switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 if(!$NoBuild){& "$PSScriptRoot\build.ps1"}
+& "$PSScriptRoot\Test-Brand.ps1"
 $out=Join-Path $root 'outputs\EEVEE-IME'
 $work=Join-Path $root 'tmp\tsf'
 $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=(Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $zip=Join-Path $work 'Files.zip'
-$exe=Join-Path $root 'outputs\EEVEE-Setup-2.2.1.exe'
+$exe=Join-Path $root 'outputs\EEVEE-Setup-2.65.0.exe'
 $guide=-join ([char[]](0x4f7f,0x7528,0x8bf4,0x660e))
-$files=@('EEVEE-IME.exe','EEVEE-IME.exe.config','EeveeTip-x64.dll','EeveeTip-x86.dll',"$guide.txt",
+$versions=[IO.File]::ReadAllText("$out\EeveeLive.v1")
+if($versions -cnotmatch '^[0-9A-F]{64}$'){throw 'Invalid engine manifest'}
+$files=@('EEVEE-IME.exe','EEVEE-IME.exe.config','EeveeBridge-x64.dll','EeveeBridge-x86.dll',
+ "EeveeCore-x64-$($versions.Substring(0,32)).dll","EeveeCore-x86-$($versions.Substring(32)).dll",'EeveeLive.v1',"$guide.txt",
  'model\LICENSE','model\NOTICE','model\keys.tsv','model\model.json','model\lm_step.ort','model\vocab.json',
  'licenses\Microsoft.ML.OnnxRuntime.Managed-LICENSE.txt','licenses\Microsoft.ML.OnnxRuntime.Managed-ThirdPartyNotices.txt',
- 'licenses\ORT-LICENSE','licenses\ORT-ThirdPartyNotices.txt','licenses\pypinyin-license.txt',
+ 'licenses\ORT-LICENSE','licenses\ORT-ThirdPartyNotices.txt','licenses\pypinyin-license.txt','licenses\jieba-LICENSE.txt',
  'runtime\Microsoft.ML.OnnxRuntime.dll','runtime\onnxruntime_providers_shared.dll','runtime\onnxruntime.dll')
 foreach($dep in 'System.Buffers','System.Memory','System.Numerics.Vectors','System.Runtime.CompilerServices.Unsafe'){
  $files+="runtime\$dep.dll"
@@ -30,7 +34,7 @@ try{
  }finally{$bundle.Dispose()}
 }finally{$stream.Dispose()}
 $opts=@('/target:winexe','/nologo','/codepage:65001','/platform:x64','/optimize+','/langversion:latest','/deterministic+',
- "/win32manifest:$root\src\app.manifest","/win32icon:$root\src\app.ico","/resource:$zip,Files.zip","/out:$exe")
+ "/win32manifest:$root\src\app.manifest","/win32icon:$root\tmp\theme\Face.ico","/resource:$zip,Files.zip","/out:$exe")
 foreach($ref in 'System','System.Core','System.Windows.Forms','System.IO.Compression','System.IO.Compression.FileSystem','Microsoft.CSharp'){
  $opts+="/r:$fx\$ref.dll"
 }

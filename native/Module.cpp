@@ -1,4 +1,5 @@
 #include "Identity.h"
+#include "Brand.h"
 HINSTANCE instance=nullptr;
 volatile LONG objects=0;
 HRESULT createTip(REFIID,void**);
@@ -62,9 +63,19 @@ static HRESULT registration(bool add){
       hr=cat->RegisterCategory(CLSID_Eevee,c,CLSID_Eevee);
       if(FAILED(hr))return hr;
     }
+    // A negative resource ID binds the TSF branding icon explicitly. Reuse
+    // the profile GUID and leave an already migrated user's selection alone.
+    constexpr ULONG iconIndex=static_cast<ULONG>(-EEVEE_BRAND_ICON);
     TF_INPUTPROCESSORPROFILE existing={};
-    if(pm->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,zhCN,CLSID_Eevee,PROFILE_Eevee,nullptr,&existing)==S_OK)return S_OK;
-    return pm->RegisterProfile(CLSID_Eevee,zhCN,PROFILE_Eevee,label,ULONG(wcslen(label)),path.c_str(),ULONG(path.size()),0,nullptr,0,FALSE,0);
+    if(pm->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,zhCN,CLSID_Eevee,PROFILE_Eevee,nullptr,&existing)==S_OK){
+      auto key=wstring(L"SOFTWARE\\Microsoft\\CTF\\TIP\\")+tipClass+L"\\LanguageProfile\\0x00000804\\"+profileId;
+      DWORD index=0,size=sizeof(index);
+      WCHAR file[MAX_PATH]={};DWORD bytes=sizeof(file);
+      if(RegGetValueW(HKEY_LOCAL_MACHINE,key.c_str(),L"IconIndex",RRF_RT_REG_DWORD,nullptr,&index,&size)==ERROR_SUCCESS&&
+         index==iconIndex&&RegGetValueW(HKEY_LOCAL_MACHINE,key.c_str(),L"IconFile",RRF_RT_REG_SZ,nullptr,file,&bytes)==ERROR_SUCCESS&&
+         _wcsicmp(file,path.c_str())==0)return S_OK;
+    }
+    return pm->RegisterProfile(CLSID_Eevee,zhCN,PROFILE_Eevee,label,ULONG(wcslen(label)),path.c_str(),ULONG(path.size()),iconIndex,nullptr,0,FALSE,0);
   }
   pm->UnregisterProfile(CLSID_Eevee,zhCN,PROFILE_Eevee,0);
   for(auto& c:cats)cat->UnregisterCategory(CLSID_Eevee,c,CLSID_Eevee);

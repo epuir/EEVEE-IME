@@ -1,4 +1,14 @@
-#include "Identity.h"
+#include "Core.h"
+#include "Shortcuts.h"
+#include "Theme.h"
+#include "ModeButton.h"
+#include "Writing.h"
+HINSTANCE instance=nullptr;
+volatile LONG objects=0;
+BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID){
+  if(reason==DLL_PROCESS_ATTACH)instance=h;
+  return TRUE;
+}
 // This GUID is declared by InputScope.h and is not exported by uuid.lib.
 EXTERN_C const GUID GUID_PROP_INPUTSCOPE={0x1713dd5a,0x68e7,0x4a5b,{0x9a,0xf6,0x59,0x2a,0x59,0x5c,0x77,0x8d}};
 
@@ -8,9 +18,13 @@ class Session final:public ITfEditSession {
 public:
   ComPtr<ITfContext> ctx;
   wstring payload,prefix;
-  bool readPrefix=false;
+  bool readPrefix=false,prefixRead=false,prefixOnly=false;
+  LONG prefixLimit=144; // first keystroke stays small, expand only on demand
   RECT caret={};
-  bool blocked=false,hasRect=false;
+  bool blocked=false,hasRect=false,canLearn=false,inserted=false,visibleRange=false;
+  bool personal=false;
+  wchar_t field=L'd';
+  bool canCommand()const{return !blocked&&!personal&&(canLearn||field==L'u');}
   Session(ITfContext* c,const wstring& s):ctx(c),payload(s){InterlockedIncrement(&objects);}
   ~Session(){InterlockedDecrement(&objects);}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** p) override{
@@ -23,6 +37,7 @@ public:
   HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override{
     TF_SELECTION sel={};ULONG fetched=0;
     if(SUCCEEDED(ctx->GetSelection(ec,TF_DEFAULT_SELECTION,1,&sel,&fetched))&&fetched&&sel.range){
+      canLearn=true;
       ComPtr<ITfRange> range;range.Attach(sel.range);
       ComPtr<ITfReadOnlyProperty> prop;
       if(SUCCEEDED(ctx->GetAppProperty(GUID_PROP_INPUTSCOPE,&prop))&&prop){
@@ -34,7 +49,16 @@ public:
             if(SUCCEEDED(info->GetInputScopes(&values,&n))){
               for(UINT i=0;i<n;i++){
                 auto s=values[i];
-                if(s==IS_PASSWORD||s==IS_NUMERIC_PASSWORD||s==IS_PRIVATE||s==IS_NUMERIC_PIN)blocked=true;
+                if(s==IS_PASSWORD||s==IS_NUMERIC_PASSWORD||s==IS_PRIVATE||s==IS_NUMERIC_PIN||
+                   s==IS_ALPHANUMERIC_PIN||s==IS_ALPHANUMERIC_PIN_SET)blocked=true;
+                if(s==IS_EMAIL_USERNAME||s==IS_EMAIL_SMTPEMAILADDRESS||s==IS_LOGINNAME||
+                   s==IS_EMAILNAME_OR_ADDRESS||s==IS_TELEPHONE_FULLTELEPHONENUMBER){canLearn=false;personal=true;}
+                if(s==IS_URL){field=L'u';canLearn=false;}
+                else if(field==L'd'){
+                  if(s==IS_SEARCH||s==IS_SEARCH_INCREMENTAL)field=L's';
+                  else if(s==IS_CHAT||s==IS_CHAT_WITHOUT_EMOJI)field=L'c';
+                  else if(s==IS_NUMBER||s==IS_DIGITS||s==IS_NUMBER_FULLWIDTH)field=L'n';
+                }
               }
             }
             CoTaskMemFree(values);
@@ -46,28 +70,32 @@ public:
       if(payload.empty()){
         // Work on a clone. Never include a selection, anything following it,
         // or a preceding embedded object. Unsupported stores simply yield no prefix.
-        if(readPrefix){
+        if(readPrefix&&field!=L'u'){
           ComPtr<ITfRange> before;
           TF_HALTCOND halt={nullptr,TF_ANCHOR_START,TF_HF_OBJECT};
-          LONG moved=0;ULONG n=0;wchar_t buffer[144]={};
+          LONG moved=0;ULONG n=0;wchar_t buffer[2000];
           if(SUCCEEDED(range->Clone(&before))&&before&&
              SUCCEEDED(before->Collapse(ec,TF_ANCHOR_START))&&
-             SUCCEEDED(before->ShiftStart(ec,-144,&moved,&halt))&&moved<0&&
-             SUCCEEDED(before->GetText(ec,0,buffer,144,&n))&&n<=144){
-            prefix.assign(buffer,n);
-            SecureZeroMemory(buffer,sizeof(buffer));
+             SUCCEEDED(before->ShiftStart(ec,-prefixLimit,&moved,&halt))&&
+             (moved==0||(moved<0&&SUCCEEDED(before->GetText(ec,0,buffer,prefixLimit,&n))&&n<=ULONG(prefixLimit)))){
+            prefixRead=true;prefix.assign(buffer,n);
+            SecureZeroMemory(buffer,sizeof(wchar_t)*n);
             for(auto& ch:prefix)if(ch<32||ch==0xfffc)ch=L' ';
             if(!prefix.empty()&&IS_LOW_SURROGATE(prefix.front()))prefix.erase(0,1);
           }
         }
+        if(prefixOnly)return S_OK;
         ComPtr<ITfContextView> view;BOOL clipped=FALSE;
-        if(SUCCEEDED(ctx->GetActiveView(&view))&&view&&SUCCEEDED(view->GetTextExt(ec,range.Get(),&caret,&clipped))&&caret.bottom>caret.top)hasRect=true;
+        if(SUCCEEDED(ctx->GetActiveView(&view))&&view&&SUCCEEDED(view->GetTextExt(ec,range.Get(),&caret,&clipped))&&caret.bottom>caret.top){
+          hasRect=true;visibleRange=!clipped;
+        }
       }
     }
     if(payload.empty())return S_OK;
     ComPtr<ITfInsertAtSelection> insert;HRESULT hr=ctx.As(&insert);if(FAILED(hr))return hr;
     ComPtr<ITfRange> r;
     hr=insert->InsertTextAtSelection(ec,0,payload.c_str(),LONG(payload.size()),&r);
+    inserted=hr==S_OK;
     if(SUCCEEDED(hr)&&r){
       r->Collapse(ec,TF_ANCHOR_END);
       TF_SELECTION pos={r.Get(),{TF_AE_NONE,FALSE}};ctx->SetSelection(ec,1,&pos);
@@ -106,7 +134,30 @@ static DWORD contextEpoch(){
   if(err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND)return 1;
   return err==ERROR_SUCCESS?flags:0;
 }
-struct WordEntry{const wchar_t* key;const wchar_t* words[3];};
+constexpr int pageSize=5,totalSlots=pageSize+2;
+static bool codexEnabled(){
+  DWORD enabled=0,size=sizeof(enabled);
+  return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"UseCodex",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
+}
+static bool writingShotEnabled(){
+  DWORD enabled=0,size=sizeof(enabled);
+  return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"CodexWritingShot",RRF_RT_REG_DWORD,
+                     nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
+}
+static bool reserveModelSlots(bool cloud){
+  DWORD enabled=1,size=sizeof(enabled);
+  if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"AutoLocal",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&!enabled)return false;
+  if(cloud)return true;
+  auto exists=[](const wstring& dir){
+    return GetFileAttributesW((dir+L"\\llm\\llama-server.exe").c_str())!=INVALID_FILE_ATTRIBUTES;
+  };
+  auto exe=helperPath();
+  if(!exe.empty()&&exists(exe.substr(0,exe.find_last_of(L"\\/"))))return true;
+  wchar_t local[MAX_PATH]={};
+  auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
+  return n&&n<MAX_PATH&&exists(wstring(local)+L"\\EEVEE-IME");
+}
+struct WordEntry{const wchar_t* key;const wchar_t* words[pageSize];};
 static const WordEntry dict[]={
 #include "words.inc"
 };
@@ -131,12 +182,14 @@ static void startHelper(){
 }
 class Channel {
   HANDLE h=INVALID_HANDLE_VALUE;
+  bool streaming=false;
 public:
   ~Channel(){close();}
   bool connected()const{return h!=INVALID_HANDLE_VALUE;}
   void close(){if(connected())CloseHandle(h);h=INVALID_HANDLE_VALUE;}
   bool connect(const wstring& request){
     close();
+    streaming=request.size()>1&&request[1]==L'~';
     h=CreateFileW(endpoint().c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
       SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
     if(!connected())return false;
@@ -147,6 +200,14 @@ public:
     bool trusted=server&&QueryFullProcessImageNameW(server,0,path,&n)&&!_wcsicmp(path,helperPath().c_str());
     if(server)CloseHandle(server);
     if(!trusted){close();return false;}
+    // Only a user-initiated settings request may bring the verified panel to the front.
+    if(request==L"settings")AllowSetForegroundWindow(pid);
+    // Streaming replies are separate messages, even if they arrive in one timer
+    // tick. Byte mode would join them and corrupt the candidate numbers.
+    if(streaming){
+      DWORD mode=PIPE_READMODE_MESSAGE;
+      if(!SetNamedPipeHandleState(h,&mode,nullptr,nullptr))return connect(request.substr(0,1)+request.substr(2));
+    }
     DWORD wrote=0;DWORD size=DWORD(request.size()*sizeof(wchar_t));
     if(!WriteFile(h,request.c_str(),size,&wrote,nullptr)||wrote!=size){close();return false;}
     return true;
@@ -155,21 +216,142 @@ public:
     DWORD avail=0,got=0;WCHAR out[2048]={};
     if(!connected()||!PeekNamedPipe(h,nullptr,0,nullptr,&avail,nullptr))return -1;
     if(!avail)return 0;
-    if(avail>sizeof(out)||avail%2||!ReadFile(h,out,avail,&got,nullptr)||got!=avail)return -1;
-    result.assign(out,got/2);close();return 1;
+    if((!streaming&&avail>sizeof(out))||avail%2||
+       !ReadFile(h,out,streaming?DWORD(sizeof(out)):avail,&got,nullptr)||!got||got%2||(!streaming&&got!=avail))return -1;
+    result.assign(out,got/2);
+    if(streaming&&result.rfind(L"~\t",0)==0)return 2;
+    close();return 1;
   }
 };
 
-class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfThreadMgrEventSink{
+class Tip final:public EeveeCoreV1{
   LONG refs=1;
   TfClientId client=TF_CLIENTID_NULL;
-  ComPtr<ITfThreadMgr> manager;
   ComPtr<ITfContext> context;
-  DWORD focusCookie=TF_INVALID_COOKIE;
-  bool listening=false,full=false,latin=false,bypass=false,allowHelper=false;
+  bool full=true,latin=false,bypass=false,allowHelper=false,inHelper=false;
+  // Only a root engine owns a language-bar slot. A child command keeps
+  // composing pinyin independently of the host's direct-input mode.
+  ComPtr<ITfLangBarItemMgr> modeItems;
+  ComPtr<ModeButton> modeButton;
+  bool attaching=false,stopped=false;
+  ULONGLONG retryMode=0;
+  void switchLanguage(){
+    if(stopped||bypass)return;
+    if(owner){owner->switchLanguage();return;}
+    clear();latin=!latin;
+    if(modeButton)modeButton->sync(latin);
+  }
+  static void clickMode(void* data){
+    ComPtr<Tip> self(static_cast<Tip*>(data));
+    ++self->callbacks;
+    try{self->switchLanguage();}catch(...){--self->callbacks;throw;}
+    --self->callbacks;
+  }
+  void disconnectMode(){
+    auto button=move(modeButton);auto items=move(modeItems);
+    if(!button)return;
+    button->detach();
+    if(items)items->RemoveItem(button.Get());
+    button->releaseSink();
+  }
   HWND popup=nullptr,foreground=nullptr,focusWindow=nullptr;
-  RECT anchor={};
+  RECT anchor={},artBox={};
+  ThemeIcon ball,paw;
+  BuddyLayers buddy;
+  BuddyMotion pose;
+  BuddySpeech voice;
+  void react(BuddySpeech::Event event){
+    auto now=GetTickCount64();
+    voice.say(event,now);
+    if(motion)pose.press(now);
+  }
+  PawHop hop;
+  RECT markBox={};
+  bool motion=false;
+  ULONGLONG wakeAt=0;
+  static constexpr UINT_PTR animationTimer=3;
+  void onLetter(){
+    voice.typed(GetTickCount64());
+    if(!motion||!popup)return;
+    auto now=GetTickCount64();
+    hop.press(now);pose.press(now);
+  }
+  void stopMotion(){
+    if(popup&&wakeAt)KillTimer(popup,animationTimer);
+    wakeAt=0;hop={};pose={};markBox={};artBox={};
+  }
+  void scheduleMotion(ULONGLONG now){
+    if(!popup)return;
+    UINT delay=motion&&!IsRectEmpty(&artBox)?pose.delay(now):0;
+    if(!writingCard()&&voice.shortLineUntil>now){
+      UINT expiry=UINT(voice.shortLineUntil-now);
+      if(!delay||delay>expiry)delay=expiry;
+    }
+    if(hop.active(now)&&!IsRectEmpty(&markBox))delay=32;
+    if(delay&&wakeAt&&wakeAt<=now+delay)return;
+    if(wakeAt)KillTimer(popup,animationTimer);
+    wakeAt=delay&&SetTimer(popup,animationTimer,delay,nullptr)?now+delay:0;
+  }
+  void animate(){
+    if(!popup||!wakeAt)return;
+    KillTimer(popup,animationTimer);wakeAt=0;
+    if(!composing()||!IsWindowVisible(popup)){stopMotion();return;}
+    if(!writingCard()&&voice.shortLineUntil&&GetTickCount64()>=voice.shortLineUntil){
+      voice.shortLineUntil=0;
+      InvalidateRect(popup,nullptr,FALSE);return;
+    }
+    if(hop.start&&!IsRectEmpty(&markBox))InvalidateRect(popup,&markBox,FALSE);
+    if(!hop.active(GetTickCount64()))hop={};
+    if(!IsRectEmpty(&artBox))InvalidateRect(popup,&artBox,FALSE);
+  }
+  bool ignoreClick=false;
   wstring klass,code,note,query;
+  WritingDraft writing;
+  // A command has its own popup, channel and original TSF context. The outer
+  // core can still serve ordinary typing in another document on this thread.
+  vector<ComPtr<Tip>> commands;
+  Tip* owner=nullptr; // only on child cards, cleared before the owner shuts down
+  // Command cards share the currently active engine's shortcuts. Keep physical
+  // VKs for routing and key-up pairing, logical strokes for the editor itself.
+  ShortcutMap bindings;
+  const ShortcutMap& shortcuts()const{return owner?owner->bindings:bindings;}
+  wstring keyLabel(Shortcut id)const{return shortcuts().label(id);}
+  struct Stroke{
+    WPARAM key;
+    unsigned mods;
+    bool unbound;
+    bool shift()const{return (mods&MOD_SHIFT)!=0;}
+    bool ctrl()const{return (mods&MOD_CONTROL)!=0;}
+    bool command()const{return !unbound&&key==VK_OEM_COMMA&&mods==MOD_SHIFT;}
+  };
+  static bool modifier(WPARAM k){
+    return k==VK_SHIFT||k==VK_LSHIFT||k==VK_RSHIFT||k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL||
+      k==VK_MENU||k==VK_LMENU||k==VK_RMENU||k==VK_LWIN||k==VK_RWIN;
+  }
+  static unsigned modifiers(){
+    return (held(VK_MENU)?MOD_ALT:0)|(held(VK_CONTROL)?MOD_CONTROL:0)|(held(VK_SHIFT)?MOD_SHIFT:0)|
+      ((held(VK_LWIN)||held(VK_RWIN))?MOD_WIN:0);
+  }
+  unsigned shortcutScope()const{
+    if(writing.active){
+      if(writingBusy()||!writing.answer.empty())return Answer;
+      return code.empty()?Draft:DraftCode;
+    }
+    return selecting?Lock:code.empty()?Host:Compose;
+  }
+  Stroke stroke(WPARAM raw,unsigned mods)const{
+    if(raw>=256||modifier(raw))return {raw,mods,true};
+    auto mapped=shortcuts().translate(raw,mods,shortcutScope());
+    return mapped?Stroke{mapped&255u,(mapped>>8)&15u,false}:Stroke{raw,mods,true};
+  }
+  bool composing()const{return writing.active||!code.empty();}
+  bool writingCard()const{return writing.active&&code.empty();}
+  bool writingBusy()const{return writing.active&&querying(L'i')&&!streamed;}
+  bool refilling()const{return writing.active&&querying(L'i')&&streamed;}
+  bool emptyWriting()const{
+    return writingCard()&&!writingBusy()&&writing.answer.empty()&&writing.spelling.empty()&&
+      writing.body.find_first_not_of(L" \t\r\n　")==wstring::npos;
+  }
   wstring prefix,recent,source;
   DWORD epoch=0;
   ULONGLONG lastCommit=0,autoDue=0;
@@ -185,25 +367,253 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
     epoch=active;
   }
   vector<wstring> choices;
-  int selected=0,scale=96;
-  bool eaten[256]={};
-  Channel channel;
+  // Display-only placeholders from the last page in this composition. These
+  // never participate in selection, pinning or model requests.
+  vector<wstring> preview;
+  wstring lastFooter;
+  bool rowsPresented=false;
+  ULONGLONG previewSince=0;
+  int selected=0,scale=96,widthDip=400,regionDpi=0;
+  const vector<wstring>& visibleRows()const{return preview.empty()?choices:preview;}
+  bool modelSlots=false,cloud=false,streamed=false;
+  size_t excludedBeforeStream=0;
+  int extraLabelWidth()const{return cloud?98:76;}
+  int rowSlots()const{
+    if(!allowHelper)return int(choices.size());
+    return modelSlots||visibleRows().size()>pageSize?totalSlots:pageSize;
+  }
+  // One BMP Han character per initial. Pins belong to this composition only.
+  wstring pins;
+  bool selecting=false,dragging=false;
+  int rangeStart=0,rangeEnd=0;
+  bool alignable(int row)const{
+    if(!preview.empty()||!allowHelper||full||code.empty()||row<0||row>=pageSize||row>=int(choices.size()))return false;
+    const auto& v=choices[row];
+    if(v.find_last_not_of(L"。？！，!?,.")!=code.size()-1)return false;
+    for(size_t i=0;i<code.size();i++)if(v[i]<0x3400||v[i]>0x9fff)return false;
+    return true;
+  }
+  bool fitsPins(const wstring& v)const{
+    if(pins.empty())return true;
+    if(v.find_last_not_of(L"。？！，!?,.")!=pins.size()-1)return false;
+    for(size_t i=0;i<pins.size();i++)if(pins[i]!=L'.'&&v[i]!=pins[i])return false;
+    return true;
+  }
+  void endSelection(){
+    selecting=false;dragging=false;
+    if(popup&&GetCapture()==popup)ReleaseCapture();
+  }
+  void normalizePins(){
+    if(pins.find_first_not_of(L'.')==wstring::npos)pins.clear();
+  }
+  void toggleRange(){
+    if(!alignable(selected)||!sameFocus()||disabled(context.Get())){endSelection();return;}
+    auto& text=choices[selected];
+    if(pins.empty())pins.assign(code.size(),L'.');
+    int first=min(rangeStart,rangeEnd),last=max(rangeStart,rangeEnd);
+    bool remove=true;
+    for(int i=first;i<=last;i++)if(pins[i]!=text[i])remove=false;
+    for(int i=first;i<=last;i++)pins[i]=remove?L'.':text[i];
+    normalizePins();endSelection();
+    request(L'q');
+  }
+  int rowAt(LPARAM b)const{
+    int dy=short(HIWORD(b))-px(40);
+    return dy<0?-1:MulDiv(dy,96,scale)/34;
+  }
+  int firstShown(int row)const{
+    if(!selecting||row!=selected)return 0;
+    RECT box={};GetClientRect(popup,&box);
+    int capacity=max(1,(int(box.right)-px(68))/max(1,px(16)));
+    return max(0,rangeEnd-capacity+1);
+  }
+  int columnAt(LPARAM b,int row,bool clip)const{
+    if(!alignable(row))return -1;
+    int dx=short(LOWORD(b))-px(41);
+    int pos=firstShown(row)+(dx<0?-1:dx/max(1,px(16)));
+    if(clip)return max(0,min(pos,int(code.size())-1));
+    return pos<0||pos>=int(code.size())?-1:pos;
+  }
+  bool mousePin(HWND w,LPARAM b,bool single){
+    if(!rowsPresented||!sameFocus()||query==L"settings"||querying(L'p'))return false;
+    int row=rowAt(b),pos=columnAt(b,row,false);
+    if(pos<0)return false;
+    stop();note.clear();selected=row;rangeStart=rangeEnd=pos;
+    selecting=true;dragging=!single;
+    if(single)toggleRange();
+    else{SetCapture(w);InvalidateRect(w,nullptr,FALSE);}
+    return true;
+  }
+  void pinKey(WPARAM k,bool shift){
+    if(k==VK_F3){
+      endSelection();pins.clear();request(L'q');return;
+    }
+    if(k==VK_F2||k==VK_ESCAPE){
+      if(selecting){endSelection();note.clear();show();return;}
+      if(!alignable(selected)){
+        note=L"锁定需要简拼与汉字逐字对应";show();return;
+      }
+      stop();note.clear();selecting=true;rangeStart=rangeEnd=0;
+    }else if(k==VK_UP||k==VK_DOWN){
+      int n=int(choices.size());
+      for(int d=1;d<n;d++){
+        int next=(selected+(k==VK_UP?-d:d)+n)%n;
+        if(alignable(next)){selected=next;break;}
+      }
+    }else if(k==VK_LEFT||k==VK_RIGHT){
+      rangeEnd=max(0,min(int(code.size())-1,rangeEnd+(k==VK_LEFT?-1:1)));
+      if(!shift)rangeStart=rangeEnd;
+    }else if(k==VK_RETURN||k==VK_SPACE){toggleRange();return;}
+    show();SetTimer(popup,1,140,nullptr);
+  }
+  struct Sheet{vector<wstring> values;wstring caption;int index;};
+  vector<Sheet> earlier,later;
+  vector<wstring> excluded;
+  bool atEnd=false,nextAfterQuick=false;
+  int pageDown=0,pageHover=0;
+  bool querying(wchar_t op)const{return !query.empty()&&towlower(query[0])==op;}
+  void resetPages(){
+    earlier.clear();later.clear();excluded.clear();
+    atEnd=nextAfterQuick=false;pageHover=pageDown=0;
+  }
+  void excludeCurrent(){
+    for(const auto& s:choices)
+      if(!s.empty()&&find(excluded.begin(),excluded.end(),s)==excluded.end())excluded.push_back(s);
+  }
+  bool pagerVisible()const{return allowHelper&&!visibleRows().empty()&&!selecting;}
+  bool canPage(int step)const{
+    if(!pagerVisible()||query==L"settings")return false;
+    if(step<0)return !earlier.empty()||querying(L'p');
+    return !querying(L'p')&&(!later.empty()||!atEnd);
+  }
+  RECT pageBox(HWND w,int step)const{
+    RECT r={};GetClientRect(w,&r);
+    int top=px(40+rowSlots()*34);
+    int right=r.right-px(step<0?93:8);
+    return {right-px(52),top+px(5),right,top+px(33)};
+  }
+  int pageHit(HWND w,LPARAM coords)const{
+    for(int step:{-1,1}){
+      auto box=pageBox(w,step);
+      if(canPage(step)&&PtInRect(&box,{short(LOWORD(coords)),short(HIWORD(coords))}))return step;
+    }
+    return 0;
+  }
+  void hoverPage(HWND w,int step){
+    if(step==pageHover)return;
+    pageHover=step;
+    if(step){
+      TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,w,0};
+      TrackMouseEvent(&track);
+    }
+    InvalidateRect(w,nullptr,FALSE);
+  }
+  void turnPage(int step){
+    if(!sameFocus()||!allowHelper||query==L"settings")return;
+    if(querying(L'q')&&step>0){nextAfterQuick=true;return;}
+    if(!canPage(step))return;
+    react(BuddySpeech::Flip);
+    bool cancel=querying(L'p');
+    stop();note.clear();pageHover=0;
+    if(!cancel){
+      auto& from=step<0?earlier:later;
+      auto& to=step<0?later:earlier;
+      if(from.empty()){
+        excludeCurrent();
+        request(L'p');return;
+      }
+      to.push_back({choices,source,selected});
+      auto sheet=move(from.back());from.pop_back();
+      choices=move(sheet.values);source=move(sheet.caption);selected=sheet.index;
+    }
+    show();SetTimer(popup,1,140,nullptr);
+  }
+  bool settingsHover=false,settingsDown=false;
+  BYTE eaten[256]={};
+  int callbacks=0;
+  Channel channel,receipt;
+  bool learnableField=false;
+  vector<wstring> waitingChoices;
+  ULONGLONG receiptDeadline=0;
+  void deliverChoices(){
+    if(!popup)return;
+    if(GetTickCount64()>=receiptDeadline)waitingChoices.clear();
+    // A fast first choice can arrive before the desktop helper has started.
+    // Retry only failed connections, never a successful write.
+    if(!waitingChoices.empty()&&receipt.connect(waitingChoices.front()))
+      waitingChoices.erase(waitingChoices.begin());
+    if(waitingChoices.empty())KillTimer(popup,2);
+  }
+  void notifyChoice(const wstring& selection){
+    if(!popup||!allowHelper)return;
+    if(waitingChoices.empty()){
+      if(receipt.connect(selection))return;
+      auto now=GetTickCount64();
+      if(!inHelper&&(!lastLaunch||now-lastLaunch>5000)){lastLaunch=now;startHelper();}
+      receiptDeadline=now+3000;
+      if(!SetTimer(popup,2,65,nullptr))return;
+    }
+    if(waitingChoices.size()<8)waitingChoices.push_back(selection);
+  }
   ULONGLONG since=0,lastLaunch=0,queueUntil=0,lastTry=0;
   int queued=-1;
   wchar_t queuedSuffix=0;
   int px(int x)const{return MulDiv(x,scale,96);}
-  bool sameFocus()const{
-    return foreground==GetForegroundWindow()&&(!focusWindow||focusWindow==GetFocus());
+  RECT settingsBox(HWND w)const{
+    RECT area={};GetClientRect(w,&area);
+    return {area.right-px(70),px(6),area.right-px(8),px(34)};
   }
-  void stop(){
+  bool overSettings(HWND w,LPARAM coords)const{
+    auto box=settingsBox(w);
+    return allowHelper&&PtInRect(&box,{short(LOWORD(coords)),short(HIWORD(coords))});
+  }
+  void hoverSettings(HWND w,bool over){
+    if(over==settingsHover)return;
+    settingsHover=over;
+    if(over){
+      TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,w,0};
+      TrackMouseEvent(&track);
+    }
+    auto box=settingsBox(w);InvalidateRect(w,&box,FALSE);
+  }
+  void openSettings(){
+    if(!allowHelper||code.empty()||!sameFocus()||query==L"settings")return;
+    stop();query=L"settings";since=GetTickCount64();lastTry=0;
+    note=L"正在打开设置…";show();SetTimer(popup,1,18,nullptr);tick();
+  }
+  // The WPF panel handles its own keys. Only a focused, writable chat
+  // composer in that same process opts into ordinary TSF composition.
+  bool acceptsEditor()const{
+    if(!inHelper)return true;
+    auto w=GetFocus();
+    return w&&w==GetActiveWindow()&&GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId()&&
+      GetPropW(w,L"EEVEE.Discussion.Input.v1")==w;
+  }
+  bool sameFocus()const{
+    return foreground==GetForegroundWindow()&&(!focusWindow||focusWindow==GetFocus())&&acceptsEditor();
+  }
+  void stop(bool keepPreview=false){
+    if(!keepPreview)preview.clear();
     if(popup)KillTimer(popup,1);
-    channel.close();query.clear();queued=-1;queuedSuffix=0;autoDue=0;
+    channel.close();query.clear();queued=-1;queuedSuffix=0;autoDue=0;streamed=false;
   }
   void clear(){
+    if(writing.active&&popup){
+      WritingWindows::observe(popup,false);
+      RemovePropW(popup,WritingWindows::card);
+    }
+    writing={};
+    stopMotion();endSelection();pins.clear();resetPages();widthDip=400;lastFooter.clear();rowsPresented=false;
     stop();choices.clear();code.clear();note.clear();source.clear();prefix.clear();context.Reset();selected=0;
+    learnableField=false;
+    ignoreClick=settingsDown=settingsHover=false;
+    if(popup&&GetCapture()==popup)ReleaseCapture();
     if(popup&&IsWindowVisible(popup)){ShowWindow(popup,SW_HIDE);NotifyWinEvent(EVENT_OBJECT_IME_HIDE,popup,OBJID_CLIENT,CHILDID_SELF);}
   }
   void destroy(){
+    auto children=move(commands);
+    for(auto& child:children){child->owner=nullptr;child->destroy();}
+    waitingChoices.clear();receipt.close();if(popup)KillTimer(popup,2);
     forget();clear();if(popup){DestroyWindow(popup);popup=nullptr;}
     if(!klass.empty()){UnregisterClassW(klass.c_str(),instance);klass.clear();}
   }
@@ -214,14 +624,93 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
       SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(obj));
     }
     if(!obj)return DefWindowProcW(w,msg,a,b);
+    struct Callback {
+      Tip* t;
+      explicit Callback(Tip* p):t(p){++t->callbacks;t->AddRef();InterlockedIncrement(&objects);}
+      ~Callback(){--t->callbacks;t->Release();InterlockedDecrement(&objects);}
+    } hold(obj);
     try{
+      if(msg==WM_NCDESTROY){
+        WritingWindows::observe(w,false);
+        RemovePropW(w,WritingWindows::card);
+        SetWindowLongPtrW(w,GWLP_USERDATA,0);
+      }
+      if(msg==WritingWindows::dismiss){
+        // An earlier click must not close a newly opened or edited prompt.
+        if(a&&reinterpret_cast<WPARAM>(GetPropW(w,WritingWindows::blank))==a&&obj->emptyWriting()){
+          if(obj->writing.following())obj->restorePreview();else obj->clear();
+        }
+        return 0;
+      }
+      if(msg==WM_LBUTTONDOWN&&obj->writing.active)
+        EnumWindows(WritingWindows::outside,reinterpret_cast<LPARAM>(w));
+      if(msg==WM_CLOSE){obj->clear();return 0;}
       if(msg==WM_PAINT){obj->paint(w);return 0;}
       if(msg==WM_TIMER&&a==1){obj->tick();return 0;}
+      if(msg==WM_TIMER&&a==2){obj->deliverChoices();return 0;}
+      if(msg==WM_TIMER&&a==animationTimer){obj->animate();return 0;}
       if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+      if(obj->writingCard()&&obj->writingWindow(w,msg,a,b))return 0;
+      if(msg==WM_RBUTTONDOWN){obj->mousePin(w,b,true);return 0;}
+      if(msg==WM_MOUSEMOVE){
+        if(obj->dragging){
+          int i=obj->columnAt(b,obj->selected,true);
+          if(i>=0&&i!=obj->rangeEnd){obj->rangeEnd=i;InvalidateRect(w,nullptr,FALSE);}
+          return 0;
+        }
+        bool over=obj->overSettings(w,b);
+        obj->hoverSettings(w,over);
+        int step=obj->pageHit(w,b);obj->hoverPage(w,step);
+        SetCursor(LoadCursorW(nullptr,over||step?IDC_HAND:IDC_ARROW));return 0;
+      }
+      if(msg==WM_MOUSELEAVE){obj->hoverSettings(w,false);obj->hoverPage(w,0);return 0;}
+      if(msg==WM_LBUTTONDOWN&&(obj->pageDown=obj->pageHit(w,b))!=0){
+        SetCapture(w);InvalidateRect(w,nullptr,FALSE);return 0;
+      }
+      if(msg==WM_LBUTTONDOWN&&obj->overSettings(w,b)){
+        obj->settingsDown=true;SetCapture(w);InvalidateRect(w,nullptr,FALSE);return 0;
+      }
+      if(msg==WM_LBUTTONDOWN&&(!obj->rowsPresented||PtInRect(&obj->artBox,POINT{short(LOWORD(b)),short(HIWORD(b))}))){
+        obj->ignoreClick=true;SetCapture(w);return 0;
+      }
+      if(msg==WM_LBUTTONUP&&obj->ignoreClick){
+        obj->ignoreClick=false;if(GetCapture()==w)ReleaseCapture();return 0;
+      }
+      if(msg==WM_LBUTTONDOWN&&obj->mousePin(w,b,false))return 0;
+      if(msg==WM_CAPTURECHANGED){
+        if(obj->dragging)obj->selecting=obj->dragging=false;
+        obj->ignoreClick=false;obj->settingsDown=false;obj->pageDown=0;InvalidateRect(w,nullptr,FALSE);return 0;
+      }
       if(msg==WM_LBUTTONUP){
+        if(obj->dragging){
+          int row=obj->selected;
+          int pos=obj->columnAt(b,row,true);
+          bool inside=obj->rowAt(b)==row&&pos>=0&&obj->sameFocus();
+          if(inside&&pos!=obj->rangeStart){obj->rangeEnd=pos;obj->toggleRange();}
+          else{
+            obj->endSelection();
+            if(inside&&obj->alignable(row))obj->chooseCandidate(row);
+            else InvalidateRect(w,nullptr,FALSE);
+          }
+          return 0;
+        }
+        if(obj->pageDown){
+          int step=obj->pageDown;obj->pageDown=0;
+          if(GetCapture()==w)ReleaseCapture();
+          if(step==obj->pageHit(w,b))obj->turnPage(step);
+          return 0;
+        }
+        if(obj->settingsDown){
+          bool inside=obj->overSettings(w,b);
+          obj->settingsDown=false;
+          if(GetCapture()==w)ReleaseCapture();
+          if(inside)obj->openSettings();
+          return 0;
+        }
+        if(!obj->rowsPresented||obj->query==L"settings"||obj->querying(L'p'))return 0;
         int y=short(HIWORD(b))-obj->px(40);
         int i=y>=0?y/std::max(1,obj->px(34)):-1;
-        if(i>=0&&i<int(obj->choices.size())&&obj->sameFocus())obj->commit(obj->choices[i]);
+        if(i>=0&&i<int(obj->choices.size())&&obj->sameFocus())obj->chooseCandidate(i);
         return 0;
       }
       if(msg==WM_ERASEBKGND)return 1;
@@ -238,44 +727,265 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
     return popup!=nullptr;
   }
   void paint(HWND w){
-    PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
-    auto mem=CreateCompatibleDC(dc);auto bmp=CreateCompatibleBitmap(dc,r.right,r.bottom);auto oldBmp=SelectObject(mem,bmp);
-    auto fill=[&](RECT box,COLORREF col){HBRUSH brush=CreateSolidBrush(col);FillRect(mem,&box,brush);DeleteObject(brush);};
-    fill(r,RGB(181,197,230));RECT in=r;InflateRect(&in,-1,-1);fill(in,RGB(255,255,255));
-    SetBkMode(mem,TRANSPARENT);
-    auto text=[&](const wstring& s,int left,int top,int right,int height,int size,COLORREF color,int weight=400){
-      auto f=CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-      auto old=SelectObject(mem,f);SetTextColor(mem,color);
-      RECT b={px(left),px(top),px(right),px(top+height)};
-      DrawTextW(mem,s.c_str(),-1,&b,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+    PAINTSTRUCT ps={};auto dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
+    auto now=GetTickCount64();
+    if(motion)pose.advance(now);
+    // Character updates never need to lay out the text or redraw the list.
+    if(!IsRectEmpty(&artBox)&&EqualRect(&ps.rcPaint,&artBox)){
+      int side=artBox.right-artBox.left,h=artBox.bottom-artBox.top;
+      SkinBuffer tile(dc,side,h);
+      if(tile.dc){
+        int edge=max(1,px(1));
+        tile.panel({0,edge-artBox.top,side,r.bottom-edge-artBox.top},0,0xFFFCF5,0xFFF8EA);
+        buddy.draw(tile.dc,pose,0,0,min(side,h));
+        BitBlt(dc,artBox.left,artBox.top,side,h,tile.dc,0,0,SRCCOPY);
+        EndPaint(w,&ps);scheduleMotion(now);return;
+      }
+    }
+    SkinBuffer canvas(dc,r.right,r.bottom);auto mem=canvas.dc;
+    if(!mem){EndPaint(w,&ps);return;}
+    const auto& rows=visibleRows();
+    int width=MulDiv(r.right,96,scale),bottom=40+34*rowSlots();
+    const COLORREF cocoa=RGB(73,43,32),chestnut=RGB(130,67,31),muted=RGB(116,82,57);
+    auto font=[&](int size,int weight,LPCWSTR face=L"Microsoft YaHei UI"){
+      return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,face);
+    };
+    auto text=[&](const wstring& s,int left,int top,int right,int height,int size,COLORREF color,int weight=400,
+                  bool center=false,LPCWSTR face=L"Microsoft YaHei UI"){
+      if(right<=left)return;
+      auto f=font(size,weight,face);auto old=SelectObject(mem,f);SetTextColor(mem,color);
+      RECT box={px(left),px(top),px(right),px(top+height)};
+      DrawTextW(mem,s.c_str(),-1,&box,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|(center?DT_CENTER:0));
       SelectObject(mem,old);DeleteObject(f);
     };
-    int width=MulDiv(r.right,96,scale);
-    text(code.size()>30?L"…"+code.substr(code.size()-30):code,15,0,width-107,40,17,RGB(34,66,178),600);
-    text(full?L"EEVEE  全拼":L"EEVEE  简拼",width-99,0,width-6,40,12,RGB(83,105,158));
-    int y=40;
-    for(int i=0;i<int(choices.size());i++,y+=34){
-      if(i==selected)fill({px(6),px(y),r.right-px(6),px(y+34)},RGB(230,238,255));
-      text(to_wstring(i+1),16,y,39,34,13,RGB(64,93,182));
-      text(choices[i],41,y,width-13,34,16,i==selected?RGB(24,59,162):RGB(36,46,66),i==selected?600:400);
+    if(writingCard()){
+      markBox={};
+      writing.draw(canvas,r,text,font,[&](int n){return px(n);},width,MulDiv(r.bottom,96,scale),writingBusy(),refilling()&&note.empty()?wstring(L"可上屏 · 补充中…"):note,voice,artBox,shortcuts());
+      if(IsRectEmpty(&artBox))artBox={px(8),px(7),px(8)+px(28),px(7)+px(28)};
+      else ball.draw(mem,102,px(13),px(11),px(20));
+      buddy.draw(mem,pose,artBox.left,artBox.top,artBox.right-artBox.left);
+      rowsPresented=BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY)!=0;
+      EndPaint(w,&ps);scheduleMotion(now);return;
     }
-    auto footer=source.empty()?L"空格上屏   Tab 切换拼音   Ctrl+G 补全   Ctrl+T 翻译":source+L"    Ctrl+G 补全   Ctrl+T 翻译";
-    text(note.empty()?footer:note,14,y,width-8,31,12,RGB(81,99,133));
-    BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);
-    SelectObject(mem,oldBmp);DeleteObject(bmp);DeleteDC(mem);EndPaint(w,&ps);
+    // Reserve enough room for the actual glyphs, including bold text, symbols,
+    // mixed scripts and DPI rounding. Shrink the illustration before any text.
+    int longest=0;
+    for(int weight:{400,600}){
+      auto f=font(16,weight);auto old=SelectObject(mem,f);
+      for(int i=0;i<min(int(rows.size()),pageSize);i++){
+        const auto& s=rows[i];
+        SIZE extent={};
+        if(GetTextExtentPoint32W(mem,s.c_str(),int(s.size()),&extent))longest=max(longest,int(extent.cx));
+        else longest=r.right;
+      }
+      SelectObject(mem,old);DeleteObject(f);
+    }
+    int regularBottom=min(bottom,40+34*pageSize);
+    int space=width-75-MulDiv(longest,96,scale);
+    int side=min(min(regularBottom-46,116),space);
+    if(side<50||selecting)side=0;
+    // Stable sizes avoid loading multiple raster variants as spelling grows.
+    side=side/4*4;
+    int artLeft=width-side-14,artTop=regularBottom-side-5;
+    artBox=side?RECT{px(artLeft),px(artTop),px(artLeft)+px(side),px(artTop)+px(side)}:RECT{};
+    auto box=[&](int x,int y,int right,int base,int radius,DWORD color,DWORD end=0){
+      canvas.panel({px(x),px(y),px(right),px(base)},px(radius),color,end);
+    };
+    bool talking=voice.shortLineUntil>now&&side>=100&&artTop>=76;
+    auto rowEnd=[&](int y){return side&&y<regularBottom&&y+33>artTop-(talking?34:0)?artLeft-7:width-8;};
+    // The cream sheet, header and footer are a single rounded surface.
+    canvas.panel(r,0,0xD4A878);
+    RECT inner=r;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
+    canvas.panel(inner,px(12),0xFFFCF5,0xFFF8EA);
+    box(11,bottom,width-11,bottom+1,0,0xEDDCC6);
+    if(bottom>regularBottom){
+      box(8,regularBottom,width-8,bottom-2,10,0xF0F4E5,0xF6F6E8);
+    }
+    if(allowHelper){
+      auto tile=settingsBox(w);
+      canvas.panel(tile,px(9),settingsDown&&settingsHover?0xEDC599:settingsHover?0xF8D9AD:0xF7EAD6);
+    }
+    for(int i=0,y=40;i<int(rows.size());++i,y+=34){
+      if(rows[i].empty())continue;
+      bool active=i==selected;
+      if(active)box(8,y,rowEnd(y),y+33,9,0xFFE4AC,0xFFDB9D);
+      box(14,y+6,35,y+27,7,active?0xA04C22:i>=pageSize?0xD8E5C9:0xF6EAD8);
+      if(alignable(i)&&(selecting||!pins.empty())){
+        int start=firstShown(i);
+        for(int j=start;j<int(code.size());j++){
+          int x=px(41)+(j-start)*px(16);
+          if(x+px(16)>r.right-px(8))break;
+          if(selecting&&active&&j>=min(rangeStart,rangeEnd)&&j<=max(rangeStart,rangeEnd))
+            canvas.panel({x,px(y+4),x+px(16),px(y+30)},0,0xFFB557);
+          if(!pins.empty()&&pins[j]!=L'.')
+            canvas.panel({x,px(y+28),x+px(16),px(y+31)},0,0x009072);
+        }
+      }
+    }
+    if(pagerVisible()){
+      for(int step:{-1,1}){
+        auto key=pageBox(w,step);
+        DWORD bg=!canPage(step)?0xF7EFE1:pageHover!=step?0xF6E3C5:pageDown==step?0xEDBF82:0xFFD79E;
+        canvas.panel(key,px(9),bg);
+      }
+    }
+    SetBkMode(mem,TRANSPARENT);
+    if(side)ball.draw(mem,102,px(13),px(10),px(20));
+    else buddy.draw(mem,pose,px(8),px(6),px(28));
+    int modeEnd=width-(allowHelper?78:10);
+    // Always keep the most recently typed letters in view.
+    auto inputFont=font(18,700,L"Segoe UI");auto previous=SelectObject(mem,inputFont);
+    const auto input=writing.active?L"<"+writing.body+L" "+code:code;
+    auto spelling=input;SIZE measured={};
+    if(GetTextExtentPoint32W(mem,input.data(),int(input.size()),&measured)&&measured.cx>px(modeEnd-126)){
+      size_t offset=0;
+      do{
+        spelling=L"…"+input.substr(++offset);
+        GetTextExtentPoint32W(mem,spelling.data(),int(spelling.size()),&measured);
+      }while(offset<input.size()&&measured.cx>px(modeEnd-126));
+    }
+    SelectObject(mem,previous);DeleteObject(inputFont);
+    text(spelling,41,0,modeEnd-85,39,18,cocoa,700,false,L"Segoe UI");
+    text(writing.active?L"指令":L"EEVEE",modeEnd-77,0,modeEnd-36,40,13,chestnut,700,false,L"Segoe UI");
+    text(full?L"混拼":L"简拼",modeEnd-32,0,modeEnd,40,12,muted,500);
+    if(allowHelper){
+      text(L"\xE713",width-65,6,width-46,28,14,chestnut,400,true,L"Segoe MDL2 Assets");
+      text(L"设置",width-42,6,width-10,28,13,chestnut,500);
+    }
+    if(talking){
+      int cx=artLeft+side/2;
+      box(artLeft,artTop-34,width-14,artTop-8,10,0xFCE8C2);
+      for(int i=0;i<6;i++)box(cx-6+i,artTop-8+i,cx+6-i,artTop-7+i,0,0xFCE8C2);
+      text(voice.shortLine,artLeft+3,artTop-34,width-17,26,13,chestnut,500,true);
+    }
+    if(side)buddy.draw(mem,pose,artBox.left,artBox.top,px(side));
+    markBox={};
+    int y=40;
+    for(int i=0;i<int(rows.size());++i,y+=34){
+      if(rows[i].empty())continue;
+      bool active=i==selected;
+      int end=rowEnd(y);
+      if(i>=pageSize){
+        end=width-extraLabelWidth();
+        text(cloud?L"Codex 原句":L"千问原句",end,y,width-12,33,12,RGB(77,105,61),500,true);
+      }
+      text(to_wstring(i+1),14,y,35,33,13,active?RGB(255,251,240):muted,600,true,L"Segoe UI");
+      text(rows[i].substr(firstShown(i)),41,y,end-5,33,16,active?RGB(84,39,16):cocoa,active?600:400);
+      if(active&&i<pageSize&&end-41>=MulDiv(longest,96,scale)+36){
+        markBox={px(end-34),px(y+1),px(end-3),px(y+31)};
+        double lift=hop.lift(now);
+        if(lift>1.){
+          int spread=int(lift*.5);
+          box(end-22-spread,y+25,end-14+spread,y+27,1,0xEDB66D);
+          if(lift>3.){
+            box(end-32,y+10,end-27,y+11,0,0xBF6726);
+            box(end-30,y+8,end-29,y+13,0,0xBF6726);
+            box(end-9,y+6,end-6,y+9,1,0xD58032);
+          }
+        }
+        paw.draw(mem,103,px(end-26),px(y+8)-int(lift*scale/96.+.5),px(16));
+      }
+    }
+    if(bottom>regularBottom&&rows.size()<=pageSize){
+      wstring status=querying(L'a')||querying(L'r')?L"千问正在推断…":autoDue||querying(L'q')?L"停顿后显示千问原句":
+        code.size()<2?L"继续输入，停顿后显示千问原句":L"暂无其他千问原句";
+      if(cloud)status=querying(L'a')||querying(L'r')?L"Codex 正在补全…":autoDue?L"停顿后发送至 Codex":
+        querying(L'q')||code.size()<2?L"Codex 云端补全":L"暂无其他 Codex 原句";
+      if(writing.active&&cloud){
+        if(querying(L'g')||querying(L'a')||querying(L'r'))status=L"Codex 正在补全指令 · 仅文字";
+        else if(code.size()<2)status=L"再输入一个字母自动补全，或按 "+keyLabel(Shortcut::Complete);
+        else if(autoDue)status=L"停顿后补全指令 · 仅文字";
+      }
+      if(streamed)status=L"首条可选，正在补全其余候选…";
+      text(status,15,regularBottom,width-15,bottom-regularBottom-2,13,RGB(89,110,74),400,true);
+    }
+    y=bottom;
+    auto label=source;
+    if(pagerVisible()&&label.rfind(L"本机千问 · ",0)==0)label.erase(0,2);
+    const auto confirm=keyLabel(Shortcut::Confirm),complete=keyLabel(Shortcut::Complete);
+    auto footer=label.empty()?confirm+L"上屏   "+keyLabel(Shortcut::Spelling)+L" 切换拼音":
+      label+L"   "+complete+L" 补全";
+    if(!full&&allowHelper&&alignable(selected)){
+      if(label.rfind(L"语法快选",0)==0)label.replace(0,4,L"语法");
+      footer=(label.empty()?L"简拼":label)+L"   "+keyLabel(Shortcut::LockWord)+L" 锁字   "+complete+L" 补全";
+    }
+    if(label.find(L" · 任务 ")!=wstring::npos||label.find(L" · 项目 ")!=wstring::npos)footer=label;
+    if(writing.active){
+      footer=confirm+L"选字";
+      if(cloud)footer=source.rfind(L"Codex",0)==0?L"Codex · 仅文字   "+footer:footer+L"   "+complete+L" 文字补全";
+      footer+=L"   "+keyLabel(Shortcut::Generate)+(writing.attach?L" 附整窗截图生成":L" 仅文字生成");
+    }
+    if(!pins.empty())footer=L"已锁定   "+keyLabel(Shortcut::LockWord)+L" 调整   "+keyLabel(Shortcut::Unlock)+L" 全部解锁";
+    if(selecting)footer=keyLabel(Shortcut::Left)+L" "+keyLabel(Shortcut::Right)+L" 移动   "+
+      keyLabel(Shortcut::ExtendLeft)+L" "+keyLabel(Shortcut::ExtendRight)+L" 扩选   "+
+      confirm+L" 锁定或解锁   "+keyLabel(Shortcut::Cancel)+L" 返回";
+    // Row badges are stable ordinals. Show the selected row's binding even
+    // when a custom chord is too wide to fit inside its badge.
+    if(!selecting&&selected>=0&&selected<totalSlots&&selected<int(rows.size())&&!rows[selected].empty()){
+      auto pick=keyLabel(Shortcut(unsigned(Shortcut::Pick1)+selected));
+      auto ordinal=to_wstring(selected+1);
+      if(pick!=ordinal)footer=pick+L" 选第"+ordinal+L"项   "+footer;
+    }
+    if(pagerVisible()){
+      for(int step:{-1,1}){
+        int x=width-(step<0?145:60);
+        text(step<0?L"‹ 上页":L"下页 ›",x,y+5,x+52,28,13,canPage(step)?chestnut:RGB(164,139,111),500,true);
+      }
+      text(to_wstring(earlier.size()+1),width-93,y+5,width-60,28,14,cocoa,700,true,L"Segoe UI");
+    }
+    // A fast refresh should not flash a one-frame status message.
+    if(preview.empty())lastFooter=note.empty()?footer:note;
+    const auto& message=preview.empty()||note.empty()?lastFooter:note;
+    text(message,14,y,width-(pagerVisible()?150:8),38,12,muted);
+    // A response can arrive before WM_PAINT. A click between the two must
+    // not select a new word at the old word's screen position.
+    bool displayed=BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY)!=0;
+    rowsPresented=displayed&&preview.empty();
+    EndPaint(w,&ps);scheduleMotion(now);
   }
   void show(){
-    if(!popup||code.empty())return;
+    if(!popup||!composing())return;
+    rowsPresented=false;
     bool visible=IsWindowVisible(popup)!=0;
-    MONITORINFO info={sizeof(info)};GetMonitorInfoW(MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST),&info);
-    RECT area=info.rcWork;int width=360;
-    for(auto& s:choices)width=max(width,min(780,70+int(s.size())*16));
-    int cw=min(px(width),int(area.right-area.left)),ch=px(71+int(choices.size())*34);
+    MONITORINFO info={sizeof(info)};
+    auto monitor=writing.positioned?MonitorFromPoint(writing.position,MONITOR_DEFAULTTONEAREST):MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(monitor,&info);
+    // Reserve the full page including model alternatives from the first letter. Let long results
+    // widen the popup once, then keep that width until commit/cancellation.
+    RECT area=info.rcWork;
+    const auto& rows=visibleRows();
+    for(int i=0;i<int(rows.size());i++)
+      widthDip=max(widthDip,min(780,(i>=pageSize?extraLabelWidth()+46:70)+int(rows[i].size())*16));
+    int cw=min(px(widthDip),int(area.right-area.left));
+    int height=writingCard()?writing.height(popup,cw,scale,voice.enabled):78+rowSlots()*34;
+    int ch=min(px(height),int(area.bottom-area.top));
     int x=max(int(area.left),min(int(anchor.left),int(area.right)-cw));
     int y=anchor.bottom+px(5);
     if(y+ch>area.bottom)y=max(int(area.top),int(anchor.top)-ch-px(4));
-    SetWindowPos(popup,HWND_TOPMOST,x,y,cw,ch,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    SetWindowRgn(popup,CreateRoundRectRgn(0,0,cw+1,ch+1,px(14),px(14)),TRUE);
+    if(writing.positioned){
+      x=max(int(area.left),min(int(writing.position.x),int(area.right)-cw));
+      y=max(int(area.top),min(int(writing.position.y),int(area.bottom)-ch));
+    }
+    RECT current={};GetWindowRect(popup,&current);
+    bool resized=current.right-current.left!=cw||current.bottom-current.top!=ch;
+    if(writing.active){
+      if(!visible)SetPropW(popup,WritingWindows::card,reinterpret_cast<HANDLE>(1));
+      WritingWindows::observe(popup,emptyWriting());
+      if(!writing.dragged&&(!visible||resized)){
+        WritingWindows::Placement layout{popup};
+        layout.place(area,x,y,cw,ch,px(8));
+        writing.positioned=true;writing.position={x,y};
+      }
+    }
+    if(resized||regionDpi!=scale){
+      auto round=CreateRoundRectRgn(0,0,cw+1,ch+1,px(26),px(26));
+      if(round){
+        if(SetWindowRgn(popup,round,FALSE))regionDpi=scale;
+        else DeleteObject(round);
+      }
+    }
+    if(!visible||resized||x!=current.left||y!=current.top)
+      SetWindowPos(popup,HWND_TOPMOST,x,y,cw,ch,SWP_NOACTIVATE|SWP_NOCOPYBITS|(visible?0:SWP_SHOWWINDOW));
     InvalidateRect(popup,nullptr,FALSE);
     NotifyWinEvent(visible?EVENT_OBJECT_IME_CHANGE:EVENT_OBJECT_IME_SHOW,popup,OBJID_CLIENT,CHILDID_SELF);
   }
@@ -285,10 +995,19 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
     checkScope(c);
     scale=GetDpiForWindow(focusWindow?focusWindow:foreground);if(!scale)scale=96;
     ComPtr<Session> s;s.Attach(new Session(c,L""));
-    s->readPrefix=epoch!=0;
+    s->readPrefix=!writing.active&&epoch!=0;
     HRESULT result=E_FAIL;
     auto hr=c->RequestEditSession(client,s.Get(),TF_ES_READ|TF_ES_SYNC,&result);
     if(FAILED(hr)||FAILED(result)||s->blocked){forget();return false;}
+    learnableField=allowHelper&&s->canLearn;
+    if(writing.active){
+      if(!allowHelper||!s->canCommand())return false;
+      writing.field=s->field;
+    }
+    voice.begin();
+    writing.codex=cloud=codexEnabled();
+    writing.canAttach=writing.attach=writing.active&&cloud&&learnableField&&writingShotEnabled();
+    modelSlots=allowHelper&&(!cloud||learnableField||writing.active)&&reserveModelSlots(cloud);
     prefix=move(s->prefix);
     if(s->hasRect)anchor=s->caret;
     else{
@@ -300,195 +1019,837 @@ class Tip final:public ITfTextInputProcessorEx, public ITfKeyEventSink, public I
       }
     }
     if(!createPopup())return false;
+    BOOL enabled=FALSE;
+    motion=SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
     context=c;
     return true;
   }
-  bool commit(wstring text){
-    if(!context||text.empty()||!sameFocus()||disabled(context.Get())){clear();return false;}
+  void chooseCandidate(int i,wchar_t suffix=0){
+    if(i<0||i>=int(choices.size())||choices[i].empty())return;
+    auto choice=choices[i];
+    auto text=choice;if(suffix)text+=suffix;
+    commit(move(text),move(choice));
+  }
+  bool commit(wstring text,wstring chosen=L"",bool finalWriting=false){
+    if(!context||text.empty()||!sameFocus()||disabled(context.Get())){
+      if(writing.active)floatWriting();else clear();
+      return false;
+    }
+    if(writing.active&&!finalWriting){addWriting(text);return true;}
     auto ctx=context;
+    // Snapshot before the synchronous edit. The host may change focus during insertion.
+    wstring learned;
+    if(!finalWriting&&learnableField&&!chosen.empty()&&chosen!=code&&chosen.size()<=96)
+      learned=wstring(full?L"L\t":L"l\t")+code+L"\t"+chosen;
     stop();
     ComPtr<Session> s;s.Attach(new Session(ctx.Get(),text));
     HRESULT result=E_FAIL;
     HRESULT hr=ctx->RequestEditSession(client,s.Get(),TF_ES_SYNC|TF_ES_READWRITE,&result);
     if(SUCCEEDED(hr)&&SUCCEEDED(result)){
-      if(context==ctx&&sameFocus()&&epoch&&epoch==contextEpoch()){
+      // Only confirmed candidates go to the local helper, never prefix/recent or
+      // a punctuation key used to confirm. No wait for the SQLite write.
+      if(s->inserted&&s->canLearn&&!learned.empty())notifyChoice(learned);
+      if(!finalWriting&&context==ctx&&sameFocus()&&epoch&&epoch==contextEpoch()){
         recent+=text;
-        if(recent.size()>120)recent.erase(0,recent.size()-120);
+        if(recent.size()>3000)recent.erase(0,recent.size()-3000);
         if(!recent.empty()&&IS_LOW_SURROGATE(recent.front()))recent.erase(0,1);
         lastContext=ctx.Get();lastWindow=foreground;lastControl=focusWindow;lastCommit=GetTickCount64();
       }else forget();
       clear();return true;
     }
     if(s->blocked){clear();return false;}
-    note=L"当前文本框未接受输入，请重试或按 Esc 取消";show();SetTimer(popup,1,180,nullptr);return false;
+    note=L"当前文本框未接受输入，请重试或按 "+keyLabel(Shortcut::Cancel)+L" 取消";show();SetTimer(popup,1,180,nullptr);return false;
   }
-  void tick(){
-    if(code.empty())return;
-    if(!sameFocus()||disabled(context.Get())){forget();clear();return;}
-    auto now=GetTickCount64();
-    if(query.empty()){
-      if(autoDue&&now>=autoDue){autoDue=0;request(L'a');}
+  // The prompt owns a normal pinyin sub-composition. Finishing one word
+  // must not release the TSF context, write to the host, or train habits.
+  void finishWord(){
+    stop();stopMotion();endSelection();pins.clear();resetPages();
+    choices.clear();code.clear();note.clear();source.clear();selected=0;
+    lastFooter.clear();widthDip=480;rowsPresented=false;
+  }
+  void refreshWriting(){
+    show();
+    if(writing.floating&&!writingBusy()&&!refilling())KillTimer(popup,1);
+    else SetTimer(popup,1,querying(L'i')?55:160,nullptr);
+  }
+  bool startWriting(ITfContext* c){
+    writing.active=true;
+    if(!begin(c)||!writing.active){clear();return false;}
+    claimWriting();
+    finishWord();react(BuddySpeech::Open);refreshWriting();return true;
+  }
+  // Only one card can receive keys from a given field. Starting another
+  // request there leaves its predecessor accessible via "回原窗口" only.
+  void claimWriting(){
+    writing.parked=false;
+    if(!owner)return;
+    auto siblings=owner->commands;
+    for(auto& other:siblings){
+      if(other.Get()==this||!other->writing.active||other->context!=context||
+         other->foreground!=foreground||other->focusWindow!=focusWindow)continue;
+      other->writing.parked=true;
+      other->floatWriting();
+    }
+  }
+  void floatWriting(){
+    if(!writing.active)return;
+    if(refilling()&&!writing.navigation)stop();
+    if(emptyWriting()){
+      if(!writing.following()){clear();return;}
+      restorePreview();
+    }
+    if(writing.floating)return;
+    writing.floating=true;
+    writing.pressed=0;
+    if(!code.empty()){
+      // Preserve the unconfirmed pinyin but never deliver a queued choice
+      // from a control that is no longer the active input target.
+      writing.spelling=code;
+      finishWord();
+    }
+    refreshWriting();
+  }
+  void resumeWriting(){
+    if(!writing.floating)return;
+    writing.floating=false;writing.pressed=0;
+    if(!writingBusy()&&writing.answer.empty()&&!writing.spelling.empty()){
+      code=move(writing.spelling);writing.spelling.clear();request(L'q');
+    }else refreshWriting();
+  }
+  bool originalDocument()const{
+    if(!sameFocus()||!context)return false;
+    // A single Chromium HWND can host multiple independent text fields.
+    // Resolve the actual TSF input context again for mouse-only actions.
+    using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
+    auto mod=GetModuleHandleW(L"msctf.dll");
+    auto current=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
+    ComPtr<ITfThreadMgr> mgr;ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
+    return current&&SUCCEEDED(current(&mgr))&&mgr&&SUCCEEDED(mgr->GetFocus(&doc))&&doc&&
+      SUCCEEDED(doc->GetTop(&top))&&top==context&&!disabled(top.Get());
+  }
+  void addWriting(const wstring& text){
+    if(!writing.append(text))note=L"指令最多 720 个字符";
+    else{finishWord();onLetter();}
+    refreshWriting();
+  }
+  void followWriting(bool reject=false){
+    if(writing.turn.empty()||writing.answer.empty())return;
+    writing.previous={move(writing.body),move(writing.spelling),move(writing.answer),move(writing.parent),move(writing.dialogue),writing.attach,writing.asking,move(writing.picks),writing.rejected};
+    writing.rejected=reject;
+    writing.picks={};
+    writing.asking=false;
+    writing.parent=move(writing.turn);writing.turn.clear();
+    writing.body.clear();writing.spelling.clear();writing.answer.clear();
+    writing.offset=0;finishWord();react(reject?BuddySpeech::Rethink:BuddySpeech::Follow);refreshWriting();
+  }
+  void restorePreview(){
+    finishWord();
+    auto& old=writing.previous;
+    writing.body=move(old.body);writing.spelling=move(old.spelling);
+    writing.answer=move(old.answer);writing.turn=move(writing.parent);
+    writing.parent=move(old.parent);writing.attach=old.attach;
+    writing.rejected=old.rejected;
+    writing.dialogue=move(old.dialogue);writing.asking=old.asking;writing.picks=move(old.picks);
+    old={};writing.offset=0;react(writing.picks.rows.empty()?BuddySpeech::Result:BuddySpeech::Options);refreshWriting();
+  }
+  void editWriting(){
+    react(BuddySpeech::Edit);
+    stop();writing.turn.clear();writing.answer.clear();writing.picks={};writing.asking=false;writing.offset=0;note.clear();
+    code=move(writing.spelling);writing.spelling.clear();
+    if(writing.floating){writing.spelling=move(code);code.clear();refreshWriting();}
+    else if(!code.empty())request(L'q');else refreshWriting();
+  }
+  void submitWriting(){
+    if(writingBusy()||!writing.answer.empty())return;
+    if(!sameFocus()||disabled(context.Get())){floatWriting();return;}
+    if(writing.body.size()+code.size()>WritingDraft::limit){
+      note=L"指令最多 720 个字符";refreshWriting();return;
+    }
+    if(code.empty()&&writing.body.find_first_not_of(L" 　")==wstring::npos){
+      note=L"请先输入指令   "+keyLabel(Shortcut::Literal)+L" 可输入原文";refreshWriting();return;
+    }
+    // Recheck for every command, including text-only submissions. A URL
+    // permits an explicit request without enabling learning or screenshots.
+    auto original=context;
+    ComPtr<Session> check;check.Attach(new Session(original.Get(),L""));
+    HRESULT result=E_FAIL;
+    auto hr=original->RequestEditSession(client,check.Get(),TF_ES_READ|TF_ES_SYNC,&result);
+    if(context!=original||!sameFocus()||!writing.active||disabled(original.Get())){floatWriting();return;}
+    if(FAILED(hr)||FAILED(result)||!check->canCommand()||check->field!=writing.field||!focusWindow){
+      note=L"输入框已变化或受保护，请重新打开";refreshWriting();return;
+    }
+    if(writing.attach&&(!check->canLearn||!codexEnabled()||!writingShotEnabled())){
+      note=L"当前窗口无法附图，请切换为仅文字";refreshWriting();return;
+    }
+    // Keep the displayed interpretation, including a streamed first choice.
+    // Never submit a stale placeholder while the fast lookup is pending.
+    if(!code.empty()&&preview.empty()&&selected<int(choices.size())&&!choices[selected].empty()&&
+       (selected!=0||!source.empty()||!pins.empty())){
+      if(!writing.append(choices[selected])){note=L"指令最多 720 个字符";show();return;}
+    }else writing.spelling=code;
+    finishWord();
+    // Use only the current TSF selection, never the popup anchor (which
+    // may have fallen back to a mouse position). Send no selected text.
+    wstring mark;
+    RECT bounds={};
+    const auto& r=check->caret;
+    if(writing.attach&&check->visibleRange&&GetWindowRect(foreground,&bounds)&&
+       bounds.right>bounds.left&&bounds.bottom>bounds.top&&r.left>=bounds.left&&r.right>=r.left&&
+       r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom){
+      auto x=[&](LONG p){return to_wstring(MulDiv(p-bounds.left,10000,bounds.right-bounds.left));};
+      auto y=[&](LONG p){return to_wstring(MulDiv(p-bounds.top,10000,bounds.bottom-bounds.top));};
+      mark=x(r.left)+L","+y(r.top)+L","+x(r.right)+L","+y(r.bottom);
+    }
+    query=(writing.attach?(mark.empty()?L"i3+\t":L"i4+\t"):L"i3\t")+writing.body+L"\t"+writing.spelling+(full?L"\tf\t":L"\ts\t")+writing.parent;
+    if(writing.codex&&!writing.parent.empty()&&writing.rejected)query+=L"#0";
+    else if(writing.codex&&!writing.parent.empty()&&!writing.previous.picks.rows.empty())
+      query+=L"#"+to_wstring(1+writing.previous.picks.current);
+    query+=L"\t"+wstring(1,writing.field)+L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(foreground))+
+           L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(focusWindow));
+    if(!mark.empty())query+=L"\t"+mark;
+    if(writing.codex)query=(writing.chatOnly?L"if\t":L"i~j\t")+query;
+    react(BuddySpeech::Working);
+    since=GetTickCount64();lastTry=0;refreshWriting();tick();
+  }
+  void writingResponse(int status,const wstring& response){
+    if(status>0&&response==L"~\tchat"){clear();return;}
+    if(query.rfind(L"it\t",0)==0){
+      stop();note=status>0&&response.rfind(L"!\t",0)==0?response.substr(2):L"转聊天失败，请重试";
+      refreshWriting();return;
+    }
+    if(status==2&&(!writing.floating||writing.navigation)){streamed=true;since=GetTickCount64();}
+    else stop();
+    writing.offset=0;writing.picks={};
+    if(status>0&&writing.picks.read(response,writing.turn,writing.dialogue)){
+      writing.asking=false;writing.previous={};
+      if(writing.dialogue.rfind(L"网址",0)==0)writing.attach=false;
+      react(BuddySpeech::Options);
+      writing.picks.choose(0,writing.answer);note.clear();refreshWriting();return;
+    }
+    bool linked=response.size()>36&&(response.rfind(L"+@\t",0)==0||response.rfind(L"?@\t",0)==0)&&response[35]==L'\t'&&
+      all_of(response.begin()+3,response.begin()+35,[](wchar_t c){return iswxdigit(c)!=0;});
+    size_t labelEnd=linked?response.find(L'\t',36):wstring::npos;
+    linked=linked&&labelEnd>36&&labelEnd<=100;
+    size_t start=linked?labelEnd+1:2;
+    if(status>0&&response.size()>start&&(linked||response.rfind(L"+\t",0)==0)&&
+       none_of(response.begin()+start,response.end(),[](wchar_t c){return c<32&&c!=L'\n';})){
+      writing.asking=linked&&response[0]==L'?';
+      writing.turn=linked?response.substr(3,32):L"";
+      writing.dialogue=linked?response.substr(36,labelEnd-36):L"";
+      // UI Automation may resolve an address bar even when TSF reported text.
+      if(writing.dialogue.rfind(L"网址 · ",0)==0)writing.attach=false;
+      react(writing.asking?BuddySpeech::Ask:BuddySpeech::Result);
+      writing.previous={};writing.answer=response.substr(start);note.clear();refreshWriting();return;
+    }
+    editWriting();
+    if(!writing.active)return;
+    note=status>0&&response.rfind(L"!\t",0)==0?response.substr(2):L"指令未完成，按 "+keyLabel(Shortcut::Generate)+L" 重试";
+    show();
+  }
+  void writingAction(int button,bool mouse=false){
+    if(!writing.active)return;
+    if(button>=10&&!writingBusy()){
+      int last=writing.picks.current;
+      if(writing.picks.choose(button-10,writing.answer)){
+        if(last!=writing.picks.current)react(BuddySpeech::Browse);
+        writing.offset=0;note.clear();InvalidateRect(popup,nullptr,FALSE);
+      }
       return;
     }
-    bool fast=towlower(query[0])==L'q';
-    bool automatic=towlower(query[0])==L'a';
-    if(queued>=0&&now>=queueUntil){
-      queued=-1;note=L"还在生成候选，请稍后按空格确认";show();
+    if(button==4){clear();return;}
+    if(button==5){
+      if(writing.copy(popup)){note=L"已复制";react(BuddySpeech::Copied);}
+      else note=L"复制失败，请重试";
+      InvalidateRect(popup,nullptr,FALSE);return;
     }
-    if(now-since>(fast?4200:56000)){
-      stop();note=L"服务未就绪，回车保留原文，Esc 取消";show();SetTimer(popup,1,180,nullptr);return;
+    if(button==7&&!writingBusy()&&writing.codex){
+      if(!writing.turn.empty()&&!writing.answer.empty()){
+        stop();query=L"it\t"+writing.turn;since=GetTickCount64();lastTry=0;
+        note=L"正在打开聊天…";refreshWriting();tick();return;
+      }
+      if(!writing.floating&&writing.answer.empty()){
+        writing.chatOnly=!writing.chatOnly;react(writing.chatOnly?BuddySpeech::Chat:BuddySpeech::Insert);note.clear();refreshWriting();
+      }
+      return;
+    }
+    if(query.rfind(L"it\t",0)==0){
+      if(button==2){stop();note.clear();refreshWriting();}
+      return;
+    }
+    if(button==2&&writingBusy()){editWriting();return;}
+    if(writing.floating||!sameFocus()||disabled(context.Get())||(mouse&&!originalDocument())){
+      floatWriting();
+      if(!writing.active)return;
+      if((button==1||button==6)&&!writingBusy()){
+        if(foreground!=GetForegroundWindow()&&IsWindow(foreground)&&
+           GetWindowThreadProcessId(foreground,nullptr)==GetCurrentThreadId()){
+          if(IsIconic(foreground))ShowWindowAsync(foreground,SW_RESTORE);
+          SetForegroundWindow(foreground);
+        }
+        if(originalDocument()){claimWriting();note.clear();resumeWriting();if(button==6)followWriting();}
+        else{note=L"请点回原输入框，或直接复制";InvalidateRect(popup,nullptr,FALSE);}
+      }
+      return;
+    }
+    if(button==3&&writing.canAttach&&!writing.navigation&&!writingBusy()&&writing.answer.empty()){
+      writing.attach=!writing.attach;react(writing.attach?BuddySpeech::Picture:BuddySpeech::Plain);note.clear();refreshWriting();return;
+    }
+    if(button==8){if(writing.canReject()&&!writingBusy())followWriting(true);return;}
+    if(button==6){followWriting();return;}
+    if(button==2){editWriting();return;}
+    if(button!=1||writingBusy())return;
+    if(writing.asking){followWriting();return;}
+    if(!writing.answer.empty())commit(writing.answer,L"",true);
+    else submitWriting();
+  }
+  bool writingWindow(HWND w,UINT msg,WPARAM a,LPARAM b){
+    if(msg==WM_CAPTURECHANGED){writing.pressed=0;writing.moving=false;return true;}
+    if(msg==WM_MOUSEWHEEL){
+      writing.scroll(-int(short(HIWORD(a)))*px(64)/WHEEL_DELTA);
+      InvalidateRect(w,nullptr,FALSE);return true;
+    }
+    if(msg==WM_MOUSEMOVE){
+      if(writing.moving&&GetCapture()==w){
+        POINT mouse;
+        if(GetCursorPos(&mouse)){
+          writing.dragged=writing.positioned=true;
+          writing.position={mouse.x-writing.grab.x,mouse.y-writing.grab.y};
+          show();
+        }
+      }
+      SetCursor(LoadCursorW(nullptr,writing.hit(b)?IDC_HAND:short(HIWORD(b))<px(41)?IDC_SIZEALL:IDC_ARROW));return true;
+    }
+    if(msg==WM_LBUTTONDOWN){
+      if(rowsPresented){
+        writing.pressed=writing.hit(b);
+        if(!writing.pressed&&short(HIWORD(b))<px(41)){
+          writing.moving=true;
+          writing.grab={short(LOWORD(b)),short(HIWORD(b))};
+        }
+        if(writing.pressed||writing.moving)SetCapture(w);
+      }
+      return true;
+    }
+    if(msg==WM_LBUTTONUP){
+      int pressed=writing.pressed;writing.pressed=0;writing.moving=false;
+      if(GetCapture()==w)ReleaseCapture();
+      if(pressed&&pressed==writing.hit(b)&&rowsPresented)writingAction(pressed,true);
+      return true;
+    }
+    return msg==WM_RBUTTONDOWN;
+  }
+  bool writingKey(WPARAM k,bool shift,bool ctrl,LPARAM flags){
+    bool repeat=(flags&(1LL<<30))!=0;
+    if(k==VK_ESCAPE){
+      if(writing.following())restorePreview();else clear();
+      return true;
+    }
+    if(writingBusy()||!writing.answer.empty()){
+      if(k==VK_BACK&&!repeat)editWriting();
+      else if(!writing.answer.empty()){
+        if(!ctrl&&!shift&&(k=='0'||k==VK_NUMPAD0)){
+          if(!repeat)writingAction(8);
+          return true;
+        }
+        int count=int(writing.picks.rows.size());
+        if(count&&!ctrl&&!shift&&(k==VK_UP||k==VK_DOWN||(k>='1'&&k<='5')||(k>=VK_NUMPAD1&&k<=VK_NUMPAD5))){
+          int index=k==VK_UP?(writing.picks.current+count-1)%count:k==VK_DOWN?(writing.picks.current+1)%count:
+            int(k)-(k>=VK_NUMPAD1?VK_NUMPAD1:'1');
+          if(index<count)writingAction(10+index);
+        }else if(k==VK_RETURN&&!repeat)writingAction(ctrl?6:1);
+        else if(k==VK_UP||k==VK_DOWN||k==VK_PRIOR||k==VK_NEXT){
+          int d=k==VK_UP||k==VK_DOWN?px(26):writing.step;
+          writing.scroll(k==VK_UP||k==VK_PRIOR?-d:d);
+          InvalidateRect(popup,nullptr,FALSE);
+        }
+      }
+      return true;
+    }
+    if(ctrl){
+      if(!repeat&&k=='G'){
+        // Never fall through to the ordinary Ctrl+Shift+G capture path.
+        if(shift||code.empty()){
+          note=shift?L"输入时仅补全文字，按 "+keyLabel(Shortcut::Generate)+L" 才提交指令":
+            L"先输入拼音，再按 "+keyLabel(Shortcut::Complete)+L" 补全";
+          show();
+        }else request(L'g');
+      }else if(!repeat&&k==VK_RETURN)commit(L"<"+writing.body+code+L">",L"",true);
+      else if(!repeat&&k=='V'){
+        if(!code.empty()){note=L"请先选字再粘贴";show();return true;}
+        auto text=WritingDraft::paste(popup);
+        if(!writing.active||!sameFocus()){floatWriting();return true;}
+        if(!text.empty())addWriting(text);
+        else{note=L"请粘贴不超过 720 字的文本";show();}
+      }
+      return true;
+    }
+    if(shift&&k==VK_OEM_PERIOD){if(!repeat)submitWriting();return true;}
+    if(shift&&k==VK_OEM_COMMA&&!writing.following()&&writing.body.empty()&&code.empty()){
+      if(!repeat)commit(L"<",L"",true);return true;
+    }
+    if(!code.empty())return false;
+    if(k==VK_BACK){
+      if(writing.body.empty()){if(writing.following())restorePreview();else clear();}
+      else{writing.erase();note.clear();refreshWriting();}
+      return true;
+    }
+    if(k==VK_TAB){if(!repeat)full=!full;note=full?L"已切换到自动混拼":L"已切换到简拼";show();return true;}
+    if(k==VK_RETURN){if(!repeat)submitWriting();return true;}
+    if(k==VK_UP||k==VK_DOWN||k==VK_PRIOR||k==VK_NEXT){
+      writing.scroll(k==VK_UP||k==VK_PRIOR?-writing.step:writing.step);
+      InvalidateRect(popup,nullptr,FALSE);return true;
+    }
+    if(auto ch=WritingDraft::symbol(k,shift)){addWriting(wstring(1,ch));return true;}
+    return false;
+  }
+  void tick(){
+    if(!composing())return;
+    if(writing.active){
+      if(!writing.floating&&(!sameFocus()||disabled(context.Get())))floatWriting();
+      if(!writing.active||(writing.floating&&!writingBusy()&&!refilling()))return;
+    }else if(!sameFocus()||disabled(context.Get())){forget();clear();return;}
+    auto now=GetTickCount64();
+    if(query.empty()){
+      if(autoDue&&now>=autoDue){autoDue=0;request(earlier.empty()?L'a':L'r');}
+      return;
+    }
+    bool settings=query==L"settings";
+    bool paging=querying(L'p'),firstPage=querying(L'q');
+    bool fast=settings||firstPage;
+    bool automatic=querying(L'a')||querying(L'r');
+    if(firstPage&&!preview.empty()){
+      // Measure from the first edit, not the most recent keystroke. A slow
+      // or disconnected helper must not leave a stale page up indefinitely.
+      if(now-previewSince>=350){
+        preview.clear();
+        if(note.empty()||note==L"正在更新候选…")note=choices.empty()?L"正在拼写…":L"";
+        show();
+      }else if(note.empty()&&now-previewSince>=150){
+        note=L"正在更新候选…";InvalidateRect(popup,nullptr,FALSE);
+      }
+    }
+    if(queued>=0&&now>=queueUntil){
+      if(fast&&!settings&&queued<int(choices.size())&&!choices[queued].empty()){chooseCandidate(queued,queuedSuffix);return;}
+      queued=-1;note=L"还在生成候选，请稍后按 "+keyLabel(Shortcut::Confirm)+L" 确认";show();
+    }
+    // Never move a button between pointer-down and pointer-up.
+    if(refilling()&&(writing.pressed||writing.moving))return;
+    if(refilling()&&now-since>(writing.navigation?54000:11000)){stop();refreshWriting();return;}
+    if(now-since>(fast?4200:writingBusy()?108000:querying(L'v')?91000:56000)){
+      if(writingBusy()){writingResponse(-1,L"");return;}
+      stop();note=L"服务未就绪，"+keyLabel(Shortcut::Raw)+L" 保留原文，"+keyLabel(Shortcut::Cancel)+L" 取消";show();SetTimer(popup,1,180,nullptr);return;
     }
     if(!channel.connected()){
       if(now-lastTry<45)return;
       lastTry=now;
       if(!channel.connect(query)){
-        if(now-since>=100&&(now-lastLaunch>5000||lastLaunch==0)){lastLaunch=now;startHelper();}
+        if(!inHelper&&now-since>=100&&(now-lastLaunch>5000||lastLaunch==0)){lastLaunch=now;startHelper();}
         return;
       }
     }
     wstring response;int status=channel.poll(response);
     if(!status)return;
-    int choose=queued;auto suffix=queuedSuffix;stop();
+    if(refilling()){
+      if(status==2){
+        if(writing.picks.extend(response.substr(2),writing.turn,writing.answer)){
+          since=now;refreshWriting();
+        }
+        return;
+      }
+      stop();
+      if(status==1)writing.picks.extend(response,writing.turn,writing.answer);
+      refreshWriting();return;
+    }
+    if(writingBusy()){
+      if(status==2&&response==L"~\taddress"){
+        // UIA can identify the browser toolbar after TSF reported a generic
+        // edit. Leave the TSF scope untouched for later focus checks.
+        writing.navigation=true;writing.attach=false;
+        refreshWriting();return;
+      }
+      if(status==2&&response!=L"~\tchat")response.erase(0,2);
+      writingResponse(status,response);return;
+    }
+    if(settings){
+      if(status>0&&response==L"ok"){clear();return;}
+      stop();note=L"设置未打开，请右键托盘图标打开大模型设置";show();SetTimer(popup,1,180,nullptr);return;
+    }
+    bool refining=querying(L'r');
+    bool manual=querying(L'g')||querying(L'v');
+    bool follow=firstPage&&nextAfterQuick;nextAfterQuick=false;
+    bool partial=status==2,hadPartial=streamed;
+    int choose=queued;auto suffix=queuedSuffix;
+    if(!partial)stop();
     if(status<0||response.size()<3)note=automatic?L"":L"未能生成候选，请重新输入";
-    else if(response[0]==L'!')note=response.substr(2);
+    else if(response[0]==L'!'){
+      note=refining?L"":response.substr(2);
+      if(!pins.empty()&&note==L"锁定位置与拼音不符"){
+        pins.clear();request(L'q');note=L"首字母不匹配，已取消锁定";show();return;
+      }
+      if(paging&&note==L"没有更多不同的候选了")atEnd=true;
+    }
     else{
       auto split=response.find(L'\t',2);
       if(split==wstring::npos||split>65){note=L"候选服务版本不匹配";show();return;}
-      source=response.substr(2,split-2);
       vector<wstring> result;
-      for(size_t start=split+1;start<response.size()&&result.size()<3;){
+      auto rejectedEnd=hadPartial?excluded.begin()+min(excludedBeforeStream,excluded.size()):excluded.end();
+      int slot=0;
+      for(size_t start=split+1;start<response.size()&&slot<totalSlots;++slot){
         auto end=response.find(L'\t',start);auto s=response.substr(start,end-start);
-        if(!s.empty()&&s.size()<=260&&none_of(s.begin(),s.end(),[](wchar_t u){return u<32;}))result.push_back(move(s));
+        if(!s.empty()&&fitsPins(s)&&s.size()<=260&&none_of(s.begin(),s.end(),[](wchar_t u){return u<32;})&&
+           (!(paging||refining)||find(excluded.begin(),rejectedEnd,s)==rejectedEnd)){
+          if(slot>=pageSize){
+            if(result.empty())break;
+            if(result.size()<pageSize)result.resize(pageSize);
+          }
+          result.push_back(move(s));
+        }
         if(end==wstring::npos)break;start=end+1;
       }
       if(!result.empty()){
-        choices=move(result);selected=0;note.clear();
-        if(fast&&response[0]==L'*')autoDue=GetTickCount64()+380;
-        if(choose>=0&&choose<int(choices.size())){
-          auto value=choices[choose];if(suffix)value+=suffix;commit(move(value));return;
+        // A manual cloud answer replaces the regular candidates only. Keep
+        // this spelling's local alternatives on the client, out of the prompt.
+        if(manual&&result.size()<=pageSize){
+          for(size_t i=pageSize;i<choices.size();i++){
+            const auto& s=choices[i];
+            if(s.empty()||find(result.begin(),result.end(),s)!=result.end())continue;
+            if(result.size()<pageSize)result.resize(pageSize);
+            result.push_back(s);
+          }
         }
-      }else note=L"暂无候选，回车保留原文";
+        if(paging)earlier.push_back({choices,source,selected});
+        else if(!firstPage&&!hadPartial){
+          if(partial)excludedBeforeStream=excluded.size();
+          excludeCurrent();
+        }
+        streamed=partial;
+        source=response.substr(2,split-2);
+        choices=move(result);selected=0;note.clear();
+        if((firstPage||paging)&&response[0]==L'*'&&(!cloud||learnableField||writing.active))
+          autoDue=GetTickCount64()+(cloud?600:380);
+        if(follow){turnPage(1);return;}
+        if(choose>=0&&choose<int(choices.size())&&!choices[choose].empty()){
+          chooseCandidate(choose,suffix);return;
+        }
+      }else note=L"暂无候选，"+keyLabel(Shortcut::Raw)+L" 保留原文";
     }
-    show();SetTimer(popup,1,autoDue?45:140,nullptr);
+    show();SetTimer(popup,1,partial?18:autoDue?45:140,nullptr);
   }
-  void request(wchar_t op){
-    stop();
+  bool refreshPrefix(bool extended){
+    // The host may finish its previous edit after our first keystroke.
+    // Re-read only this composition's TSF selection on the input thread.
+    if(!context||(!writing.active&&!epoch))return true;
+    bool draft=writing.active;
+    auto original=context;auto spelling=code;
+    ComPtr<Session> s;s.Attach(new Session(original.Get(),L""));
+    // A command borrows the host field only to check its privacy scope.
+    // Its prefix is the draft, never text in the host or a previous commit.
+    s->readPrefix=!draft;s->prefixOnly=true;
+    if(extended)s->prefixLimit=2000;
+    HRESULT result=E_FAIL;
+    auto hr=original->RequestEditSession(client,s.Get(),TF_ES_READ|TF_ES_SYNC,&result);
+    if(original!=context||spelling!=code||draft!=writing.active)return false;
+    if(draft){
+      if(!sameFocus()||disabled(original.Get())){floatWriting();return false;}
+      if(FAILED(hr)||FAILED(result)||!s->canCommand()||s->field!=writing.field){
+        note=L"输入框已变化或受保护，已暂停补全";show();return false;
+      }
+      return true;
+    }
+    if(FAILED(hr)||FAILED(result)||!s->canLearn)learnableField=false;
+    if(s->blocked||disabled(original.Get())||!sameFocus()){forget();clear();return false;}
+    checkScope(original.Get());
+    if(epoch&&SUCCEEDED(hr)&&SUCCEEDED(result)&&s->prefixRead)prefix=move(s->prefix);
+    return true;
+  }
+  void request(wchar_t op,bool typing=false){
     bool basic=op==L'q';
-    if(basic){selected=0;choices=quick(code);source.clear();}
+    bool hold=basic&&typing&&allowHelper&&pins.empty();
+    stop(hold);
+    if(basic){
+      resetPages();selected=0;
+      if(pins.empty()){
+        auto initial=quick(code);
+        if(hold&&preview.empty()&&!choices.empty()&&(!source.empty()||initial.empty())){
+          preview=move(choices);previewSince=GetTickCount64();
+        }
+        choices=move(initial);
+      }
+      else{
+        if(choices.size()>pageSize)choices.resize(pageSize);
+        choices.erase(remove_if(choices.begin(),choices.end(),[&](const wstring& v){return v.empty()||!fitsPins(v);}),choices.end());
+      }
+      source.clear();
+    }
     if(!allowHelper){note=L"当前应用仅支持内置词库";show();SetTimer(popup,1,150,nullptr);return;}
     checkScope(context.Get());
-    query=wstring(1,full?towupper(op):op)+L"\t"+code+L"\t";
-    if(op==L't'&&!choices.empty())query+=choices[selected];
-    query+=op==L't'?L"\t\t":L"\t"+prefix+L"\t"+recent;
+    bool vision=op==L'v';
+    if((op==L'a'||op==L'g'||op==L'r'||vision)&&!refreshPrefix(cloud&&!vision))return;
+    if(writing.active&&vision)return;
+    if(cloud&&(op==L'a'||op==L'r')&&!learnableField&&!writing.active)return;
+    if(vision&&(!learnableField||!sameFocus()||disabled(context.Get()))){
+      note=L"无法在此处截图";show();SetTimer(popup,1,140,nullptr);return;
+    }
+    query=wstring(1,full?towupper(op):op);
+    if(cloud&&(op==L'a'||op==L'r'||op==L'g'||vision))query+=L'~';
+    if(!pins.empty())query+=L":"+pins;
+    query+=L"\t"+code+L"\t";
+    // The draft marker precedes an optional page count, so pagination
+    // and manual completion cannot turn this into ordinary editor context.
+    if(writing.active)query+=writing.field==L'u'?L"<u":L"<";
+    bool manualPage=(op==L'g'||vision)&&(!earlier.empty()||!later.empty());
+    int regular=0;
+    while(regular<pageSize&&regular<int(choices.size())&&!choices[regular].empty())++regular;
+    if(op==L'r'||manualPage)query+=to_wstring(regular);
+    if(writing.active)query+=L"\t"+writing.body+L"\t";
+    else{
+      // Keep the cheap candidate path and non-Codex providers on short context.
+      bool extended=cloud&&(op==L'a'||op==L'g'||op==L'r');
+      auto tail=[](const wstring& s,size_t limit){
+        size_t begin=s.size()>limit?s.size()-limit:0;
+        if(begin&&IS_LOW_SURROGATE(s[begin]))++begin;
+        return s.substr(begin);
+      };
+      query+=L"\t"+tail(prefix,extended?2000:144)+L"\t"+tail(recent,extended?3000:120);
+    }
+    if(vision)query+=L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(foreground));
+    if(op==L'p'||op==L'r'||manualPage){
+      for(const auto& item:excluded){
+        if(!manualPage||find(choices.begin(),choices.end(),item)==choices.end())query+=L"\t"+item;
+      }
+      // The newest page has not necessarily been rejected yet when navigating back.
+      if(manualPage&&!later.empty())for(const auto& item:later.front().values)if(!item.empty())query+=L"\t"+item;
+      if(op==L'r'||manualPage)for(int i=0;i<regular;i++)query+=L"\t"+choices[i];
+      if(query.size()>32768){
+        stop();atEnd=true;note=L"本次候选已达上限，请修改拼音";
+        show();SetTimer(popup,1,140,nullptr);return;
+      }
+    }
     since=GetTickCount64();lastTry=0;
-    note=basic?(choices.empty()?L"正在拼写…":L""):op==L'g'?L"正在补全整句…   Esc 取消":
-         op==L'a'?L"本机千问正在补全…    空格可直接选词":L"本机千问正在翻译…   Esc 取消";
+    if(basic)note=preview.empty()&&choices.empty()?L"正在拼写…":L"";
+    else if(op==L'p')note=L"正在生成新候选…";
+    else if(!cloud&&op==L'r')note=L"本机千问正在尝试其他说法…";
+    else if(op!=L'a'){
+      note=vision?L"截图补全 · 请确认或等待":cloud?L"Codex 正在补全…":L"正在补全整句…";
+      note+=L"   "+keyLabel(Shortcut::Cancel)+L" 取消";
+    }
+    if(op==L'a'){
+      note=cloud?L"Codex 补全中":L"千问补全中";
+      if(writing.active)note+=L" · 仅文字";
+      else if(!prefix.empty())note+=L" · 前文"+to_wstring(prefix.size())+L"字";
+      else if(!recent.empty())note+=L" · 上屏"+to_wstring(recent.size())+L"字";
+      note+=L"    "+keyLabel(Shortcut::Confirm)+L"选词";
+    }
     show();SetTimer(popup,1,18,nullptr);tick();
   }
-  bool wants(ITfContext* c,WPARAM k){
-    if(!c||bypass||k>=256||held(VK_MENU)||held(VK_LWIN)||held(VK_RWIN))return false;
-    if(held(VK_CONTROL))return !code.empty()&&(k=='G'||k=='T');
-    if(held(VK_SHIFT))return k==VK_SPACE;
-    if(latin)return false;
+  bool wants(ITfContext* c,const Stroke& key){
+    if(!c||bypass||!acceptsEditor()||key.key>=256||(key.mods&(MOD_ALT|MOD_WIN)))return false;
+    const auto k=key.key;
+    const bool shift=key.shift(),ctrl=key.ctrl();
+    // Moving '<' or '>' frees the old punctuation in the prompt editor, but
+    // must never send it down the command/submit path or leak it into the app.
+    if(key.unbound)return writingCard()&&!ctrl&&!writingBusy()&&writing.answer.empty()&&WritingDraft::symbol(k,shift);
+    if(writing.active){
+      if(ctrl)return (!shift&&(k=='V'||k==VK_RETURN))||k=='G';
+      if(!shift&&(k==VK_ESCAPE||k==VK_BACK||k==VK_RETURN||k==VK_TAB||k==VK_UP||k==VK_DOWN||k==VK_PRIOR||k==VK_NEXT))return true;
+      if(shift&&k==VK_OEM_PERIOD)return true;
+      if(code.empty()&&WritingDraft::symbol(k,shift))return true;
+    }
+    if(inHelper&&ctrl&&shift&&k=='G')return false;
+    // Opening the protected command editor is independent of the host language.
+    if(!inHelper&&allowHelper&&!composing()&&key.command())return true;
+    if(ctrl)return !code.empty()&&(k=='G'||(!shift&&allowHelper&&k==VK_OEM_COMMA));
+    if(shift)return (selecting&&(k==VK_LEFT||k==VK_RIGHT))||(!writing.active&&k==VK_SPACE);
+    // Only the host editor passes letters through. The draft needs the full
+    // pinyin key map, including selection and paging, without changing mode.
+    if(latin&&!writing.active)return false;
     if(k>='A'&&k<='Z')return true;
     if(code.empty())return false;
-    if((k>='1'&&k<='3')||k==VK_ESCAPE||k==VK_SPACE||k==VK_RETURN||k==VK_BACK||k==VK_TAB||
+    if(allowHelper&&!full&&(k==VK_F2||(k==VK_F3&&!pins.empty())))return true;
+    if(allowHelper&&(k==VK_PRIOR||k==VK_NEXT||k==VK_OEM_MINUS||k==VK_OEM_PLUS))return true;
+    if((k>='1'&&k<='7')||k==VK_ESCAPE||k==VK_SPACE||k==VK_RETURN||k==VK_BACK||k==VK_TAB||
        k==VK_UP||k==VK_DOWN||k==VK_LEFT||k==VK_RIGHT||(full&&k==VK_OEM_7))return true;
     return k==VK_OEM_COMMA||k==VK_OEM_PERIOD;
   }
-  bool key(ITfContext* c,WPARAM k,LPARAM param){
-    if(context&&(context.Get()!=c||!sameFocus()))clear();
-    if(!wants(c,k)){
-      if(!code.empty()&&k!=VK_SHIFT&&k!=VK_CONTROL&&k!=VK_LCONTROL&&k!=VK_RCONTROL&&k!=VK_LSHIFT&&k!=VK_RSHIFT)clear();
+  bool key(ITfContext* c,WPARAM raw,unsigned mods,LPARAM param){
+    if(context&&(context.Get()!=c||!sameFocus())){if(writing.active){floatWriting();return false;}clear();}
+    const auto mapped=stroke(raw,mods);
+    if(!wants(c,mapped)){
+      if(!writing.active&&composing()&&!modifier(raw))clear();
       return false;
     }
-    if(disabled(c)){forget();clear();return false;}
-    if(held(VK_SHIFT)&&k==VK_SPACE){if(!(param&(1LL<<30))){clear();latin=!latin;}return true;}
+    if(disabled(c)){forget();if(writing.active)floatWriting();else clear();return false;}
+    const auto k=mapped.key;
+    const bool shift=mapped.shift(),ctrl=mapped.ctrl(),repeat=(param&(1LL<<30))!=0;
+    if(mapped.unbound){
+      addWriting(wstring(1,WritingDraft::symbol(k,shift)));return true;
+    }
+    if(!writing.active&&mapped.command())return repeat||startWriting(c);
+    if(writing.active&&writingKey(k,shift,ctrl,param))return true;
+    if(shift&&k==VK_SPACE){if(!repeat)switchLanguage();return true;}
+    if(query!=L"settings"&&(k==VK_F2||k==VK_F3||(selecting&&(k==VK_ESCAPE||k==VK_LEFT||k==VK_RIGHT||
+        k==VK_UP||k==VK_DOWN||k==VK_SPACE||k==VK_RETURN)))){
+      if(!repeat||k==VK_LEFT||k==VK_RIGHT)pinKey(k,shift);
+      return true;
+    }
+    if(selecting)endSelection();
+    if(k==VK_ESCAPE&&querying(L'v')){
+      stop();note=L"已停止看图";show();SetTimer(popup,1,140,nullptr);return true;
+    }
     if(k==VK_ESCAPE){clear();return true;}
-    if(held(VK_CONTROL)){
-      if(!(param&(1LL<<30)))request(k=='G'?L'g':L't');
+    if(ctrl){
+      if(k==VK_OEM_COMMA){if(!repeat)openSettings();return true;}
+      if(k!='G')return false;
+      if(!repeat)request(shift?L'v':L'g');
+      return true;
+    }
+    if(query==L"settings")return true;
+    if(k==VK_PRIOR||k==VK_NEXT||k==VK_OEM_MINUS||k==VK_OEM_PLUS){
+      if(!repeat)turnPage(k==VK_PRIOR||k==VK_OEM_MINUS?-1:1);
       return true;
     }
     if(k==VK_BACK){
       if(!code.empty())code.pop_back();
-      if(code.empty())clear();else request(L'q');return true;
+      if(!pins.empty()){pins.pop_back();normalizePins();}
+      if(code.empty()&&writing.active){finishWord();refreshWriting();}
+      else if(code.empty())clear();else request(L'q',true);return true;
     }
-    if(k==VK_TAB){full=!full;request(L'q');return true;}
+    if(k==VK_TAB){if(!repeat){pins.clear();full=!full;request(L'q');}return true;}
     if(k==VK_RETURN){commit(code);return true;}
     if(k==VK_UP||k==VK_LEFT||k==VK_DOWN||k==VK_RIGHT){
-      if(!choices.empty()){
+      if(preview.empty()&&!choices.empty()){
         stop();note.clear();int n=int(choices.size());
-        selected=(selected+n+((k==VK_UP||k==VK_LEFT)?-1:1))%n;show();SetTimer(popup,1,140,nullptr);
+        react(BuddySpeech::Browse);
+        do{selected=(selected+n+((k==VK_UP||k==VK_LEFT)?-1:1))%n;}while(choices[selected].empty());
+        show();SetTimer(popup,1,140,nullptr);
       }
       return true;
     }
-    if(k==VK_SPACE||(k>='1'&&k<='3')||k==VK_OEM_PERIOD||k==VK_OEM_COMMA){
-      int i=(k>='1'&&k<='3')?int(k-'1'):selected;
-      if(!query.empty()&&towlower(query[0])!=L'a'&&
-         (i>=int(choices.size())||towlower(query[0])!=L'q'||!prefix.empty()||!recent.empty())){
+    if(k==VK_SPACE||(k>='1'&&k<='7')||k==VK_OEM_PERIOD||k==VK_OEM_COMMA){
+      int i=(k>='1'&&k<='7')?int(k-'1'):selected;
+      bool available=streamed&&i<int(choices.size())&&!choices[i].empty();
+      if(!available&&!query.empty()&&!querying(L'a')&&!querying(L'r')&&
+         (!preview.empty()||i>=int(choices.size())||towlower(query[0])!=L'q'||!prefix.empty()||!recent.empty()||
+          (channel.connected()&&(k==VK_SPACE||k==VK_OEM_COMMA||k==VK_OEM_PERIOD)))){
         queuedSuffix=k==VK_OEM_PERIOD?L'。':k==VK_OEM_COMMA?L'，':0;
         queued=i;queueUntil=GetTickCount64()+800;note=L"正在等待候选…";show();return true;
       }
-      if(i<int(choices.size())){
-        wstring s=choices[i];if(k==VK_OEM_PERIOD)s+=L"。";if(k==VK_OEM_COMMA)s+=L"，";
-        commit(move(s));
-      }else{note=L"没有这个候选，回车保留原文";show();}
+      if(i<int(choices.size())&&!choices[i].empty()){
+        chooseCandidate(i,k==VK_OEM_PERIOD?L'。':k==VK_OEM_COMMA?L'，':0);
+      }else{note=L"没有这个候选，"+keyLabel(Shortcut::Raw)+L" 保留原文";show();}
       return true;
     }
     if(!context&&!begin(c))return false;
     if(code.size()>=76){note=L"请先确认这段文字";show();return true;}
-    code+=k==VK_OEM_7?L'\'':wchar_t(L'a'+(k-'A'));request(L'q');return true;
+    if(!pins.empty())pins+=L'.';
+    onLetter();
+    code+=k==VK_OEM_7?L'\'':wchar_t(L'a'+(k-'A'));request(L'q',true);return true;
+  }
+  Tip* route(ITfContext* c,WPARAM k,unsigned mods){
+    if(!bypass)bindings.refresh();
+    Tip* target=this;
+    for(size_t i=0;i<commands.size();++i){
+      auto card=commands[i].Get();
+      if(!card->writing.active||card->writing.parked)continue;
+      if(composing()||card->context.Get()!=c||!card->sameFocus()||disabled(c)){
+        card->floatWriting();
+        continue;
+      }
+      // A modifier alone must not reclaim a suspended draft before we know
+      // whether the next stroke starts a separate command in this editor.
+      if(card->writing.floating&&modifier(k))continue;
+      // Repeating the opening shortcut in an empty draft still escapes '<'.
+      if((card->writing.floating||card->writingBusy()||!card->writing.answer.empty())&&stroke(k,mods).command())continue;
+      if(card->writing.floating)card->resumeWriting();
+      target=card;
+    }
+    return target;
+  }
+  Tip* newCommand(){
+    for(auto& child:commands){
+      if(!child->writing.active&&!child->callbacks)return child.Get();
+    }
+    EeveeModeV1 mode={};mode.setPinyin(full);mode.latin=latin;
+    ComPtr<Tip> child;child.Attach(new Tip(client,0,mode));
+    child->owner=this;
+    commands.push_back(child);
+    return child.Get();
   }
 public:
-  Tip(){InterlockedIncrement(&objects);}
-  ~Tip(){destroy();InterlockedDecrement(&objects);}
+  Tip(TfClientId id,DWORD flags,const EeveeModeV1& mode):client(id){
+    full=mode.fullPinyin();latin=mode.latin!=FALSE;
+    CopyMemory(eaten,mode.eaten,sizeof(eaten));
+    inHelper=!_wcsicmp(modulePath(nullptr).c_str(),helperPath().c_str());
+    bypass=(flags&(TF_TMAE_SECUREMODE|TF_TMAE_UIELEMENTENABLEDONLY))!=0;
+    allowHelper=!bypass&&!privileged();
+  }
+  void connectMode(bool activation=false){
+    if(owner||bypass||modeButton||stopped||attaching||(!activation&&GetTickCount64()<retryMode))return;
+    // The installed bridge can load a new engine before the old engine
+    // releases the slot. Retry on the first key after the handoff.
+    attaching=true;
+    struct Done{bool& flag;~Done(){flag=false;}} done{attaching};
+    retryMode=activation?0:GetTickCount64()+2000;
+    using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
+    auto mod=GetModuleHandleW(L"msctf.dll");
+    auto get=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
+    ComPtr<ITfThreadMgr> thread;
+    ComPtr<ITfLangBarItemMgr> items;
+    if(!get||FAILED(get(&thread))||!thread||FAILED(thread.As(&items)))return;
+    ComPtr<ITfLangBarItem> previous;
+    if(SUCCEEDED(items->GetItem(GUID_LBI_INPUTMODE,&previous))&&previous)return;
+    ComPtr<ModeButton> button;
+    button.Attach(new(nothrow) ModeButton(this,clickMode,latin));
+    if(!button)return;
+    if(FAILED(items->AddItem(button.Get()))){button->detach();button->releaseSink();return;}
+    modeItems=move(items);modeButton=move(button);
+    if(stopped)disconnectMode();
+  }
+  ~Tip(){disconnectMode();}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** p) override{
     if(!p)return E_POINTER;*p=nullptr;
-    if(id==IID_IUnknown||id==__uuidof(ITfTextInputProcessor)||id==__uuidof(ITfTextInputProcessorEx))*p=static_cast<ITfTextInputProcessorEx*>(this);
-    else if(id==__uuidof(ITfKeyEventSink))*p=static_cast<ITfKeyEventSink*>(this);
-    else if(id==__uuidof(ITfThreadMgrEventSink))*p=static_cast<ITfThreadMgrEventSink*>(this);
-    else return E_NOINTERFACE;
-    AddRef();return S_OK;
+    if(id!=IID_IUnknown&&id!=__uuidof(ITfKeyEventSink))return E_NOINTERFACE;
+    *p=static_cast<ITfKeyEventSink*>(this);AddRef();return S_OK;
   }
   ULONG STDMETHODCALLTYPE AddRef() override{return InterlockedIncrement(&refs);}
   ULONG STDMETHODCALLTYPE Release() override{LONG n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
-  HRESULT STDMETHODCALLTYPE Activate(ITfThreadMgr* m,TfClientId id) override{return ActivateEx(m,id,0);}
-  HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr* m,TfClientId id,DWORD flags) override{
-    if(!m||manager)return E_INVALIDARG;
-    try{
-      manager=m;client=id;
-      bypass=(flags&(TF_TMAE_SECUREMODE|TF_TMAE_UIELEMENTENABLEDONLY))!=0||!_wcsicmp(modulePath(nullptr).c_str(),helperPath().c_str());
-      allowHelper=!bypass&&!privileged();
-      ComPtr<ITfKeystrokeMgr> keys;
-      HRESULT hr=m->QueryInterface(IID_PPV_ARGS(&keys));
-      if(SUCCEEDED(hr))hr=keys->AdviseKeyEventSink(id,this,TRUE);
-      if(FAILED(hr)){manager.Reset();return hr;}
-      listening=true;
-      ComPtr<ITfSource> source;
-      if(SUCCEEDED(manager.As(&source)))source->AdviseSink(__uuidof(ITfThreadMgrEventSink),static_cast<ITfThreadMgrEventSink*>(this),&focusCookie);
-      return S_OK;
-    }catch(...){Deactivate();return E_FAIL;}
+  BOOL STDMETHODCALLTYPE Idle(EeveeModeV1* mode) override{
+    if(!mode||callbacks||!code.empty()||context||!query.empty()||!waitingChoices.empty())return FALSE;
+    for(auto& child:commands)if(child->writing.active||child->callbacks)return FALSE;
+    mode->latin=latin;mode->setPinyin(full);
+    CopyMemory(mode->eaten,eaten,sizeof(eaten));
+    return TRUE;
   }
-  HRESULT STDMETHODCALLTYPE Deactivate() override{
-    destroy();
-    if(manager){
-      ComPtr<ITfSource> src;
-      if(focusCookie!=TF_INVALID_COOKIE&&SUCCEEDED(manager.As(&src)))src->UnadviseSink(focusCookie);
-      ComPtr<ITfKeystrokeMgr> keys;
-      if(listening&&SUCCEEDED(manager.As(&keys)))keys->UnadviseKeyEventSink(client);
-    }
-    manager.Reset();client=TF_CLIENTID_NULL;focusCookie=TF_INVALID_COOKIE;listening=false;return S_OK;
-  }
+  void STDMETHODCALLTYPE Shutdown() override{stopped=true;disconnectMode();destroy();}
   HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM,BOOL* eat) override{
     if(!eat)return E_POINTER;
-    *eat=wants(c,k)&&!disabled(c);
-    if(!*eat&&!code.empty()&&k!=VK_SHIFT&&k!=VK_CONTROL&&k!=VK_LCONTROL&&k!=VK_RCONTROL&&k!=VK_LSHIFT&&k!=VK_RSHIFT)clear();
+    *eat=FALSE;
+    try{
+      if(!modeButton)connectMode();
+      const auto mods=modifiers();
+      auto t=route(c,k,mods);
+      *eat=t->wants(c,t->stroke(k,mods))&&!disabled(c);
+      if(!*eat&&composing()&&!modifier(k))clear();
+    }catch(...){*eat=FALSE;}
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
     if(!eat)return E_POINTER;
     *eat=FALSE;
-    try{*eat=key(c,k,l);if(k<256)eaten[k]=*eat!=0;}catch(...){clear();}
+    try{
+      if(!modeButton)connectMode();
+      const auto mods=modifiers();
+      auto t=route(c,k,mods);
+      if(t==this&&!composing()){
+        const auto mapped=stroke(k,mods);
+        if(mapped.command()&&wants(c,mapped)){
+          t=newCommand();t->full=full;t->latin=latin;
+        }
+      }
+      *eat=t->key(c,k,mods,l);
+      if(t!=this)full=t->full;
+      if(k<256)eaten[k]=*eat!=0;
+    }catch(...){clear();}
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* eat) override{
@@ -500,17 +1861,26 @@ public:
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*,REFGUID,BOOL* eat) override{
     if(!eat)return E_POINTER;*eat=FALSE;return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{if(!active){forget();clear();}return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr*,ITfDocumentMgr*) override{forget();clear();return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override{return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override{return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override{forget();clear();return S_OK;}
-  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext*) override{forget();clear();return S_OK;}
+  HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{
+    if(active){
+      connectMode(true);
+      if(modeButton)modeButton->sync(latin);
+    }else{
+      forget();clear();
+      for(size_t i=0;i<commands.size();++i){
+        auto card=commands[i].Get();
+        card->forget();card->floatWriting();
+      }
+    }
+    return S_OK;
+  }
 };
-HRESULT createTip(REFIID id,void** out){
-  if(!out)return E_POINTER;*out=nullptr;
-  try{
-    auto t=new Tip;
-    auto hr=t->QueryInterface(id,out);t->Release();return hr;
-  }catch(...){return E_OUTOFMEMORY;}
+extern "C" HRESULT WINAPI EeveeCreateCoreV1(TfClientId id,DWORD flags,const EeveeModeV1* mode,EeveeCoreV1** out){
+  if(!mode||!out)return E_POINTER;
+  *out=nullptr;
+  try{ComPtr<Tip> t;t.Attach(new Tip(id,flags,*mode));t->connectMode(true);*out=t.Detach();return S_OK;}
+  catch(...){return E_OUTOFMEMORY;}
 }
+// Each live core already has its own loader reference. Only host-held sessions
+// and window callbacks can continue executing after a core is detached.
+extern "C" HRESULT WINAPI EeveeCanUnloadV1(){return objects==0?S_OK:S_FALSE;}

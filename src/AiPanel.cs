@@ -3,8 +3,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
-using System.Windows.Automation;
-using System.Windows.Input;
 using System.Linq;
 using System.Collections.Generic;
 using System.Threading;
@@ -12,33 +10,128 @@ using System.Threading.Tasks;
 
 namespace EeveeIme{
   internal partial class PanelApp{
-    const int TransHot=0x494;
-    bool translateHot,userPicked,externalSelection,editingSettings,selecting,translating;
-    string transKey="Ctrl + Alt + T",settingsFolder,returnPage,remembered="",rememberTarget="";
+    bool userPicked,editingSettings;
+    string settingsFolder,remembered="",rememberTarget="";
     DateTime lastEntry;
     DispatcherTimer idle;
-    ModelProfile profile;
+    ModelProfile profile,previousProfile;
     ModelService service=new ModelService();
-    CancellationTokenSource aiRequest,translationRequest,testRequest;
-    TextBox sourceText,outputText;
-    ComboBox providers,language;
+    CancellationTokenSource aiRequest,testRequest;
+    ComboBox providers;
     bool imeContext=true,imeAuto=true;
+    volatile bool writingShot;
+    volatile Native.Target commandTarget;
+    Thinking imeProThinking;
     const string ImeOptions=@"Software\EEVEE-IME";
+    bool imeHints=true;
+    FieldHintMonitor fieldHints;
+    bool SetFieldHints(bool enabled){
+      if(system&&hwnd!=IntPtr.Zero){
+        if(enabled&&fieldHints==null){
+          fieldHints=new FieldHintMonitor(hwnd);
+          if(!fieldHints.Listening){
+            fieldHints.Dispose();fieldHints=null;
+            Get<CheckBox>("ImeHints").IsChecked=imeHints=false;
+            Label("ProfileStatus").Text="暂时无法启用输入框提示，请重新勾选后再试。";
+            return false;
+          }
+        }else if(!enabled){
+          fieldHints?.Dispose();fieldHints=null;
+        }
+      }
+      imeHints=enabled;return true;
+    }
     void LoadImeOptions(){
 #if !CHECK
       try{
         using(var options=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ImeOptions)){
           if(options!=null){
+            PanelMotion.Talk=(int)options.GetValue("BuddySpeech",1)!=0;
+            imeHints=(int)options.GetValue("FieldHints",1)!=0;
             imeContext=(int)options.GetValue("ContextEpoch",1)!=0;
             imeAuto=(int)options.GetValue("AutoLocal",1)!=0;
+            writingShot=(int)options.GetValue("CodexWritingShot",0)==1;
+            if((int)options.GetValue("UseCodex",0)==1){
+              profile=ModelProfile.Preset(4);
+              profile.Auto=(int)options.GetValue("CodexPanelAuto",1)!=0;
+              profile.Recall=(int)options.GetValue("CodexRecall",1)!=0;
+            }
+            int effort=(int)options.GetValue("DeepSeekProThinking",0);
+            if(Enum.IsDefined(typeof(Thinking),effort))imeProThinking=(Thinking)effort;
           }
         }
       }catch{imeContext=imeAuto=false;}
 #endif
+      var speech=Get<CheckBox>("BuddySpeech");
+      speech.IsChecked=PanelMotion.Talk;
+      speech.Click+=(s,e)=>{
+        bool on=speech.IsChecked==true;
+        try{
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("BuddySpeech",on?1:0);
+#endif
+          PanelMotion.Talk=on;
+          if(!on)buddy.Hush();else buddy.Say("我又能说啦！");
+          Label("ProfileStatus").Text=on?"伊布会偶尔说话，新开的候选框生效。":"伊布安静陪伴，选项简介保留。";
+        }catch{
+          speech.IsChecked=PanelMotion.Talk;
+          Label("ProfileStatus").Text="无法保存伊布说话设置。";
+        }
+      };
+      var hintsOption=Get<CheckBox>("ImeHints");
+      hintsOption.IsChecked=imeHints;
+      hintsOption.Click+=(s,e)=>{
+        bool previous=imeHints;
+        try{
+          if(!SetFieldHints(hintsOption.IsChecked==true))return;
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("FieldHints",imeHints?1:0);
+#endif
+          Label("ProfileStatus").Text=imeHints?"已开启本机用途提示，不截图或上传。":"已关闭输入框用途提示。";
+        }catch{
+          SetFieldHints(previous);hintsOption.IsChecked=imeHints;
+          Label("ProfileStatus").Text="无法保存输入框用途提示设置。";
+        }
+      };
+      var shotOption=Get<CheckBox>("WritingShot");
+      shotOption.IsChecked=writingShot;
+      shotOption.Click+=(s,e)=>{
+        bool enable=shotOption.IsChecked==true;
+        try{
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("CodexWritingShot",enable?1:0);
+#endif
+          writingShot=enable;
+          Label("ProfileStatus").Text=enable?"已开启。生成指令时将随文字发送当前窗口内容。":"已关闭截图。已启用的任务和项目背景仍可使用。";
+        }catch{
+          shotOption.IsChecked=writingShot;
+          Label("ProfileStatus").Text="无法保存自动截图设置。";
+        }
+      };
       var contextOption=Get<CheckBox>("ImeContext");
       var autoOption=Get<CheckBox>("ImeAuto");
       contextOption.IsChecked=imeContext;
       autoOption.IsChecked=imeAuto;
+      var thinkOption=Get<ComboBox>("ImeProThinking");
+      thinkOption.ItemsSource=new[]{"关闭思考","轻量思考","深度思考"};
+      thinkOption.SelectedIndex=(int)imeProThinking;
+      thinkOption.SelectionChanged+=(s,e)=>{
+        int next=thinkOption.SelectedIndex;
+        if(next<0||next==(int)imeProThinking)return;
+        try{
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("DeepSeekProThinking",next);
+#endif
+          imeProThinking=(Thinking)next;
+          Label("ProfileStatus").Text=next!=0?"已保存 "+KeyHint("Complete")+" 的思考强度。思考会增加用时和费用。":"已恢复 "+KeyHint("Complete")+" 的普通补全。";
+        }catch{
+          thinkOption.SelectedIndex=(int)imeProThinking;Label("ProfileStatus").Text="未能保存深度思考设置。";
+        }
+      };
       contextOption.Click+=(s,e)=>SaveImeOptions(contextOption.IsChecked==true,imeAuto,true);
       autoOption.Click+=(s,e)=>SaveImeOptions(imeContext,autoOption.IsChecked==true,false);
     }
@@ -51,7 +144,7 @@ namespace EeveeIme{
         }
 #endif
         imeContext=useContext;imeAuto=auto;
-        Label("ProfileStatus").Text=auto&&!ModelService.Installed?"需要安装本机千问才能自动补全。":"系统输入法设置已保存，下一次输入时生效。";
+        Label("ProfileStatus").Text=auto&&!profile.Codex()&&!ModelService.Installed?"需要安装本机千问才能自动补全。":"系统输入法设置已保存，下一次输入时生效。";
       }catch{
         Get<CheckBox>("ImeContext").IsChecked=imeContext;
         Get<CheckBox>("ImeAuto").IsChecked=imeAuto;
@@ -63,30 +156,23 @@ namespace EeveeIme{
     void InitAI(string folder){
       settingsFolder=folder;
       try{profile=ModelProfile.Load(folder);}catch{profile=ModelProfile.Preset(0);}
+      previousProfile=profile;
       providers=Get<ComboBox>("Provider");providers.ItemsSource=ModelProfile.Titles;
-      language=Get<ComboBox>("Language");
-      language.ItemsSource=new[]{"中英互译","简体中文","英语","日语","韩语","法语","德语","西班牙语","俄语","葡萄牙语","意大利语","繁体中文"};language.SelectedIndex=0;
-      sourceText=Get<TextBox>("SourceText");outputText=Get<TextBox>("TranslationText");
       On("ModelMenu",Settings);On("Configure",()=>{Settings();if(profile.Local())providers.SelectedIndex=0;});On("SettingsBack",SettingsBack);
       On("TestModel",TestConnection);On("SaveModel",ApplyProfile);
       LoadImeOptions();
-      On("ClearRecall",()=>{ClearMemory();SaveImeOptions(imeContext,imeAuto,true);Label("ProfileStatus").Text="已清除上屏记忆，输入框中的文字仍会作为前文。";});
+      service.UseCodex(profile.Codex());
+      On("ClearRecall",()=>{
+        ClearMemory();taskBook.Dialogues.ClearFields();panelTurn=panelParent=panelQuestion="";panelAsking=false;Show("Follow",false);
+        SaveImeOptions(imeContext,imeAuto,true);
+        Label("ProfileStatus").Text="已清除上屏记忆和输入框临时对话，保留任务记录。";
+      });
       On("Expand",()=>Expand(false));
-      On("Translate",TranslateSelected);On("TranslationBack",BackFromTranslation);
-      On("TransClear",()=>{ResetTranslation();sourceText.Focus();});
-      On("DoTranslate",()=>{if(translating)CancelTranslation();else TranslateNow();});
-      On("Reverse",()=>{string t=outputText.Text;if(t.Length>2000){Label("TranslationStatus").Text="请分段翻译，单次限 2000 字符。";return;}sourceText.Text=t;language.SelectedIndex=0;sourceText.Focus();});
-      On("CopyTranslation",()=>{try{Clipboard.SetText(outputText.Text);Note("译文已复制");}catch{Note("剪贴板正忙，请重试。");}});
-      On("PasteBack",InsertTranslation);
       choices.PreviewMouseDown+=(s,e)=>userPicked=true;
       providers.SelectionChanged+=(s,e)=>{if(!editingSettings)PresetChanged();};
       Get<TextBox>("ApiBase").TextChanged+=(s,e)=>{if(!editingSettings){Get<PasswordBox>("ApiKey").Clear();SettingsEdited();Label("ProfileStatus").Text="地址已更改，请重新填写对应密钥。";}};
       Get<PasswordBox>("ApiKey").PasswordChanged+=(s,e)=>{if(!editingSettings&&currentPage=="SettingsPage")SettingsEdited();};
       Get<TextBox>("ModelId").TextChanged+=(s,e)=>{if(!editingSettings)SettingsEdited();};
-      sourceText.TextChanged+=(s,e)=>SourceChanged();
-      outputText.PreviewKeyDown+=(s,e)=>{if(translating)CancelTranslation();};
-      outputText.TextChanged+=(s,e)=>UpdateTranslationButtons();
-      language.SelectionChanged+=(s,e)=>SourceChanged();
       idle=new DispatcherTimer{Interval=TimeSpan.FromSeconds(45)};
       idle.Tick+=(s,e)=>{
         if((DateTime.UtcNow-lastEntry).TotalMinutes>=10)ClearMemory();
@@ -102,45 +188,52 @@ namespace EeveeIme{
       testRequest?.Cancel();B("TestModel").IsEnabled=true;Label("ProfileStatus").Text="可点击测试连接，确认新设置。";
     }
     void ShutdownAI(){
-      idle.Stop();CancelExpand();CancelTranslation();testRequest?.Cancel();
-      if(translateHot)Native.UnregisterHotKey(hwnd,TransHot);
+      idle.Stop();CancelExpand();testRequest?.Cancel();
       service.Dispose();
     }
     void ModelHint(){
       B("Configure").Content=profile.Local()?"连接 OpenAI":"模型设置";
       Label("ActiveName").Text=HasKey?profile.Name()+"  ·  模型":"连接 OpenAI";
       B("ModelMenu").ToolTip=profile.Model+"  ·  更换模型与接口";
-      Label("ModelTip").Text=!HasKey?"连接 OpenAI、DeepSeek 或其他兼容服务，开启智能补全和翻译。":
-        profile.Auto?profile.Name()+" 会在停笔后补全。按 Ctrl + T 翻译所选候选。":
-        "按 Ctrl + G 用 "+profile.Name()+" 补全整句，Ctrl + T 翻译。";
+      Label("ModelTip").Text=!HasKey?"连接 OpenAI、DeepSeek 或其他兼容服务，开启智能补全。":
+        profile.Auto?profile.Name()+" 会在停笔后补全，也可按 "+KeyHint("PanelComplete")+" 手动补全。":
+        "按 "+KeyHint("PanelComplete")+" 用 "+profile.Name()+" 补全整句。";
     }
     void Settings(){
       if(currentPage=="SettingsPage"){SettingsBack();return;}
-      returnPage=currentPage=="TranslationPage"?"TranslationPage":"Compose";
       Page("SettingsPage");
+      UpdateHabitStatus();
       editingSettings=true;providers.SelectedIndex=profile.Provider;editingSettings=false;PresetChanged();
     }
     void SettingsBack(){
-      Page(returnPage=="TranslationPage"?"TranslationPage":"Compose");
-      if(currentPage=="TranslationPage"){TranslationHint();UpdateTranslationButtons();}
-      if(!profile.Local()&&!imeAuto)service.Release();
+      Page("Compose");
+      if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
     }
     void PresetChanged(){
       testRequest?.Cancel();B("TestModel").IsEnabled=true;
       int i=providers.SelectedIndex;if(i<0)return;
-      var p=profile.Provider==i?profile:ModelProfile.Preset(i);
+      var p=profile.Provider==i?profile:previousProfile?.Provider==i?previousProfile:ModelProfile.Preset(i);
       editingSettings=true;
       Get<TextBox>("ApiBase").IsReadOnly=i!=2;Get<TextBox>("ApiBase").Text=p.Base;
-      Get<TextBox>("ModelId").Text=p.Model;Get<TextBox>("ModelId").IsReadOnly=p.Local();
+      Get<TextBox>("ModelId").Text=p.Model;Get<TextBox>("ModelId").IsReadOnly=p.Extended();
       Get<PasswordBox>("ApiKey").Password=p.Secret??"";
       Get<CheckBox>("Automatic").IsChecked=p.Auto;Get<CheckBox>("Remember").IsChecked=p.Recall;
       editingSettings=false;
-      Show("ApiFields",!p.Local());Show("LocalInfo",p.Local());
-      Label("LocalInfo").Text=ModelService.Installed?"已找到 Qwen3-8B。首次使用会加载约 5 GB 权重，空闲 5 分钟释放显存。":"当前文件夹未安装本机千问。可切换至 OpenAI 或 DeepSeek。";
-      Label("DataUse").Text=p.Local()?"补全和翻译均在本机运行。切换输入框会清除系统输入法的上屏记忆。":
-        "系统候选条仅在按 Ctrl + G 时向此服务发送拼音、参考候选和启用的前文。面板补全和翻译也使用此服务，可能产生费用。";
+      Show("WritingShot",p.Codex());
+      Show("ApiFields",!p.Extended());Show("LocalInfo",p.Extended());Show("ThinkingOptions",i==1);
+      Get<CheckBox>("ImeAuto").Content=p.Codex()?"普通打字和指令草稿停顿后用 Codex 补全，消耗账号额度":"停顿后自动用本机千问补全，未安装时只用快选";
+      Label("LocalInfo").Text=p.Codex()?
+        "使用 ChatGPT 额度。发送拼音、锁定字及已开启的前文、任务和项目背景。":
+        ModelService.Installed?"已找到 "+ModelService.LocalName+"。按需加载，空闲约 5 分钟后释放。":"未找到完整的本机千问模型。请检查两个权重分片，或手动选择 API。";
+      ProviderUseHint(i);
       Label("ProfileStatus").Text=i==2?"兼容 Chat Completions，可填写 /v1 或完整请求地址。":i==0?"使用 OpenAI API 密钥。保存后才会启用。":"";
-
+    }
+    void ProviderUseHint(int i){
+      Label("DataUse").Text=i==4?
+        "指令补全只发文字，含拼音、已开启的草稿前文和可用的任务摘要。提交时才按开关附当前窗口和焦点局部，可能含聊天和账号。":
+        i==3?"补全在本机运行。切换输入框时只清除短期上屏记忆。":
+        i==1?KeyHint("Complete")+" 纯文字补全。"+KeyHint("Shot")+" 预览截图，可选 Flash 或 Flash 识图后交给 Pro。图片只发给 Flash，双模型分两次计费。":
+        "系统候选条仅在按 "+KeyHint("Complete")+" 时向此服务发送拼音、参考候选和启用的前文。面板补全也使用此服务，可能产生费用。";
     }
     ModelProfile ReadSettings(){
       int i=providers.SelectedIndex;
@@ -150,6 +243,9 @@ namespace EeveeIme{
       p.Auto=Get<CheckBox>("Automatic").IsChecked==true;
       p.Recall=Get<CheckBox>("Remember").IsChecked==true;
       p.Validate();
+#if !CHECK
+      if(p.Codex()&&CodexText.Executable()==null)throw new InvalidOperationException("请先安装并登录 Windows 版 Codex。");
+#endif
       if(p.Local()&&!ModelService.Installed)throw new InvalidOperationException("请先准备本地模型文件，或选择 API 服务。");
       return p;
     }
@@ -165,8 +261,21 @@ namespace EeveeIme{
     }
     void ApplyProfile(){
       try{
-        var next=ReadSettings();next.Save(settingsFolder);profile=next;
-        testRequest?.Cancel();ClearMemory();if(!profile.Local()&&!imeAuto)service.Release();
+        var next=ReadSettings();
+        // Switching to Codex must leave the previous encrypted API profile intact.
+        if(!next.Codex()){next.Save(settingsFolder);previousProfile=next;}
+#if !CHECK
+        using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions)){
+          if(next.Codex()){
+            options.SetValue("CodexPanelAuto",next.Auto?1:0);
+            options.SetValue("CodexRecall",next.Recall?1:0);
+          }
+          options.SetValue("UseCodex",next.Codex()?1:0);
+        }
+#endif
+        profile=next;
+        service.UseCodex(profile.Codex());
+        testRequest?.Cancel();ClearMemory();taskBook.Dialogues.ClearFields();if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
         SettingsBack();ModelHint();Note("已启用 "+profile.Name());
       }catch(Exception ex){Label("ProfileStatus").Text=ModelService.Error(ex);}
     }
@@ -179,7 +288,7 @@ namespace EeveeIme{
     void Remember(string txt,Native.Target t){
       if(!profile.Recall)return;
       remembered=(Memory(t)+"\n"+txt).Trim();
-      if(remembered.Length>180)remembered=remembered.Substring(remembered.Length-180);
+      remembered=Tail(remembered,3000);
       lastEntry=DateTime.UtcNow;rememberTarget=TargetName(t);
     }
     void CancelExpand(){
@@ -187,150 +296,75 @@ namespace EeveeIme{
       B("Expand").Content="智能补全";
     }
     async void Expand(bool auto){
-      if(currentPage!="Compose"||keys.Text.Trim().Length==0)return;
+      if(currentPage!="Compose"||WritingMode||keys.Text.Trim().Length==0||generating)return;
       if(!HasKey){if(!auto)Settings();return;}
       if(!auto&&aiRequest!=null&&B("Expand").Content.ToString()=="停止"){CancelExpand();ModelHint();return;}
+      if(!auto)userPicked=false;
       CancelExpand();var request=aiRequest=new CancellationTokenSource();var ct=request.Token;
       try{
         if(auto)await Task.Delay(profile.Local()?370:720,ct);
         while(busy)await Task.Delay(20,ct);
         if(ct.IsCancellationRequested||closing||auto&&userPicked)return;
         B("Expand").Content="停止";
-        var p=profile;var original=keys.Text.Trim();
-        var ctx=(Memory(target)+"\n"+context.Text.Trim()).Trim();
-        string note=p.Local()&&!service.Running?"正在加载本机 Qwen3-8B，首次需要几秒…":"正在用 "+p.Name()+" 补全整句…";
+        var p=profile;var original=keys.Text.Trim();var app=CurrentApp;
+        bool useFull=Lexicon.UsesSyllables(original,full);
+        var ctx=(Tail(Memory(target),p.Codex()?(auto?512:3000):180)+"\n"+context.Text.Trim()).Trim();
+        var task=p.Extended()?taskBook.TypingHint(app,ctx):null;
+        string note=p.Local()&&!service.Running?"正在加载本机 "+p.Name()+"…":"正在用 "+p.Name()+" 补全整句…";
         Label("ModelTip").Text=note;
-        var candidates=choices.Items.Cast<Candidate>().ToList();
-        var hints=candidates.Where(c=>c.Kind!="个人"&&c.Kind!="原文").Select(c=>c.Text).Take(3).ToArray();
-        var guesses=await service.Expand(p,original,ctx,hints,full,ct);
-        if(ct.IsCancellationRequested||closing||currentPage!="Compose"||keys.Text.Trim()!=original)return;
-        if(auto&&userPicked){ModelHint();return;}
-        var merged=new List<Candidate>();
-        Action<string,string> add=(str,kind)=>{
-          if(merged.Count==3||merged.Any(c=>c.Text==str))return;
-          merged.Add(new Candidate{Text=str,Kind=kind,Number=(merged.Count+1).ToString()});
+        var candidates=choices.Items.Cast<Candidate>().Where(c=>!QwenReadings.IsExtra(c)).ToList();
+        var hints=candidates.Where(c=>c.Kind!="个人"&&c.Kind!="原文"&&c.Kind!=HabitStore.Label).Select(c=>c.Text).Take(3).ToArray();
+        var skip=pageIndex==0?Array.Empty<string>():previousChoices.ToArray();
+        var examples=p.Local()?await Task.Run(()=>habits.Examples(original,useFull,app,skip),ct):null;
+        if(ct.IsCancellationRequested||closing||CurrentApp!=app)return;
+        var grammatical=pageIndex==0?candidates.FirstOrDefault(c=>c.Segments!=null):null;
+        var hidden=skip.Concat(pageCache.Where((items,index)=>index!=pageIndex).SelectMany(items=>items.Select(c=>c.Text))).Distinct().ToArray();
+        var excluded=new HashSet<string>(hidden.Select(Lexicon.Identity));
+        bool shown=false;
+        void Present(QwenReadings batch,List<string> items,bool interim){
+          if(task!=null&&!task.Current()||aiRequest!=request||ct.IsCancellationRequested||closing||currentPage!="Compose"||keys.Text.Trim()!=original||CurrentApp!=app)return;
+          if((auto||p.Codex())&&userPicked){if(!interim)ModelHint();return;}
+          if(useFull&&engine!=null&&batch==null)items=items.Where(s=>engine.FitsSpelling(original,s)).ToList();
+          if(skip.Length>0||pageCache.Count>1){
+            items=items.Where(s=>!excluded.Contains(Lexicon.Identity(s))&&(!auto||useFull||engine==null||engine.Fits(original,s))).ToList();
+            if(items.Count==0&&batch==null){ModelHint();return;}
+          }
+          var merged=new List<Candidate>();
+          Action<string,string> add=(str,kind)=>{
+            if(merged.Count==Lexicon.PageSize||merged.Any(c=>Lexicon.Identity(c.Text)==Lexicon.Identity(str)))return;
+            merged.Add(new Candidate{Text=str,Kind=kind,Number=(merged.Count+1).ToString()});
+          };
+          foreach(var c in candidates.Where(c=>c.Kind=="个人"||auto&&c.Kind=="语境"))add(c.Text,c.Kind);
+          if(grammatical!=null){
+            if(!p.Codex())add(grammatical.Text,grammatical.Kind);
+            if(engine!=null)items=items.Where(g=>useFull?engine.FitsSpelling(original,g):engine.Fits(original,g,true)).ToList();
+          }
+          foreach(var g in items)add(g,p.Name());
+          foreach(var c in candidates)add(c.Text,c.Kind);
+          if(auto&&pageIndex==0)merged=habits.Rank(original,useFull,merged,app,(grammatical==null||p.Codex())&&p.Extended()&&(ctx.Length>0||task!=null)?items.FirstOrDefault():null);
+          if(batch!=null){
+            if(merged.Count==0) add(original,"原文");
+            batch.AppendTo(merged,p.Codex());
+          }
+          if(merged.Count==0){ModelHint();return;}
+          if(!shown)TrackPage();
+          shown=true;
+          choices.ItemsSource=merged;choices.SelectedIndex=0;choices.ScrollIntoView(merged[0]);UpdatePager();
+          B("Confirm").IsEnabled=B("Copy").IsEnabled=true;
+          Label("Caption").Text="整句候选";
+          Label("ModelTip").Text=interim?"Codex 首条已到，可直接选词。":"已用 "+p.Model+" 补全"+(ctx.Length>0?"，参考了上文。":"。");
+          if(!interim&&!auto)FocusKeys();
+        }
+        Action<QwenReadings> first=null;
+        if(p.Codex())first=early=>{
+          if(!ct.IsCancellationRequested)
+            Window.Dispatcher.BeginInvoke(new Action(()=>Present(early,early.Best,true)));
         };
-        foreach(var c in candidates.Where(c=>c.Kind=="个人"))add(c.Text,c.Kind);
-        foreach(var g in guesses)add(g,p.Name());
-        foreach(var c in candidates)add(c.Text,c.Kind);
-        choices.ItemsSource=merged;choices.SelectedIndex=0;choices.ScrollIntoView(merged[0]);
-        B("Confirm").IsEnabled=B("Copy").IsEnabled=true;
-        Label("Caption").Text="整句候选";
-        Label("ModelTip").Text="已用 "+p.Model+" 补全"+(ctx.Length>0?"，参考了上文。":"。");
-        if(!auto)FocusKeys();
+        var readings=p.Extended()?await service.ExtendedReadings(p,original,ctx,hints,useFull,ct,false,hidden,app,examples,null,grammatical,null,engine,candidates.Select(c=>c.Text),first,task):null;
+        var guesses=readings!=null?readings.Best:await service.Expand(p,original,ctx,hints,useFull,ct,segments:grammatical?.Segments);
+        Present(readings,guesses,false);
       }catch(Exception ex){if(!ct.IsCancellationRequested&&!closing)Label("ModelTip").Text=ModelService.Error(ex);}
       finally{if(aiRequest==request){aiRequest=null;B("Expand").Content="智能补全";}}
-    }
-    void TranslateSelected(){
-      if(currentPage=="TranslationPage"){BackFromTranslation();return;}
-      if(currentPage=="SettingsPage"&&returnPage=="TranslationPage"){SettingsBack();return;}
-      if(currentPage!="Compose"){externalSelection=false;OpenTranslation("",false);return;}
-      string txt=Selected()??keys.Text.Trim();
-      if(keys.Text.Any(c=>c>=0x4e00&&c<=0x9fff)||keys.Text.Contains(" ")&&keys.Text.Any(c=>c>='A'&&c<='Z'))txt=keys.Text.Trim();
-      externalSelection=false;OpenTranslation(txt,txt.Length>0);
-    }
-    static string Selection(Native.Target t){
-      try{
-        if(t==null||Native.GetForegroundWindow()!=t.Window)return "";
-        var el=AutomationElement.FocusedElement;
-        if(el==null||el.Current.IsPassword||el.Current.ProcessId!=t.Process)return "";
-        for(int depth=0;depth<5&&el!=null;depth++){
-          if(el.Current.IsPassword||el.Current.ProcessId!=t.Process)return "";
-          object pattern;
-          if(el.TryGetCurrentPattern(TextPattern.Pattern,out pattern)){
-            var ranges=((TextPattern)pattern).GetSelection();
-            if(ranges!=null&&ranges.Length==1){
-              var text=ranges[0].GetText(2001);
-              if(!string.IsNullOrWhiteSpace(text))return text;
-            }
-            if(el.Current.ControlType==ControlType.Edit)return "";
-          }
-          if(el.Current.ControlType==ControlType.Window)break;
-          el=TreeWalker.ControlViewWalker.GetParent(el);
-        }
-        return "";
-      }catch{return "";}
-    }
-    async void SelectionTranslation(){
-      if(selecting||transferring||closing)return;
-      if(Native.GetForegroundWindow()==hwnd){
-        if(currentPage=="TranslationPage")TranslateNow();else TranslateSelected();
-        return;
-      }
-      selecting=true;
-      try{
-        var t=Native.Capture(hwnd);var active=Native.GetForegroundWindow();
-        var read=Task.Run(()=>Selection(t));
-        string txt=await Task.WhenAny(read,Task.Delay(750))==read?await read:"";
-        if(closing||Native.GetForegroundWindow()!=active)return;
-        var again=Native.Capture(hwnd);
-        if(t!=null&&(again==null||t.Window!=again.Window||t.Process!=again.Process||t.Focus!=again.Focus))return;
-        target=t;externalSelection=true;
-        keys.Clear();context.Clear();ContextVisible(false);Page("TranslationPage");
-        Window.Show();Window.WindowState=WindowState.Normal;Window.Activate();Native.SetForegroundWindow(hwnd);
-        OpenTranslation(txt,txt.Trim().Length>0);
-        if(txt.Trim().Length==0)Label("TranslationStatus").Text="未获取到选中文字，请粘贴原文后点击翻译。";
-      }finally{selecting=false;}
-    }
-    void ResetTranslation(){CancelTranslation();sourceText.Clear();outputText.Clear();}
-    void BackFromTranslation(){
-      bool hide=externalSelection;
-      externalSelection=false;ResetTranslation();
-      if(hide){Dismiss();return;}
-      if(keys.Text.Length>0&&choices.Items.Count>0&&!busy){
-        currentPage="Compose";Show("TranslationPage",false);Show("Compose",true);
-        if(Label("Caption").Text!="整句候选")ModelHint();FocusKeys();
-      }else Page("Compose");
-    }
-    void TranslationHint(){Label("TranslationStatus").Text=HasKey?profile.Model+"  ·  "+(profile.Local()?"仅本机处理":"仅向所选服务发送原文"):"请先在模型设置中连接 API。";}
-    void CancelTranslation(){
-      translationRequest?.Cancel();translationRequest=null;
-      translating=false;B("DoTranslate").Content="翻译";
-      if(sourceText!=null)UpdateTranslationButtons();
-    }
-    void UpdateTranslationButtons(){
-      bool valid=!string.IsNullOrWhiteSpace(outputText.Text)&&!translating;
-      B("CopyTranslation").IsEnabled=B("Reverse").IsEnabled=valid;
-      Show("OutputTip",outputText.Text.Length==0);
-      Show("PasteBack",target!=null);
-      bool single=outputText.Text.Length<=300&&!outputText.Text.Any(char.IsControl);
-      B("PasteBack").IsEnabled=valid&&single;
-      B("PasteBack").ToolTip=single?"核对原窗口后填入，可能替换原有选区":"多行或长译文请复制粘贴";
-      B("DoTranslate").IsEnabled=translating||!string.IsNullOrWhiteSpace(sourceText.Text);
-    }
-    void SourceChanged(){
-      CancelTranslation();outputText.Clear();TranslationHint();
-      Show("SourceTip",sourceText.Text.Length==0);UpdateTranslationButtons();
-    }
-    void OpenTranslation(string text,bool run){
-      Page("TranslationPage");ResetTranslation();
-      sourceText.Text=text.Length<=2000?text:"";Footer();SourceChanged();
-      sourceText.Focus();sourceText.CaretIndex=sourceText.Text.Length;
-      if(text.Length>2000){Label("TranslationStatus").Text="选区超过 2000 个字符，请分段翻译。";return;}
-      if(run&&HasKey)TranslateNow();
-      else if(!HasKey)Label("TranslationStatus").Text="点左上角设置模型，原文会保留在这里。";
-    }
-    async void TranslateNow(){
-      if(currentPage!="TranslationPage"||sourceText.Text.Trim().Length==0)return;
-      if(!HasKey){Settings();return;}
-      CancelTranslation();var req=translationRequest=new CancellationTokenSource();
-      outputText.Clear();translating=true;B("DoTranslate").Content="停止";UpdateTranslationButtons();
-      Label("TranslationStatus").Text=profile.Local()&&!service.Running?"正在加载本机千问，首次需要几秒…":"正在用 "+profile.Name()+" 翻译…";
-      try{
-        var result=await service.Translate(profile,sourceText.Text.Trim(),language.SelectedItem.ToString(),req.Token);
-        if(req.IsCancellationRequested||closing)return;
-        outputText.Text=result;
-        Label("TranslationStatus").Text=profile.Model+"  ·  "+(result.Length>300||result.Any(char.IsControl)?"长译文请复制使用":"翻译完成，可编辑译文");
-      }catch(Exception ex){if(!req.IsCancellationRequested&&!closing)Label("TranslationStatus").Text=ModelService.Error(ex);}
-      finally{if(translationRequest==req)CancelTranslation();}
-    }
-    async void InsertTranslation(){
-      if(transferring||target==null||translating||!B("PasteBack").IsEnabled)return;
-      transferring=true;var t=target;var text=outputText.Text;
-      target=null;Window.Hide();bool ok=false;
-      try{ok=await Native.Insert(t,text);}catch{}finally{transferring=false;}
-      if(ok){ResetTranslation();keys.Clear();context.Clear();externalSelection=false;Page("Compose");Footer();}
-      else{Window.Show();Window.Activate();Footer();UpdateTranslationButtons();Label("TranslationStatus").Text="未能回填，请复制译文。";}
     }
   }
 }

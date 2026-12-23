@@ -31,28 +31,47 @@ namespace EeveeIme{
     internal sealed class Target{
       public IntPtr Window,Focus;public uint Process;
       public string App;
+      public FieldKind Field;
+      internal FocusBox Selection;
+      internal string DialogueField;
+    }
+    [DllImport("user32.dll")]static extern bool ClientToScreen(IntPtr hwnd,ref System.Drawing.Point point);
+    internal static FocusBox CaretPosition(Target t){
+      uint thread=GetWindowThreadProcessId(t.Window,out var pid);
+      var g=new GUI{size=Marshal.SizeOf(typeof(GUI))};
+      if(thread==0||pid!=t.Process||!GetGUIThreadInfo(thread,ref g)||g.focus!=t.Focus||
+         g.caret==IntPtr.Zero||g.caret!=t.Focus||g.b<=g.y)return null;
+      var origin=new System.Drawing.Point(g.x,g.y);
+      if(!ClientToScreen(g.caret,ref origin))return null;
+      return WindowShot.Relative(t.Window,new System.Windows.Rect(origin.X,origin.Y,Math.Max(0,g.r-g.x),g.b-g.y));
     }
     static IntPtr FocusOf(IntPtr win){
       uint pid;var thread=GetWindowThreadProcessId(win,out pid);
       var g=new GUI{size=Marshal.SizeOf(typeof(GUI))};
       return thread!=0&&GetGUIThreadInfo(thread,ref g)?g.focus:IntPtr.Zero;
     }
+    internal static bool SingleEditor(Target t){
+      if(t.Focus==t.Window||GetWindowThreadProcessId(t.Focus,out var pid)==0||pid!=t.Process)return false;
+      var name=new StringBuilder(128);
+      if(GetClassName(t.Focus,name,name.Capacity)==0)return false;
+      string cls=name.ToString();
+      return cls.Equals("Edit",StringComparison.OrdinalIgnoreCase)||cls.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase);
+    }
     static bool IsPassword(IntPtr hwnd){
       var name=new StringBuilder(128);GetClassName(hwnd,name,name.Capacity);
       return name.ToString().IndexOf("edit",StringComparison.OrdinalIgnoreCase)>=0&&(GetStyle(hwnd,-16).ToInt64()&32)!=0;
+    }
+    public static bool SameTarget(Target t){
+      return t!=null&&IsWindow(t.Window)&&IsWindow(t.Focus)&&
+        GetWindowThreadProcessId(t.Window,out uint pid)!=0&&pid==t.Process&&
+        FocusOf(t.Window)==t.Focus&&!IsPassword(t.Focus);
     }
     public static Target Capture(IntPtr self){
       var hwnd=GetForegroundWindow();
       if(hwnd==IntPtr.Zero||hwnd==self)return null;
       uint pid;GetWindowThreadProcessId(hwnd,out pid);
       var focus=FocusOf(hwnd);if(focus==IntPtr.Zero||IsPassword(focus))return null;
-      try{
-        using(var p=System.Diagnostics.Process.GetProcessById((int)pid)){
-          string name=p.ProcessName;
-          if(name.Length>20)name=name.Substring(0,20);
-          return new Target{Window=hwnd,Focus=focus,Process=pid,App=name};
-        }
-      }catch{return null;}
+      return new Target{Window=hwnd,Focus=focus,Process=pid,App=AppScope.FromProcess(pid)};
     }
     public static async Task<bool> Insert(Target t,string text){
       if(t==null||string.IsNullOrWhiteSpace(text)||!IsWindow(t.Window)||text.Length>300)return false;

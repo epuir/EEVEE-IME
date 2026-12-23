@@ -1,1 +1,2 @@
-1 ICON "..\\src\\app.ico"
+#include "Brand.h"
+EEVEE_BRAND_ICON ICON "..\\tmp\\theme\\Face.ico"

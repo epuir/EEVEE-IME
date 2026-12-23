@@ -1,0 +1,3 @@
+EXPORTS
+  EeveeCreateCoreV1 PRIVATE
+  EeveeCanUnloadV1 PRIVATE

@@ -1,0 +1,7 @@
+101 ICON "..\\tmp\\theme\\Coat.ico"
+102 ICON "..\\tmp\\theme\\Ball.ico"
+103 ICON "..\\tmp\\theme\\Paw.ico"
+104 ICON "..\\tmp\\theme\\ModeHan.ico"
+105 ICON "..\\tmp\\theme\\ModeLatin.ico"
+
+#include "../tmp/theme/Frames.rc"

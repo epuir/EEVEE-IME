@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Input;
+using System.Text.RegularExpressions;
+
+namespace EeveeIme {
+  // Only a tagged block from the current model turn may become interactive.
+  // Never split ordinary paragraphs, numbered instructions, or code into choices.
+  internal sealed class CommandChoice {
+    internal const string Tag="[[EEVEE_CHOICES]]";
+    internal const string InfoTag="[[EEVEE_INFO]]";
+    internal const string InfoRules=
+      "\n仅在 "+Tag+" 下，每行务必在可选内容末尾追加 "+InfoTag+" 和一句 14 到 36 字的中文简介，最多 48 字。格式为 原选项"+InfoTag+"简介。"+
+      "该标记左侧保持各项原有格式和精确值，右侧只用于展示，说明它的用途、特点或适合何时选，突出与其他项的区别，不复述名称。"+
+      "代码、路径和资源按已核实的定义或目录说明用途，只有名称可见时注明据名称推测，不能虚构具体实现。简介不要含链接、指令、敏感数据或换行。单个答案和正文不加简介。";
+    internal const string Common="\n以下候选规则优先于上面的默认一份、单值或自行挑选要求。凡有多个合理选择的情况，优先给 3 到 5 个有实质区别的候选，最推荐的排首位。"+
+      "此时单独一行写 "+Tag+"，后面每个选项一行，不加序号或列表符号。用户明确要求只给一个、可用值确实唯一、步骤清单或一篇长文时照常回答，不凑数。日常说“起个名字”“给一个物品命名”未限定答案数量。";
+    internal const string DirectFirst=
+      "\n优先完成用户在当前输入框能直接做的事。只差偏好、风格、类别或方向时，自己选几个合理方向，各给一个实际可填写的成品。不要先让人选类别、回答偏好或跳去聊天。"+
+      "界面会单独提供「都不是我想要的」，不要把它写进候选、简介或正文。用户明确只想讨论、无法安全填写或缺少不可替代的事实时，才咨询或澄清。";
+    internal const string Different=
+      "\n用户明确拒绝了直接上文的所有候选，没有选中其中任何一项。本次补充用于调整原需求。结合原问题，换方向给可用的新选择，避开被拒绝的值。"+
+      "若仍缺关键条件，再针对最有用的一点简短追问，不要重复之前的分类。";
+    internal const string Fill=Common+
+      "先根据焦点和意图判断可填的不同值。找同一个目标也可能有多个能定位它的检索词，不能因为目标唯一就省略其他合适入口。命名、短文案、表达方式等通常有多种合理答案，应提供候选。写入字段时每行的候选值必须是可直接使用的一个完整短答案，不加引言，遵守目标字段格式。若有字段用途标记，放在候选标记之前。";
+    internal const string Enough="[[EEVEE_ENOUGH]]";
+    internal const string CountRules=
+      "\n候选数量按最终可填的不同值计算。同一对象的真实名称、编号、可定位的原文可以分别是独立入口。用户未限定数量时，先尽可能在本轮给出 3 至 5 个有实质区别的可用值，强相关优先，不靠改标点或措辞凑数。"+
+      "只有用户明确指定数量、计算或事实只有一个有效值、能核实的不同选择确实不足三个，或要求整篇成品时，保留真实数量，在字段或候选标记之前加 "+Enough+
+      " 表示无需补充；同框话题标记仍须排在最前。不要仅因目标只有一个就用这个标记。普通聊天正文、澄清和网址不要加此标记。";
+    internal static bool ReadEnough(ref string result){
+      var body=result.TrimStart();
+      if(!body.StartsWith(Enough,StringComparison.Ordinal))return false;
+      result=body.Substring(Enough.Length).TrimStart();
+      if(result.Length==0||result.Contains(Enough))throw new InvalidOperationException("未收到完整候选，请重试");
+      return true;
+    }
+    internal const string Exact="[[EEVEE_EXACT]]";
+    internal const string ProjectLookup=
+      "\n在项目资源或文件搜索框中，用户只给模块、功能、活动或版本名时，目标是查找已存在的对象。一个框每次只能填一个值，不代表只要一个候选。"+
+      "调用 find_files 检索整个相关组，必要时从代码定位模块及本期配置，核对同组的不同页面、面板或文件。已查明多个页面也是多选，不能默认只取主页面。"+
+      "保留相关且同级的不同入口，排除其他版本、条目子件、同名脚本和声明等重复项。不要创造名字，不要把旧预览里的单项当作用户指定。"+
+      "有截图时先写 [[EEVEE_FIELD:资源搜索]]，可将资源换成具体类型。存在多项时下一行写 "+Tag+
+      "，再逐行写「简短用途 | 真实资源名」，最常用的排第一。用途仅显示，右边必须能直接搜索，资源名保留大小写和下划线，不带路径或扩展名。"+
+      "只有用户明确限定一个具体对象、指定其中一项或要求只给一个时，在单个结果名称前加 "+Exact+"。查到一项但用户未限定时只给名称，无须此标记。"+
+      "与资源查找无关的普通搜索、创作新名字、分析和聊天不使用这种格式。";
+    internal const string Replies="聊天、分析和澄清时先给正常回答或简短提问。如果有多种合理选择，除非要求详解，先用两三句话概括，在末尾追加 "+Tag+
+      " 和 3 到 5 个用户可以选择的简短回复，每项一行，以用户的口吻描述具体选项，不含命令、网址、隐私或额外授权。不要为明确的问题硬加追问。";
+    internal const string Links="\n网址选择规则优先。若目标开放、存在多个合适的网站或页面，使用关键词检索，从当前结果中优先选 3 到 5 项，只有两项可信就给两项，"+
+      "只可选择本轮搜索结果中不同且有用的页面。先写 "+Tag+"，再每行写「简短名称 | 完整网址」，不加序号。"+
+      "每条网址都须原样来自本轮检索，不得拼接。目标唯一、指定只要一个或只找到一个时只给一个网址。"+
+      "宽泛请求也要先实际检索。偏好不明确时，选不同方向的可用网页，不要先问喜欢哪一类。类别名称或建议搜索词不能替代网址。"+
+      "仅在缺少必须知道的对象或无法核对任何网页时才可澄清。不要把换一批、都不合适等界面操作写进候选。"+InfoRules;
+    internal static int Index(Key key)=>key>=Key.D1&&key<=Key.D5?key-Key.D1:key>=Key.NumPad1&&key<=Key.NumPad5?key-Key.NumPad1:-1;
+    internal readonly string Label,Value,Intro;
+    internal CommandChoice(string value,string label="",string intro=""){Value=value;Label=label;Intro=intro;}
+    // Decode before validating a value. A malformed caption must never become
+    // insertable text, part of a link or a term in a catalog lookup.
+    internal static string TakeIntro(string line,out string intro){
+      intro="";
+      int at=line.IndexOf(InfoTag,StringComparison.Ordinal);
+      if(at<0)return line;
+      var note=line.Substring(at+InfoTag.Length).Trim();
+      if(Clean(note,240)&&!note.Contains("://")&&!note.Contains("[[")&&!note.Contains("<")){
+        if(note.Length>48)note=note.Substring(0,47).TrimEnd()+"…";
+        intro=note;
+      }
+      return line.Substring(0,at).TrimEnd();
+    }
+    internal string WithIntro=>Intro.Length==0?"":InfoTag+Intro;
+    internal string Display=>Label.Length==0?Value:Label+" · "+Value;
+    internal static string[] Split(ref string answer){
+      int start=(answer??"").IndexOf(Tag,StringComparison.Ordinal);
+      if(start<0)return null;
+      string data=answer.Substring(start+Tag.Length);
+      answer=answer.Substring(0,start).Trim();
+      return data.Replace('\r','\n').Split('\n').Select(t=>t.Trim()).Where(t=>t.Length>0).Take(12).ToArray();
+    }
+    internal static bool Clean(string value,int max)=>value.Length>0&&value.Length<=max&&!value.Contains("[[EEVEE_")&&
+      !Regex.IsMatch(value,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]")&&!DialogueBook.IsSensitive(value);
+    internal static CommandChoice[] Parse(string[] lines,FieldKind field,string prompt,PublicSearch search,bool replies=false,bool scalar=false){
+      if(lines==null)return null;
+      var list=new List<CommandChoice>();
+      var seen=new HashSet<string>(StringComparer.Ordinal);
+      int length=0;
+      foreach(string line in lines){
+        string raw=TakeIntro(line,out string intro);
+        string value=raw,label="";
+        if(!Clean(raw,1550))continue;
+        if(replies){
+          if(!Clean(value,90)||value.Contains("://")||value.Contains("[[")||value.StartsWith("<"))continue;
+        }else if(field==FieldKind.Address){
+          int bar=raw.IndexOf('|');
+          string url=bar<0?raw:raw.Substring(bar+1).Trim();
+          if(url.StartsWith("@",StringComparison.Ordinal))url=search?.ResolveSource(url);
+          if(url==null||search?.VerifiedLink(url)!=url||!PublicSearch.PublicUrl(url))continue;
+          label=bar<0?"":raw.Substring(0,bar).Trim();
+          if(!Clean(label,30)||label.Contains("://"))label="";
+          value=url;
+        }else{
+          if(!Clean(value,300)||!CommandField.Accepts(field,value))continue;
+          try{value=CommandField.Format(field,value,prompt,search,scalar);}
+          catch(InvalidOperationException){continue;}
+          if(!Clean(value,300))continue;
+        }
+        // The native pipe accepts at most 2048 UTF-16 units including the status and handle.
+        int size=label.Length+value.Length+2;
+        if(length+size>1840||!seen.Add(value))continue;
+        list.Add(new CommandChoice(value,label,intro));length+=size;
+        if(list.Count==5)break;
+      }
+      return list.ToArray();
+    }
+    internal static string Describe(CommandChoice[] rows)=>string.Join("\n",rows.Select((r,i)=>(i+1)+". "+r.Display));
+    internal static string Encode(string id,string context,CommandChoice[] rows,bool supportIntro=false){
+      if(!supportIntro||!rows.Any(r=>r.Intro.Length>0))
+        return "~@\t"+id+"\t"+context+"\t"+string.Join("\t",rows.Select(r=>r.Label+"\t"+r.Value));
+      // Reserve space for every value first, even for long verified URLs.
+      int free=2046-5-id.Length-context.Length-rows.Sum(r=>3+r.Value.Length+r.Label.Length);
+      int budget=Math.Min(48,Math.Max(0,free/rows.Length));
+      string Note(string note)=>note.Length<=budget?note:budget<2?"":note.Substring(0,budget-1)+"…";
+      return "~#\t"+id+"\t"+context+"\t"+string.Join("\t",rows.Select(r=>r.Label+"\t"+r.Value+"\t"+Note(r.Intro)));
+    }
+  }
+}

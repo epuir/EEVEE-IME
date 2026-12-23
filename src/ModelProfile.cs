@@ -12,16 +12,18 @@ namespace EeveeIme{
     public string Secret {get;set;}
     public bool Auto {get;set;}
     public bool Recall {get;set;}
-    public static string[] Titles={"OpenAI","DeepSeek","兼容 API","本机千问"};
-    public static string[] Hosts={"https://api.openai.com/v1","https://api.deepseek.com","http://127.0.0.1:11434/v1",""};
-    public static string[] Models={"gpt-4.1-mini","deepseek-flash","qwen3:8b","Qwen3-8B"};
+    public static string[] Titles={"OpenAI","DeepSeek","兼容 API","本机千问","Codex · ChatGPT"};
+    public static string[] Hosts={"https://api.openai.com/v1","https://api.deepseek.com","http://127.0.0.1:11434/v1","",""};
+    public static string[] Models={"gpt-4.1-mini","deepseek-flash","qwen3:8b",ModelService.LocalName,CodexText.Model};
     public static ModelProfile Preset(int i){
-      return new ModelProfile {Provider=i,Base=Hosts[i],Model=Models[i],Secret="",Auto=i==3,Recall=i==3};
+      return new ModelProfile {Provider=i,Base=Hosts[i],Model=Models[i],Secret="",Auto=i==3||i==4,Recall=i==3||i==4};
     }
-    public string Name(){return Provider==3?"Qwen3-8B":Titles[Provider];}
+    public string Name(){return Codex()?"Codex":Provider==3?ModelService.LocalName:Titles[Provider];}
+    public bool Codex(){return Provider==4;}
+    public bool Extended(){return Local()||Codex();}
     public bool Local(){return Provider==3;}
     public string Endpoint(){
-      if(Local())return null;
+      if(Extended())return null;
       Uri u;
       if(!Uri.TryCreate(Base,UriKind.Absolute,out u)||u.UserInfo!=""||u.Query!=""||u.Fragment!=""||(!u.IsLoopback&&u.Scheme!="https")||(u.Scheme!="https"&&u.Scheme!="http"))
         throw new ArgumentException("请输入 HTTPS 接口地址。本机服务可用 http://127.0.0.1。");
@@ -30,7 +32,8 @@ namespace EeveeIme{
       return value.EndsWith("/chat/completions",StringComparison.OrdinalIgnoreCase)?value:value+"/chat/completions";
     }
     public void Validate(){
-      if(Provider<0||Provider>3||string.IsNullOrWhiteSpace(Model)||Model.Length>128||Model.Any(char.IsControl))throw new ArgumentException("请填写正确的模型名称。");
+      if(Provider<0||Provider>4||string.IsNullOrWhiteSpace(Model)||Model.Length>128||Model.Any(char.IsControl))throw new ArgumentException("请填写正确的模型名称。");
+      if(Codex()&&(Model!=CodexText.Model||!string.IsNullOrEmpty(Secret)||!string.IsNullOrEmpty(Base)))throw new ArgumentException("Codex 使用 ChatGPT 登录，无需配置 API。");
       Endpoint();
       if(Provider<=1&&string.IsNullOrWhiteSpace(Secret))throw new ArgumentException("请在模型设置中填写 API 密钥。");
       if(Secret!=null&&Secret.Any(char.IsWhiteSpace))throw new ArgumentException("密钥不能含空白字符。");
@@ -41,6 +44,7 @@ namespace EeveeIme{
       if(!File.Exists(f))return Preset(ModelService.Installed?3:0);
       var conf=new JavaScriptSerializer().Deserialize<ModelProfile>(File.ReadAllText(f));
       if(conf.Local()&&!ModelService.Installed)return Preset(0);
+      if(conf.Local())conf.Model=ModelService.LocalName;
       if(!string.IsNullOrEmpty(conf.Secret))conf.Secret=Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(conf.Secret),null,DataProtectionScope.CurrentUser));
       conf.Validate();return conf;
     }

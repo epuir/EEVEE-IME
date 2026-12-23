@@ -11,9 +11,12 @@ using System.Web.Script.Serialization;
 namespace EeveeIme{
   internal class Candidate{
     public string Text{get;set;}
+    public string Intro{get;set;}
+    public bool HasIntro=>!string.IsNullOrEmpty(Intro);
     public string Kind{get;set;}
+    public string Segments{get;set;}
     public string Number{get;set;}
-    public string Access {get {return "候选 "+Number+" "+Text;}}
+    public string Access {get {return "候选 "+Number+" "+Text+(HasIntro?" "+Intro:"");}}
   }
 
   internal sealed class MemoryBook{
@@ -48,6 +51,41 @@ namespace EeveeIme{
     }
   }
   internal static class Lexicon{
+    public const int PageSize=5;
+    public static string Identity(string text){
+      return new string(text.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+    }
+    public static List<Candidate> Page(IEnumerable<Candidate> items){
+      var unique=new HashSet<string>();var result=new List<Candidate>();
+      foreach(var item in items){
+        string key=Identity(item.Text);
+        if(!unique.Add(key.Length==0?item.Text:key))continue;
+        result.Add(new Candidate{Text=item.Text,Kind=item.Kind,Segments=item.Segments,Number=(result.Count+1).ToString()});
+        if(result.Count==PageSize)break;
+      }
+      return result;
+    }
+    public static List<Candidate> Regenerate(string raw,string ctx,bool full,IEnumerable<string> seen,Language engine,CancellationToken ct,string pins=null){
+      var result=new List<Candidate>();
+      if(engine==null)return result;
+      var exclude=new HashSet<string>(seen.Select(Identity));
+      // Avoid pinning a rejected user-dictionary substitution on every page.
+      string path=Normalize(raw);
+      full=UsesSyllables(path,full);
+      bool asFull=full||pins==null&&Regex.IsMatch(path,"[iuv]")&&Regex.IsMatch(path,"^[a-z ']+$");
+      foreach(string value in engine.Decode(path,DecoderContext(ctx),asFull,ct,exclude,pins,parallel:false)){
+        ct.ThrowIfCancellationRequested();
+        if(!value.Any(c=>c>=0x3400&&c<=0x9fff)||!exclude.Add(Identity(value)))continue;
+        result.Add(new Candidate{Text=value,Kind="快选",Number=(result.Count+1).ToString()});
+        if(result.Count==PageSize)break;
+      }
+      return result;
+    }
+    internal static IEnumerable<string> Phrases=>basic.Values.SelectMany(items=>items);
+    // The default permits full syllables and initials. A consonant-only
+    // spelling uses the existing initials decoder, dictionary and habits.
+    internal static bool UsesSyllables(string input,bool enabled)=>enabled&&
+      !Regex.IsMatch(input??"",@"\A[b-df-hj-np-tw-z]+[?.,!;:]*\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     static Dictionary<string,string[]> basic=new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase);
     static Lexicon(){
       using(var sr=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("phrases.tsv"),Encoding.UTF8)){
@@ -80,9 +118,18 @@ namespace EeveeIme{
       });
       return t;
     }
+    // The character model recognizes Chinese field names much more reliably
+    // than short Latin abbreviations. Keep the original caret text for Qwen.
+    internal static string DecoderContext(string ctx){
+      if(string.IsNullOrEmpty(ctx)||ctx.IndexOf("ui",StringComparison.OrdinalIgnoreCase)<0)return ctx??"";
+      var expanded=Regex.Replace(ctx,@"(?<![a-zA-Z0-9_])g?ui(?![a-zA-Z0-9_])","界面",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+      if(expanded==ctx)return ctx;
+      return Regex.Replace(expanded,@"(?<=[\u3400-\u9fff])[ \t]+(?=界面)|(?<=界面)[ \t]+(?=[\u3400-\u9fff])","");
+    }
     public static string PhrasePath(string raw,string ctx,Language engine){
       string path=engine.ContextPath(raw,ctx);
-      if(path==raw&&raw.Length>=7){
+      if(raw.Length>=5){
         foreach(var term in basic.Where(p=>p.Key.Length>=3&&p.Key.Length<raw.Length&&p.Value.Length==1&&
             p.Value[0].Length==p.Key.Length&&p.Value[0].All(c=>c>=0x3400&&c<=0x9fff)).OrderByDescending(p=>p.Key.Length)){
           if(path.Contains(term.Key))path=path.Replace(term.Key,term.Value[0]);
@@ -116,11 +163,12 @@ namespace EeveeIme{
       // A comparison pairs two noun phrases with 和. 很/好 share its initial.
       return Regex.Replace(draft,@"(这个|那个|这款|那款|新版|旧版|它|他|她|我们|他们|现在|以前)[很好](?=([\u3400-\u9fff]{2,10})(没什么区别|有什么区别|没有区别|有啥区别|不一样|一样|差不多|相比|比起来))","$1和");
     }
-    public static List<Candidate> Guess(string raw,string ctx,bool full,Dictionary<string,string> custom,Language engine,CancellationToken ct){
+    public static List<Candidate> Guess(string raw,string ctx,bool full,Dictionary<string,string> custom,Language engine,CancellationToken ct,string pins=null){
       raw=raw.Trim();var result=new List<Candidate>();string key=Normalize(raw);ctx=ctx.Trim();
-      if(key.Length==0)return result;
+      full=UsesSyllables(key,full);
+      if(key.Length==0||pins!=null&&(full||engine==null||!engine.ValidPins(key,pins)))return result;
       Action<string,string> add=(text,kind)=>{
-        if(string.IsNullOrWhiteSpace(text)||result.Any(x=>x.Text==text))return;
+        if(!ReverseLexicon.Accept(pins,text)||string.IsNullOrWhiteSpace(text)||result.Any(x=>x.Text==text))return;
         result.Add(new Candidate{Text=text,Kind=kind,Number=(result.Count+1).ToString()});
       };
       string clean=key.TrimEnd('?','!','.',',',';',':');
@@ -143,6 +191,16 @@ namespace EeveeIme{
       bool has=basic.TryGetValue(clean,out built)&&(!full||clean.Length>=4);
       Func<string,string> suffix=s=>extra.Length==0?s:s.TrimEnd('。','？','！','，')+extra;
       if(has&&(ctx.Length==0||clean.Length>=4))add(suffix(built[0]),"常用");
+      if(full&&engine!=null&&Regex.IsMatch(clean,@"\A[a-z']+\z")){
+        var mixed=engine.Spelling(clean);
+        if(mixed!=null){
+          foreach(var text in engine.MatchingPhrases(mixed))add(suffix(text),"混拼");
+          if(result.Count==0){
+            var phrase=engine.ParseSpelling(mixed,clean,ctx,ct,false);
+            if(phrase!=null)result.Add(new Candidate{Text=suffix(phrase.Text),Kind="混拼",Segments=phrase.Segments});
+          }
+        }
+      }
       var pieces=Regex.Split(raw.Trim(),@"([,，。.!！?？;；\s]+)");
       if(pieces.Length>=3){
         var sb=new StringBuilder();bool fits=true;
@@ -158,15 +216,42 @@ namespace EeveeIme{
         if(fits&&sb.Length>0)add(sb.ToString(),"组合");
       }
       if(has&&ctx.Length==0)foreach(var s in built.Skip(1))add(suffix(s),"常用");
-      string prepared=Prepare(raw,custom,full);
-      if(engine!=null&&result.Count<3){
-        bool autoFull=!full&&Regex.IsMatch(prepared,"[iuv]")&&Regex.IsMatch(prepared,"^[a-z ']+$");
-        foreach(var text in engine.Decode(prepared,ctx,full||autoFull,ct))
-          add(text,"快选");
+      string prepared=pins==null?Prepare(raw,custom,full):key;
+      if(engine!=null&&result.Count<PageSize){
+        if(!full&&result.Count==0&&prepared==raw){
+          var reading=engine.Grammar.Parse(clean,ctx,ct);
+          if(reading!=null&&ReverseLexicon.Accept(pins,reading.Text))result.Add(new Candidate{Text=suffix(reading.Text),Kind="语法",Segments=reading.Segments});
+        }
+        bool autoFull=pins==null&&!full&&Regex.IsMatch(prepared,"[iuv]")&&Regex.IsMatch(prepared,"^[a-z ']+$");
+        var prompt=DecoderContext(ctx);
+        // Keep both readings. A known multi-character term may otherwise fall
+        // out of the beam before the last syllable of the sentence is typed.
+        var path=pins==null&&!full&&!autoFull&&prepared==raw&&clean.Length>=5&&Regex.IsMatch(clean,"^[a-z]+$")
+          ?PhrasePath(clean,ctx,engine):clean;
+        if(path!=clean){
+          var anchored=engine.Decode(path,prompt,false,ct).Select(suffix).Take(2).ToList();
+          var free=engine.Decode(prepared,prompt,false,ct);
+          if(ctx.Length>0&&anchored.Count>0)add(anchored[0],"词组");
+          if(free.Count>0)add(free[0],"快选");
+          foreach(var t in anchored)add(t,"词组");
+          foreach(var t in free)add(t,"快选");
+        }else{
+          var decoded=engine.Decode(prepared,prompt,full||autoFull,ct,pins:pins);
+          if(full&&result.Count==0&&prepared==key)engine.OfferSplit(decoded,key,prompt,ct);
+          foreach(var text in decoded)add(text,"快选");
+          if(result.Count<PageSize&&!full&&!autoFull&&engine.Grammar.TryPair(key,out _,out _,out _)){
+            foreach(var text in engine.Decode(prepared,prompt,false,ct,pins:pins,parallel:false))add(text,"快选");
+          }
+        }
       }
       if(has)foreach(var s in built)add(suffix(s),"常用");
-      if(result.Count==0||result.Count<3&&prepared!=raw)add(raw,"原文");
-      return result.Take(3).ToList();
+      result=Page(result);
+      if(engine!=null&&result.Count<PageSize&&prepared!=raw&&Regex.IsMatch(key,@"^[a-z']+$")){
+        foreach(var alternative in Regenerate(raw,ctx,full,result.Select(c=>c.Text),engine,ct))
+          add(alternative.Text,"快选");
+      }
+      if(result.Count==0&&pins==null)add(raw,"原文");
+      return Page(result);
     }
   }
 }

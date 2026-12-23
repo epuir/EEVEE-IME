@@ -18,12 +18,33 @@ namespace EeveeIme {
     readonly SemaphoreSlim clients = new SemaphoreSlim(12,12);
     readonly SemaphoreSlim smart = new SemaphoreSlim(1,1);
     string pipeName;
+    // A local user may reopen a specific saved turn after upgrading. The
+    // launcher transmits an opaque ID and receives only a status, never text.
+    internal static int ResumeSavedTurn(string id){
+      if(!Guid.TryParseExact(id,"N",out _))return 2;
+      try{
+        using(var pipe=new NamedPipeClientStream(".","EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId,
+          PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification)){
+          pipe.Connect(3000);
+          if(!AppScope.GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var pid)||!AppScope.SameProgram(pid))return 3;
+          var data=Encoding.Unicode.GetBytes("ir\t"+id);
+          pipe.Write(data,0,data.Length);
+          var buffer=new byte[512];
+          var read=pipe.ReadAsync(buffer,0,buffer.Length);
+          if(!read.Wait(10000))return 4;
+          return Encoding.Unicode.GetString(buffer,0,read.Result)==Discussion.Opened?0:5;
+        }
+      }catch{return 6;}
+    }
     internal void StartIme(){
       pipeName="EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId;
-      Task.Run(()=>AcceptRequests(stopPipes.Token));
+      Task.Run(()=>AcceptRequests(stopPipes.Token,false));
+      Task.Run(()=>AcceptRequests(stopPipes.Token,true));
     }
     void StopIme(){stopPipes.Cancel();}
-    async Task AcceptRequests(CancellationToken stop){
+    async Task AcceptRequests(CancellationToken stop,bool chat){
+      string name=chat?"EeveeIme.Qwen4.Chat."+Process.GetCurrentProcess().SessionId:pipeName;
+      var capacity=chat?new SemaphoreSlim(2,2):clients;
       var access=new PipeSecurity();
       using(var identity=WindowsIdentity.GetCurrent()){
         access.SetAccessRuleProtection(true,false);
@@ -33,14 +54,14 @@ namespace EeveeIme {
       while(!stop.IsCancellationRequested){
         NamedPipeServerStream stream=null;
         try{
-          await clients.WaitAsync(stop).ConfigureAwait(false);
-          stream=new NamedPipeServerStream(pipeName,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,2048,4096,access);
+          await capacity.WaitAsync(stop).ConfigureAwait(false);
+          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,chat?32768:65536,4096,access);
           await stream.WaitForConnectionAsync(stop).ConfigureAwait(false);
           var channel=stream;
-          _=Task.Run(()=>Answer(channel,stop));
+          _=Task.Run(()=>chat?AnswerChat(channel,stop,capacity):Answer(channel,stop));
           stream=null;
         }catch(OperationCanceledException){stream?.Dispose();break;}
-         catch{stream?.Dispose();clients.Release();await Task.Delay(400).ConfigureAwait(false);}
+         catch{stream?.Dispose();capacity.Release();await Task.Delay(400).ConfigureAwait(false);}
       }
     }
     static string Clean(string t){
@@ -60,17 +81,153 @@ namespace EeveeIme {
           timeout.CancelAfter(1900);
           var bytes=new byte[2048];
           int n=await channel.ReadAsync(bytes,0,bytes.Length,timeout.Token).ConfigureAwait(false);
+          if(n>=2&&!channel.IsMessageComplete&&"aApPrRgGvVi".Contains((char)bytes[0])){
+            Array.Resize(ref bytes,65536);
+            while(!channel.IsMessageComplete&&n<bytes.Length){
+              int got=await channel.ReadAsync(bytes,n,bytes.Length-n,timeout.Token).ConfigureAwait(false);
+              if(got==0)return;
+              n+=got;
+            }
+          }
           if(n<6||n%2!=0||!channel.IsMessageComplete)return;
-          var parts=Encoding.Unicode.GetString(bytes,0,n).Split('\t');
-          if(parts.Length!=5||parts[0].Length!=1||parts[1].Length<1||parts[1].Length>78||parts[2].Length>260||parts[3].Length>144||parts[4].Length>120)return;
+          var message=Encoding.Unicode.GetString(bytes,0,n);
+          if(message=="settings"){
+            await Window.Dispatcher.InvokeAsync(OpenSettings);
+            var ack=Encoding.Unicode.GetBytes("ok");
+            await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          if(message.StartsWith("ir\t",StringComparison.Ordinal)){
+            if(!Guid.TryParseExact(message.Substring(3),"N",out _)||!AppScope.SameProgram(AppScope.CallerId(channel)))return;
+            timeout.CancelAfter(9000);
+            var ack=Encoding.Unicode.GetBytes(await ResumeDiscussion(message.Substring(3),timeout.Token).ConfigureAwait(false));
+            await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          if(message.StartsWith("it\t",StringComparison.Ordinal)){
+            var pid=AppScope.CallerId(channel);
+            if(pid==0)return;
+            var originApp=AppScope.FromProcess(pid);
+            var previous=taskBook.Dialogues.Transfer(taskBook.ForTurn(originApp,message.Substring(3)),pid.ToString(),originApp,message.Substring(3));
+            var ack=Encoding.Unicode.GetBytes(await OpenChat(previous,timeout.Token).ConfigureAwait(false));
+            await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          bool streamLinks=message.StartsWith("i~j\t",StringComparison.Ordinal);
+          bool fieldStatus=streamLinks||message.StartsWith("i~h\t",StringComparison.Ordinal);
+          bool streamCommand=fieldStatus||message.StartsWith("i~e\t",StringComparison.Ordinal);
+          if(fieldStatus||message.StartsWith("ih\t",StringComparison.Ordinal)||message.StartsWith("ij\t",StringComparison.Ordinal))
+            message="ie\t"+message.Substring(fieldStatus?4:3);
+          else if(streamCommand)message=message.Remove(1,1);
+          bool supportsChat=Discussion.Unwrap(ref message,out var chat);
+          if(streamCommand&&chat!=null)chat.StreamChoices=true;
+          bool positioned=message.StartsWith("i4+\t",StringComparison.Ordinal);
+          bool scoped=positioned||message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
+          bool dialogue=scoped||message.StartsWith("i2\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal);
+          bool illustrated=positioned||message.StartsWith("i+\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
+          if(supportsChat&&!scoped)return;
+          if(dialogue||illustrated||message.StartsWith("i\t",StringComparison.Ordinal)){
+            timeout.CancelAfter(106000);
+            _=ObserveClose(channel,timeout);
+            WindowShot origin=null;
+            var fields=message.Split('\t');
+            int at=scoped?6:dialogue?5:4;
+            if(fields.Length!=at+(illustrated||scoped?2:0)+(positioned?1:0))return;
+            string parent=dialogue?fields[4]:"";
+            if(!Discussion.ReadParent(ref parent,chat))return;
+            var caller=AppScope.CallerId(channel);
+            FieldKind kind=FieldKind.Text;
+            if(scoped&&!CommandField.Scope(fields[5],out kind))return;
+            if(illustrated||scoped){
+              origin=WindowShot.BindWriting(caller,fields[at],fields[at+1]);
+              if(origin==null)kind=FieldKind.Protected;
+              else{
+                if(positioned)origin.SetSelection(fields[at+2]);
+                kind=await origin.Field(kind,timeout.Token).ConfigureAwait(false);
+              }
+            }
+            if(fieldStatus&&kind==FieldKind.Address){
+              // Inform the new native card before the model runs. Older
+              // streaming clients only understand candidate packets.
+              var addressStatus=Encoding.Unicode.GetBytes("~\taddress");
+              await channel.WriteAsync(addressStatus,0,addressStatus.Length,timeout.Token).ConfigureAwait(false);
+              if(streamLinks&&chat!=null)chat.Progress=(wire,rows)=>{
+                timeout.Token.ThrowIfCancellationRequested();
+                var packet=Encoding.Unicode.GetBytes("~\t"+wire);
+                channel.Write(packet,0,packet.Length);
+              };
+            }
+            if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
+            message="i\t"+string.Join("\t",fields,1,3);
+            string result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
+              await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:AppScope.FromProcess(caller),
+                parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat).ConfigureAwait(false);
+            result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
+            if(streamCommand&&chat?.Refill!=null&&result.Length<=2046){
+              var first=Encoding.Unicode.GetBytes("~\t"+result);
+              await channel.WriteAsync(first,0,first.Length,timeout.Token).ConfigureAwait(false);
+              // ObserveClose cancels the optional request on commit, edit or Esc.
+              result=await chat.MoreChoices(timeout.Token).ConfigureAwait(false)??".";
+            }
+            var responseBytes=Encoding.Unicode.GetBytes(result);
+            await channel.WriteAsync(responseBytes,0,responseBytes.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          string app=AppScope.Caller(channel);
+          var parts=message.Split('\t');
+          if(parts.Length==3&&(parts[0]=="l"||parts[0]=="L")){
+            // A commit notification contains only the spelling and chosen candidate.
+            await RecordTopic(app,parts[2],AppScope.CallerId(channel)).ConfigureAwait(false);
+            habits.Record(parts[1],Lexicon.UsesSyllables(parts[1],parts[0]=="L"),parts[2],app);
+            return;
+          }
+          if(parts.Length<5||parts[0].Length==0||parts[1].Length<1||parts[1].Length>78||parts[2].Length>260||parts[3].Length>2000||parts[4].Length>3000)return;
           if(parts[1].Any(c=>!(c>='a'&&c<='z'||c=='\'')))return;
           char op=parts[0][0];
-          if(!"qQaAgGtT".Contains(op))return;
+          // Older text services read exactly one response. Only send a second
+          // message when the client has explicitly opted into streaming.
+          bool stream=parts[0].Length>=2&&parts[0][1]=='~'&&"aAgGrRvV".Contains(op);
+          if(stream)parts[0]=parts[0].Remove(1,1);
+          string pins=null;
+          if(parts[0].Length>1){
+            if(parts[0].Length!=parts[1].Length+2||parts[0][1]!=':'||!"qagprv".Contains(op))return;
+            pins=parts[0].Substring(2);
+          }
+          // t/T from an older loaded TIP only receive a local migration notice.
+          if(!"qQaAgGtTpPrRvV".Contains(op))return;
           bool full=char.IsUpper(op);op=char.ToLowerInvariant(op);
-          timeout.CancelAfter(op=='q'?3500:55000);
+          WindowShot shot=null;
+          if(op=='v'){
+            if(parts.Length<6)return;
+            shot=WindowShot.Bind(AppScope.CallerId(channel),parts[5]);
+            if(shot==null){
+              var error=Encoding.Unicode.GetBytes("!\t窗口已切换或受保护，未截图");
+              await channel.WriteAsync(error,0,error.Length,timeout.Token).ConfigureAwait(false);return;
+            }
+            parts=parts.Take(5).Concat(parts.Skip(6)).ToArray();
+            op='g';
+          }
+          bool page=op=='p'||op=='r'||op=='g'&&parts.Length>5;
+          if(!page&&parts.Length!=5)return;
+          if(page&&(parts.Length<6||parts.Skip(5).Any(s=>s.Length<1||s.Length>260||s.Any(char.IsControl))))return;
+          timeout.CancelAfter(op=='q'?3500:shot!=null?90000:55000);
           string response;
           if(op!='q')_=ObserveClose(channel,timeout);
-          try{response=await Candidates(op,full,parts[1],parts[2],timeout.Token,parts[3],parts[4]).ConfigureAwait(false);}
+          Action<string> progress=null;
+          if(stream)progress=pageText=>{
+            if(timeout.IsCancellationRequested||!pageText.StartsWith("+\t",StringComparison.Ordinal))return;
+            var part=Encoding.Unicode.GetBytes("~"+pageText.Substring(1));
+            if(part.Length>4000)return;
+            try{channel.Write(part,0,part.Length);}catch(IOException){timeout.Cancel();return;}
+#if CHECK
+            if((parts[1]=="llcs"||parts[1]=="llms")&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
+              if(EventWaitHandle.TryOpenExisting(@"Local\EEVEE.TestStream."+AppScope.CallerId(channel),out var marker))
+                using(marker)marker.Set();
+            }
+#endif
+          };
+          try{response=await Candidates(op,full,parts[1],parts[2],timeout.Token,parts[3],parts[4],page?parts.Skip(5).ToArray():null,app,pins,shot,progress,
+              parts[2].StartsWith("<",StringComparison.Ordinal)&&CommandField.Browser(app)?AppScope.CallerId(channel):0).ConfigureAwait(false);}
           catch(OperationCanceledException){return;}
           catch{response="!\t请求失败，请打开 EEVEE 检查模型设置";}
           var reply=Encoding.Unicode.GetBytes(response);
@@ -78,77 +235,257 @@ namespace EeveeIme {
         }catch{}finally{clients.Release();}
       }
     }
-    internal static string CombineContext(string before,string last){
-      before=Clean(before);last=Clean(last);
+    internal static string Tail(string value,int count){
+      if(value.Length<=count)return value;
+      int start=value.Length-count;
+      if(char.IsLowSurrogate(value[start]))start++;
+      return value.Substring(start);
+    }
+    internal static string CombineContext(string before,string last,int limit=5000){
+      before=Tail(Clean(before),Math.Min(2000,limit));last=Tail(Clean(last),Math.Min(3000,limit));
       if(before.Length==0)return last;
       if(last.Length==0||before.Contains(last))return before;
       if(last.EndsWith(before,StringComparison.Ordinal))return last;
       int overlap=Math.Min(last.Length,before.Length);
       while(overlap>0&&string.CompareOrdinal(last,last.Length-overlap,before,0,overlap)!=0)overlap--;
       string joined=last+(overlap==0?"\n":"")+before.Substring(overlap);
-      if(joined.Length<=200)return joined;
-      int offset=joined.Length-200;
-      if(char.IsLowSurrogate(joined[offset]))offset++;
-      return joined.Substring(offset);
+      // The separator is metadata, not one of the 2,000+3,000 characters.
+      return Tail(joined,limit==5000?5001:limit);
     }
-    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last=""){
+    internal static ModelProfile VisionProfile(ModelProfile active){
+      if(active.Provider!=1)throw new ArgumentException("请先连接 DeepSeek");
+      active.Validate();
+      var target=ModelProfile.Preset(1);
+      target.Model="deepseek-flash";target.Secret=active.Secret;
+      return target;
+    }
+    static string ContextLabel(string caret,string ctx){
+      if(ctx.Length==0)return "";
+      return caret.Length>0?" · 前文"+caret.Length+"字":" · 上屏"+ctx.Length+"字";
+    }
+    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last="",string[] history=null,string app=null,string pins=null,WindowShot shot=null,Action<string> progress=null,uint caller=0){
+      // Reject retired requests before reading the editor, memory or model.
+      if(op=='t'||op=='T')return "!\t请在 AI 指令里输入翻译要求";
+#if CHECK
+      if(raw=="czqw"&&op=='g'&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="0")
+        return before==new string('远',1998)+"近处"?"+\tCodex\t长前文完整":"!\t长前文读取失败";
+      if((raw=="llcs"||raw=="llms")&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="0"){
+        if(op=='q')return "*\t快选\t原始快选";
+        if(op=='g'||op=='a'){
+          progress?.Invoke("+\tCodex\t流式首条\t本地");
+          if(raw=="llcs")await Task.Delay(960,ct).ConfigureAwait(false);
+          return "+\tCodex\t流式首条\t本地\t\t\t\t原句甲\t原句乙";
+        }
+      }
+      if(raw=="qwnb"&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="0"){
+        if(op=='q')return "+\t快选\t千问内部\t请问您把\t\t\t\t原句甲\t原句乙";
+        if(op=='p'&&history!=null&&history.SequenceEqual(new[]{"千问内部","请问您把","原句甲","原句乙"}))return "+\t重新生成\t前往南边";
+      }
+#endif
       // A cold start can receive its first key before ONNX finishes loading.
       for(int i=0;i<80&&!await Window.Dispatcher.InvokeAsync(()=>ready);i++)await Task.Delay(20,ct).ConfigureAwait(false);
-      var snapshot=await Window.Dispatcher.InvokeAsync(()=>new{Words=memory.Snapshot(),Profile=profile,Quick=engine,UseContext=imeContext,Auto=imeAuto});
-      string ctx=op=='t'||!snapshot.UseContext?"":CombineContext(before,last);
-      bool local=op=='a'||op=='t';
-      bool automatic=snapshot.Auto&&ModelService.Installed&&raw.Length>=(ctx.Length>0?2:3);
-      if(op=='a'&&!automatic)return "!\t";
-      var model=local?ModelProfile.Preset(3):snapshot.Profile;
-      string source="快选";
+      var snapshot=await Window.Dispatcher.InvokeAsync(()=>new{Words=memory.Snapshot(),Profile=profile,Quick=engine,UseContext=imeContext,Auto=imeAuto,ProThinking=imeProThinking});
+      if(pins!=null&&(full||snapshot.Quick==null||!snapshot.Quick.ValidPins(raw,pins)))return "!\t锁定位置与拼音不符";
+      // "<" identifies draft composition, including refreshes and manual
+      // pages ("<5"). "<u" restricts URL fields to the draft itself.
+      bool draft=selected.StartsWith("<",StringComparison.Ordinal);
+      bool address=draft&&selected.StartsWith("<u",StringComparison.Ordinal);
+      bool privateDraft=false;
+      if(draft){
+        if(shot!=null||before.Length>Writing.Limit)return "!\t指令补全仅支持文字";
+        selected=selected.Substring(address?2:1);
+        last="";
+        privateDraft=DialogueBook.IsSensitive(before);
+        if(privateDraft&&(op=='a'||op=='g'||op=='r'))return "!\t指令疑似含敏感信息，已暂停补全";
+      }
+      full=Lexicon.UsesSyllables(raw,full);
+      bool expanded=shot==null&&snapshot.Profile.Codex()&&(op=='g'||op=='a'||op=='r');
+      int budget=!expanded?200:op=='g'?5000:512;
+      string caret=!snapshot.UseContext?"":Tail(Clean(before),expanded?Math.Min(2000,budget):144);
+      string ctx=!snapshot.UseContext?"":CombineContext(caret,expanded?last:Tail(last,120),budget);
+      // A new draft in a reused chat field may follow a different message.
+      // Keep the immediate caret text authoritative for the short decoder.
+      string near=Tail(caret.Length==0?ctx:caret,200);
+      bool local=op=='a'||op=='r';
+      bool automatic=!privateDraft&&snapshot.Auto&&(snapshot.Profile.Codex()||ModelService.Installed)&&raw.Length>=(ctx.Length>0||app!=null?2:3);
+      if((op=='a'||op=='r')&&!automatic)return "!\t";
+      var model=local&&!snapshot.Profile.Codex()?ModelProfile.Preset(3):snapshot.Profile;
+      // Some browser toolbars report a generic text field. Keep the fast
+      // path local and only attach a topic after confirming a page editor.
+      if(draft&&!address&&!privateDraft&&CommandField.Browser(app)){
+        var target=op=='q'||op=='p'||caller==0?null:Native.Capture(IntPtr.Zero);
+        address=target==null||target.Process!=caller||target.App!=app||!await CommandField.PageEditor(target).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+      }
+      var task=shot==null&&model.Extended()&&!privateDraft&&!address?taskBook.TypingHint(app,near):null;
+      var textEffort=shot==null&&op=='g'&&model.Provider==1&&model.Model=="deepseek-v4-pro"
+        ?snapshot.ProThinking:Thinking.Off;
+      var route=VisionMode.Cancel;
+      byte[] jpeg=null;
+      if(shot!=null){
+        if(op!='g'||!model.Codex()&&(model.Provider!=1||string.IsNullOrWhiteSpace(model.Secret)))return "!\t请先在设置中连接 DeepSeek";
+        if(!model.Codex())model=VisionProfile(model);
+        jpeg=await shot.Capture(ct).ConfigureAwait(false);
+        if(jpeg==null)return "!\t无法截取当前窗口，未发送";
+        try{
+          var confirm=await Window.Dispatcher.InvokeAsync(()=>WindowShot.Review(jpeg,raw,ctx,pins,shot.Current,ct,model.Codex()));
+          route=await confirm.ConfigureAwait(false);
+          if(route==VisionMode.Cancel||!shot.Current())return "!\t已取消截图，未发送";
+        }catch(OperationCanceledException){throw;}
+         catch{return "!\t预览失败，未发送";}
+      }
+      string source="快选",taskTerm=null;
+      QwenReadings readings=null;
       var guesses=new List<string>();
-      if(op=='q'||op=='g'||string.IsNullOrWhiteSpace(selected)){
+      var priority=new List<Candidate>();
+      if(op=='p'){
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try{
-          guesses=Lexicon.Guess(raw,ctx,full,snapshot.Words,snapshot.Quick,ct).Select(c=>Clean(c.Text)).Where(x=>x.Length>0&&x.Length<=260).ToList();
-          if((op=='a'||op=='g')&&!full&&snapshot.Quick!=null&&raw.Length>=5){
-            var path=Lexicon.PhrasePath(raw,ctx,snapshot.Quick);
-            if(path!=raw)guesses=snapshot.Quick.Decode(path,ctx,false,ct).Take(2).Concat(guesses).Distinct().ToList();
+          var fresh=Lexicon.Regenerate(raw,near,full,history,snapshot.Quick,ct,pins);
+          if(fresh.Count==0)return "!\t没有更多不同的候选了";
+          var info="重新生成"+ContextLabel(caret,ctx);
+          return (automatic?"*\t":"+\t")+info+"\t"+string.Join("\t",fresh.Select(c=>c.Text));
+        }finally{gate.Release();}
+      }
+      Candidate grammatical=null;
+      string[] rejected=null;
+      var drafts=new List<string>();
+      if(op=='r'||op=='g'&&history!=null){
+        int size;
+        if(!int.TryParse(selected,out size)||size<1||size>Lexicon.PageSize||history.Length<=size)return "!\t";
+        rejected=history.Take(history.Length-size).ToArray();
+        guesses=history.Skip(rejected.Length).ToList();
+      }else if(op=='q'||op=='g'||string.IsNullOrWhiteSpace(selected)){
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try{
+          var quick=Lexicon.Guess(raw,near,full,snapshot.Words,snapshot.Quick,ct,pins);
+          if(op=='q'&&task!=null){
+            string term=task.Match(snapshot.Quick,raw,full,pins);
+            if(term!=null){
+              // Keep explicit caret rules and personal entries ahead of inferred work terms.
+              quick.Insert(near.Length>0&&quick.Count>0?1:0,new Candidate{Text=term,Kind="任务"});
+              if(near.Length==0)taskTerm=term;
+            }
+          }
+          grammatical=shot==null?quick.FirstOrDefault(c=>c.Segments!=null):null;
+          if(grammatical!=null&&op=='q')source="语法快选";
+          priority=quick.Where(c=>c.Kind=="个人"||c.Kind=="语境").ToList();
+          guesses=quick.Select(c=>Clean(c.Text)).Where(x=>x.Length>0&&x.Length<=260&&ReverseLexicon.Accept(pins,x)).ToList();
+          if(shot==null&&pins==null&&grammatical==null&&(op=='a'||op=='g')&&!full&&snapshot.Quick!=null&&raw.Length>=5){
+            var path=Lexicon.PhrasePath(raw,near,snapshot.Quick);
             var opening=Lexicon.OpeningPath(path);
             if(opening!=null&&opening!=path){
-              var alternative=snapshot.Quick.Decode(opening,ctx,false,ct).FirstOrDefault();
-              if(alternative!=null)guesses.Insert(0,alternative);
+              var alternative=snapshot.Quick.Decode(opening,Lexicon.DecoderContext(near),false,ct).FirstOrDefault();
+              if(alternative!=null)drafts.Add(alternative);
             }
-            guesses=guesses.Select(Lexicon.RefineComparison).Distinct().ToList();
+            // Extra model drafts are not allowed to replace the visible page
+            // if the model returns no candidate matching this spelling.
+            drafts=drafts.Concat(guesses).Select(Lexicon.RefineComparison).Distinct().ToList();
           }
         }
         finally{gate.Release();}
       }
       if(op!='q'){
         if(model.Provider<=1&&string.IsNullOrEmpty(model.Secret))return "!\t请在 EEVEE 设置里连接模型";
-        if(model.Local()&&!ModelService.Installed)return "!\t未安装本机千问，请到面板选择翻译服务";
+        if(model.Local()&&!ModelService.Installed)return "!\t未安装本机千问，请在设置中选择可用模型";
         await smart.WaitAsync(ct).ConfigureAwait(false);
         try{
           ct.ThrowIfCancellationRequested();
-          source=model.Local()?"本机千问":model.Name();
-          if(op=='t'){
-            string original=string.IsNullOrWhiteSpace(selected)?guesses.FirstOrDefault():selected;
-            if(string.IsNullOrWhiteSpace(original))return "!\t请先选择候选";
-            string translation=Clean(await service.Translate(model,original,"中英互译",ct).ConfigureAwait(false));
-            if(translation.Length>260)return "!\t译文过长，请在面板分段翻译";
-            guesses=new List<string>{translation,original};
-            source+="翻译";
-          }else{
-            var more=await service.Expand(model,raw,ctx,guesses.ToArray(),full,ct,true).ConfigureAwait(false);
-            if(!full&&snapshot.Quick!=null){
-              more=more.Select(Lexicon.RefineComparison).Where(s=>snapshot.Quick.Fits(raw,s)).ToList();
-              if(more.Count==0)source="快选";
-            }
-            guesses=more.Concat(guesses).ToList();
-            if(op=='a'&&snapshot.Words.ContainsKey(raw))guesses.Insert(0,snapshot.Words[raw]);
+          if(shot!=null&&!shot.Current())return "!\t窗口已切换，未发送";
+          source=route==VisionMode.Codex?"Codex 看图":route==VisionMode.Deep?"Flash + Pro 深度":route==VisionMode.Light?"Flash + Pro 轻量":route==VisionMode.Pro?"Flash + Pro":
+            route==VisionMode.Flash?"Flash 看图":textEffort==Thinking.High?"Pro 深度":textEffort==Thinking.Low?"Pro 轻量":model.Local()?"本机千问":model.Name();
+          // Learned suggestions may guide local inference only, never cloud hints.
+          var hints=rejected!=null&&!model.Local()?Array.Empty<string>():(drafts.Count>0?drafts:guesses).ToArray();
+          var examples=model.Local()?habits.Examples(raw,full,app,rejected):null;
+          bool published=false;
+          void Publish(List<string> lines,QwenReadings early){
+            if(published||progress==null||ct.IsCancellationRequested||lines.Count==0||
+                (shot!=null&&!shot.Current()))return;
+            var pageText=Render(lines,early);
+            if(!pageText.StartsWith("+\t",StringComparison.Ordinal))return;
+            published=true;
+            progress(pageText);
           }
+          Action<QwenReadings> first=null;
+          Action<List<string>> firstVision=null;
+          if(progress!=null&&model.Codex()){
+            first=early=>Publish(early.Best,early);
+            firstVision=lines=>Publish(lines,null);
+          }
+          if(model.Extended()&&shot==null){
+            readings=await service.ExtendedReadings(model,raw,ctx,hints,full,ct,true,rejected,app,examples,caret,
+                grammatical,pins,snapshot.Quick,guesses,first,task,draft).ConfigureAwait(false);
+            if(readings.Corrected)source="千问纠错";
+          }
+          var more=readings!=null?readings.Best:shot!=null
+            ? await service.VisionExpand(route,model,jpeg,raw,ctx,full,pins,shot.Current,ct,firstVision).ConfigureAwait(false)
+            : await service.Expand(model,raw,ctx,hints,full,ct,true,rejected,segments:grammatical?.Segments,pins:pins,effort:textEffort).ConfigureAwait(false);
+          return Render(more,readings);
         }catch(OperationCanceledException){throw;}
          catch(Exception e){return "!\t"+Clean(ModelService.Error(e));}finally{smart.Release();}
       }
-      ct.ThrowIfCancellationRequested();
-      if(ctx.Length>0)source+=before.Length>0?" · 已参考前文":" · 已参考上屏";
-      var output=guesses.Select(Clean).Where(x=>x.Length>0&&x.Length<=260).Distinct().Take(3).ToArray();
-      return output.Length==0?"!\t暂无候选，回车保留原文":(op=='q'&&automatic?"*\t":"+\t")+source+"\t"+string.Join("\t",output);
+      return Render(null,null);
+
+      // Both the first useful line and the completed page must obey the
+      // same ranking, lock, history and spelling rules. Never mutate the
+      // quick candidates while calculating the provisional page.
+      string Render(List<string> generated,QwenReadings current){
+        var pageWords=guesses;
+        string label=source,contextual=null;
+        if(generated!=null){
+          var more=generated.ToList();
+          if(full&&snapshot.Quick!=null&&current==null)more=more.Where(s=>snapshot.Quick.FitsSpelling(raw,s)).ToList();
+          if(!full&&snapshot.Quick!=null){
+            // A whole-word pinyin span can cover multiple letters. An identical
+            // parse already passed the word-level spelling check.
+            if(current==null)more=more.Select(Lexicon.RefineComparison).Where(s=>ReverseLexicon.Accept(pins,s)).Where(s=>
+              grammatical!=null&&Lexicon.Identity(s)==Lexicon.Identity(grammatical.Text)||
+              snapshot.Quick.Fits(raw,s,pins!=null||grammatical!=null)).ToList();
+            if(shot!=null&&more.Count==0)return "!\t"+label+" 未匹配，保留原候选";
+            if(op=='a'&&pageWords.Count>0&&more.Count>0&&snapshot.Quick.KeepExactDraft(raw,pageWords[0],more[0]))
+              more.Insert(0,pageWords[0]);
+          }
+          if(grammatical!=null&&textEffort==Thinking.Off){
+            if(more.Count==0)label="语法快选";
+            else if(!model.Codex()&&Lexicon.Identity(more[0])!=Lexicon.Identity(grammatical.Text)){
+              label="语法+"+(model.Local()?"千问":model.Name());
+              more.Insert(0,grammatical.Text);
+            }
+          }else if(more.Count==0)label="快选";
+          if(rejected!=null){
+            var seen=new HashSet<string>(rejected.Select(Lexicon.Identity));
+            more=more.Where(s=>!seen.Contains(Lexicon.Identity(s))).ToList();
+            if(more.Count==0&&(current==null||current.Extras(pageWords).Count==0))return op=='r'?"!\t":"!\t没有新的补全，保留本页";
+          }
+          if(op=='a'&&(ctx.Length>0||task!=null)&&(grammatical==null||model.Codex()))contextual=more.FirstOrDefault();
+          pageWords=more.Concat(pageWords).ToList();
+          if(op=='a'&&snapshot.Words.ContainsKey(raw))pageWords.Insert(0,snapshot.Words[raw]);
+        }
+        ct.ThrowIfCancellationRequested();
+        if(op=='q'||op=='a'){
+          var initial=pageWords.Where(s=>ReverseLexicon.Accept(pins,s)).Select(t=>new Candidate{Text=t,Kind=label}).ToList();
+          var ranked=habits.Rank(raw,full,priority.Concat(initial).ToList(),app,contextual??taskTerm);
+          if(ranked.Count>0&&ranked[0].Kind==HabitStore.Label&&op=='q')label="个人习惯";
+          pageWords=ranked.Select(c=>c.Text).Where(s=>ReverseLexicon.Accept(pins,s))
+            .Concat(initial.Select(c=>c.Text)).ToList();
+        }
+        if(op=='q'&&draft&&pins==null&&snapshot.Quick!=null){
+          var command=snapshot.Quick.CommandReading(raw,near,full,ct);
+          if(command!=null){pageWords.Insert(0,command.Text);label="指令选词";}
+        }
+        if(task!=null){
+          if(!task.Current())return "!\t任务已变更，请重试";
+          label+=(!draft&&task.Files!=null&&model.Codex()?" · 项目 ":" · 任务 ")+(task.Title.Length>8?task.Title.Substring(0,8)+"…":task.Title);
+        }
+        label+=ContextLabel(caret,ctx);
+        var output=pageWords.Select(Clean).Where(x=>x.Length>0&&x.Length<=260&&ReverseLexicon.Accept(pins,x))
+          .GroupBy(Lexicon.Identity).Select(g=>g.First()).Take(Lexicon.PageSize).ToArray();
+        if(current!=null){
+          if(output.Length==0&&current.Extras(output).Count!=0&&pins==null)output=new[]{raw};
+          if(output.Length>0)output=current.Slots(output);
+        }
+        return output.Length==0?"!\t暂无候选，"+Shortcuts.Label("Raw")+" 保留原文":(op=='q'&&automatic?"*\t":"+\t")+label+"\t"+string.Join("\t",output);
+      }
     }
   }
 }

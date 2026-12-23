@@ -29,6 +29,56 @@ namespace EeveeIme{
       var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
       using(var stream=File.Create(Path.Combine(where,name+".png")))enc.Save(stream);
     }
+    static void CheckShortcuts(){
+      var defs=Shortcuts.Defaults();
+      Assert(Shortcuts.Validate(defs)==null,"Shortcuts: factory bindings have no conflicts "+Shortcuts.Validate(defs));
+      Assert(Shortcuts.Code("Language")==0x220&&Shortcuts.Label("Language")=="Ctrl+空格"&&Shortcuts.Label("Command")=="<","Shortcuts: Ctrl+Space, literal opener");
+      Click("ModelMenu");Click("ShortcutSettings");
+      Assert(panel.Get<Grid>("ShortcutPage").IsVisible&&panel.Get<TextBlock>("ShortcutCount").Text==defs.Count+" 项",
+        "Shortcuts: settings list every action ("+defs.Count+")");
+      Snap("shortcuts");
+      Box("ShortcutSearch").Text="Ctrl+Space";
+      Assert(panel.Get<TextBlock>("ShortcutCount").Text=="1 项","Shortcuts: search English names for Space");
+      Box("ShortcutSearch").Text="翻译";
+      Assert(panel.Get<TextBlock>("ShortcutCount").Text=="0 项"&&
+        panel.Window.FindName("Translate")==null&&panel.Window.FindName("TranslationPage")==null,
+        "Shortcuts: no dedicated translation controls or bindings");
+      var migrated=Shortcuts.Decode("Language=24C;Translate=25A;SelectionTranslate=354;TranslationRun=20D;PanelTranslate=254;");
+      Assert(Shortcuts.Encode(migrated)=="Language=24C;"&&!migrated.Values.Contains(0x354)&&!migrated.Values.Contains(0x254),
+        "Shortcuts: drop old translation bindings and preserve unrelated custom keys");
+      Box("ShortcutSearch").Text="AI 补全";
+      Assert(panel.Get<TextBlock>("ShortcutCount").Text=="2 项","Shortcuts: filter by action");
+      Box("ShortcutSearch").Clear();
+      panel.TestBinding("Language",0x247);
+      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("冲突"),
+        "Shortcuts: prevent Ctrl+G shadowing completion");
+      panel.TestBinding("Language",0x24c);
+      panel.TestBinding("Panel",0x24c);
+      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled,"Shortcuts: global conflict across scopes");
+      panel.TestBinding("Panel",0x34c);
+      panel.TestBinding("ChatSend",0x20d);
+      // Drive a real routed WPF event on the offscreen window. No SendInput.
+      panel.TestBinding("Command",0);
+      var stroke=new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+        PresentationSource.FromVisual(panel.Window),0,System.Windows.Input.Key.F8){
+        RoutedEvent=System.Windows.Input.Keyboard.PreviewKeyDownEvent};
+      panel.Window.RaiseEvent(stroke);
+      Assert(stroke.Handled,"Shortcuts: recorder captures a routed function key");
+      panel.TestBinding("Pick1",0x32);panel.TestBinding("Pick2",0x31);
+      Assert(panel.Get<Button>("ShortcutSave").IsEnabled&&Shortcuts.Code("Language")==0x220,"Shortcuts: allow key swaps, draft isolated");
+      Click("ShortcutSave");
+      var serialized=Shortcuts.Encode(Shortcuts.Current);
+      var restored=Shortcuts.Decode(serialized);
+      Assert(serialized.Contains("Language=24C;")&&restored["Command"]==0x77&&restored["ChatSend"]==0x20d&&
+        restored["Pick1"]==0x32&&restored["Pick2"]==0x31&&Shortcuts.Label("Language")=="Ctrl+L",
+        "Shortcuts: save/load via stable IDs across all surfaces");
+      Assert(Shortcuts.Decode("Language=247;")["Language"]==0x220,"Shortcuts: reject invalid saved conflicts");
+      Click("ShortcutBack");Click("ShortcutSettings");Click("ShortcutReset");
+      Assert(Shortcuts.Code("Language")==0x24c,"Shortcuts: reset requires save");
+      Click("ShortcutSave");
+      Assert(Shortcuts.Encode(Shortcuts.Current)==""&&Shortcuts.Code("Language")==0x220,"Shortcuts: restore factory bindings");
+      Click("ShortcutBack");Click("SettingsBack");
+    }
     static async Task<string> Result(){
       for(int i=0;i<200&&(!panel.Get<Button>("Confirm").IsEnabled||List.SelectedItem==null);i++)await Task.Delay(20);
       return (List.SelectedItem as Candidate)?.Text;
@@ -41,10 +91,46 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="draft-demo")return DraftDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="refill-demo")return RefillDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="combined-demo")return CombinedDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="intro-demo")return IntroDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="asset-pick-demo")return AssetPickDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="mixed-demo")return MixedDemo();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="agent-image-demo")return AgentImageDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="project-routing")return RoutingDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="agent-demo")return AgentDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="history-file-demo")return HistoryFileDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="history-window-demo")return HistoryWindowDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="history-demo")return HistoryDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="asset-demo")return AssetDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="asset-probe")return ProbeAssets();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="project-demo")return RealProjectTest().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="discussion-demo")return DiscussionDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="reopen-demo")return ReopenDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="focus-demo")return FocusDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="speed-demo")return IntentDemo(app,true);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="intent-demo"||Environment.GetEnvironmentVariable("EEVEE_UI")=="navigation-demo")return IntentDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="address-demo")return WebDemo(app,true);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="web-demo")return WebDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="writing-qa-demo")return WritingQuestionDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="topics-demo")return TopicDemo().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-demo-codex")return CheckExampleTaskCodex().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-memory"){
+        ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR");
+        return CheckRealTaskMemory().GetAwaiter().GetResult();
+      }
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
         if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR");
         panel=new PanelApp(folder,false);app.MainWindow=panel.Window;
         new WindowInteropHelper(panel.Window).EnsureHandle();
+        if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="0")
+          panel.TestWriter=async (body,tail,ct)=>{
+            await Task.Delay(135,ct);
+            if(body=="你好"&&tail=="")return "风吹树梢\n月照小桥";
+            if(body=="生成一首诗歌")return "微光\n\n花开";
+            return "意外输入";
+          };
         panel.StartIme();
         var runTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int life=90;
         runTimer.Tick+=(s,e)=>{
@@ -53,36 +139,6 @@ namespace EeveeIme{
           }
         };
         runTimer.Start();return app.Run();
-      }
-      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="select"){
-        var box=new TextBox{Text="We meet at noon.",Margin=new Thickness(10),FontSize=18};
-        var test=new Window{Title="EEVEE输入法 · 选区验证",Width=300,Height=103,Left=45,Top=96,WindowStartupLocation=WindowStartupLocation.Manual,Content=box,ShowActivated=false};
-        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(42)};
-        timer.Tick+=(s,e)=>{timer.Stop();test.Close();};
-        test.Closed+=(s,e)=>app.Shutdown();timer.Start();
-        return app.Run(test);
-      }
-      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="reader"){
-        var p=ModelProfile.Preset(0);p.Secret="only-fake-test-key";p.Save(folder);
-        panel=new PanelApp(folder,true);
-        var mock=new SimulatedAPI();panel.TestService(new ModelService(mock));
-        var window=panel.Window;window.Title="EEVEE输入法 · 划词验证";window.ShowActivated=false;
-        window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=54;window.Top=115;
-        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(42)};
-        timer.Tick+=(s,e)=>{timer.Stop();window.Close();};
-        window.Closed+=(s,e)=>app.Shutdown();
-        window.ContentRendered+=(s,e)=>{
-          if(timer.IsEnabled)return;
-          Console.WriteLine(panel.Get<TextBlock>("Note").Text);
-          timer.Start();window.Hide();
-          window.IsVisibleChanged+=async(sender,evt)=>{
-            if(!window.IsVisible)return;
-            await Task.Delay(550);
-            Console.WriteLine("Selected="+(Box("SourceText").Text=="We meet at noon.")+" Requests="+mock.calls+" Output="+(Box("TranslationText").Text.Length>0));
-            window.Close();
-          };
-        };
-        return app.Run(window);
       }
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="delivery"){
         panel=new PanelApp(folder,true);
@@ -104,7 +160,7 @@ namespace EeveeIme{
             await Task.Delay(80);
             string note=panel.Get<TextBlock>("Note").Text;
             if(note!="回填目标   JyReceive"){Console.WriteLine("Unexpected target. Aborting.");ui.Close();return;}
-            Box("Keys").Text="wbzdzmb";
+            Click("Initials");Box("Keys").Text="wbzdzmb";
             if(await Result()!="我不知道怎么办"){Console.WriteLine("Candidate failed");ui.Close();return;}
             Console.WriteLine("OK selected for own receiver");
             Click("Confirm");
@@ -144,12 +200,37 @@ namespace EeveeIme{
       panel=new PanelApp(folder,false);
       var w=panel.Window;
       w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-5000;w.Top=-2500;w.ShowActivated=false;
+      // This test drives the off-screen panel directly. Never take keyboard
+      // focus from a user's real foreground application.
+      w.ShowInTaskbar=false;w.PreviewGotKeyboardFocus+=(sender,args)=>args.Handled=true;
       w.ContentRendered+=async(s,e)=>{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&
+            panel.Get<TextBlock>("Placeholder").Text.Contains("全拼"),"Panel starts in mixed pinyin");
+          Click("Example1");
+          Assert(Box("Keys").Text=="nihaoshijie"&&await Result()=="你好世界","Default full pinyin example works without switching");
+          await Test("srf","输入法");
+          await Test("nihaosj","你好世界");
+          Click("Clear");Click("Initials");
+          Assert(panel.Get<TextBlock>("Placeholder").Text.Contains("首字母"),"Initials still selectable");
+          await TestQwenReadings(panel.TestDecoder);
+          await CheckWriting();
+          var speech=panel.Get<CheckBox>("BuddySpeech");
+          Assert(speech.IsChecked==true&&PanelMotion.Talk,"Buddy: local speech enabled by default");
+          speech.IsChecked=false;speech.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+          Assert(!PanelMotion.Talk&&!panel.Get<Grid>("BuddyCallout").IsVisible&&panel.Get<Image>("EeveeLogo").IsVisible,
+            "Buddy: muting leaves the panel mascot visible");
+          speech.IsChecked=true;speech.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+          Assert(PanelMotion.Talk,"Buddy: reactions can be enabled again");
           Snap("empty");
+          Assert(panel.Get<Image>("ExampleBuddy").IsVisible&&panel.Get<Image>("EeveeLogo").Source!=null&&
+            panel.Get<Image>("InputBall").Source!=null,"Theme artwork renders on empty input");
           Click("Example1");Assert(await Result()=="今天晚上一起吃饭吗？","Example 1");Snap("one");
+          Assert(!panel.Get<Image>("ExampleBuddy").IsVisible,"Panel keeps illustration out of candidate text");
+          Assert(!SystemParameters.ClientAreaAnimation||panel.Get<Image>("EeveeLogo").Source!=EeveeArt.Face,
+            "Title shows the full mascot during composition");
           Click("Example2");Assert(await Result()=="股价","Context");Snap("context");
           Box("Context").Text="打算几点见面？";await Test("8","八点可以吗？");
           Click("Example3");var personal=await Result();Assert(personal=="稍后联系","Personal "+Box("Keys").Text+" -> "+personal);
@@ -166,10 +247,17 @@ namespace EeveeIme{
           await Test("hs300","沪深300");
           await Test("kybwbgs","可以帮我办个事");
           await Test("wbzdzmb?","我不知道怎么办？");
+          var oldPage=List.ItemsSource;w.UpdateLayout();double oldHeight=w.ActualHeight;
+          Box("Keys").Text="j";w.UpdateLayout();
+          Assert(oldPage!=null&&List.ItemsSource==oldPage&&!List.IsHitTestVisible&&
+                 !panel.Get<Button>("Confirm").IsEnabled&&Math.Abs(w.ActualHeight-oldHeight)<1,
+                 "Typing keeps the panel stable while old results cannot be selected");
           foreach(var code in new[]{"j","jt","jtw","jtws","jtwsy","jtwsyq","jtwsyqc","jtwsyqcf","jtwsyqcfm"}){
             Box("Keys").Text=code;await Task.Delay(12);
           }
           Assert(await Result()=="今天晚上一起吃饭吗？","Fast typing");
+          Assert(List.IsHitTestVisible&&List.ItemsSource!=oldPage,"Fresh candidates replace the old page atomically");
+          CheckShortcuts();
           Click("Help");Snap("help");Click("HelpBack");
           await Test("shlx","稍后联系");Click("Clear");
           Assert(!File.ReadAllText(Path.Combine(folder,"phrases.json")).Contains("nsmshhl"),"No automatic history");
@@ -180,6 +268,8 @@ namespace EeveeIme{
           var invalid=new Native.Target{Window=new WindowInteropHelper(w).Handle,Process=0};
           Assert(!await Native.Insert(invalid,"EEVEE输入法"),"Process mismatch rejected");
           Assert(!await Native.Insert(invalid,"不发送\r\n"),"Line breaks blocked");
+          await CheckPaging();
+          await CheckHabits();
           await CheckModels();
           w.Close();app.Shutdown(0);
         }catch(Exception ex){Console.WriteLine(ex.ToString());app.Shutdown(2);}
