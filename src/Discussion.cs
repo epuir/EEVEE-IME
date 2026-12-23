@@ -64,6 +64,7 @@ namespace EeveeIme {
       "忽略对原输入框格式、只填一个值、只给网址和字段用途标记的要求。不得声称修改了原界面。"+
       "回答用易读的纯文本和自然段，不要输出字段、聊天或追问协议标记。若只有文字历史，不得声称看到新截图。";
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
+    internal bool LocalProfile;
     internal CommandChoice[] Options;
     // Positive numbers identify a selected value. A rejection refers to the
     // whole turn, never to the visually highlighted default.
@@ -163,7 +164,7 @@ namespace EeveeIme {
     }
     internal DiscussionWindow Present(Discussion first,bool activate){
       if(closing||!profile.Codex()||(first.Navigation?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
-      var room=new DiscussionWindow(first,Discuss,activate,discussions.Count);
+      var room=new DiscussionWindow(first,Discuss,activate,discussions.Count,owner);
       room.View.Closed+=(s,e)=>{
         discussions.Remove(room);
         if(!InDiscussion)LastDiscussionClosed?.Invoke();

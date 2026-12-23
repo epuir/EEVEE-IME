@@ -317,6 +317,60 @@
       <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
      </StackPanel>
     </Border>
+    <Border x:Name="OwnerCard" Background="#FFF0DF" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
+     <StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock Text="主人记忆" Foreground="#87401E" FontWeight="SemiBold" VerticalAlignment="Center"/>
+       <TextBlock x:Name="OwnerState" Grid.Column="1" Style="{StaticResource label}" Margin="16,0,8,0" TextTrimming="CharacterEllipsis"/>
+       <Button x:Name="ManageOwner" Grid.Column="2" Content="管理偏好" Background="#FADEBF" Foreground="#87401E" FontSize="13" Padding="10,5"/>
+      </Grid>
+      <StackPanel x:Name="OwnerDetails" Visibility="Collapsed" Margin="0,10,0,0">
+       <WrapPanel>
+        <CheckBox x:Name="OwnerEnabled" Content="启用主人记忆" Margin="0,0,20,4"/>
+        <CheckBox x:Name="OwnerLearn" Content="从 AI 指令中学习" IsEnabled="{Binding IsChecked, ElementName=OwnerEnabled}" Margin="0,0,0,4"/>
+       </WrapPanel>
+       <TextBlock Text="伊布只在本机从你主动提交的 AI 指令中学习表达偏好、统计各类任务的次数，不保存指令原文。称呼仅用于本机气泡，云端指令只参考语气和篇幅偏好。" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19"/>
+       <Grid Margin="0,10,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.05*"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <StackPanel Margin="0,0,9,0">
+         <TextBlock Text="称呼 · 留空叫主人" Style="{StaticResource label}" Margin="0,0,0,5"/>
+         <TextBox x:Name="OwnerNickname" Style="{StaticResource field}" Height="34" Padding="6,0" MaxLength="32" IsUndoEnabled="False" AutomationProperties.Name="伊布对你的称呼" ToolTip="可填 1 至 6 个汉字、字母或数字，留空时叫你「主人」。"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Margin="0,0,9,0">
+         <TextBlock Text="语气" Style="{StaticResource label}" Margin="0,0,0,5"/>
+         <ComboBox x:Name="OwnerTone" Height="34" AutomationProperties.Name="语气偏好" ToolTip="自动模式先用温柔的语气，之后根据学到的偏好调整。"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+         <TextBlock Text="篇幅" Style="{StaticResource label}" Margin="0,0,0,5"/>
+         <ComboBox x:Name="OwnerDetail" Height="34" AutomationProperties.Name="篇幅偏好"/>
+        </StackPanel>
+       </Grid>
+       <Border Background="#FFFBF5" CornerRadius="8" Padding="10,8" Margin="0,10,0,0">
+        <Grid>
+         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <Image x:Name="OwnerBuddy" Width="36" Height="36" VerticalAlignment="Center" Margin="0,0,10,0"/>
+         <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock x:Name="OwnerGreeting" FontSize="13" Foreground="#87401E" TextWrapping="Wrap" LineHeight="20" AutomationProperties.Name="已保存的本机气泡预览"/>
+          <TextBlock x:Name="OwnerSummary" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19"/>
+         </StackPanel>
+        </Grid>
+       </Border>
+       <TextBlock x:Name="OwnerStatus" Visibility="Collapsed" FontSize="13" Margin="0,7,0,0" Foreground="#8D4320" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+       <Grid Margin="0,8,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <WrapPanel VerticalAlignment="Center">
+         <Button x:Name="ForgetOwnerLearned" Content="忘记学习记录" FontSize="13" Padding="6,5" ToolTip="保留你设定的称呼、语气和篇幅。"/>
+         <Button x:Name="ClearOwner" Content="清空并关闭" FontSize="13" Padding="6,5" Foreground="#A53C28" AutomationProperties.Name="清空并关闭主人记忆"/>
+        </WrapPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+         <Button x:Name="RevertOwner" Content="撤销更改" FontSize="13" Padding="8,6" Margin="0,0,5,0"/>
+         <Button x:Name="SaveOwner" Content="保存偏好" Style="{StaticResource primary}" FontSize="13" Padding="13,7"/>
+        </StackPanel>
+       </Grid>
+      </StackPanel>
+     </StackPanel>
+    </Border>
     <Border x:Name="HabitCard" Background="#ECF2E6" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
      <StackPanel>
       <Grid>
@@ -369,11 +423,34 @@
       </StackPanel>
      </StackPanel>
     </Border>
+    <Border x:Name="RecentPageCard" Background="#ECF2E6" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
+     <StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <WrapPanel VerticalAlignment="Center">
+        <CheckBox x:Name="RememberPages" Content="网页短期记忆" FontWeight="SemiBold" Foreground="#40644D" VerticalContentAlignment="Center" Margin="0,0,12,0" ToolTip="在微信输入 &lt;帮我安利刚才看的网页&gt; 或 &lt;介绍一下上一页&gt;。关闭后立即清空网页记忆。"/>
+        <TextBlock Text="联想浏览器 → 微信 · 仅 Codex" FontSize="12" Foreground="#4D634C" VerticalAlignment="Center"/>
+       </WrapPanel>
+       <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <Button x:Name="ClearRecentPages" Content="立即清空" FontSize="13" Padding="9,5" Foreground="#40644D" AutomationProperties.Name="立即清空网页短期记忆"/>
+        <Button x:Name="EditPageExclusions" Content="排除网站" FontSize="13" Padding="10,5" Foreground="#40644D" Background="#DCEBD9" Margin="4,0,0,0"/>
+       </StackPanel>
+      </Grid>
+      <TextBlock Text="最近两页只在内存保留 10 分钟。普通聊天不引用。" TextWrapping="Wrap" FontSize="12" Foreground="#4D634C" LineHeight="19" Margin="0,5,0,0"/>
+      <TextBlock Text="微信指令明确引用时，才把标题和摘录交给 Codex。链接由本机附上。" TextWrapping="Wrap" FontSize="12" Foreground="#4D634C" LineHeight="19"/>
+      <StackPanel x:Name="PageExclusions" Visibility="Collapsed" Margin="0,10,0,0">
+       <TextBlock Text="每行填写一个域名，如 example.com。排除范围包括所有子域名。" TextWrapping="Wrap" FontSize="13" Foreground="#40644D"/>
+       <TextBox x:Name="ExcludedPageHosts" Style="{StaticResource field}" AutomationProperties.Name="排除网站的域名" IsUndoEnabled="False" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" MinHeight="52" MaxHeight="112" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
+       <Button x:Name="SavePageExclusions" Content="保存排除列表" HorizontalAlignment="Right" Background="#DCEBD9" Foreground="#40644D" Padding="10,5" FontSize="13" Margin="0,6,0,0"/>
+      </StackPanel>
+      <TextBlock x:Name="RecentPageStatus" Visibility="Collapsed" TextWrapping="Wrap" FontSize="13" Foreground="#87401E" Margin="0,6,0,0"/>
+     </StackPanel>
+    </Border>
     <CheckBox x:Name="Automatic" Content="独立面板停顿后自动使用所选服务补全" VerticalContentAlignment="Center" Margin="0,9,0,0"/>
     <CheckBox x:Name="Remember" Content="独立面板参考同一窗口 10 分钟内确认的文字" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
     <Border Background="#FFF5E3" CornerRadius="8" Padding="11,9" Margin="0,14,0,8"><TextBlock x:Name="DataUse" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="#6D462D"/></Border>
     <TextBlock x:Name="ProfileStatus" TextWrapping="Wrap" Foreground="#8D4320" FontSize="13" Margin="0,1,0,4" MinHeight="19"/>
-    <Grid><Button x:Name="ClearRecall" HorizontalAlignment="Left" Content="清除短期记忆"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="TestModel" Content="测试连接" Margin="0,0,12,0"/><Button x:Name="SaveModel" Style="{StaticResource primary}" Content="保存并启用"/></StackPanel></Grid>
+    <Grid><Button x:Name="ClearRecall" HorizontalAlignment="Left" Content="清除上屏与输入框记忆"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button x:Name="TestModel" Content="测试连接" Margin="0,0,12,0"/><Button x:Name="SaveModel" Style="{StaticResource primary}" Content="保存并启用"/></StackPanel></Grid>
     </StackPanel>
    </ScrollViewer>
    <ScrollViewer Grid.Row="1" x:Name="TasksPage" Visibility="Collapsed" MaxHeight="604" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="22,0,22,14">

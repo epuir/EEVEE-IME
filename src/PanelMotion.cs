@@ -52,7 +52,7 @@ namespace EeveeIme {
     bool firstEar;
     double phase,hz=1.18,target=1.18;
     int tail,lid;
-    public PanelMotion(Window w,TextBox input,Image header,Image empty){
+    public PanelMotion(Window w,TextBox input,Image header,Image empty,OwnerMemory owner){
       window=w;keys=input;logo=header;example=empty;
       heading=(FrameworkElement)w.FindName("BuddyHeading");
       callout=(FrameworkElement)w.FindName("BuddyCallout");
@@ -62,6 +62,11 @@ namespace EeveeIme {
       logo.Source=example==null?EeveeArt.Buddy:heads[0];
       timer.Tick+=(s,e)=>Render();
       window.IsVisibleChanged+=(s,e)=>Reset();
+      window.IsVisibleChanged+=(s,e)=>{
+        if(!Talk||!window.IsVisible)return;
+        string greeting=owner.Greeting();
+        if(greeting!=null)Say(greeting);
+      };
       window.StateChanged+=(s,e)=>Reset();
       window.Closed+=(s,e)=>{quiet.Stop();timer.Stop();time.Stop();};
       keys.TextChanged+=(s,e)=>{

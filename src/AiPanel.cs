@@ -274,6 +274,7 @@ namespace EeveeIme{
         }
 #endif
         profile=next;
+        if(system)RecentPages.UseCodex(profile.Codex());
         service.UseCodex(profile.Codex());
         testRequest?.Cancel();ClearMemory();taskBook.Dialogues.ClearFields();if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
         SettingsBack();ModelHint();Note("已启用 "+profile.Name());

@@ -73,9 +73,15 @@ namespace EeveeIme{
       var focus=FocusOf(hwnd);if(focus==IntPtr.Zero||IsPassword(focus))return null;
       return new Target{Window=hwnd,Focus=focus,Process=pid,App=AppScope.FromProcess(pid)};
     }
-    public static async Task<bool> Insert(Target t,string text){
-      if(t==null||string.IsNullOrWhiteSpace(text)||!IsWindow(t.Window)||text.Length>300)return false;
+    internal static bool CanInsert(Target t,string text){
+      if(string.IsNullOrWhiteSpace(text))return false;
+      if(t!=null&&TerminalCommand.Host(t.App,t.Field)!=null)return TerminalCommand.SingleLine(text);
+      if(text.Length>300)return false;
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
+      return true;
+    }
+    public static async Task<bool> Insert(Target t,string text){
+      if(t==null||!IsWindow(t.Window)||!CanInsert(t,text))return false;
       uint pid;GetWindowThreadProcessId(t.Window,out pid);
       if(t.Process!=pid)return false;
       SetForegroundWindow(t.Window);

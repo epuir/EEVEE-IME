@@ -62,6 +62,11 @@ namespace EeveeIme {
         case "powerpnt.exe":return "PowerPoint";
         case "msedge.exe":return "Microsoft Edge";
         case "chrome.exe":return "Chrome";
+        case "slbrowser.exe":return "联想浏览器";
+        case "cmd.exe":return "CMD";
+        case "powershell.exe":return "Windows PowerShell";
+        case "pwsh.exe":return "PowerShell 7";
+        case "windowsterminal.exe":case "windowsterminalpreview.exe":return "Windows Terminal";
         case "notepad.exe":return "记事本";
         default:return Path.GetFileNameWithoutExtension(app);
       }

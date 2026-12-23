@@ -45,7 +45,7 @@ namespace EeveeIme {
     T Find<T>(string name)where T:FrameworkElement=>(T)View.FindName(name);
     static Brush Ink(string color)=>(Brush)new BrushConverter().ConvertFromString(color);
     static TextBlock Caption(string text)=>new TextBlock{Text=text,FontSize=12,Foreground=Ink("#896248"),VerticalAlignment=VerticalAlignment.Center};
-    internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index){
+    internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index,OwnerMemory owner){
       last=first;submit=sendTurn;
       using(var xml=Assembly.GetExecutingAssembly().GetManifestResourceStream("Discussion.xaml"))View=(Window)XamlReader.Load(xml);
       View.ShowActivated=activate;
@@ -76,7 +76,7 @@ namespace EeveeIme {
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
       notice=Find<TextBlock>("Notice");input=Find<TextBox>("Input");send=Find<Button>("Send");
       RefreshShortcutHints();
-      buddy=new PanelMotion(View,input,Find<Image>("Avatar"),null);
+      buddy=new PanelMotion(View,input,Find<Image>("Avatar"),null,owner);
       var pin=Find<Button>("Pin");
       pin.Click+=(s,e)=>{
         View.Topmost=!View.Topmost;
@@ -140,7 +140,7 @@ namespace EeveeIme {
       }
       Ready();
     }
-    bool CanContinue=>last.Answer==null||!string.IsNullOrEmpty(last.Id);
+    bool CanContinue=>last.LocalProfile||last.Answer==null||!string.IsNullOrEmpty(last.Id);
     string OptionHint()=>ChoiceKeys.Labels("ChatPick",last.Options.Length)+(last.ChoosingLink?
       " 复制网址   ·   不会自动打开":" 选择   ·   可修改，"+Shortcuts.Label("ChatSend")+" 发送");
     internal void RefreshShortcutHints(){
@@ -279,7 +279,7 @@ namespace EeveeIme {
         pending=request;if(activeOptions!=null)activeOptions.IsEnabled=false;
         input.Clear();input.IsReadOnly=true;MarkInput();Update();
         buddy.Say("我帮你守着","等我抖抖耳朵","让我想想呀");
-        notice.Text="Codex 正在思考…";history.ScrollToEnd();
+        notice.Text=OwnerMemory.IsQuery(question)?"正在查看本机偏好…":"Codex 正在思考…";history.ScrollToEnd();
         try{
           var next=await submit(last,question,request.Token);
           request.Token.ThrowIfCancellationRequested();

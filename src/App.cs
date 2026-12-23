@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.65.0.0")]
+[assembly: AssemblyVersion("2.65.4.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -95,6 +95,7 @@ namespace EeveeIme{
     void Show(string id,bool show)=>Get<FrameworkElement>(id).Visibility=show?Visibility.Visible:Visibility.Collapsed;
     void On(string id,Action action){B(id).Click+=(sender,e)=>action();}
     readonly MemoryBook memory;
+    readonly OwnerMemory owner;
     readonly HabitStore habits;
     Language engine;
     readonly TextBox keys,context,newKey,newText;
@@ -114,6 +115,7 @@ namespace EeveeIme{
     public PanelApp(string folder,bool enable){
       system=enable;
       memory=new MemoryBook(folder);
+      owner=new OwnerMemory(folder,enable);
       habits=new HabitStore(folder);
       using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
         Window=(Window)XamlReader.Load(stream);
@@ -124,10 +126,14 @@ namespace EeveeIme{
       keys=Get<TextBox>("Keys");context=Get<TextBox>("Context");newKey=Get<TextBox>("NewKey");newText=Get<TextBox>("NewText");
       choices=Get<ListBox>("Options");entries=Get<ListBox>("Entries");
       InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();
+      if(system)RecentPages.UseCodex(profile.Codex());
+      InitRecentPageSettings();
+      InitOwnerPanel();
       Window.Deactivated+=(s,e)=>commandTarget=null;
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
       Window.Closed+=(s,e)=>{
+        if(system)RecentPages.UseCodex(false);
         closing=true;fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
         if(registered)Native.UnregisterHotKey(hwnd,HotId);
         if(tray!=null){tray.Visible=false;tray.Dispose();}
@@ -160,7 +166,7 @@ namespace EeveeIme{
           e.Changes.Any(change=>change.Offset<=end&&change.Offset+change.AddedLength>end);
         Refresh(true,submitted);
       };
-      buddy=new PanelMotion(Window,keys,Get<Image>("EeveeLogo"),Get<Image>("ExampleBuddy"));
+      buddy=new PanelMotion(Window,keys,Get<Image>("EeveeLogo"),Get<Image>("ExampleBuddy"),owner);
       context.TextChanged+=(s,e)=>{Show("ContextHint",string.IsNullOrEmpty(context.Text));if(!WritingMode)Refresh(true);};
       choices.SelectionChanged+=(s,e)=>{
         if(e.AddedItems.Count>0&&e.RemovedItems.Count>0&&choices.Items.Count>1)buddy.Browse();
@@ -211,6 +217,7 @@ namespace EeveeIme{
       taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
       menu.Items.Add("系统输入法帮助",null,(s,e)=>{Reveal();Page("HelpPage");});
       menu.Items.Add("大模型设置",null,(s,e)=>OpenSettings());
+      menu.Items.Add("主人记忆",null,(s,e)=>{OpenSettings();ShowOwnerDetails();});
       menu.Items.Add("个人词库",null,(s,e)=>{Reveal();OpenBook(false);});
       menu.Items.Add("退出",null,(s,e)=>Window.Close());
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};

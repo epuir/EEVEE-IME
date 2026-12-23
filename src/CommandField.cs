@@ -10,7 +10,8 @@ namespace EeveeIme {
   internal static class CommandField {
     static readonly SemaphoreSlim probes=new SemaphoreSlim(2,2);
     static readonly HashSet<string> browsers=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
-      "chrome.exe","msedge.exe","firefox.exe","brave.exe","vivaldi.exe","opera.exe","arc.exe","360chrome.exe","qqbrowser.exe"
+      "chrome.exe","msedge.exe","firefox.exe","brave.exe","vivaldi.exe","opera.exe","arc.exe","360chrome.exe","qqbrowser.exe",
+      "slbrowser.exe"
     };
     internal static bool Browser(string app)=>app!=null&&browsers.Contains(app);
     internal static bool Scope(string code,out FieldKind field){

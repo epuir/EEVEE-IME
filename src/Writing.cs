@@ -12,6 +12,8 @@ namespace EeveeIme {
   // The command body is always separate from optional window context.
   internal static partial class Writing {
     internal const int Limit=720;
+    // Keep space for the status and turn ID in the 2048-unit native response.
+    internal const int ResultLimit=1850;
     internal const string Label="本机创作";
     internal static bool TryParse(string wire,out string prompt,out string spelling,out bool full,bool multiline=false){
       prompt=spelling="";full=false;
@@ -28,7 +30,7 @@ namespace EeveeIme {
       else if(IsQuestionEcho(prompt,text))throw new InvalidOperationException("模型只复述了问题，未返回答案，请重试");
       if(text.Length==0||text.Any(c=>char.IsControl(c)&&c!='\n'))
         throw new InvalidOperationException("没有生成可用内容，请修改指令后再试。");
-      if(text.Length>1850)throw new InvalidOperationException("结果太长，请在指令中指定更短的篇幅。");
+      if(text.Length>ResultLimit)throw new InvalidOperationException("结果太长，请在指令中指定更短的篇幅。");
       return text;
     }
   }
@@ -57,6 +59,7 @@ namespace EeveeIme {
       int referenced=0;
       DialogueBook.FieldVisit visit=null;
       DialogueBook.ContactSession contact=null;
+      OwnerMemory.Turn preference=null;
       bool automatic=false,discuss=chat?.Force==true;
       bool? continued=null;
       PublicSearch search=null;
@@ -90,6 +93,7 @@ namespace EeveeIme {
         string id=detach?log.Complete(null,appName,owner,"",prompt,record,null,ct,asking):
           task!=null||owner!=null?log.Complete(task,appName,owner,parent,prompt,record,evidence,ct,asking,visit,contact?.Linked==true):"";
         if(!detach&&!asking)log.SaveContact(contact,task,id,parent);
+        if(!asking&&field!=FieldKind.Address)preference?.Complete();
         if(field!=FieldKind.Address)book.RememberTurn(id,task);
         if(chat!=null){chat.Options=picks;chat.ChoosingLink=links;}
         string label=!address&&field==FieldKind.Address?"网页链接":purpose??CommandField.Label(field);
@@ -133,6 +137,15 @@ namespace EeveeIme {
           if(string.IsNullOrEmpty(word))return "!\t请先用 "+Shortcuts.Label("Confirm")+" 选定末尾的拼音，再按 "+Shortcuts.Label("Generate");
           prompt+=word;
         }
+        // Show the profile in a local-only answer. Never insert it in the
+        // caller's chat or put it into a task, screenshot or model prompt.
+        if((field==FieldKind.Text||field==FieldKind.Chat)&&OwnerMemory.IsQuery(prompt)){
+          if(chat==null||!profile.Codex())return "!\t请从托盘菜单打开「主人记忆」查看";
+          chat.App=appName;chat.Owner=owner;chat.TaskId=task?.Id;chat.Title=task?.Title;
+          chat.Id=parent;chat.Question=prompt;chat.Answer=this.owner.Describe();
+          chat.Status="主人记忆 · 仅本机";chat.Open=true;chat.LocalProfile=true;
+          return Discussion.Opened;
+        }
 #if CHECK
         if(TestWriter!=null){
           string prior=log.Read(task,owner,parent,prompt,n=>referenced=n);
@@ -141,9 +154,14 @@ namespace EeveeIme {
         }
 #endif
         var writer=await Window.Dispatcher.InvokeAsync(()=>profile.Codex()?profile:ModelProfile.Preset(3));
+        // A page reference is a one-shot preview. Never mix it into task,
+        // contact or field histories, screenshots, searches or project tools.
+        if(!discuss&&RecentPagePolicy.Requested(appName,field,prompt))
+          return await DraftRecentPage(writer,prompt,ct).ConfigureAwait(false);
         if(!writer.Codex()&&discuss)return "!\t请先在设置中启用 Codex 聊天";
         if(!writer.Codex())chat=null;
         if(address&&!writer.Codex())return "!\t网址查证需要使用 Codex 模式";
+        string terminal=writer.Codex()&&!discuss?TerminalCommand.Host(appName,field):null;
         if(writer.Local()&&!ModelService.Installed)return "!\t未安装本机千问，未发送指令";
         bool Current()=>writingShot&&writer.Codex()&&profile==writer&&
           (panelOrigin==null||commandTarget==panelOrigin)&&shot.Current();
@@ -166,7 +184,7 @@ namespace EeveeIme {
           if(shot.Selection!=null)detail=await Task.Run(()=>shot.Selection.Detail(jpeg),ct).ConfigureAwait(false);
           ct.ThrowIfCancellationRequested();
           if(!Current())return "!\t"+CodexText.Changed;
-          instruction+="\n"+Writing.VisualInstruction+CommandField.FocusRules+
+          instruction+="\n"+Writing.VisualInstruction+(terminal==null?CommandField.FocusRules:"")+
             CommandField.DescribeFocus(shot.Selection,detail!=null);
           content="应用名（仅作参考）："+shot.ApplicationName+"\n用户指令："+prompt;
           // Capture and verify the original foreground exactly once. A native
@@ -225,6 +243,12 @@ namespace EeveeIme {
           }
         }
         if(task!=null)task.Attach(ref instruction,ref content,writing:true);
+        preference=this.owner.Begin(prompt,field,terminal!=null,!tools);
+        if(preference!=null){
+          instruction+=preference.Hint;
+          var previousGuard=beforeSend;
+          beforeSend=()=>preference.Current&&(previousGuard==null||previousGuard());
+        }
         if(writer.Codex()){
           if(!DialogueBook.IsSensitive(prompt))visit=log.BeginField(task,owner,fieldKey);
           if(parent.Length==0&&!string.IsNullOrEmpty(visit?.Parent)){
@@ -257,9 +281,10 @@ namespace EeveeIme {
         }
         if(writer.Codex()&&!tools)
           instruction+=" 本次没有附带项目资料，不能说已读过仓库。若需要文件依据请说明需在对话任务中固定项目并检查当前软件的允许范围。";
-        if(!discuss||address)instruction+=CommandField.Rules(field,appName,jpeg!=null);
+        if(terminal==null&&(!discuss||address))instruction+=CommandField.Rules(field,appName,jpeg!=null);
         if(chat!=null&&!address)instruction+=discuss?Discussion.ChatRules:Discussion.Route;
-        if(chat?.CanChoose==true){
+        if(terminal!=null)instruction+=TerminalCommand.Rules(terminal,jpeg!=null);
+        else if(chat?.CanChoose==true){
           if(address)instruction+=CommandChoice.Links;
           else{
             instruction+=(discuss?CommandChoice.Common:CommandChoice.Fill)+CommandChoice.Replies;
@@ -268,7 +293,7 @@ namespace EeveeIme {
             else instruction+="仅在确认是地址栏时，先给地址栏标记，再按以下规则。"+CommandChoice.Links;
           }
         }
-        bool allowBoth=chat?.CanChoose==true&&!discuss&&!address;
+        bool allowBoth=terminal==null&&chat?.CanChoose==true&&!discuss&&!address;
         if(allowBoth)instruction+=Discussion.CombinedRules+CommandChoice.CountRules+CommandChoice.DirectFirst;
         bool rejected=parent.Length>0&&!automatic&&chat?.ParentChoice<0;
         if(rejected)instruction+=CommandChoice.Different;
@@ -368,7 +393,7 @@ namespace EeveeIme {
             continued=true;
             referenced=Math.Max(referenced,1);
           }
-          bool complete=allowBoth&&CommandChoice.ReadEnough(ref answer);
+          bool complete=(allowBoth||terminal!=null)&&CommandChoice.ReadEnough(ref answer);
           async Task<CommandChoice[]> Supplement(CommandChoice[] rows,bool files=false,bool replies=false,string conversation=null){
             if(complete||chat?.CanChoose!=true||rows==null||rows.Length==0||rows.Length>=3)return rows;
             int budget=(int)Math.Min(8500,95000-requestTime.ElapsedMilliseconds);
@@ -429,6 +454,15 @@ namespace EeveeIme {
             }
           }
           if(!address&&answer.Contains("[[EEVEE_CHAT"))return "!\t未能识别回答类型，请重试";
+          if(terminal!=null){
+            if(!beforeSend())return "!\t"+CodexText.Changed;
+            var ask=CommandField.Clarification(field,answer);
+            if(ask!=null)return Finish(ask,agent?.Evidence,true);
+            purpose=terminal+" 命令";
+            // One command, one preview. No prose cleanup, 300-character
+            // choice parsing or candidate refill for shell input.
+            return Finish(TerminalCommand.Parse(answer,choiceLines),agent?.Evidence);
+          }
           bool exactProject=chat?.CanChoose==true&&agent!=null&&answer.Contains(CommandChoice.Exact);
           if(exactProject){complete=true;answer=answer.Replace(CommandChoice.Exact,"").Trim();}
           if(explanation!=null||jpeg!=null||field==FieldKind.Search&&agent!=null)purpose=CommandField.ExtractPurpose(ref answer,choiceLines!=null);
@@ -573,7 +607,7 @@ namespace EeveeIme {
       keys.Text="<";keys.CaretIndex=1;FocusKeys();
     }
     bool WritingMode=>(panelCommand||Shortcuts.Code("Command")==0x4bc)&&keys.Text.TrimStart().StartsWith("<",StringComparison.Ordinal);
-    bool WritingCopyOnly(string s)=>s!=null&&(s.Length>300||s.Any(char.IsControl));
+    bool WritingCopyOnly(string s)=>s!=null&&!Native.CanInsert(target,s);
     static Candidate WritingCandidate(CommandChoice option,int i)=>new Candidate{
       Number=(i+1).ToString(),Text=option.Value,Intro=option.Intro,Kind=option.Label.Length>0?option.Label:"Codex"};
     static string WritingOptionsHint(int count,string scope)=>

@@ -75,6 +75,7 @@ namespace EeveeIme {
       await CheckResident();
       await CheckPublicSearch();
       CheckFields();
+      CheckRecentPagePolicy();
       await AgentChecks();
       var prefixes=new List<string>();
       var parser=new CodexText.Answer("now",prefixes.Add);
@@ -228,6 +229,9 @@ namespace EeveeIme {
       await CheckDraftCompletion(client,ToggleShot);
       await CheckFieldHints();
       await CheckCommandFields(client,ToggleShot);
+      await CheckTerminalCommands(client,ToggleShot);
+      await CheckRecentPages(client);
+      await CheckOwnerMemory(client,ToggleShot);
       await CheckReopen(client);
       await CheckDiscussion(client);
       await CheckCombined(client);

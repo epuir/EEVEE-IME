@@ -300,6 +300,11 @@ public:
     redirected=RegOverridePredefKey(HKEY_CURRENT_USER,root)==ERROR_SUCCESS;
     return redirected;
   }
+  bool setting(const wchar_t* key,DWORD type,const void* data,DWORD size){
+    if(!redirected||!root)return false;
+    constexpr auto path=L"Software\\EEVEE-IME";
+    return (data?RegSetKeyValueW(root,path,key,type,data,size):RegDeleteKeyValueW(root,path,key))==ERROR_SUCCESS;
+  }
   bool restore(){
     if(redirected&&RegOverridePredefKey(HKEY_CURRENT_USER,nullptr)!=ERROR_SUCCESS)return false;
     redirected=false;
@@ -313,8 +318,74 @@ public:
     return cleaned;
   }
 };
+// A standalone check: no input service, application windows or installed
+// settings. Exercise the same DPAPI and registry path as a fresh command card.
+int ownerBuddyChecks(){
+  TestShortcutHive hive;
+  if(!hive.start()){printf("FAIL isolated owner settings\n");return 2;}
+  int errors=0;
+  auto check=[&](bool ok,const char* what){
+    printf("%s %s\n",ok?"OK":"FAIL",what);if(!ok)errors++;
+  };
+  constexpr auto key=L"OwnerBuddyV1";
+  auto publish=[&](wstring value,bool odd=false){
+    DATA_BLOB input={DWORD(value.size()*sizeof(wchar_t)-unsigned(odd)),reinterpret_cast<BYTE*>(value.data())},out={};
+    if(!CryptProtectData(&input,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return false;
+    bool ok=hive.setting(key,REG_BINARY,out.pbData,out.cbData);
+    LocalFree(out.pbData);return ok;
+  };
+  BuddySpeech voice;
+  auto open=[&](unsigned turn=0){
+    voice.begin();voice.variant=turn;voice.say(BuddySpeech::Open,1000);
+    return wstring(voice.line);
+  };
+  auto original=open();
+  check(original==L"耳朵竖好了，今天想做点什么？"&&!voice.owner.tone,"missing owner retains original speech");
+  check(publish(L"主人|1|2|1")&&open().find(L"主人，要一起想想怎么回")==0,"encrypted owner greeting");
+  check(publish(L"小白|2|1|2"),"replace owner for next card");
+  voice.say(BuddySpeech::Follow,2000);
+  check(wcsstr(voice.line,L"主人，")==voice.line,"an open card owns its snapshot");
+  check(open()==L"小白，你来啦！击个爪！","new card picks up new name, tone and level");
+  voice.say(BuddySpeech::Follow,2000);
+  check(!wcsstr(voice.line,L"小白"),"familiar greetings do not name every follow-up");
+  voice.begin();voice.say(BuddySpeech::Typing,1000);
+  check(!voice.owner.tone&&!wcsstr(voice.shortLine,L"小白"),"ordinary composition does not load the profile");
+  DWORD off=0;
+  check(hive.setting(L"BuddySpeech",REG_DWORD,&off,sizeof(off))&&open().empty()&&!voice.enabled&&!voice.owner.tone,
+        "muted speech skips owner entirely");
+  check(hive.setting(L"BuddySpeech",REG_DWORD,nullptr,0)&&publish(L"林|3|0|4")&&open()==L"林，你好，我在听。",
+        "first greeting ignores favorite");
+  check(hive.setting(key,REG_BINARY,nullptr,0)&&open()==original&&!voice.owner.tone,"deletion clears cached name");
+  BYTE junk[]={1,2,3};
+  check(hive.setting(key,REG_BINARY,junk,sizeof(junk))&&open()==original&&
+        publish(L"A|1|1|0",true)&&open()==original,"corrupt blob and odd UTF-16 length fall back");
+  bool invalid=true;
+  for(auto s:{L"|1|0|0",L"ABCDEFG|1|0|0",L"主人!|1|0|0",L"甲\n乙|1|0|0",L"A|0|0|0",
+              L"A|4|0|0",L"A|1|3|0",L"A|1|1|5",L"A|1|1|10",L"A/1/1/0"})
+    if(BuddySpeech::Owner::parse(s,wcslen(s)).tone)invalid=false;
+  check(invalid&&!BuddySpeech::Owner::parse(L"A|1|1|0",8).tone,"only exact bounded profiles accepted");
+  bool fit=true;
+  for(unsigned tone=1;tone<=3;tone++)for(unsigned level=0;level<=2;level++)for(unsigned favorite=0;favorite<=4;favorite++){
+    auto text=L"小林Ab09|"+to_wstring(tone)+L"|"+to_wstring(level)+L"|"+to_wstring(favorite);
+    voice.owner=BuddySpeech::Owner::parse(text.data(),text.size());
+    if(!voice.owner.tone)fit=false;
+    for(unsigned turn=0;turn<3;turn++){
+      voice.bubble(BuddySpeech::Open,L"",turn);
+      if(wcsstr(voice.line,L"小林Ab09，")!=voice.line||wcslen(voice.line)>20)fit=false;
+      for(int event=BuddySpeech::Typing;event<=BuddySpeech::Ask;event++){
+        voice.variant=turn;
+        voice.say(BuddySpeech::Event(event),ULONGLONG(event)*3000);
+        if(!*voice.line||wcslen(voice.line)>20||wcslen(voice.shortLine)>6)fit=false;
+      }
+    }
+  }
+  check(fit,"all tones, levels and favorites fit both speech surfaces");
+  check(hive.restore(),"temporary owner settings removed");
+  return errors?1:0;
+}
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
+  if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
   if(!wcscmp(argv[1],L"--live-mode"))return installed(true,true);
   if(!wcscmp(argv[1],L"--installed")||!wcscmp(argv[1],L"--live"))return installed(!wcscmp(argv[1],L"--live"));
   auto mod=LoadLibraryW(argv[1]);if(!mod)return 2;

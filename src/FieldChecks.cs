@@ -15,6 +15,10 @@ namespace EeveeIme {
       Assert(Identify("firefox.exe","urlbar-input","","")==FieldKind.Address,"Field: Firefox location");
       Assert(Identify("msedge.exe","","","地址和搜索栏")==FieldKind.Address,"Field: localized address bar");
       Assert(Identify("msedge.exe","addressEditBox","OmniboxViewViews","地址和搜索栏",true)!=FieldKind.Address,"Field: a webpage cannot impersonate the toolbar");
+      Assert(Identify("SLBrowser.exe","view_1012","","地址和搜索栏",doc:true,scope:FieldKind.Search)==FieldKind.Search&&
+        Identify("SLBrowser.exe","searchBox","","搜索",doc:true)==FieldKind.Search&&
+        Identify("SLBrowser.exe","view_1012","","地址和搜索栏",pwd:true)==FieldKind.Protected,
+        "Field: Lenovo Browser page searches and passwords stay out of navigation");
       Assert(Identify("msedge.exe","","","",false,true,FieldKind.Address)==FieldKind.Protected,"Field: password wins over URL scope");
       Assert(Identify("notepad.exe","","","地址栏")==FieldKind.Text,"Field: application name and label alone cannot force a URL");
       Assert(Identify("chrome.exe","","","搜索",true)==FieldKind.Search&&Identify("chrome.exe","messageInput","","",true)==FieldKind.Chat,"Field: page search vs chat");
@@ -48,8 +52,10 @@ namespace EeveeIme {
         ToggleShot(true);
         await CheckVisualIntent(client);
         shot.SetSelection("200,300,800,400");
+        string browser="Microsoft Edge";
         client.TestCodex=(role,input,picture,ct,update)=>{
-          Assert(input.Contains("Microsoft Edge")&&role.Contains(CommandField.AddressRule)&&client.TestSearch.LinkOnly&&picture==null&&client.TestAgent==null,
+          Assert(input.Contains(browser)&&role.Contains(CommandField.AddressRule)&&client.TestSearch.LinkOnly&&
+                 client.TestSearch.BrowserName==browser&&picture==null&&client.TestAgent==null,
                  "Field: no screenshot or project tools in known address bar");
           var search=client.TestSearch;
           search.Sources(new object[]{new Dictionary<string,object>{{"type","text_result"},{"url",link}}});
@@ -58,6 +64,13 @@ namespace EeveeIme {
         };
         var response=await panel.TestAddress("深圳天气",shot);
         Assert(frames==0&&response.EndsWith("\t"+link)&&response.Contains("网址 · 已联网 · 仅本框"),"Field: single verified URL in preview");
+        // The Lenovo toolbar exposes a generic view ID and a localized accessible name.
+        var lenovo=AppScope.FromFile(@"D:\SLBrowser\SLBrowser.exe");
+        var toolbar=CommandField.Identify(lenovo,FieldKind.Search,"view_1012","","地址和搜索栏",false,false);
+        Assert(toolbar==FieldKind.Address,"Field: Lenovo Browser toolbar overrides the search input scope");
+        browser="联想浏览器";
+        var navigation=await panel.TestFollow(lenovo,"深圳天气",field:toolbar);
+        Assert(navigation.Contains("网址 · 已联网")&&navigation.EndsWith("\t"+link),"Field: Lenovo Browser returns a verified URL instead of keywords");
         int calls=0;
         client.TestCodex=(role,input,picture,ct,update)=>{calls++;return Task.FromResult("https://invented.example.com");};
         Assert((await panel.TestAddress("深圳天气",shot)).StartsWith("?@\t")&&calls==2,"Field: an older client gets a non-insertable question after retry");
