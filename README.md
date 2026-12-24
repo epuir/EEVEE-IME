@@ -9,7 +9,14 @@
   &nbsp; · &nbsp; <a href="#从源码构建">从源码构建</a>
 </p>
 
-**EEVEE 是一款 Windows 中文输入法。** 全拼和简拼可以在一句话里混用，本地先出词，Codex 再结合前文补全整句。想换个说法？在当前输入框里用 `<指令>` 描述需求，挑好答案再填入。
+<p align="center">
+  上一代输入法，把读音变成文字。<br>
+  <strong>AI 时代的输入法，把意图变成结果。</strong>
+</p>
+
+同一句 `<帮我起个名字>`，在周末徒步群的群名栏里，候选可以是「山野漫游社」。在 Cocos Creator 里给组队邀请弹窗命名，候选可以是 `TeamInvitePopup`。
+
+**EEVEE 是一款 Windows 中文输入法。** 平时打字，全拼简拼可以混着用，本地先出词，Codex 结合前文补全整句。还没想好怎么写，就用 `<指令>` 说出你想做的事。EEVEE 会结合当前应用、输入框用途和可用的上下文给出候选，由你决定填入哪一项。
 
 <p align="center">
   <img src="docs/mixed.png" width="48%" alt="混拼实测，输入 woxiangquly，首选是我想去旅游">
