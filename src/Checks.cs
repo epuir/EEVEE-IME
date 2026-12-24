@@ -32,6 +32,46 @@ namespace EeveeIme{
       var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
       using(var stream=File.Create(Path.Combine(where,name+".png")))enc.Save(stream);
     }
+    static void CheckSkins(){
+      Assert(SkinCatalog.Count==9&&SkinCatalog.Get(-1)==SkinCatalog.Get(0)&&
+        SkinCatalog.Get(9).Buddy==EeveeArt.Buddy,"Skins: invalid ids use the original artwork");
+      PanelApp.TestOptions=(name,fallback)=>name=="SkinId"?7:fallback;
+      try{
+        var reopened=new PanelApp(Path.Combine(folder,"skin-startup"),false);
+        try{
+          Assert(SkinUI.Current.Id==7&&reopened.Get<Image>("EeveeLogo").Source==SkinCatalog.Get(7).Buddy,
+            "Skins: saved skin restored on startup");
+        }finally{reopened.Window.Close();}
+      }finally{PanelApp.TestOptions=null;SkinUI.Apply(0);}
+      Click("ModelMenu");Click("SkinSettings");
+      panel.Window.UpdateLayout();
+      Assert(panel.Get<ScrollViewer>("SkinPage").IsVisible&&
+        panel.Get<System.Windows.Controls.Primitives.UniformGrid>("SkinCards").Children.Count==9,
+        "Skins: nine choices in the settings gallery");
+      var logo=panel.Get<Image>("EeveeLogo");
+      var originalBuddy=panel.Get<Image>("ExampleBuddy").Source;
+      var originalSpeech=PanelMotion.Talk;
+      for(int i=1;i<9;i++){
+        Click("Skin"+i);
+        var skin=SkinCatalog.Get(i);
+        Assert(skin.Id==i&&SkinUI.Current==skin&&skin.Buddy.IsFrozen&&
+          skin.Buddy.Width==256&&skin.Buddy.Height==256&&logo.Source==skin.Buddy&&
+          panel.Get<Image>("ExampleBuddy").Source==skin.Buddy&&
+          SkinUI.Ink.Color==skin.Ink&&SkinUI.Accent.Color==skin.Accent&&
+          panel.Get<TextBlock>("SkinStatus").Text.Contains(skin.Name)&&
+          (string)panel.Get<Button>("Skin"+i).Tag=="Current"&&panel.Get<Button>("Skin"+(i-1)).Tag==null,
+          "Skins: illustration, palette and selection "+skin.Name);
+      }
+      Snap("skins");
+      Click("SkinBack");Click("SettingsBack");
+      Box("Keys").Text="wo";
+      Assert(logo.Source==SkinCatalog.Get(8).Buddy,"Skins: typing keeps selected still illustration");
+      Click("Clear");Click("ModelMenu");Click("SkinSettings");Click("Skin0");
+      Click("SkinBack");Click("SettingsBack");
+      Assert(SkinUI.Current.Id==0&&PanelMotion.Talk==originalSpeech&&
+        originalBuddy!=null&&panel.Get<Image>("ExampleBuddy").Source==originalBuddy,
+        "Skins: back to original without changing speech settings");
+    }
     static void CheckFirstUse(){
       var home=Path.Combine(folder,"first-use");
       var values=new Dictionary<string,object>();
@@ -259,6 +299,7 @@ namespace EeveeIme{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
           CheckFirstUse();
+          CheckSkins();
           CheckCommandLength();
           CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&

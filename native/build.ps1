@@ -9,9 +9,8 @@ if(!(Test-Path "$sdk\um\x86\Ole32.lib")){
  & python "$PSScriptRoot\prepare_sdk.py"
  if($LASTEXITCODE){throw "SDK preparation failed"}
 }
-if(!$CheckOnly){
- if($SkipApp){& "$root\src\theme\Pack.ps1"}else{& "$root\src\build.ps1"}
-}
+# Both the input module and the isolated checks include the generated palette.
+if($CheckOnly -or $SkipApp){& "$root\src\theme\Pack.ps1"}else{& "$root\src\build.ps1"}
 $inc="$sdk\Include\10.0.26100.0"
 $rc="$sdk\bin\10.0.26100.0\x64\rc.exe"
 New-Item $work -ItemType Directory -Force | Out-Null
@@ -54,6 +53,10 @@ try{
   if(Test-Path 'Check.cpp'){
    & $cl @options Check.cpp @libs "/OUT:$temp\Check.exe"
    if($LASTEXITCODE){throw 'Native test build failed'}
+   if(!$CheckOnly){
+     & "$temp\Check.exe" --skins $core
+     if($LASTEXITCODE){throw "$arch skin verification failed"}
+   }
   }
  }
 }finally{Pop-Location}

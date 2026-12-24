@@ -4,7 +4,7 @@ using System.Windows.Media;
 
 namespace EeveeIme {
   // The WPF panel and the native icon compiler share these vector paths.
-  internal static class EeveeArt {
+  internal static partial class EeveeArt {
     const string Cocoa="#512F25",Honey="#F1A64E";
     static Color ColorOf(string s)=>(Color)ColorConverter.ConvertFromString(s);
     static Brush Paint(string s){
@@ -146,12 +146,20 @@ namespace EeveeIme {
       Oval(d,128,128,36,36,"#FFF9E8","#603426",16);
       Oval(d,128,128,16,16,"#F9D7A0");
     }
-    static void Paw(DrawingContext d){
-      Path(d,"M39,167 Q41,153 69,133 C85,122 91,95 128,95 C165,95 170,122 186,133 Q218,157 218,183 C218,229 176,226 151,216 Q128,207 103,216 C62,234 22,214 39,167Z","#AD602D");
-      Oval(d,42,97,23,32,"#AD602D");
-      Oval(d,98,56,23,34,"#AD602D");
-      Oval(d,161,56,23,34,"#AD602D");
-      Oval(d,215,97,23,32,"#AD602D");
+    static void Paw(DrawingContext d,string color="#AD602D"){
+      Path(d,"M39,167 Q41,153 69,133 C85,122 91,95 128,95 C165,95 170,122 186,133 Q218,157 218,183 C218,229 176,226 151,216 Q128,207 103,216 C62,234 22,214 39,167Z",color);
+      Oval(d,42,97,23,32,color);
+      Oval(d,98,56,23,34,color);
+      Oval(d,161,56,23,34,color);
+      Oval(d,215,97,23,32,color);
+    }
+    internal static DrawingImage PawFor(Color color){
+      var group=new DrawingGroup();
+      using(var d=group.Open()){
+        d.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,256,256));
+        Paw(d,color.ToString());
+      }
+      var image=new DrawingImage(group);image.Freeze();return image;
     }
     public static DrawingImage Make(string art,int step=0,int lid=0){
       var group=new DrawingGroup();

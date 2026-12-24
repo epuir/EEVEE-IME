@@ -151,13 +151,12 @@ namespace EeveeIme {
       return Current()?result:null;
     }
 
-    static SolidColorBrush Ink(string hex)=>new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-    static TextBlock Label(string text,int size,string hex)=>new TextBlock{Text=text,FontSize=size,
-      Foreground=Ink(hex),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,4)};
+    static TextBlock Label(string text,int size,Brush ink)=>new TextBlock{Text=text,FontSize=size,
+      Foreground=ink,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,4)};
     static Button ActionButton(string text,bool primary){
       var style=new Style(typeof(Button),Application.Current.MainWindow?.TryFindResource(typeof(Button)) as Style);
-      style.Setters.Add(new Setter(Control.BackgroundProperty,Ink(primary?"#A24B20":"#F7E6CE")));
-      style.Setters.Add(new Setter(Control.ForegroundProperty,primary?Brushes.White:Ink("#643820")));
+      style.Setters.Add(new Setter(Control.BackgroundProperty,new DynamicResourceExtension(primary?"Accent":"Soft")));
+      style.Setters.Add(new Setter(Control.ForegroundProperty,primary?(object)Brushes.White:new DynamicResourceExtension("Ink")));
       return new Button{Style=style,Content=text,Focusable=false,IsTabStop=false,Padding=new Thickness(14,8,14,8),
         Margin=new Thickness(9,0,0,0),FontSize=14,BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand};
     }
@@ -182,28 +181,28 @@ namespace EeveeIme {
         HwndSource.FromHwnd(h).AddHook(NoActivate);
       };
       var main=new DockPanel();
-      dialog.Content=new Border{Child=main,Padding=new Thickness(22,17,22,18),BorderBrush=Ink("#D7AA77"),BorderThickness=new Thickness(1),
-        CornerRadius=new CornerRadius(16),Background=Ink("#FFFAF0")};
+      dialog.Content=new Border{Child=main,Padding=new Thickness(22,17,22,18),BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),
+        CornerRadius=new CornerRadius(16),Background=SkinUI.Paper};
       var top=new DockPanel();
       DockPanel.SetDock(top,Dock.Top);main.Children.Add(top);
-      var mascot=new Image{Source=EeveeArt.Buddy,Width=53,Height=53,Margin=new Thickness(0,0,13,0)};
+      var mascot=SkinUI.Mascot(53,13);
       top.Children.Add(mascot);
       var header=new StackPanel();top.Children.Add(header);
-      var title=Label(codex?"检查截图，确认后发给 Codex":"检查截图，选择发送方式",20,"#492B20");
+      var title=Label(codex?"检查截图，确认后发给 Codex":"检查截图，选择发送方式",20,SkinUI.Ink);
       title.FontWeight=FontWeights.SemiBold;header.Children.Add(title);
-      header.Children.Add(Label(codex?"将预览图、拼音、锁定字及下方前文发给 OpenAI。请检查敏感信息。":"请检查敏感信息。双模型先由 Flash 看图，再把摘要和下方文字发给 Pro。图片只发给 Flash。",13,"#6D4D36"));
+      header.Children.Add(Label(codex?"将预览图、拼音、锁定字及下方前文发给 OpenAI。请检查敏感信息。":"请检查敏感信息。双模型先由 Flash 看图，再把摘要和下方文字发给 Pro。图片只发给 Flash。",13,SkinUI.Muted));
       var bottom=new StackPanel();
       DockPanel.SetDock(bottom,Dock.Bottom);main.Children.Add(bottom);
       var details=new StackPanel();
-      details.Children.Add(Label("拼音　"+spelling+(pins==null?"":"　　锁定　"+pins),14,"#8A431F"));
-      details.Children.Add(Label(string.IsNullOrEmpty(ctx)?"没有附加前文":"前文　"+ctx,13,"#5D402C"));
+      details.Children.Add(Label("拼音　"+spelling+(pins==null?"":"　　锁定　"+pins),14,SkinUI.Accent));
+      details.Children.Add(Label(string.IsNullOrEmpty(ctx)?"没有附加前文":"前文　"+ctx,13,SkinUI.Ink));
       bottom.Children.Add(new ScrollViewer{Content=details,MaxHeight=120,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-      bottom.Children.Add(Label(codex?"使用 ChatGPT 账号的 Codex 额度，取消不会发送。":"点击下方模型按钮即发送。双模型按两次 API 调用计费，深度思考可能需要数十秒。",12,"#794F32"));
+      bottom.Children.Add(Label(codex?"使用 ChatGPT 账号的 Codex 额度，取消不会发送。":"点击下方模型按钮即发送。双模型按两次 API 调用计费，深度思考可能需要数十秒。",12,SkinUI.Muted));
       var buttons=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
       bottom.Children.Add(buttons);
       var cancel=ActionButton("取消  "+Shortcuts.Label("Cancel"),false);cancel.Name="CancelShot";buttons.Children.Add(cancel);
       var preview=new Image{Source=image,Stretch=Stretch.Uniform};
-      main.Children.Add(new Border{Child=preview,Background=Ink("#F6E9D4"),BorderBrush=Ink("#E6CCAA"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Margin=new Thickness(0,10,0,10)});
+      main.Children.Add(new Border{Child=preview,Background=SkinUI.Soft,BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Margin=new Thickness(0,10,0,10)});
       var done=new TaskCompletionSource<VisionMode>(TaskCreationOptions.RunContinuationsAsynchronously);
       bool closed=false;
       var accepted=VisionMode.Cancel;

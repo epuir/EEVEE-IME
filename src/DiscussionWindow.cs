@@ -43,8 +43,7 @@ namespace EeveeIme {
     }
     const string idle="仅聊天，不上屏   ·   追问不自动截图";
     T Find<T>(string name)where T:FrameworkElement=>(T)View.FindName(name);
-    static Brush Ink(string color)=>(Brush)new BrushConverter().ConvertFromString(color);
-    static TextBlock Caption(string text)=>new TextBlock{Text=text,FontSize=12,Foreground=Ink("#896248"),VerticalAlignment=VerticalAlignment.Center};
+    static TextBlock Caption(string text)=>new TextBlock{Text=text,FontSize=12,Foreground=SkinUI.Muted,VerticalAlignment=VerticalAlignment.Center};
     internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index,OwnerMemory owner){
       last=first;submit=sendTurn;
       using(var xml=Assembly.GetExecutingAssembly().GetManifestResourceStream("Discussion.xaml"))View=(Window)XamlReader.Load(xml);
@@ -68,7 +67,7 @@ namespace EeveeIme {
           View.Top=Math.Max(screen.Top+8,screen.Top+(screen.Height-View.Height)/2);
         };
       }
-      View.Icon=EeveeArt.Face;
+      View.SetResourceReference(Window.IconProperty,"SkinIcon");
       string app=AppScope.Name(first.App);
       var origin=Find<TextBlock>("Origin");
       origin.Text=app+(first.Title==null?"  ·  独立对话":"  ·  "+first.Title);
@@ -82,7 +81,7 @@ namespace EeveeIme {
         View.Topmost=!View.Topmost;
         buddy.Say(View.Topmost?"钉好啦，我不乱跑":"松开爪子啦");
         pin.Content=View.Topmost?"\uE840":"\uE718";
-        pin.Background=View.Topmost?Ink("#FAE6CB"):Brushes.Transparent;
+        pin.Background=View.Topmost?SkinUI.Soft:Brushes.Transparent;
         pin.ToolTip=View.Topmost?"取消置顶":"置顶";
       };
       Find<Button>("Close").Click+=(s,e)=>View.Close();
@@ -174,8 +173,8 @@ namespace EeveeIme {
       if(turn.Options==null||!CanContinue&&!turn.ChoosingLink)return;
       var list=activeOptions=new StackPanel{Margin=new Thickness(0,6,0,0)};
       card.Children.Add(list);
-      var detail=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Foreground=Ink("#533326")};
-      var bubble=new Border{Background=Ink("#FFFEF9"),BorderBrush=Ink("#EBC688"),BorderThickness=new Thickness(1),
+      var detail=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Foreground=SkinUI.Ink};
+      var bubble=new Border{Background=SkinUI.Paper,BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),
         CornerRadius=new CornerRadius(9),Padding=new Thickness(10,7,10,7),Margin=new Thickness(0,5,0,0),
         Visibility=Visibility.Collapsed,Child=detail};
       card.Children.Add(bubble);
@@ -183,17 +182,17 @@ namespace EeveeIme {
         var row=turn.Options[i];
         string number=(i+1).ToString();
         var content=new DockPanel{LastChildFill=true};
-        var chip=new Border{CornerRadius=new CornerRadius(6),Background=Ink("#FFD99E"),Width=23,Height=23,Margin=new Thickness(0,0,9,0),
-          Child=new TextBlock{Text=number,FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Ink("#843C1B"),
+        var chip=new Border{CornerRadius=new CornerRadius(6),Background=SkinUI.Highlight,Width=23,Height=23,Margin=new Thickness(0,0,9,0),
+          Child=new TextBlock{Text=number,FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=SkinUI.Accent,
            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
         DockPanel.SetDock(chip,Dock.Left);content.Children.Add(chip);
         var action=Caption(turn.ChoosingLink?"复制":"选用");
         action.Margin=new Thickness(8,0,0,0);DockPanel.SetDock(action,Dock.Right);content.Children.Add(action);
-        var title=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=14,Foreground=Ink("#533326"),VerticalAlignment=VerticalAlignment.Center};
+        var title=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=14,Foreground=SkinUI.Ink,VerticalAlignment=VerticalAlignment.Center};
         title.Text=turn.ChoosingLink&&row.Label.Length>0?row.Label+"\n"+row.Value:row.Value;
         content.Children.Add(title);
         var button=new Button{Content=content,HorizontalContentAlignment=HorizontalAlignment.Stretch,ToolTip=row.Intro.Length>0?row.Intro:row.Value,Margin=new Thickness(0,4,0,0),
-          Background=Ink("#FFF2DF"),Padding=new Thickness(9,7,9,7)};
+          Background=SkinUI.Soft,Padding=new Thickness(9,7,9,7)};
         button.Click+=async(s,e)=>{
           if(closed||pending!=null||last!=turn)return;
           if(!turn.ChoosingLink&&input.Text.Length>0&&input.Text!=selectedDraft){
@@ -201,8 +200,8 @@ namespace EeveeIme {
           }
           turn.RejectNext=false;
           Ready();
-          foreach(Button item in list.Children)item.Background=Ink("#FFF2DF");
-          button.Background=Ink("#FFDEAC");
+          foreach(Button item in list.Children)item.Background=SkinUI.Soft;
+          button.Background=SkinUI.Selected;
           detail.Text=number+"  简介    "+row.Intro;
           bubble.Visibility=row.Intro.Length>0?Visibility.Visible:Visibility.Collapsed;
           if(turn.ChoosingLink){
@@ -218,15 +217,15 @@ namespace EeveeIme {
       }
       if(!CanContinue)return;
       var reject=new Button{Margin=new Thickness(0,5,0,0),
-        HorizontalContentAlignment=HorizontalAlignment.Left,Background=Ink("#F8EDDC"),Foreground=Ink("#824326"),
+        HorizontalContentAlignment=HorizontalAlignment.Left,Background=SkinUI.Soft,Foreground=SkinUI.Accent,
         Padding=new Thickness(12,7,9,7)};
       LabelReject(reject);
       reject.Click+=(s,e)=>{
         if(closed||pending!=null||last!=turn)return;
         buddy.Say("再换个方向吧","这窝都不合适？");
         if(input.Text==selectedDraft)input.Clear();
-        foreach(Button item in list.Children)item.Background=Ink("#FFF2DF");
-        reject.Background=Ink("#FFDEAC");bubble.Visibility=Visibility.Collapsed;
+        foreach(Button item in list.Children)item.Background=SkinUI.Soft;
+        reject.Background=SkinUI.Selected;bubble.Visibility=Visibility.Collapsed;
         turn.RejectNext=true;
         notice.Text="你更想要什么样的？补充一句，我换个方向。";
         input.Focus();input.CaretIndex=input.Text.Length;Update();
@@ -235,7 +234,7 @@ namespace EeveeIme {
     }
     Border Message(string text,bool mine,string meta){
       var body=new TextBox{Text=text,IsReadOnly=true,IsReadOnlyCaretVisible=false,IsTabStop=false,
-        Background=Brushes.Transparent,BorderThickness=new Thickness(0),Foreground=Ink("#422D24"),
+        Background=Brushes.Transparent,BorderThickness=new Thickness(0),Foreground=SkinUI.Ink,
         FontSize=15,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(0),FocusVisualStyle=null,
         HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};
       TextBlock.SetLineHeight(body,24);
@@ -246,7 +245,7 @@ namespace EeveeIme {
         var label=Caption((mine?"":"Codex")+(meta==null?"":mine?meta:"  ·  "+meta));
         label.FontWeight=FontWeights.SemiBold;
         if(!mine&&!last.ChoosingLink){
-          var copy=new Button{Content="复制",Background=Ink("#F9EFE1"),Padding=new Thickness(10,3,10,3),FontSize=12};
+          var copy=new Button{Content="复制",Background=SkinUI.Soft,Padding=new Thickness(10,3,10,3),FontSize=12};
           DockPanel.SetDock(copy,Dock.Right);heading.Children.Add(copy);
           copy.Click+=async(s,e)=>{
             try{Clipboard.SetText(text);copy.Content="已复制";buddy.Say("复制好啦","没沾上爪印！");}catch{copy.Content="请重试";}
@@ -261,8 +260,8 @@ namespace EeveeIme {
       }
       stack.Children.Add(body);
       if(!mine&&!showFirst)OfferChoices(stack,last);
-      var card=new Border{Background=Ink(mine?"#FFE2AD":"#FFFFFF"),BorderThickness=new Thickness(1),
-        BorderBrush=Ink(mine?"#F6D59C":"#EFDFCE"),Padding=new Thickness(12,10,12,11),Child=stack,
+      var card=new Border{Background=mine?SkinUI.Selected:Brushes.White,BorderThickness=new Thickness(1),
+        BorderBrush=SkinUI.Border,Padding=new Thickness(12,10,12,11),Child=stack,
         CornerRadius=mine?new CornerRadius(14,4,14,14):new CornerRadius(4,14,14,14),
         HorizontalAlignment=mine?HorizontalAlignment.Right:HorizontalAlignment.Stretch,
         Margin=new Thickness(mine?28:0,0,0,13)};

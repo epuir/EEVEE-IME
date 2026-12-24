@@ -8,7 +8,7 @@ namespace EeveeIme {
     bool loadingOwner,ownerEdited;
 
     void InitOwnerPanel(){
-      Get<Image>("OwnerBuddy").Source=EeveeArt.Buddy;
+      Get<Image>("OwnerBuddy").SetResourceReference(Image.SourceProperty,"SkinBuddy");
       Get<ComboBox>("OwnerTone").ItemsSource=new[]{"自动","温柔","活泼","沉稳"};
       Get<ComboBox>("OwnerDetail").ItemsSource=new[]{"自动","简短","详细"};
       foreach(var id in new[]{"OwnerEnabled","OwnerLearn"}){

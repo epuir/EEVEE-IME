@@ -27,20 +27,20 @@ namespace EeveeIme {
         HwndSource.FromHwnd(h).AddHook(NoActivate);
       };
       var main=new DockPanel();
-      dialog.Content=new Border{Child=main,Padding=new Thickness(20,17,20,15),BorderBrush=Ink("#D7AA77"),BorderThickness=new Thickness(1),
-        CornerRadius=new CornerRadius(16),Background=Ink("#FFFAF0")};
+      dialog.Content=new Border{Child=main,Padding=new Thickness(20,17,20,15),BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),
+        CornerRadius=new CornerRadius(16),Background=SkinUI.Paper};
       var header=new DockPanel();
       DockPanel.SetDock(header,Dock.Top);main.Children.Add(header);
-      header.Children.Add(new Image{Source=EeveeArt.Buddy,Width=49,Height=49,Margin=new Thickness(0,0,12,0)});
+      header.Children.Add(SkinUI.Mascot(49,12));
       var title=new StackPanel();header.Children.Add(title);
-      var caption=Label("选择 Git 作者",19,"#492B20");
+      var caption=Label("选择 Git 作者",19,SkinUI.Ink);
       var heading=new DockPanel();title.Children.Add(heading);
       caption.FontWeight=FontWeights.SemiBold;heading.Children.Add(caption);
-      var line=Label("",13,"#88401F");
+      var line=Label("",13,SkinUI.Accent);
       line.TextWrapping=TextWrapping.NoWrap;line.TextTrimming=TextTrimming.CharacterEllipsis;
       var quip=new Border{Child=line,IsHitTestVisible=false,Visibility=Visibility.Hidden,
         CornerRadius=new CornerRadius(9),Padding=new Thickness(9,2,9,2),Margin=new Thickness(10,0,0,0),
-        HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Background=Ink("#FFEAC6")};
+        HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Background=SkinUI.Selected};
       heading.Children.Add(quip);
       var lastQuip=System.Diagnostics.Stopwatch.StartNew();
       void React(string message){
@@ -49,7 +49,7 @@ namespace EeveeIme {
       }
       string label=GitIdentity.Name(seen);
       var subtitle=Label(label==null?"无法从当前画面确定对象，请选择本次要查询的账号。":
-        "「"+label+"」未唯一匹配，已按相似度排序。",13,"#85451C");
+        "「"+label+"」未唯一匹配，已按相似度排序。",13,SkinUI.Accent);
       subtitle.TextTrimming=TextTrimming.CharacterEllipsis;subtitle.MaxHeight=40;title.Children.Add(subtitle);
       var bottom=new StackPanel();
       DockPanel.SetDock(bottom,Dock.Bottom);main.Children.Add(bottom);
@@ -58,15 +58,15 @@ namespace EeveeIme {
       var next=ActionButton("下一页",false);next.Name="AuthorNext";
       DockPanel.SetDock(next,Dock.Right);nav.Children.Add(next);
       DockPanel.SetDock(prev,Dock.Right);nav.Children.Add(prev);
-      var number=Label("",13,"#784729");number.VerticalAlignment=VerticalAlignment.Center;nav.Children.Add(number);
+      var number=Label("",13,SkinUI.Muted);number.VerticalAlignment=VerticalAlignment.Center;nav.Children.Add(number);
       bottom.Children.Add(nav);
       if(binding!=null){
-        var target=Label("记入项目  "+binding,12,"#85451C");
+        var target=Label("记入项目  "+binding,12,SkinUI.Accent);
         target.TextTrimming=TextTrimming.CharacterEllipsis;target.ToolTip=binding;
         bottom.Children.Add(target);
       }
       bottom.Children.Add(Label(binding!=null?"仅在本机保存对应关系。可在项目资料里改绑，匹配记录会发送给 Codex。":remember?"同一单聊和项目内记住 15 分钟。仅发送所选账号的匹配记录给 Codex。":
-        "仅本次有效。确认后发送所选账号的匹配记录给 Codex，名单留在本机。",12,"#735039"));
+        "仅本次有效。确认后发送所选账号的匹配记录给 Codex，名单留在本机。",12,SkinUI.Muted));
       var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,5,0,0)};
       var cancel=ActionButton("取消",false);cancel.Name="AuthorCancel";actions.Children.Add(cancel);
       var confirm=ActionButton(binding==null?"确认查询":"记住并查询",true);confirm.Name="AuthorConfirm";confirm.IsEnabled=false;
@@ -86,12 +86,12 @@ namespace EeveeIme {
           var row=ActionButton("",false);row.Name="AuthorRow"+i++;
           row.HorizontalContentAlignment=HorizontalAlignment.Stretch;
           row.Margin=new Thickness(0,0,0,5);row.Padding=new Thickness(12,5,12,5);
-          row.Background=Ink(picked?"#FFE1A7":"#FFFDF9");
-          row.BorderBrush=Ink(picked?"#C67531":"#EFD9BB");row.BorderThickness=new Thickness(1);
+          row.Background=picked?SkinUI.Selected:SkinUI.Paper;
+          row.BorderBrush=picked?SkinUI.Accent:SkinUI.Border;row.BorderThickness=new Thickness(1);
           var line=new DockPanel();
-          var date=Label("最近提交  "+item.Date,12,"#885936");date.VerticalAlignment=VerticalAlignment.Center;
+          var date=Label("最近提交  "+item.Date,12,SkinUI.Muted);date.VerticalAlignment=VerticalAlignment.Center;
           DockPanel.SetDock(date,Dock.Right);line.Children.Add(date);
-          var identity=Label((picked?"●  ":"○  ")+item.Author,15,"#482819");
+          var identity=Label((picked?"●  ":"○  ")+item.Author,15,SkinUI.Ink);
           identity.TextWrapping=TextWrapping.NoWrap;identity.TextTrimming=TextTrimming.CharacterEllipsis;
           identity.FontWeight=FontWeights.SemiBold;line.Children.Add(identity);
           row.Content=line;row.ToolTip=item.Author+"  ·  "+item.Source+"  ·  最近提交 "+item.Date;

@@ -286,6 +286,8 @@ class Tip final:public EeveeCoreV1{
   }
   HWND popup=nullptr,foreground=nullptr,focusWindow=nullptr;
   RECT anchor={},artBox={};
+  PopupSkin skin;
+  UINT skinMessage=0;
   ThemeIcon ball,paw;
   BuddyLayers buddy;
   BuddyMotion pose;
@@ -306,9 +308,17 @@ class Tip final:public EeveeCoreV1{
     auto now=GetTickCount64();
     hop.press(now);pose.press(now);
   }
-  void stopMotion(){
+  void stopMotion(bool keepLayout=false){
     if(popup&&wakeAt)KillTimer(popup,animationTimer);
-    wakeAt=0;hop={};pose={};markBox={};artBox={};
+    wakeAt=0;hop={};pose={};
+    if(!keepLayout){markBox={};artBox={};}
+  }
+  // Read the setting only at composition start and on a panel notification.
+  // A visible floating command retains its text, hit targets and selection.
+  void refreshSkin(){
+    if(skin.refresh())stopMotion(true);
+    BOOL enabled=FALSE;
+    motion=!skin.id()&&SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
   }
   void scheduleMotion(ULONGLONG now){
     if(!popup)return;
@@ -678,6 +688,10 @@ class Tip final:public EeveeCoreV1{
       if(msg==WM_LBUTTONDOWN&&obj->writing.active)
         EnumWindows(WritingWindows::outside,reinterpret_cast<LPARAM>(w));
       if(msg==WM_CLOSE){obj->clear();return 0;}
+      if(obj->skinMessage&&msg==obj->skinMessage){
+        if(IsWindowVisible(w)){obj->refreshSkin();InvalidateRect(w,nullptr,FALSE);}
+        return 0;
+      }
       if(msg==WM_PAINT){obj->paint(w);return 0;}
       if(msg==WM_TIMER&&a==1){obj->tick();return 0;}
       if(msg==WM_TIMER&&a==2){obj->deliverChoices();return 0;}
@@ -753,6 +767,7 @@ class Tip final:public EeveeCoreV1{
   }
   bool createPopup(){
     if(popup)return true;
+    skinMessage=RegisterWindowMessageW(L"EEVEE.SkinChanged.v1");
     klass=L"EEVEE.Input."+to_wstring(reinterpret_cast<ULONG_PTR>(this));
     WNDCLASSW wc={};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=klass.c_str();wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
@@ -769,17 +784,17 @@ class Tip final:public EeveeCoreV1{
       SkinBuffer tile(dc,side,h);
       if(tile.dc){
         int edge=max(1,px(1));
-        tile.panel({0,edge-artBox.top,side,r.bottom-edge-artBox.top},0,0xFFFCF5,0xFFF8EA);
-        buddy.draw(tile.dc,pose,0,0,min(side,h));
+        tile.panel({0,edge-artBox.top,side,r.bottom-edge-artBox.top},0,skin.paper(),skin.wash());
+        buddy.draw(tile.dc,pose,0,0,min(side,h),skin);
         BitBlt(dc,artBox.left,artBox.top,side,h,tile.dc,0,0,SRCCOPY);
         EndPaint(w,&ps);scheduleMotion(now);return;
       }
     }
-    SkinBuffer canvas(dc,r.right,r.bottom);auto mem=canvas.dc;
+    SkinBuffer canvas(dc,r.right,r.bottom,skin);auto mem=canvas.dc;
     if(!mem){EndPaint(w,&ps);return;}
     const auto& rows=visibleRows();
     int width=MulDiv(r.right,96,scale),bottom=40+34*rowSlots();
-    const COLORREF cocoa=RGB(73,43,32),chestnut=RGB(130,67,31),muted=RGB(116,82,57);
+    const COLORREF cocoa=skin.ink(),chestnut=skin.label(RGB(130,67,31)),muted=skin.label(RGB(116,82,57));
     auto font=[&](int size,int weight,LPCWSTR face=L"Microsoft YaHei UI"){
       return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,face);
     };
@@ -796,7 +811,7 @@ class Tip final:public EeveeCoreV1{
       writing.draw(canvas,r,text,font,[&](int n){return px(n);},width,MulDiv(r.bottom,96,scale),writingBusy(),refilling()&&note.empty()?wstring(L"可上屏 · 补充中…"):note,voice,artBox,shortcuts());
       if(IsRectEmpty(&artBox))artBox={px(8),px(7),px(8)+px(28),px(7)+px(28)};
       else ball.draw(mem,102,px(13),px(11),px(20));
-      buddy.draw(mem,pose,artBox.left,artBox.top,artBox.right-artBox.left);
+      buddy.draw(mem,pose,artBox.left,artBox.top,artBox.right-artBox.left,skin);
       rowsPresented=BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY)!=0;
       EndPaint(w,&ps);scheduleMotion(now);return;
     }
@@ -826,30 +841,30 @@ class Tip final:public EeveeCoreV1{
     };
     bool talking=voice.shortLineUntil>now&&side>=100&&artTop>=76;
     auto rowEnd=[&](int y){return side&&y<regularBottom&&y+33>artTop-(talking?34:0)?artLeft-7:width-8;};
-    // The cream sheet, header and footer are a single rounded surface.
-    canvas.panel(r,0,0xD4A878);
+    // The header and footer share the same rounded surface.
+    canvas.panel(r,0,skin.border());
     RECT inner=r;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
-    canvas.panel(inner,px(12),0xFFFCF5,0xFFF8EA);
-    box(11,bottom,width-11,bottom+1,0,0xEDDCC6);
+    canvas.panel(inner,px(12),skin.paper(),skin.wash());
+    box(11,bottom,width-11,bottom+1,0,skin.soft(0xEDDCC6));
     if(bottom>regularBottom){
-      box(8,regularBottom,width-8,bottom-2,10,0xF0F4E5,0xF6F6E8);
+      box(8,regularBottom,width-8,bottom-2,10,skin.soft(0xF0F4E5),skin.wash(0xF6F6E8));
     }
     if(allowHelper){
       auto tile=settingsBox(w);
-      canvas.panel(tile,px(9),settingsDown&&settingsHover?0xEDC599:settingsHover?0xF8D9AD:0xF7EAD6);
+      canvas.panel(tile,px(9),settingsDown&&settingsHover?skin.highlight(0xEDC599):settingsHover?skin.selected(0xF8D9AD):skin.soft(0xF7EAD6));
     }
     for(int i=0,y=40;i<int(rows.size());++i,y+=34){
       if(rows[i].empty())continue;
       bool active=i==selected;
-      if(active)box(8,y,rowEnd(y),y+33,9,0xFFE4AC,0xFFDB9D);
-      box(14,y+6,35,y+27,7,active?0xA04C22:i>=pageSize?0xD8E5C9:0xF6EAD8);
+      if(active)box(8,y,rowEnd(y),y+33,9,skin.selected(0xFFE4AC),skin.highlight(0xFFDB9D));
+      box(14,y+6,35,y+27,7,active?skin.accent(0xA04C22):i>=pageSize?skin.paper(0xD8E5C9):skin.soft(0xF6EAD8));
       if(alignable(i)&&(selecting||!pins.empty())){
         int start=firstShown(i);
         for(int j=start;j<int(code.size());j++){
           int x=px(41)+(j-start)*px(16);
           if(x+px(16)>r.right-px(8))break;
           if(selecting&&active&&j>=min(rangeStart,rangeEnd)&&j<=max(rangeStart,rangeEnd))
-            canvas.panel({x,px(y+4),x+px(16),px(y+30)},0,0xFFB557);
+            canvas.panel({x,px(y+4),x+px(16),px(y+30)},0,skin.border(0xFFB557));
           if(!pins.empty()&&pins[j]!=L'.')
             canvas.panel({x,px(y+28),x+px(16),px(y+31)},0,0x009072);
         }
@@ -858,13 +873,14 @@ class Tip final:public EeveeCoreV1{
     if(pagerVisible()){
       for(int step:{-1,1}){
         auto key=pageBox(w,step);
-        DWORD bg=!canPage(step)?0xF7EFE1:pageHover!=step?0xF6E3C5:pageDown==step?0xEDBF82:0xFFD79E;
+        DWORD bg=!canPage(step)?skin.paper(0xF7EFE1):pageHover!=step?skin.soft(0xF6E3C5):
+                 pageDown==step?skin.highlight(0xEDBF82):skin.selected(0xFFD79E);
         canvas.panel(key,px(9),bg);
       }
     }
     SetBkMode(mem,TRANSPARENT);
     if(side)ball.draw(mem,102,px(13),px(10),px(20));
-    else buddy.draw(mem,pose,px(8),px(6),px(28));
+    else buddy.draw(mem,pose,px(8),px(6),px(28),skin);
     int modeEnd=width-(allowHelper?78:10);
     // Always keep the most recently typed letters in view.
     auto inputFont=font(18,700,L"Segoe UI");auto previous=SelectObject(mem,inputFont);
@@ -887,11 +903,11 @@ class Tip final:public EeveeCoreV1{
     }
     if(talking){
       int cx=artLeft+side/2;
-      box(artLeft,artTop-34,width-14,artTop-8,10,0xFCE8C2);
-      for(int i=0;i<6;i++)box(cx-6+i,artTop-8+i,cx+6-i,artTop-7+i,0,0xFCE8C2);
+      box(artLeft,artTop-34,width-14,artTop-8,10,skin.soft(0xFCE8C2));
+      for(int i=0;i<6;i++)box(cx-6+i,artTop-8+i,cx+6-i,artTop-7+i,0,skin.soft(0xFCE8C2));
       text(voice.shortLine,artLeft+3,artTop-34,width-17,26,13,chestnut,500,true);
     }
-    if(side)buddy.draw(mem,pose,artBox.left,artBox.top,px(side));
+    if(side)buddy.draw(mem,pose,artBox.left,artBox.top,px(side),skin);
     markBox={};
     int y=40;
     for(int i=0;i<int(rows.size());++i,y+=34){
@@ -900,10 +916,10 @@ class Tip final:public EeveeCoreV1{
       int end=rowEnd(y);
       if(i>=pageSize){
         end=width-extraLabelWidth();
-        text(cloud?L"Codex 原句":L"千问原句",end,y,width-12,33,12,RGB(77,105,61),500,true);
+        text(cloud?L"Codex 原句":L"千问原句",end,y,width-12,33,12,skin.ink(RGB(77,105,61)),500,true);
       }
       text(to_wstring(i+1),14,y,35,33,13,active?RGB(255,251,240):muted,600,true,L"Segoe UI");
-      text(rows[i].substr(firstShown(i)),41,y,end-5,33,16,active?RGB(84,39,16):cocoa,active?600:400);
+      text(rows[i].substr(firstShown(i)),41,y,end-5,33,16,active?skin.ink(RGB(84,39,16)):cocoa,active?600:400);
       if(active&&i<pageSize&&end-41>=MulDiv(longest,96,scale)+36){
         markBox={px(end-34),px(y+1),px(end-3),px(y+31)};
         double lift=hop.lift(now);
@@ -916,7 +932,7 @@ class Tip final:public EeveeCoreV1{
             box(end-9,y+6,end-6,y+9,1,0xD58032);
           }
         }
-        paw.draw(mem,103,px(end-26),px(y+8)-int(lift*scale/96.+.5),px(16));
+        paw.draw(mem,skin.paw(),px(end-26),px(y+8)-int(lift*scale/96.+.5),px(16));
       }
     }
     if(bottom>regularBottom&&rows.size()<=pageSize){
@@ -930,7 +946,7 @@ class Tip final:public EeveeCoreV1{
         else if(autoDue)status=L"停顿后补全指令 · 仅文字";
       }
       if(streamed)status=L"首条可选，正在补全其余候选…";
-      text(status,15,regularBottom,width-15,bottom-regularBottom-2,13,RGB(89,110,74),400,true);
+      text(status,15,regularBottom,width-15,bottom-regularBottom-2,13,skin.label(RGB(89,110,74)),400,true);
     }
     y=bottom;
     auto label=source;
@@ -962,7 +978,7 @@ class Tip final:public EeveeCoreV1{
     if(pagerVisible()){
       for(int step:{-1,1}){
         int x=width-(step<0?145:60);
-        text(step<0?L"‹ 上页":L"下页 ›",x,y+5,x+52,28,13,canPage(step)?chestnut:RGB(164,139,111),500,true);
+        text(step<0?L"‹ 上页":L"下页 ›",x,y+5,x+52,28,13,canPage(step)?chestnut:skin.disabled(),500,true);
       }
       text(to_wstring(earlier.size()+1),width-93,y+5,width-60,28,14,cocoa,700,true,L"Segoe UI");
     }
@@ -1053,8 +1069,7 @@ class Tip final:public EeveeCoreV1{
       }
     }
     if(!createPopup())return false;
-    BOOL enabled=FALSE;
-    motion=SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
+    refreshSkin();
     context=c;
     return true;
   }

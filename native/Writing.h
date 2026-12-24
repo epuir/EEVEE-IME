@@ -252,17 +252,18 @@ struct WritingDraft {
   template<class Text,class Font,class Px>
   void drawEdit(SkinBuffer& canvas,Text text,Font font,Px px,int width,int height,const wstring& notice){
     const bool removing=editReplacement.empty();
-    const COLORREF ink=RGB(73,43,32),muted=RGB(123,82,54),red=RGB(153,53,32),green=RGB(53,95,50);
+    const auto& skin=canvas.skin;
+    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),red=RGB(153,53,32),green=RGB(53,95,50);
     follow=chatBox=copyBox=attachment=rejectBox=action=back={};
     text(removing?L"删除预览":L"替换预览",40,0,width-40,42,16,ink,700);
     if(width>=300){
-      canvas.panel({px(120),px(8),px(228),px(34)},px(9),0xF6E9D6);
+      canvas.panel({px(120),px(8),px(228),px(34)},px(9),skin.soft(0xF6E9D6));
       text(editSelection?L"已选中的文字":L"光标前的文字",120,8,228,26,13,muted,500,true);
     }
     closeBox={px(width-38),px(5),px(width-6),px(36)};
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
-    canvas.panel({px(12),px(44),px(width-12),px(height-50)},px(9),0xF2E1CA);
-    canvas.panel({px(13),px(45),px(width-13),px(height-51)},px(8),0xFFFEFB);
+    canvas.panel({px(12),px(44),px(width-12),px(height-50)},px(9),skin.border(0xF2E1CA));
+    canvas.panel({px(13),px(45),px(width-13),px(height-51)},px(8),skin.paper(0xFFFEFB));
     auto dc=canvas.dc;
     auto face=font(16,400);auto old=SelectObject(dc,face);
     RECT view={px(22),px(54),px(width-29),px(height-60)};
@@ -293,7 +294,7 @@ struct WritingDraft {
       block(editOriginal,before,false);
       if(!removing){
         y+=gap/2;
-        if(y>=view.top&&y<view.bottom)canvas.panel({view.left,y,view.right,y+px(1)},0,0xF2E1CA);
+        if(y>=view.top&&y<view.bottom)canvas.panel({view.left,y,view.right,y+px(1)},0,skin.soft(0xF2E1CA));
         y+=gap-gap/2;
         block(editReplacement,after,true);
       }
@@ -303,17 +304,17 @@ struct WritingDraft {
     if(maxOffset){
       int thumb=max(px(14),MulDiv(span,span,content));
       int y=int(view.top)+MulDiv(span-thumb,offset,maxOffset);
-      canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),0xCD9B6B);
+      canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),skin.border(0xCD9B6B));
     }
     const int y=height-42;
     if(visible&&!editFailed){
       action={px(width-122),px(y),px(width-12),px(y+33)};
-      canvas.panel(action,px(9),floating?0x8C582E:removing?0xAC4128:0x9D471F);
+      canvas.panel(action,px(9),floating?skin.accent(0x8C582E):removing?0xAC4128:skin.accent(0x9D471F));
       text(floating?L"回原窗口":removing?L"确认删除":L"确认替换",width-122,y,width-12,33,14,RGB(255,255,255),600,true);
     }
     int cancelAt=width-(IsRectEmpty(&action)?86:204);
     back={px(cancelAt),px(y),px(cancelAt+74),px(y+33)};
-    canvas.panel(back,px(9),0xF6E9D6);
+    canvas.panel(back,px(9),skin.soft(0xF6E9D6));
     text(L"取消",cancelAt,y,cancelAt+74,33,13,muted,500,true);
     auto hint=editFailed?L"原文已变化，请重新生成":!visible?L"无法显示完整预览，请取消":floating?L"请回原输入框确认":
               maxOffset?L"滚动查看全文 · 点击确认后修改":L"点击确认后才会修改原文";
@@ -327,10 +328,11 @@ struct WritingDraft {
             const wstring& notice,const BuddySpeech& voice,RECT& art,const ShortcutMap& shortcuts){
     HDC dc=canvas.dc;
     const bool ready=!answer.empty();
-    const COLORREF ink=RGB(73,43,32),muted=RGB(123,82,54),accent=RGB(142,65,28),green=RGB(64,98,49);
-    canvas.panel(rect,0,0xD4A878);
+    const auto& skin=canvas.skin;
+    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),accent=skin.label(RGB(142,65,28)),green=RGB(64,98,49);
+    canvas.panel(rect,0,skin.border());
     RECT inner=rect;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
-    canvas.panel(inner,px(12),0xFFFCF5,0xFFF8EA);
+    canvas.panel(inner,px(12),skin.paper(),skin.wash());
     SetBkMode(dc,TRANSPARENT);
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
     text(picks.scripts?L"JS 命令":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,width-(canAttach?265:132),42,16,ink,700);
@@ -340,13 +342,13 @@ struct WritingDraft {
     if(ready&&!waiting&&!asking&&!turn.empty()&&width>=(canAttach?464:340)){
       int x=offer?109:119,r=offer?153:191;
       follow={px(x),px(8),px(r),px(34)};
-      canvas.panel(follow,px(9),0xFCE4BA);
+      canvas.panel(follow,px(9),skin.selected(0xFCE4BA));
       text(offer?L"追问":L"＋ 追问",x,8,r,26,13,accent,600,true);
     }
     if(offer){
       int x=ready?159:119,r=ready?215:193;
       chatBox={px(x),px(8),px(r),px(34)};
-      canvas.panel(chatBox,px(9),chatOnly?0x9D471F:0xF6E9D6);
+      canvas.panel(chatBox,px(9),chatOnly?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
       text(ready?L"转聊天":chatOnly?L"✓ 聊天":L"聊天",x,8,r,26,13,chatOnly?RGB(255,255,255):accent,600,true);
     }
     closeBox={px(width-38),px(5),px(width-6),px(36)};
@@ -356,9 +358,9 @@ struct WritingDraft {
       RECT area={px(width-257),px(8),px(width-131),px(33)};
       bool editable=!navigation&&!waiting&&!ready&&!floating;
       if(editable)attachment=area;
-      canvas.panel(area,px(9),attach?0xFCE4BA:0xF1EDE5);
+      canvas.panel(area,px(9),attach?skin.selected(0xFCE4BA):skin.soft(0xF1EDE5));
       if(editable){
-        canvas.panel({px(width-249),px(13),px(width-223),px(28)},px(8),attach?0xB75920:0x9B9289);
+        canvas.panel({px(width-249),px(13),px(width-223),px(28)},px(8),attach?skin.accent(0xB75920):0x9B9289);
         int pos=width-(attach?236:247);
         canvas.panel({px(pos),px(15),px(pos+11),px(26)},px(6),0xFFFFFF);
       }
@@ -374,8 +376,8 @@ struct WritingDraft {
       if(!waiting&&!floating){
         int y=base+4;
         rejectBox={px(12),px(y),px(width-12),px(y+30)};
-        canvas.panel(rejectBox,px(9),0xF7EDDF);
-        canvas.panel({px(19),px(y+5),px(41),px(y+25)},px(6),0xFFF9F1);
+        canvas.panel(rejectBox,px(9),skin.soft(0xF7EDDF));
+        canvas.panel({px(19),px(y+5),px(41),px(y+25)},px(6),skin.paper(0xFFF9F1));
         auto reject=shortcuts.label(Shortcut::Reject);
         text(reject.size()==1?reject:L"…",19,y+4,41,22,13,muted,600,true);
         text(L"都不是我想要的",51,y,width-122,30,14,ink,500);
@@ -387,8 +389,8 @@ struct WritingDraft {
       const bool chosen=picks.current==i;
       int y=top+i*36;
       row.hit={px(12),px(y),px(width-12),px(y+34)};
-      canvas.panel(row.hit,px(9),chosen?0xFFDF9F:0xFFF6E7);
-      canvas.panel({px(19),px(y+6),px(41),px(y+28)},px(7),chosen?0xA64B20:0xF5E5D2);
+      canvas.panel(row.hit,px(9),chosen?skin.selected(0xFFDF9F):skin.wash(0xFFF6E7));
+      canvas.panel({px(19),px(y+6),px(41),px(y+28)},px(7),chosen?skin.accent(0xA64B20):skin.soft(0xF5E5D2));
       text(to_wstring(i+1),19,y+6,41,22,13,chosen?RGB(255,255,255):accent,600,true);
       if(picks.scripts){
         text(row.label.empty()?L"命令 "+to_wstring(i+1):row.label,51,y,width-123,34,15,ink,chosen?600:400);
@@ -411,7 +413,7 @@ struct WritingDraft {
     };
     auto bubble=[&](int x,int y,int right,int h){
       for(int inset=0;inset<=1;inset++){
-        DWORD fill=inset?0xFFFEF9:0xEBC688;
+        DWORD fill=inset?skin.paper(0xFFFEF9):skin.border(0xEBC688);
         canvas.panel({px(x+inset),px(y+inset),px(right-inset),px(y+h-inset)},px(11-inset),fill);
         int tip=px(x-7+inset*2),cy=px(y+h/2);
         for(int j=tip;j<=px(x+inset);j++){
@@ -425,7 +427,7 @@ struct WritingDraft {
       int y=top+2,h=introHeight-8;
       companion(12,y+8,62);
       bubble(84,y,width-12,h);
-      canvas.panel({px(95),px(y+6),px(154),px(y+28)},px(7),0xFCEBD1);
+      canvas.panel({px(95),px(y+6),px(154),px(y+28)},px(7),skin.soft(0xFCEBD1));
       text(to_wstring(picks.current+1)+L"  简介",95,y+6,154,22,13,accent,600,true);
       if(voice.enabled)text(voice.line,164,y+5,width-22,24,13,muted,400);
       auto face=font(14,400);auto old=SelectObject(dc,face);
@@ -447,8 +449,8 @@ struct WritingDraft {
     }
     bool empty=body.empty()&&spelling.empty();
     if(picks.rows.empty()||picks.preview()){
-      canvas.panel({px(12),px(top),px(width-12),px(base)},px(9),0xF2E1CA);
-      canvas.panel({px(13),px(top+1),px(width-13),px(base-1)},px(8),0xFFFEFB);
+      canvas.panel({px(12),px(top),px(width-12),px(base)},px(9),skin.border(0xF2E1CA));
+      canvas.panel({px(13),px(top+1),px(width-13),px(base-1)},px(8),skin.paper(0xFFFEFB));
       RECT viewport={px(24),px(top+10),px(width-29),px(base-10)};
       int span=max(1,int(viewport.bottom-viewport.top));
       int saved=SaveDC(dc);
@@ -476,7 +478,7 @@ struct WritingDraft {
       }else{
         wstring value=ready?answer:empty?(rejected?L"你更想要什么样的？补充一句，我换个方向找。":previous.asking?previous.answer:following()?L"接着上一条问，例如“再简短一点”":L"输入要求，例如“生成一首诗歌”"):L"<"+body+spelling+(waiting?L">":floating?L"":L"│");
         auto face=font(16,400);auto old=SelectObject(dc,face);
-        SetTextColor(dc,empty?RGB(155,124,96):ink);
+        SetTextColor(dc,empty?skin.label(RGB(155,124,96)):ink);
         RECT content=viewport;
         DrawTextW(dc,value.c_str(),-1,&content,layout|DT_CALCRECT);
         maxOffset=max(0,int(content.bottom-content.top)-span);
@@ -491,7 +493,7 @@ struct WritingDraft {
       if(maxOffset){
         int thumb=max(px(14),int(span*span/(maxOffset+span)));
         int y=int(viewport.top)+(span-thumb)*offset/maxOffset;
-        canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),0xCD9B6B);
+        canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),skin.border(0xCD9B6B));
       }
     }else offset=maxOffset=step=0;
     copyBox=back=action={};
@@ -524,21 +526,21 @@ struct WritingDraft {
     if(navigation&&!ready&&waiting)hint=L"地址栏 · 仅文字 · 正在查找并核对网址…";
     if(!waiting){
       action={px(width-122),px(y),px(width-12),px(y+33)};
-      canvas.panel(action,px(9),0xFFE1A4,0xFFD18C);
+      canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
       auto verb=asking?L"回答":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
-      text(floating?L"回原窗口":(binding.size()>5?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,accent,600,true);
+      text(floating?L"回原窗口":(binding.size()>5?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
     }
     if((ready&&!floating)||waiting){
       int x=width-(waiting?94:212);
       back={px(x),px(y),px(x+82),px(y+33)};
-      canvas.panel(back,px(9),0xF6E9D6);
+      canvas.panel(back,px(9),skin.soft(0xF6E9D6));
       text(waiting?L"停止":L"修改指令",x,y,x+82,33,13,muted,500,true);
     }
     int left=width-(waiting?101:ready&&!floating?217:128);
     if(ready||(floating&&!waiting&&!empty)){
       copyBox={px(left-63),px(y),px(left),px(y+33)};
-      canvas.panel(copyBox,px(9),0xF6E9D6);
+      canvas.panel(copyBox,px(9),skin.soft(0xF6E9D6));
       text(L"复制",left-63,y,left,33,13,accent,600,true);
       left-=70;
     }

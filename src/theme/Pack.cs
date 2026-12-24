@@ -28,7 +28,22 @@ namespace EeveeIme {
         }
         foreach(var png in images)file.Write(png);
       }
-      if(!name.StartsWith("Frame"))File.WriteAllBytes(name+".png",Raster(art,name=="Buddy"?384:128));
+      if(!name.StartsWith("Frame"))File.WriteAllBytes(name+".png",Raster(art,name.StartsWith("Skin")?384:128));
+    }
+    static void WriteSkins(StreamWriter rc){
+      using(var header=new StreamWriter("Skins.inc",false,System.Text.Encoding.ASCII)){
+        for(int i=0;i<SkinCatalog.Count;i++){
+          var skin=SkinCatalog.Get(i);
+          if(skin.Id!=i)throw new InvalidDataException("Skin ids must match the resource index");
+          var colors=new[]{skin.Ink,skin.Accent,skin.Paper,skin.Wash,skin.Soft,skin.Border,skin.Selected,skin.Highlight};
+          header.WriteLine("{"+string.Join(",",Array.ConvertAll(colors,c=>$"0x{c.R:X2}{c.G:X2}{c.B:X2}"))+"},");
+          if(i==0)continue; // The default mascot uses its existing layers.
+          Pack("Skin"+i,skin.Buddy,32,48,64,80,96,116,128,145,160,174,192,203,232,256);
+          rc.WriteLine((200+i)+" ICON \"../tmp/theme/Skin"+i+".ico\"");
+          Pack("Paw"+i,EeveeArt.PawFor(skin.Accent),12,14,16,18,20,22,24,28,32,36,40,48);
+          rc.WriteLine((210+i)+" ICON \"../tmp/theme/Paw"+i+".ico\"");
+        }
+      }
     }
     // Use the same monochrome glyph for all scales. TSF applies the
     // taskbar's foreground colour through TF_LBI_STYLE_TEXTCOLORICON.
@@ -57,6 +72,7 @@ namespace EeveeIme {
       Pack("Coat",EeveeArt.Make("Coat"),32,48,64,80,96,116,128,145,160,174,192,203,232,256);
       // Render each moving part once, independently of the other poses.
       using(var rc=new StreamWriter("Frames.rc",false,System.Text.Encoding.ASCII)){
+        WriteSkins(rc);
         Action<int,DrawingImage> frame=(id,image)=>{
           string name="Frame"+id;
           Pack(name,image,64,96,116,145,174,232,256);

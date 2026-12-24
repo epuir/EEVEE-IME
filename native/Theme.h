@@ -1,21 +1,59 @@
 #pragma once
 #include <cmath>
 
+// One snapshot per candidate or command window. Pack.cs exports the desktop
+// palette as 0xRRGGBB. Convert to GDI's BGR order only for text.
+class PopupSkin {
+  struct Palette {DWORD ink,accent,paper,wash,soft,border,selected,highlight;};
+  inline static constexpr Palette colors[]={
+#include "../tmp/theme/Skins.inc"
+  };
+  DWORD index=0;
+  static COLORREF text(DWORD c){return RGB(c>>16,c>>8,c);}
+public:
+  static constexpr DWORD count=_countof(colors);
+  bool refresh(){
+    DWORD value=0,size=sizeof(value);
+    if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"SkinId",RRF_RT_REG_DWORD,
+                    nullptr,&value,&size)!=ERROR_SUCCESS||value>=count)value=0;
+    bool changed=index!=value;
+    index=value;
+    return changed;
+  }
+  DWORD id()const{return index;}
+  int paw()const{return index?210+int(index):103;}
+  // Preserve the original theme's distinct shades, including in edit previews.
+  COLORREF ink(COLORREF classic=RGB(73,43,32))const{return index?text(colors[index].ink):classic;}
+  COLORREF label(COLORREF classic)const{return index?text(colors[index].accent):classic;}
+  COLORREF disabled()const{
+    if(!index)return RGB(164,139,111);
+    auto half=[](DWORD c){return (c&0xfefefe)>>1;};
+    return text(half(colors[index].ink)+half(colors[index].paper));
+  }
+  DWORD accent(DWORD classic)const{return index?colors[index].accent:classic;}
+  DWORD paper(DWORD classic=0xFFFCF5)const{return index?colors[index].paper:classic;}
+  DWORD wash(DWORD classic=0xFFF8EA)const{return index?colors[index].wash:classic;}
+  DWORD soft(DWORD classic)const{return index?colors[index].soft:classic;}
+  DWORD border(DWORD classic=0xD4A878)const{return index?colors[index].border:classic;}
+  DWORD selected(DWORD classic)const{return index?colors[index].selected:classic;}
+  DWORD highlight(DWORD classic)const{return index?colors[index].highlight:classic;}
+};
+
 // Raster assets are compiled into each versioned core. The bridge is unchanged.
 // Each input service caches just the sizes used on its current monitor.
 class ThemeIcon {
   HICON handle=nullptr;
-  int size=0;
+  int size=0,loaded=0;
 public:
   ThemeIcon()=default;
   ThemeIcon(const ThemeIcon&)=delete;
   ~ThemeIcon(){if(handle)DestroyIcon(handle);}
   void draw(HDC dc,int resource,int x,int y,int side){
     if(side<=0)return;
-    if(side!=size){
+    if(side!=size||resource!=loaded){
       if(handle)DestroyIcon(handle);
       handle=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(resource),IMAGE_ICON,side,side,0));
-      size=side;
+      size=side;loaded=resource;
     }
     if(handle)DrawIconEx(dc,x,y,handle,side,side,0,nullptr,DI_NORMAL);
   }
@@ -113,10 +151,14 @@ struct BuddyMotion {
 };
 
 class BuddyLayers {
-  ThemeIcon coat,head,tail[BuddyMotion::steps+1],eyes[4];
+  ThemeIcon portrait,coat,head,tail[BuddyMotion::steps+1],eyes[4];
   ThemeIcon ears[2*BuddyMotion::earSteps+1],glints[5];
 public:
-  void draw(HDC dc,const BuddyMotion& pose,int x,int y,int size){
+  void draw(HDC dc,const BuddyMotion& pose,int x,int y,int size,const PopupSkin& skin={}){
+    if(skin.id()){
+      portrait.draw(dc,200+int(skin.id()),x,y,size);
+      return;
+    }
     glints[pose.glint].draw(dc,151+pose.glint,x,y,size);
     tail[pose.tail].draw(dc,110+pose.tail,x,y,size);
     coat.draw(dc,101,x,y,size);
@@ -159,7 +201,8 @@ class SkinBuffer {
   }
 public:
   HDC dc=nullptr;
-  SkinBuffer(HDC screen,int w,int h):width(w),height(h){
+  const PopupSkin skin;
+  SkinBuffer(HDC screen,int w,int h,PopupSkin theme={}):width(w),height(h),skin(theme){
     if(w<1||h<1)return;
     BITMAPINFO b={};b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     b.bmiHeader.biWidth=w;b.bmiHeader.biHeight=-h;b.bmiHeader.biPlanes=1;

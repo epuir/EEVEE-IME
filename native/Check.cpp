@@ -604,8 +604,74 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
+// Read the versioned core as a resource file only. All skin writes target
+// the private volatile hive and all painting is off-screen.
+HINSTANCE instance=nullptr;
+int skinChecks(const wchar_t* core){
+  TestShortcutHive hive;
+  if(!hive.start())return 2;
+  instance=LoadLibraryExW(core,nullptr,LOAD_LIBRARY_AS_DATAFILE);
+  if(!instance){printf("FAIL skin resources\n");return 2;}
+  PopupSkin skin;
+  int errors=0;
+  auto check=[&](bool ok,const char* name){
+    if(!ok){printf("FAIL skin %lu %s\n",skin.id(),name);++errors;}
+  };
+  auto choose=[&](DWORD id){
+    return hive.setting(L"SkinId",REG_DWORD,&id,sizeof(id))&&skin.refresh();
+  };
+  check(PopupSkin::count==9&&!skin.refresh()&&!skin.id(),"missing setting uses original theme");
+  BuddyLayers buddy;ThemeIcon paw;
+  vector<vector<DWORD>> rendered;
+  SkinBuffer tile(nullptr,96,96);
+  if(!tile.dc)return 2;
+  BITMAP bitmap={};
+  if(!GetObjectW(GetCurrentObject(tile.dc,OBJ_BITMAP),sizeof(bitmap),&bitmap)||!bitmap.bmBits)return 2;
+  auto portrait=[&](const BuddyMotion& pose){
+    tile.panel({0,0,96,96},0,0xFFFFFF);
+    buddy.draw(tile.dc,pose,0,0,96,skin);
+    GdiFlush();
+    auto pixels=static_cast<const DWORD*>(bitmap.bmBits);
+    return vector<DWORD>(pixels,pixels+96*96);
+  };
+  BuddyMotion burst;burst.tail=9;burst.lid=3;burst.ear=3;burst.nod=6;
+  for(DWORD id=0;id<PopupSkin::count;id++){
+    if(id)check(choose(id)&&skin.id()==id&&!skin.refresh(),"re-read cached setting");
+    auto still=portrait({});
+    check(any_of(still.begin(),still.end(),[](DWORD pixel){return (pixel&0xffffff)!=0xffffff;})&&
+          find(rendered.begin(),rendered.end(),still)==rendered.end(),"distinct mascot at same DPI");
+    check((portrait(burst)==still)==(id!=0),"only original buddy follows motion");
+    rendered.push_back(move(still));
+    check(FindResourceW(instance,MAKEINTRESOURCEW(skin.paw()),RT_GROUP_ICON)!=nullptr,"paw resource");
+    tile.panel({0,0,96,96},0,0xffffff);
+    paw.draw(tile.dc,skin.paw(),0,0,48);
+    if(id)check(GetPixel(tile.dc,24,30)==skin.label(0),"same-size paw refreshed");
+    WritingDraft draft;draft.active=draft.codex=true;draft.answer=L"one";
+    draft.picks.rows={{L"one"},{L"two"}};
+    BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
+    SkinBuffer canvas(nullptr,480,320,skin);
+    if(!canvas.dc)return 2;
+    auto text=[](const wstring&,auto...){};
+    auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+    draft.draw(canvas,{0,0,480,320},text,font,[](int x){return x;},480,320,false,L"",voice,art,shortcuts);
+    auto rgb=[](DWORD c){return RGB(c>>16,c>>8,c);};
+    check(GetPixel(canvas.dc,30,60)==rgb(skin.accent(0xA64B20))&&
+          GetPixel(canvas.dc,80,60)==rgb(skin.selected(0xFFDF9F))&&
+          draft.hit(MAKELPARAM(80,60))==10&&draft.answer==L"one","command badge, selection and hit target");
+  }
+  check(choose(0)&&!skin.id()&&portrait({})==rendered[0],"return to original");
+  check(choose(1)&&choose(MAXDWORD)&&!skin.id(),"out-of-range fallback");
+  DWORD invalid=2;
+  check(choose(1)&&hive.setting(L"SkinId",REG_BINARY,&invalid,sizeof(invalid))&&
+        skin.refresh()&&!skin.id(),"mistyped registry fallback");
+  check(hive.restore(),"cleanup");
+  FreeLibrary(instance);instance=nullptr;
+  printf("%s %lu skin palettes and portraits\n",errors?"FAIL":"OK",PopupSkin::count);
+  return errors?1:0;
+}
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
+  if(argc==3&&!wcscmp(argv[1],L"--skins"))return skinChecks(argv[2]);
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
   if(!wcscmp(argv[1],L"--live-mode"))return installed(true,true);
   if(!wcscmp(argv[1],L"--installed")||!wcscmp(argv[1],L"--live"))return installed(!wcscmp(argv[1],L"--live"));

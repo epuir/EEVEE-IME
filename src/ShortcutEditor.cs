@@ -16,7 +16,6 @@ namespace EeveeIme{
     bool preparingShortcuts;
 
     void InitShortcutPage(){
-      Get<Image>("ShortcutPaw").Source=EeveeArt.PawPrint;
       On("ShortcutSettings",OpenShortcutPage);
       On("ShortcutBack",CloseShortcutPage);
       On("ShortcutSave",SaveShortcuts);
@@ -69,7 +68,7 @@ namespace EeveeIme{
         if(description.IndexOf(query,StringComparison.OrdinalIgnoreCase)<0)continue;
         if(last!=a.Group){
           last=a.Group;
-          rows.Add(new TextBlock{Text=last,FontWeight=FontWeights.SemiBold,FontSize=13,Foreground=(Brush)Window.FindResource("Accent"),
+          rows.Add(new TextBlock{Text=last,FontWeight=FontWeights.SemiBold,FontSize=13,Foreground=SkinUI.Accent,
             Margin=new Thickness(10,10,0,5)});
         }
         var row=new Grid{Height=43,Margin=new Thickness(2,0,0,0)};
@@ -85,7 +84,7 @@ namespace EeveeIme{
         recordButtons[a.Id]=button;
         row.Children.Add(button);
         var reset=new Button{Content="重置",Width=56,Height=32,HorizontalAlignment=HorizontalAlignment.Right,Padding=new Thickness(3),FontSize=12,
-          Foreground=(Brush)Window.FindResource("Accent"),ToolTip="恢复为 "+Shortcuts.Display(a.Default)};
+          Foreground=SkinUI.Accent,ToolTip="恢复为 "+Shortcuts.Display(a.Default)};
         AutomationProperties.SetName(reset,"重置"+a.Title);
         reset.Click+=(s,e)=>{StopRecording();shortcutDraft[a.Id]=a.Default;UpdateBindings();};
         resetButtons[a.Id]=reset;
@@ -101,7 +100,7 @@ namespace EeveeIme{
     void ShowShortcutStatus(string text,bool error=false){
       var status=Label("ShortcutStatus");
       status.Text=text;
-      status.Foreground=error?Brushes.Firebrick:(Brush)Window.FindResource("Muted");
+      status.Foreground=error?Brushes.Firebrick:SkinUI.Muted;
     }
     void UpdateBindings(string notice=null){
       foreach(var a in Shortcuts.All){
@@ -110,7 +109,7 @@ namespace EeveeIme{
         bool active=recording==a,custom=key!=a.Default;
         button.Content=active?"请按快捷键…":Shortcuts.Display(key);
         button.FontWeight=custom||active?FontWeights.SemiBold:FontWeights.Normal;
-        button.Background=new SolidColorBrush(active?Color.FromRgb(255,219,148):custom?Color.FromRgb(255,233,194):Color.FromRgb(250,243,232));
+        button.Background=active?SkinUI.Highlight:custom?SkinUI.Selected:SkinUI.Wash;
         resetButtons[a.Id].Visibility=custom?Visibility.Visible:Visibility.Hidden;
       }
       var conflict=Shortcuts.Validate(shortcutDraft);

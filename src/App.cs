@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.66.0.0")]
+[assembly: AssemblyVersion("2.67.0.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -122,15 +122,13 @@ namespace EeveeIme{
       owner=new OwnerMemory(folder,enable);
       sites=new SiteMemory(folder);
       habits=new HabitStore(folder);
+      SkinUI.Apply(0);
       using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
         Window=(Window)XamlReader.Load(stream);
-      Get<Image>("EeveeLogo").Source=EeveeArt.Face;
       Get<Image>("InputBall").Source=EeveeArt.PokeBall;
-      Get<Image>("ExampleBuddy").Source=EeveeArt.Buddy;
-      Get<Image>("SettingsPaw").Source=EeveeArt.PawPrint;
       keys=Get<TextBox>("Keys");context=Get<TextBox>("Context");newKey=Get<TextBox>("NewKey");newText=Get<TextBox>("NewText");
       choices=Get<ListBox>("Options");entries=Get<ListBox>("Entries");
-      InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();
+      InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();InitSkins();
       if(system)RecentPages.UseCodex(profile.Codex());
       InitRecentPageSettings();InitSiteMemorySettings();
       InitOwnerPanel();
@@ -222,6 +220,7 @@ namespace EeveeIme{
       taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
       menu.Items.Add("系统输入法帮助",null,(s,e)=>{Reveal();Page("HelpPage");});
       menu.Items.Add("大模型设置",null,(s,e)=>OpenSettings());
+      menu.Items.Add("切换皮肤",null,(s,e)=>{OpenSettings();OpenSkins();});
       menu.Items.Add("主人记忆",null,(s,e)=>{OpenSettings();ShowOwnerDetails();});
       menu.Items.Add("个人词库",null,(s,e)=>{Reveal();OpenBook(false);});
       menu.Items.Add("退出",null,(s,e)=>Window.Close());
@@ -290,9 +289,9 @@ namespace EeveeIme{
       }
       if(name!="Compose"){pending?.Cancel();CancelExpand();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
-      if(name!="SettingsPage"&&name!="ShortcutPage"){testRequest?.Cancel();Get<PasswordBox>("ApiKey").Clear();CloseHabits();}
+      if(name!="SettingsPage"&&name!="ShortcutPage"&&name!="SkinPage"){testRequest?.Cancel();Get<PasswordBox>("ApiKey").Clear();CloseHabits();}
       currentPage=name;
-      foreach(var id in new[]{"Compose","DictionaryPage","HelpPage","SettingsPage","TasksPage","ShortcutPage"})Show(id,id==name);
+      foreach(var id in new[]{"Compose","DictionaryPage","HelpPage","SettingsPage","TasksPage","ShortcutPage","SkinPage"})Show(id,id==name);
       if(name=="Compose"){TaskBadge();Examples();Refresh();FocusKeys();}
       if(name=="HelpPage")Label("HelpText").Text=ShortcutHelp();
     }
@@ -318,7 +317,7 @@ namespace EeveeIme{
       foreach(string id in new[]{"Initials","Pinyin"}){
         bool active=(id=="Pinyin")==p;
         B(id).Background=active?Brushes.White:Brushes.Transparent;
-        B(id).Foreground=(Brush)Window.FindResource(active?"Accent":"Muted");
+        B(id).Foreground=active?SkinUI.Accent:SkinUI.Muted;
         B(id).FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
       }
       Label("Placeholder").Text=full?"全拼、简拼混着打，例如 nihaosj":"输入首字母，例如 jtwsyqcfm";

@@ -80,6 +80,7 @@ namespace EeveeIme {
     void KeyPress(object s,KeyEventArgs e){
       if(RecordShortcut(e)||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
       bool Hit(string id)=>Shortcuts.Match(id,e);
+      if(currentPage=="SkinPage"&&Hit("PanelCancel")){e.Handled=true;CloseSkins();return;}
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
       if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)Page(currentPage=="HelpPage"?"Compose":"HelpPage");return;}
       if(currentPage=="Compose"&&WritingMode&&!context.IsKeyboardFocusWithin){

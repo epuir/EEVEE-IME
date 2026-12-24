@@ -59,7 +59,8 @@ namespace EeveeIme {
       line=(TextBlock)w.FindName("BuddyLine");
       quiet.Tick+=(s,e)=>Hush();
       heads[0]=EeveeArt.Face;character=new DrawingImage(scene);
-      logo.Source=example==null?EeveeArt.Buddy:heads[0];
+      SkinUI.Changed+=Reset;
+      Reset();
       timer.Tick+=(s,e)=>Render();
       window.IsVisibleChanged+=(s,e)=>Reset();
       window.IsVisibleChanged+=(s,e)=>{
@@ -68,7 +69,7 @@ namespace EeveeIme {
         if(greeting!=null)Say(greeting);
       };
       window.StateChanged+=(s,e)=>Reset();
-      window.Closed+=(s,e)=>{quiet.Stop();timer.Stop();time.Stop();};
+      window.Closed+=(s,e)=>{SkinUI.Changed-=Reset;quiet.Stop();timer.Stop();time.Stop();};
       keys.TextChanged+=(s,e)=>{
         if(keys.Text.Length==0){streak=0;last=-1;tail=0;phase=0;Render();return;}
         if(Talk&&keys.IsKeyboardFocused){
@@ -101,8 +102,10 @@ namespace EeveeIme {
       ear=nod=glint=run=0;nodAt=-1;nodReady=0;firstEar=true;
       earAt=random.Next(1500,2700);earSide=random.Next(2)==0?-1:1;
       Hush();streak=0;
-      logo.Source=example==null?EeveeArt.Buddy:heads[0];
-      if(example!=null)example.Source=EeveeArt.Buddy;
+      var skin=SkinUI.Current;
+      logo.Source=example==null||skin.Id!=0?skin.Buddy:heads[0];
+      if(example!=null)example.Source=skin.Buddy;
+      if(skin.Id!=0)return;
       if(!window.IsVisible||window.WindowState==WindowState.Minimized||!SystemParameters.ClientAreaAnimation)return;
       blink=random.Next(680,1390);time.Start();Render();
     }

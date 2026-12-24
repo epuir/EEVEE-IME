@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.66.0.0")]
+[assembly:AssemblyVersion("2.67.0.0")]
 
 static class Setup {
     const string name="EEVEE输入法";

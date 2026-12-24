@@ -63,6 +63,7 @@ namespace EeveeIme{
       imeHints=enabled;return true;
     }
     void ReadImeOptions(Func<string,object,object> read){
+      SkinUI.Apply(read("SkinId",0) is int id?id:0);
       commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
@@ -227,6 +228,7 @@ namespace EeveeIme{
         "按 "+KeyHint("PanelComplete")+" 用 "+profile.Name()+" 补全整句。";
     }
     void Settings(){
+      if(currentPage=="SkinPage"){CloseSkins();return;}
       if(currentPage=="SettingsPage"){SettingsBack();return;}
       Page("SettingsPage");
       UpdateHabitStatus();

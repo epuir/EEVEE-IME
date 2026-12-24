@@ -2,8 +2,8 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
  Title="EEVEE · 聊天" Width="474" Height="603" MinHeight="375" MinWidth="370"
- WindowStyle="None" ResizeMode="CanResize" Topmost="True" Background="#FFFAF3"
- FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#432A20" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ WindowStyle="None" ResizeMode="CanResize" Topmost="True" Background="{DynamicResource Paper}"
+ FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{DynamicResource Ink}" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <shell:WindowChrome.WindowChrome>
   <shell:WindowChrome CaptionHeight="50" ResizeBorderThickness="6" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
  </shell:WindowChrome.WindowChrome>
@@ -11,7 +11,7 @@
   <Style TargetType="Button">
    <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/>
    <Setter Property="HorizontalContentAlignment" Value="Center"/>
-   <Setter Property="Foreground" Value="#764426"/><Setter Property="FontSize" Value="12"/>
+   <Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="FontSize" Value="12"/>
    <Setter Property="Padding" Value="10,5"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value>
     <ControlTemplate TargetType="Button">
@@ -32,16 +32,16 @@
    <Setter Property="Padding" Value="0"/><Setter Property="FontSize" Value="14"/>
   </Style>
  </Window.Resources>
- <Border BorderBrush="#D7AE86" BorderThickness="1">
+ <Border BorderBrush="{DynamicResource Line}" BorderThickness="1">
   <Grid>
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
-   <Border Background="#FFFDF9" BorderBrush="#EFDFCD" BorderThickness="0,0,0,1" Padding="17,12,11,12">
+   <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="17,12,11,12">
     <DockPanel>
      <Image Name="Avatar" Width="40" Height="40" Margin="0,0,11,0"/>
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Button Name="Pin" Style="{StaticResource Icon}" Content="&#xE840;" ToolTip="取消置顶" Background="#FAE6CB"/>
+      <Button Name="Pin" Style="{StaticResource Icon}" Content="&#xE840;" ToolTip="取消置顶" Background="{DynamicResource Soft}"/>
       <Button Name="Minimize" Style="{StaticResource Icon}" Content="&#xE921;" ToolTip="最小化"/>
       <Button Name="Close" Style="{StaticResource Icon}" Content="&#xE8BB;" ToolTip="关闭聊天"/>
      </StackPanel>
@@ -54,13 +54,13 @@
        </Border>
       </StackPanel>
       <Grid Name="BuddyCallout" Visibility="Hidden" VerticalAlignment="Center" Height="28">
-       <Border Background="#FFEAC6" CornerRadius="10" Margin="3,0,0,0">
-        <TextBlock Name="BuddyLine" TextTrimming="CharacterEllipsis" Foreground="#88401F" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="13" FontWeight="SemiBold"/>
+       <Border Background="{DynamicResource Selected}" CornerRadius="10" Margin="3,0,0,0">
+        <TextBlock Name="BuddyLine" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="13" FontWeight="SemiBold"/>
        </Border>
-       <Path Data="M0,6 L8,0 L8,12 Z" Fill="#FFEAC6" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="-4,0,0,0"/>
+       <Path Data="M0,6 L8,0 L8,12 Z" Fill="{DynamicResource Selected}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="-4,0,0,0"/>
       </Grid>
      </Grid>
-      <TextBlock Name="Origin" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="#87624F" Margin="0,3,5,0"/>
+      <TextBlock Name="Origin" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" Margin="0,3,5,0"/>
      </StackPanel>
     </DockPanel>
    </Border>
@@ -68,19 +68,19 @@
     <StackPanel Name="Turns" Margin="17,14,14,0"/>
    </ScrollViewer>
    <StackPanel Grid.Row="2" Margin="15,0,15,14">
-    <TextBlock Name="Notice" Foreground="#91552F" FontSize="12" TextWrapping="Wrap" Margin="4,7,4,8"/>
-    <Border Background="White" BorderBrush="#DEB38B" CornerRadius="13" BorderThickness="1" Padding="12,10,10,9">
+    <TextBlock Name="Notice" Foreground="{DynamicResource Accent}" FontSize="12" TextWrapping="Wrap" Margin="4,7,4,8"/>
+    <Border Background="White" BorderBrush="{DynamicResource Line}" CornerRadius="13" BorderThickness="1" Padding="12,10,10,9">
      <StackPanel>
       <Grid>
-       <TextBlock Name="Hint" Text="输入消息…" Foreground="#997C69" Margin="2,2" IsHitTestVisible="False"/>
+       <TextBlock Name="Hint" Text="输入消息…" Foreground="{DynamicResource Muted}" Margin="2,2" IsHitTestVisible="False"/>
        <TextBox Name="Input" MinHeight="50" MaxHeight="108" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="720"
-         VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" Foreground="#41261B"
-         FontSize="15" Padding="0" CaretBrush="#A2461C" SelectionBrush="#EAB570" FocusVisualStyle="{x:Null}"/>
+         VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}"
+         FontSize="15" Padding="0" CaretBrush="{DynamicResource Accent}" SelectionBrush="{DynamicResource Highlight}" FocusVisualStyle="{x:Null}"/>
       </Grid>
       <DockPanel LastChildFill="False" Margin="0,6,0,0">
-       <Button DockPanel.Dock="Right" Name="Send" Content="发送" Background="#A84A1E" Foreground="White"
+       <Button DockPanel.Dock="Right" Name="Send" Content="发送" Background="{DynamicResource Accent}" Foreground="White"
          FontWeight="SemiBold" FontSize="14" Padding="14,6" MinWidth="80"/>
-       <TextBlock Name="ChatKeyHint" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" Foreground="#957561"/>
+       <TextBlock Name="ChatKeyHint" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
       </DockPanel>
      </StackPanel>
     </Border>

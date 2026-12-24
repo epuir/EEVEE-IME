@@ -14,9 +14,8 @@ namespace EeveeIme {
     [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")]static extern IntPtr SetStyle(IntPtr h,int index,IntPtr value);
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr z,int x,int y,int w,int height,uint flags);
     const long Passive=0x08000000|0x80|0x20; // NOACTIVATE | TOOLWINDOW | TRANSPARENT
-    readonly TextBlock title=new TextBlock{FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Ink(143,61,23)};
-    readonly TextBlock detail=new TextBlock{FontSize=13,Foreground=Ink(76,48,34),TextWrapping=TextWrapping.Wrap,MaxWidth=249,Margin=new Thickness(0,2,0,0)};
-    static Brush Ink(byte r,byte g,byte b)=>new SolidColorBrush(Color.FromRgb(r,g,b));
+    readonly TextBlock title=new TextBlock{FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=SkinUI.Accent};
+    readonly TextBlock detail=new TextBlock{FontSize=13,Foreground=SkinUI.Ink,TextWrapping=TextWrapping.Wrap,MaxWidth=249,Margin=new Thickness(0,2,0,0)};
     readonly IntPtr handle;
     internal bool ClickThrough=>(GetStyle(handle,-20).ToInt64()&Passive)==Passive;
     internal FieldHintWindow(){
@@ -26,13 +25,13 @@ namespace EeveeIme {
       AllowsTransparency=true;Background=Brushes.Transparent;UseLayoutRounding=true;
       FontFamily=new FontFamily("Microsoft YaHei UI");
       var line=new DockPanel{LastChildFill=true};
-      var icon=new Image{Width=27,Height=27,Source=EeveeArt.Buddy,Margin=new Thickness(0,0,9,0),VerticalAlignment=VerticalAlignment.Center};
+      var icon=SkinUI.Mascot(27,9);
       RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
       line.Children.Add(icon);
       var text=new StackPanel();
       text.Children.Add(title);text.Children.Add(detail);line.Children.Add(text);
       Content=new Border{Child=line,Padding=new Thickness(11,7,12,8),CornerRadius=new CornerRadius(11),
-        Background=Ink(255,250,240),BorderThickness=new Thickness(1),BorderBrush=Ink(229,174,107)};
+        Background=SkinUI.Paper,BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border};
       handle=new WindowInteropHelper(this).EnsureHandle();
       SetStyle(handle,-20,new IntPtr(GetStyle(handle,-20).ToInt64()|Passive));
     }

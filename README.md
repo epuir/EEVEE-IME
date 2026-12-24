@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.65.0/EEVEE-Setup-2.65.0.exe">↓ 下载 Windows 安装包 · 2.65.0</a></strong>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.67.0/EEVEE-Setup-2.67.0.exe">↓ 下载 Windows 安装包 · 2.67.0</a></strong>
   &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases">版本记录</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
   &nbsp; · &nbsp; <a href="#从源码构建">从源码构建</a>
@@ -29,7 +29,18 @@
 2. **试试混拼**　输入 `woxiangquly`，「我想去」打全拼，「旅游」只打 `ly`。按空格选「我想去旅游」。按 <kbd>Ctrl</kbd> + <kbd>空格</kbd> 切换中英文。
 3. **试试 AI**　在 Windows 版 Codex 登录 ChatGPT，再到候选框的「设置」里选「Codex · ChatGPT」并保存。输入 `<给周末徒步群起个名字>`。有多个答案时，按 ↑ ↓ 看简介，回车填入，按 `0` 补充要求。
 
-[2.65.0 安装版](https://github.com/epuir/EEVEE-IME/blob/v2.65.0/README.md) 支持以上操作。官网记忆、终端和 Cocos Console 长命令需[从 `main` 源码构建 **2.66.0**](#从源码构建)。
+## 换一只伊布陪你打字
+
+[2.67.0](https://github.com/epuir/EEVEE-IME/releases/tag/v2.67.0) 内置九套皮肤。从候选框进入「设置 → 皮肤」，或右击托盘伊布选择「切换皮肤」。点选后立即生效，重启后保留选择。
+
+<details>
+<summary>查看九套皮肤</summary>
+
+<p align="center"><img src="docs/skins.png" width="530" alt="九套皮肤的选择页，当前选中仙子伊布"></p>
+
+普通伊布会眨眼、抖耳朵，打字越快尾巴摇得越快。八种进化形态各有静态插画和专属配色，候选框、AI 指令、聊天窗和面板一起换装。
+
+</details>
 
 ## 在输入框里用 Codex
 
@@ -49,7 +60,7 @@
 - **其他模型**　OpenAI API、DeepSeek 和兼容服务可用于文字补全。尖括号指令使用 Codex 或[另行安装的本机千问](docs/guide.md#可选的本机大模型)。
 
 > [!IMPORTANT]
-> **2.66.0 全新安装**默认选用 Codex，开启停顿补全和指令附图。停顿时可能向 OpenAI 发送输入和相关前文，提交指令时可能附上当前应用的完整窗口截图。可在「设置 → 系统输入法」分别关闭。临时切到「仅文字」只关闭本次附图。升级保留已有设置。
+> **2.67.0 全新安装**默认选用 Codex，开启停顿补全和指令附图。停顿时可能向 OpenAI 发送输入和相关前文，提交指令时可能附上当前应用的完整窗口截图。可在「设置 → 系统输入法」分别关闭。临时切到「仅文字」只关闭本次附图。升级保留已有设置。
 
 ## 从源码构建
 
