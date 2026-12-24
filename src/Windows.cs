@@ -28,10 +28,18 @@ namespace EeveeIme{
       [FieldOffset(10)]public ushort unicode;
       [FieldOffset(12)]public uint flags;
     }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int size);
+    internal static bool SiteWindow(Target t){
+      if(t==null||t.Process==0||GetWindowThreadProcessId(t.Window,out var pid)==0||pid!=t.Process)return false;
+      var text=new StringBuilder(1024);
+      int n=GetWindowText(t.Window,text,text.Capacity);
+      return n>0&&n<text.Capacity-1&&!RecentPagePolicy.PrivateWindow(text.ToString());
+    }
     internal sealed class Target{
       public IntPtr Window,Focus;public uint Process;
       public string App;
       public FieldKind Field;
+      internal bool? CocosConsole;
       internal FocusBox Selection;
       internal string DialogueField;
     }
@@ -73,15 +81,17 @@ namespace EeveeIme{
       var focus=FocusOf(hwnd);if(focus==IntPtr.Zero||IsPassword(focus))return null;
       return new Target{Window=hwnd,Focus=focus,Process=pid,App=AppScope.FromProcess(pid)};
     }
-    internal static bool CanInsert(Target t,string text){
+    internal static bool CanInsert(Target t,string text,bool consoleCode=false){
       if(string.IsNullOrWhiteSpace(text))return false;
+      if(consoleCode)return t!=null&&CocosFocus.IsApp(t.App)&&t.Field==FieldKind.Text&&
+        t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.MaxCommandLimit);
       if(t!=null&&TerminalCommand.Host(t.App,t.Field)!=null)return TerminalCommand.SingleLine(text);
       if(text.Length>300)return false;
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
       return true;
     }
-    public static async Task<bool> Insert(Target t,string text){
-      if(t==null||!IsWindow(t.Window)||!CanInsert(t,text))return false;
+    public static async Task<bool> Insert(Target t,string text,bool consoleCode=false){
+      if(t==null||!IsWindow(t.Window)||!CanInsert(t,text,consoleCode))return false;
       uint pid;GetWindowThreadProcessId(t.Window,out pid);
       if(t.Process!=pid)return false;
       SetForegroundWindow(t.Window);

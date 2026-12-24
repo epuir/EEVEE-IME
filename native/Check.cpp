@@ -5,6 +5,8 @@
 #include "Shortcuts.h"
 #include "Theme.h"
 #include "Writing.h"
+#include "Reply.h"
+#include "FieldEdit.h"
 #include <cstdio>
 #include <stdexcept>
 #define METHOD(name) HRESULT STDMETHODCALLTYPE name
@@ -111,6 +113,225 @@ struct Store final:ITextStoreACP{
   METHOD(GetScreenExt)(TsViewCookie,RECT* r) override{*r={0,0,500,300};return S_OK;}
   METHOD(GetWnd)(TsViewCookie,HWND* p) override{*p=hwnd;return S_OK;}
 };
+// Exercise the same TSF range operations as the IME. Only the private Store
+// above receives edits. A read and a later confirmation use separate locks.
+struct EditCheckSession final:ITfEditSession{
+  LONG refs=1;
+  ComPtr<ITfContext> ctx;
+  FieldEdit edit;
+  wstring from,to;
+  bool confirm=false,inspectLine=false,lineEmpty=false;
+  METHOD(QueryInterface)(REFIID id,void** p) override{
+    if(!p)return E_POINTER;
+    *p=nullptr;
+    if(id!=IID_IUnknown&&id!=__uuidof(ITfEditSession))return E_NOINTERFACE;
+    *p=static_cast<ITfEditSession*>(this);AddRef();return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
+  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
+  METHOD(DoEditSession)(TfEditCookie cookie) override{
+    TF_SELECTION sel={};ULONG n=0;
+    if(ctx->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&sel,&n)!=S_OK||n!=1||!sel.range)return E_FAIL;
+    ComPtr<ITfRange> range;range.Attach(sel.range);
+    if(confirm)return edit.apply(ctx.Get(),cookie,range.Get(),from,to);
+    if(inspectLine){
+      BOOL empty=FALSE;
+      lineEmpty=range->IsEmpty(cookie,&empty)==S_OK&&empty&&FieldEdit::coversLine(range.Get(),cookie);
+    }
+    return edit.read(ctx.Get(),cookie,range.Get(),inspectLine)?S_OK:S_FALSE;
+  }
+  bool request(TfClientId id,bool write=false){
+    confirm=write;
+    HRESULT result=E_FAIL;
+    return ctx->RequestEditSession(id,this,TF_ES_SYNC|(write?TF_ES_READWRITE:TF_ES_READ),&result)==S_OK&&result==S_OK;
+  }
+  bool propose(const wstring& wire){return edit.proposal(wire,from,to);}
+};
+
+template<class Check>
+void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
+  ComPtr<EditCheckSession> session;session.Attach(new EditCheckSession);
+  session->ctx=ctx;
+  store->replace(L"前文冗余后文",2,4);
+  check(session->request(id)&&session->edit.selection&&session->edit.text==L"冗余",
+        "edit reads only the highlighted range");
+  bool invalid=true;
+  for(auto wire:{L"!E\tD\t",L"!E\tD\t余",L"!E\tD\t冗余\t意外",L"!E\tR\t冗余",L"!E\tR\t冗余\t",
+                 L"!E\tR\t冗余\t新\n行",L"!E\tR\t冗余\t甲\t乙",L"+\t冗余",L"!E\tX\t冗余"})
+    if(session->propose(wire))invalid=false;
+  check(invalid&&!session->propose(L"!E\tR\t冗余\t"+wstring(8001,L'x')),"edit rejects malformed, partial, multiline and oversized proposals");
+  check(session->propose(L"!E\tD\t冗余")&&session->from==L"冗余"&&session->to.empty()&&
+        store->text==L"前文冗余后文"&&store->a==2&&store->b==4,"a deletion proposal alone does not alter text or selection");
+  store->replace(L"前文冗余冗余",4,6);
+  check(!session->request(id,true)&&store->text==L"前文冗余冗余","a different occurrence of the same selection is protected");
+  store->replace(L"前文更新后文",2,4);
+  check(!session->request(id,true)&&store->text==L"前文更新后文","stale selection blocks deletion");
+  store->replace(L"前文冗余后文",2,4);
+  check(session->request(id)&&session->propose(L"!E\tD\t冗余")&&session->request(id,true)&&
+        store->text==L"前文后文"&&store->a==2&&store->b==2,"explicit deletion preserves both sides and collapses the caret");
+  store->replace(L"前文冗余后文",4,4);
+  check(session->request(id)&&!session->edit.selection&&session->edit.text==L"前文冗余"&&
+        !session->propose(L"!E\tD\t前文")&&!session->propose(L"!E\tD\t后文")&&session->propose(L"!E\tR\t冗余\t正文")&&
+        session->to==L"正文"&&store->text==L"前文冗余后文","only a matching suffix at the caret can be proposed");
+  store->replace(L"前文冗余后文",3,3);
+  check(!session->request(id,true)&&store->text==L"前文冗余后文","moving the caret invalidates a pending edit");
+  store->replace(L"前文冗余后文",4,4);
+  check(session->request(id)&&session->propose(L"!E\tR\t冗余\t新正文")&&session->request(id,true)&&
+        store->text==L"前文新正文后文"&&store->a==5&&store->b==5,"replace only the verified suffix before the caret");
+  check(!session->request(id,true)&&store->text==L"前文新正文后文","an accepted edit cannot replay on the new text");
+  store->replace(L"上一行\r\n当前行",8,8);
+  check(session->request(id)&&session->edit.text==L"当前行","only the current line before the caret is available");
+  store->replace(L"上一行\r\n当前行",0,8);
+  check(!session->request(id),"no implicit narrowing of a multiline selection");
+  store->replace(L"e\u0301",2,2);
+  check(session->request(id)&&!session->propose(L"!E\tD\t\u0301")&&!session->propose(L"!E\tR\te\u0301\t\u200b"),
+        "an edit cannot split a combining mark or hide control characters");
+  store->replace(L"e\u0301问",0,1);
+  check(session->request(id)&&session->edit.text==L"e"&&session->propose(L"!E\tD\te")&&
+        !session->request(id,true)&&store->text==L"e\u0301问","adjacent combining mark blocks an edit at the final local check");
+  store->replace(L"删掉",0,2);
+  check(session->request(id)&&session->propose(L"!E\tD\t删掉")&&session->request(id,true)&&store->text.empty(),
+        "confirmed deletion can clear an entire selected field");
+  store->replace(wstring(513,L'a'),0,513);
+  check(!session->request(id),"an oversized selection is not silently narrowed");
+  store->replace(L"",0,0);
+
+  // Render into a memory DC, without opening a popup or injecting a click.
+  WritingDraft draft;draft.active=draft.codex=draft.editPending=draft.canAttach=draft.editSelection=true;
+  draft.answer=L"待确认";draft.editOriginal=L"冗余";draft.turn=wstring(32,L'a');
+  draft.picks.rows={{L"stale",L"option",L"intro",{20,50,180,80}}};
+  BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
+  auto screen=GetDC(nullptr);SkinBuffer canvas(screen,480,362);ReleaseDC(nullptr,screen);
+  if(!canvas.dc){check(false,"create edit preview surface");return;}
+  wstring labels;
+  auto text=[&](const wstring& value,auto...){labels+=value+L"\n";};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  auto paint=[&](const wstring& notice=L""){
+    labels.clear();
+    int h=draft.height(nullptr,480,96,true);
+    draft.draw(canvas,{0,0,480,h},text,font,[](int v){return v;},480,h,false,notice,voice,art,shortcuts);
+  };
+  auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+  paint();
+  check(labels.find(L"确认删除")!=wstring::npos&&labels.find(L"取消")!=wstring::npos&&
+        labels.find(L"回车")==wstring::npos&&hit(draft.action)==1&&hit(draft.back)==2&&hit(draft.closeBox)==4&&
+        IsRectEmpty(&draft.copyBox)&&IsRectEmpty(&draft.follow)&&IsRectEmpty(&draft.chatBox)&&
+        IsRectEmpty(&draft.attachment)&&!draft.canReject()&&!draft.hit(MAKELPARAM(50,60)),
+        "edit preview exposes only explicit confirmation and cancellation");
+  draft.editSelection=false;draft.editReplacement=wstring(7999,L'x')+L"尾";
+  paint(L"原文已变化，请重新发起");
+  draft.scroll(1000000);
+  check(labels.find(L"确认替换")!=wstring::npos&&labels.find(L"原文已变化")!=wstring::npos&&draft.maxOffset>0&&
+        draft.offset==draft.maxOffset&&draft.editReplacement.back()==L'尾',"long unbroken replacement scrolls without losing the warning or final character");
+  draft.floating=true;paint();
+  check(labels.find(L"回原窗口")!=wstring::npos&&labels.find(L"确认替换")==wstring::npos&&hit(draft.back)==2,
+        "floating preview offers restoration or cancellation, never a direct edit");
+  draft.floating=false;draft.editFailed=true;paint(L"原文已变化，请重新生成");
+  check(labels.find(L"原文已变化")!=wstring::npos&&labels.find(L"确认替换")==wstring::npos&&
+        IsRectEmpty(&draft.action)&&hit(draft.back)==2,"failed verification removes the confirmation target");
+}
+
+// The local test pipe never connects to a real broker. Allocate one full
+// message plus status; a synchronous writer cannot depend on its own reader.
+static bool consolePipeTest(const wstring& payload,bool streaming,bool advertised,bool accept){
+  auto name=L"\\\\.\\pipe\\Eevee.Check.JS."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,UINT((payload.size()+128)*sizeof(wchar_t)),4096,0,nullptr);
+  if(server==INVALID_HANDLE_VALUE)return false;
+  HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+  DWORD mode=PIPE_READMODE_MESSAGE,sent=0,size=DWORD(payload.size()*sizeof(wchar_t));
+  wstring out;
+  bool ok=reader!=INVALID_HANDLE_VALUE&&(!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
+    WriteFile(server,payload.data(),size,&sent,nullptr)&&sent==size;
+  if(ok){
+    int status=readReply(reader,streaming,out,advertised);
+    ok=accept?status==1&&out==payload:status==-1&&out.empty();
+  }
+  if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
+  CloseHandle(server);
+  return ok;
+}
+template<class Check>
+void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
+  check(ConsoleWire::caller(L"C:\\app\\CocosCreator.EXE")&&ConsoleWire::caller(L"Cocos Creator.exe")&&
+    !ConsoleWire::caller(L"notCocosCreator.exe")&&!ConsoleWire::caller(L"CocosCreator.exe.bak"),
+    "Console capability is limited to exact Creator processes");
+  check(ConsoleWire::enabled(L"i~z\t")&&ConsoleWire::enabled(L"iz\t")&&ConsoleWire::enabled(L"i~y\t")&&
+    ConsoleWire::enabled(L"iy\t")&&!ConsoleWire::enabled(L"i~k\t")&&!ConsoleWire::enabled(L"i~m\t"),
+    "long JS replies require a matching capability in both read modes");
+  const wstring prefix=L"~J\t"+wstring(32,L'f')+L"\tCocos Console · JS";
+  const wstring shortRow=L"\t选中节点\tEditor.Selection.getSelected('node')\t只读选择";
+  wstring value=wstring(31997,L'X')+L"🌟尾",large=prefix;
+  for(int i=1;i<=5;i++)
+    large+=L"\t样式 "+to_wstring(i)+L"\t"+to_wstring(i)+value.substr(1)+L"\t预览配色";
+  for(bool streaming:{false,true}){
+    check(consolePipeTest(large,streaming,true,true)&&consolePipeTest(large,streaming,false,false),
+      streaming?"full five-script streaming frame is opt-in":"full five-script byte frame is opt-in");
+    check(consolePipeTest(wstring(8200,L'!'),streaming,true,false)&&
+      consolePipeTest(L"~J\t"+wstring(ConsoleWire::packetLimit,L'x'),streaming,true,false),
+      "no extra room for ordinary replies or oversized JS frames");
+  }
+  WritingDraft draft;draft.active=draft.codex=draft.canAttach=true;
+  auto read=[&](const wstring& packet){return draft.picks.read(packet,draft.turn,draft.dialogue,true);};
+  check(!draft.picks.read(prefix+shortRow,draft.turn,draft.dialogue)&&read(prefix+shortRow)&&
+        draft.picks.rows.size()==1&&draft.picks.preview()&&draft.picks.choose(0,draft.answer)&&
+        draft.answer==L"Editor.Selection.getSelected('node')","one complete script is a choice without wrapper text");
+  check(!read(prefix+shortRow+shortRow)&&!read(large+shortRow)&&!read(prefix+L"\tJS\t"+value+L"!\t超长")&&
+        !read(prefix+L"\tJS\tone\nmore\t换行")&&!read(prefix+L"\tJS\tone\u2028two\t换行")&&
+        !read(prefix+L"\tJS\tcode\t"+wstring(49,L'i'))&&!read(prefix+L"\tJS\tmissing")&&
+        !read(prefix+L"\tJS\t\t空")&&!read(prefix+L"\tJS\tcode\t无效\t额外内容"),
+        "invalid, ambiguous and cropped JS options rejected as a unit");
+  bool parsed=read(large)&&draft.picks.rows.size()==5&&draft.picks.choose(4,draft.answer);
+  check(parsed&&draft.answer==L"5"+value.substr(1)&&!draft.picks.choose(5,draft.answer)&&
+        draft.answer.size()==32000,"select exact 32000-unit JS without label, intro or newline");
+  if(!parsed)return;
+  int h=draft.height(nullptr,480,96,true);
+  BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
+  auto screen=GetDC(nullptr);SkinBuffer canvas(screen,480,h);ReleaseDC(nullptr,screen);
+  if(!canvas.dc){check(false,"create JS preview surface");return;}
+  auto text=[](const wstring&,auto...){};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  auto paint=[&](){draft.draw(canvas,{0,0,480,h},text,font,[](int v){return v;},480,h,false,L"",voice,art,shortcuts);};
+  paint();draft.scroll(1000000);paint();
+  auto& row=draft.picks.rows[4];
+  check(draft.maxOffset>0&&draft.offset==draft.maxOffset&&!row.ends.empty()&&row.ends.back()==32000&&
+        draft.hit(MAKELPARAM(65,60))==10&&draft.answer==row.value,
+        "script scroll reaches the last character without changing the chosen value");
+  ComPtr<EditCheckSession> session;session.Attach(new EditCheckSession);session->ctx=ctx;
+  store->replace(L"old",0,3);
+  const auto edit=L"!E\tR\told\t"+draft.answer;
+  check(session->request(id)&&!session->propose(edit),"ordinary edit retains 8000-unit replacement ceiling");
+  session->edit.consoleScript=true;
+  check(session->propose(edit)&&store->text==L"old"&&session->request(id,true)&&store->text==draft.answer,
+        "only confirmed Console selection writes the entire chosen script to the private TSF store");
+  session->inspectLine=true;
+  auto ready=[&](const wstring& text,LONG caret){
+    store->replace(text,caret,caret);
+    if(!session->request(id))return false;
+    session->edit.consoleScript=session->edit.requireLine=true;
+    return session->propose(edit);
+  };
+  auto blank=[&](const wstring& text,LONG caret){
+    store->replace(text,caret,caret);session->request(id);return session->lineEmpty;
+  };
+  check(blank(L"",0)&&blank(L"log\r\n",5)&&blank(L"\nnext",0)&&blank(L"log\n\nnext",4),
+        "a blank Console input is insertable, including after prior log lines");
+  check(!blank(L"old",0)&&!blank(L"old",3)&&!blank(L"old",1)&&!blank(L"a\r\nb",2),
+        "direct Console insertion cannot concatenate at either edge, split code or split CRLF");
+  check(!ready(L"old + tail",3)&&!ready(L"prefixold",9),"Console rejects incomplete lines and suffix-only changes");
+  auto oversized=wstring(513,L'x');
+  store->replace(oversized,513,513);
+  check(session->request(id)&&!session->edit.completeLine&&!session->lineEmpty,
+        "a truncated snapshot of a long prompt is never a complete command");
+  check(ready(L"old",3)&&store->text==L"old","a previous single-line command waits for confirmation");
+  store->replace(L"old + tail",3,3);
+  check(!session->request(id,true)&&store->text==L"old + tail",
+        "text added after the caret invalidates Console confirmation");
+  check(ready(L"log\nold\nnext",7)&&session->request(id,true)&&store->text==L"log\n"+draft.answer+L"\nnext",
+        "confirmed Console replacement covers exactly the prior line and preserves neighbouring lines");
+  store->replace(L"",0,0);
+}
+
 void pump(DWORD ms){
   ULONGLONG end=GetTickCount64()+ms;MSG msg;
   do{while(PeekMessage(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessage(&msg);}Sleep(5);}while(GetTickCount64()<end);
@@ -401,6 +622,16 @@ int run(int argc,wchar_t** argv){
   ComPtr<Store> store;store.Attach(new Store);
   ComPtr<ITfContext> ctx;TfEditCookie cookie;
   VERIFY(doc->CreateContext(id,0,store.Get(),&ctx,&cookie));VERIFY(doc->Push(ctx.Get()));
+  if(argc==3&&(!wcscmp(argv[2],L"edit-smoke")||!wcscmp(argv[2],L"console-smoke"))){
+    int errors=0;
+    auto result=[&](bool ok,const char* name){
+      printf("%s %s\n",ok?"OK":"FAIL",name);if(!ok)errors++;
+    };
+    if(!wcscmp(argv[2],L"console-smoke"))consoleChecks(ctx.Get(),id,store.Get(),result);
+    else fieldEditChecks(ctx.Get(),id,store.Get(),result);
+    doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
   VERIFY(mgr->SetFocus(doc.Get()));
   ComPtr<ITfClientId> ids;VERIFY(mgr.As(&ids));TfClientId serviceId=0;
   VERIFY(ids->GetClientId(CLSID_Eevee,&serviceId));
@@ -429,6 +660,53 @@ int run(int argc,wchar_t** argv){
   if(argc==3&&!wcscmp(argv[2],L"command-smoke")){
     // Use the loaded text service and a private text store, without requesting
     // desktop focus, submitting an instruction, or sending keys to other apps.
+    // Exercise the actual reader on a local disposable pipe. Nothing is
+    // submitted to the broker, the desktop or a real shell.
+    const wstring wire=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\techo "+wstring(7994,L'x')+L"尾";
+    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false){
+      auto name=L"\\\\.\\pipe\\Eevee.Check.Reply."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
+      HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,65536,4096,0,nullptr);
+      if(server==INVALID_HANDLE_VALUE)return false;
+      HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+      DWORD mode=PIPE_READMODE_MESSAGE;
+      auto send=[&](const wstring& text,bool trim=false){
+        DWORD sent=0,size=DWORD(text.size()*sizeof(wchar_t))-trim;
+        return WriteFile(server,text.data(),size,&sent,nullptr)&&sent==size;
+      };
+      wstring out;
+      bool ok=reader!=INVALID_HANDLE_VALUE&&readReply(reader,streaming,out)==0&&
+        (!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
+        (!streaming||odd||send(L"~\taddress"))&&
+        send(payload,odd)&&(!streaming||odd||(readReply(reader,true,out)==2&&out==L"~\taddress"));
+      if(ok){
+        out.clear();
+        int status=readReply(reader,streaming,out);
+        ok=(odd||payload.size()>8192)?status==-1:status==1&&out==payload;
+      }
+      if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
+      CloseHandle(server);
+      return ok;
+    };
+    check(replyTest(true,wire),"streamed status then 8000-unit linked command without truncation");
+    check(replyTest(false,wire),"8000-unit command intact in byte mode");
+    check(replyTest(true,wstring(8193,L'x'))&&replyTest(false,wstring(8193,L'x')),"reject oversized command frames");
+    check(replyTest(true,wire,true)&&replyTest(false,wire,true),"reject odd byte counts without a partial preview");
+    fieldEditChecks(ctx.Get(),id,store.Get(),check);
+    WritingDraft nav;
+    nav.active=nav.codex=nav.navigation=true;
+    nav.turn=L"0123456789abcdef0123456789abcdef";
+    nav.answer=L"https://example.com/";
+    check(nav.addressReceipt(nav.answer)==L"ic\t"+nav.turn+L"\t0","scalar address receipt has only turn and index");
+    nav.picks.rows={{L"A",nav.answer,L""},{L"B",L"https://example.org/",L""}};
+    check(nav.picks.choose(1,nav.answer)&&nav.addressReceipt(nav.answer)==L"ic\t"+nav.turn+L"\t1"&&
+          nav.addressReceipt(nav.picks.rows[0].value).empty(),"address receipt tracks exact selected candidate");
+    nav.navigation=false;
+    check(nav.addressReceipt(nav.answer).empty(),"ordinary command cannot confirm a website");
+    nav.navigation=true;nav.asking=true;
+    check(nav.addressReceipt(nav.answer).empty(),"clarification cannot confirm a website");
+    nav.asking=false;nav.turn[0]=L'G';
+    check(nav.addressReceipt(nav.answer).empty(),"malformed turn rejected");
     check(!modified('T',VK_CONTROL),"Ctrl+T is free in the host editor");
     check(less()&&candidateWindow(),"AI command editor opens");
     check(!modified('T',VK_CONTROL)&&candidateWindow(),"Ctrl+T does not trigger a prompt action");

@@ -1,6 +1,7 @@
 #if CHECK
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,27 @@ namespace EeveeIme {
         Address().NavigationSources(ActionFor(url),new[]{Row(url+"x")})==null&&
         Address().NavigationSources(ActionFor("搜展览"),new[]{Row(url)})==null,
         "No shortcut on non-first, prefix or keyword matches");
+      const string root="https://www.example.com/";
+      var named=Address();
+      CommandChoice shown=null;
+      named.InitialLink=c=>shown=c;
+      named.NavigationSources(ActionFor(root),new[]{Row(root+"article"),Row(root.TrimEnd('/'))});
+      Assert(named.Home==shown&&shown?.Value==root.TrimEnd('/')&&named.VerifiedLink(shown.Value)==shown.Value,
+        "Address: exact nominated homepage may rank below an article, retain the actual URL from this lookup");
+      var related=SiteNavigation.Prioritize(named.Home,new[]{new CommandChoice(root),new CommandChoice(root+"?id=32"),new CommandChoice(root+"#/watch")});
+      Assert(related.Length==3&&related[0]==shown,"Address: deduplicate homepage, preserve distinct query and fragment destinations");
+      var follow=Address(true);
+      follow.IncludePrior("上一个问题");
+      follow.InitialLink=c=>throw new Exception("Unrequested new topic");
+      follow.NavigationSources(ActionFor(root),new[]{Row(root)});
+      Assert(follow.Home==null,"Address: a worker search cannot reset a guarded follow-up");
+      var imitation=Address();
+      imitation.NavigationSources(ActionFor(root),new[]{Row("https://www.example.com.example.org/"),Row(root+"news"),Row(root+"?url="+root)});
+      Assert(imitation.Home==null,"Address: reject lookalikes, paths and embedded URL strings for a nominated homepage");
+      Assert(new[]{"我想看 B 站了","BILIBILI","帮我打开哔哩哔哩官网","我想看一下B站."}.All(q=>SiteNavigation.Direct(q)?.Value=="https://www.bilibili.com/")&&
+        SiteNavigation.Direct("去 GitHub")?.Value=="https://github.com/","Address: separate platform aliases and requests");
+      Assert(new[]{"不想看B站了","B站是干嘛的","B站和油管哪个好","看B站的新闻","B站上的摄影视频","我想学英语","B站.com.example.org"}.All(q=>SiteNavigation.Direct(q)==null),
+        "Address: open goals, comparison, specific content and negations keep their search intent");
       var late=Address();
       late.NavigationSources(ActionFor("first"),new[]{Row(url)});
       Assert(late.NavigationSources(ActionFor(url),new[]{Row(url)})==null,"No early selection after external content");

@@ -17,6 +17,22 @@ namespace EeveeIme {
     readonly CancellationTokenSource stopPipes = new CancellationTokenSource();
     readonly SemaphoreSlim clients = new SemaphoreSlim(12,12);
     readonly SemaphoreSlim smart = new SemaphoreSlim(1,1);
+    internal const int ReplyUnits=8192;
+    // z/y add long JavaScript cards to the existing k/m transports. A
+    // reported capability alone never identifies a Cocos process or field.
+    internal static bool UnwrapConsole(ref string message){
+      int i=message.StartsWith("i~",StringComparison.Ordinal)?2:1;
+      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t'||(message[i]!='z'&&message[i]!='y'))return false;
+      message=message.Substring(0,i)+(message[i]=='z'?"k":"m")+message.Substring(i+1);
+      return true;
+    }
+    internal static string FitReply(string result,bool wide,bool console=false){
+      bool script=result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal);
+      if(script&&!console)return "!\t当前输入组件不支持 JS 候选，请关闭指令框后重试";
+      bool extended=console&&(script||result.StartsWith("!E\tR\t",StringComparison.Ordinal));
+      if(result.Length<=(extended?CocosConsole.ReplyUnits:wide?ReplyUnits:2048))return result;
+      return wide?"!\t结果超出预览容量，未截断，请转聊天":"!\t当前窗口仍使用旧版输入法，未截断。请关闭指令框后重试";
+    }
     string pipeName;
     // A local user may reopen a specific saved turn after upgrading. The
     // launcher transmits an opaque ID and receives only a status, never text.
@@ -55,7 +71,7 @@ namespace EeveeIme {
         NamedPipeServerStream stream=null;
         try{
           await capacity.WaitAsync(stop).ConfigureAwait(false);
-          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,chat?32768:65536,4096,access);
+          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,chat?32768:65536,chat?4096:CocosConsole.ReplyUnits*sizeof(char),access);
           await stream.WaitForConnectionAsync(stop).ConfigureAwait(false);
           var channel=stream;
           _=Task.Run(()=>chat?AnswerChat(channel,stop,capacity):Answer(channel,stop));
@@ -104,6 +120,12 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
+          if(message.Length==37&&message.StartsWith("ic\t",StringComparison.Ordinal)&&
+             Guid.TryParseExact(message.Substring(3,32),"N",out _)){
+            var pid=AppScope.CallerId(channel);
+            if(pid!=0)sites.Receipt(pid.ToString(),message);
+            return;
+          }
           if(message.StartsWith("it\t",StringComparison.Ordinal)){
             var pid=AppScope.CallerId(channel);
             if(pid==0)return;
@@ -113,10 +135,16 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
-          bool streamLinks=message.StartsWith("i~j\t",StringComparison.Ordinal);
+          // Only k clients can read a long single-command preview. An old
+          // core can still be loaded while a floating card keeps it busy.
+          bool jsClient=UnwrapConsole(ref message);
+          if(!FieldEdit.Unwrap(ref message,out var snapshot))return;
+          bool wideStream=message.StartsWith("i~k\t",StringComparison.Ordinal);
+          bool wide=wideStream||message.StartsWith("ik\t",StringComparison.Ordinal);
+          bool streamLinks=wideStream||message.StartsWith("i~j\t",StringComparison.Ordinal);
           bool fieldStatus=streamLinks||message.StartsWith("i~h\t",StringComparison.Ordinal);
           bool streamCommand=fieldStatus||message.StartsWith("i~e\t",StringComparison.Ordinal);
-          if(fieldStatus||message.StartsWith("ih\t",StringComparison.Ordinal)||message.StartsWith("ij\t",StringComparison.Ordinal))
+          if(wide||fieldStatus||message.StartsWith("ih\t",StringComparison.Ordinal)||message.StartsWith("ij\t",StringComparison.Ordinal))
             message="ie\t"+message.Substring(fieldStatus?4:3);
           else if(streamCommand)message=message.Remove(1,1);
           bool supportsChat=Discussion.Unwrap(ref message,out var chat);
@@ -157,11 +185,16 @@ namespace EeveeIme {
                 channel.Write(packet,0,packet.Length);
               };
             }
+            var appName=AppScope.FromProcess(caller);
+            jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
             string result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
-              await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:AppScope.FromProcess(caller),
-                parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat).ConfigureAwait(false);
+              await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
+                parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
+                jsClient:jsClient,consoleFocus:origin?.CocosConsole,
+                allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
+                edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
             result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
             if(streamCommand&&chat?.Refill!=null&&result.Length<=2046){
               var first=Encoding.Unicode.GetBytes("~\t"+result);
@@ -169,7 +202,7 @@ namespace EeveeIme {
               // ObserveClose cancels the optional request on commit, edit or Esc.
               result=await chat.MoreChoices(timeout.Token).ConfigureAwait(false)??".";
             }
-            var responseBytes=Encoding.Unicode.GetBytes(result);
+            var responseBytes=Encoding.Unicode.GetBytes(FitReply(result,wide,jsClient));
             await channel.WriteAsync(responseBytes,0,responseBytes.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
@@ -307,7 +340,7 @@ namespace EeveeIme {
       // Keep the immediate caret text authoritative for the short decoder.
       string near=Tail(caret.Length==0?ctx:caret,200);
       bool local=op=='a'||op=='r';
-      bool automatic=!privateDraft&&snapshot.Auto&&(snapshot.Profile.Codex()||ModelService.Installed)&&raw.Length>=(ctx.Length>0||app!=null?2:3);
+      bool automatic=!privateDraft&&snapshot.Auto&&(snapshot.Profile.Codex()?CodexText.Installed:ModelService.Installed)&&raw.Length>=(ctx.Length>0||app!=null?2:3);
       if((op=='a'||op=='r')&&!automatic)return "!\t";
       var model=local&&!snapshot.Profile.Codex()?ModelProfile.Preset(3):snapshot.Profile;
       // Some browser toolbars report a generic text field. Keep the fast

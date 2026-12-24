@@ -98,7 +98,7 @@ namespace EeveeIme {
       "旧查证不能证明当前状态，涉及最新代码、分支、是否提交等问题应重新查证。引用旧答案时不要声称刚做过检查。";
     // A parent is an opaque answer id, never a client-provided task or file path.
     // The selected task is always resolved by the broker from the caller.
-    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false){
+    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false){
       if(task==null&&parent.Length==0)return "";
       if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
       Turn[] rows;
@@ -142,7 +142,10 @@ namespace EeveeIme {
       foreach(var item in history){
         var t=item.Row;
         int limit=used<10000?1850:260;
-        string answer=Cut(t.Answer,limit),question=Cut(t.Question,limit);
+        // A terminal follow-up may need the final arguments of the previous
+        // command. Do not expand unrelated turns or their evidence budgets.
+        int answerLimit=terminal&&t.Id==parent&&TerminalCommand.SingleLine(t.Answer)?TerminalCommand.Limit:limit;
+        string answer=Cut(t.Answer,answerLimit),question=Cut(t.Question,limit);
         string evidence=Cut(t.Evidence??"",limit);
         used+=answer.Length+question.Length+evidence.Length;
         messages.Add(new{序号=rows.Length-item.Index,关系=t.Id==parent?(automatic?"同输入框上次问答":"直接上文"):chain.Contains(t.Id)?"本框前文":"同任务",

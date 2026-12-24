@@ -10,6 +10,7 @@ using System.Web.Script.Serialization;
 
 namespace EeveeIme{
   internal class Candidate{
+    internal bool ConsoleCode;
     public string Text{get;set;}
     public string Intro{get;set;}
     public bool HasIntro=>!string.IsNullOrEmpty(Intro);

@@ -4,13 +4,143 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace EeveeIme {
+  internal partial class PanelApp {
+    internal Task<string> EditProbe(string app,string snapshot,string request){
+      return WriteFromPrompt("i\t"+request+"\t\ts",CancellationToken.None,appName:app,field:FieldKind.Text,
+        owner:"514",chat:new Discussion{CanChoose=true},edit:FieldEdit.For(snapshot,FieldKind.Text,true));
+    }
+  }
   internal static partial class Checks {
+    static int EditPreviewProbe(System.Windows.Application app){
+      ModelProfile.Preset(4).Save(folder);
+      panel=new PanelApp(folder,false);
+      app.Dispatcher.BeginInvoke(new Action(async ()=>{
+        int exit=1;
+        try{
+          panel.taskBook.Enable(false);
+          var deleted=await panel.EditProbe("notepad.exe","L会议改到明天下午下午","帮我删掉光标前重复的那个词，其他文字不要改");
+          Console.WriteLine("Deletion: "+deleted);
+          var replaced=await panel.EditProbe("notepad.exe","S明天上午九点","把选中文字改成明天下午三点");
+          Console.WriteLine("Replacement: "+replaced);
+          exit=deleted=="!E\tD\t下午"&&replaced=="!E\tR\t明天上午九点\t明天下午三点"?0:2;
+        }catch(Exception ex){Console.WriteLine(ex.Message);}
+        finally{panel.Window.Close();app.Shutdown(exit);}
+      }));
+      return app.Run();
+    }
+
+    static async Task CheckPreflight(ModelService client){
+      var saved=client.TestCodex;
+      try{
+        var ct=CancellationToken.None;
+        string Error(string host,string cmd)=>TerminalValidation.Check(host,cmd,ct,out _);
+        const string fmt=@"hh\\:mm\\:ss",fixedFmt=@"hh\:mm\:ss";
+        string sample="powershell -NoProfile -STA -Command \"Add-Type -TypeDefinition 'using System; public class Clock { "+
+          "public string Draw(){ var left=TimeSpan.FromSeconds(30);return left.ToString(@\\\""+fmt+"\\\");} }'\"";
+        string good=sample.Replace(fmt,fixedFmt);
+        Assert(Error("终端",sample)?.Contains("FormatException")==true&&Error("CMD",good)==null,
+          "Preflight: detect nested C# TimeSpan formatting after Windows argument decoding");
+        Assert(Error("Windows PowerShell","Write-Host (1 + )")!=null&&Error("CMD","dir |")!=null&&
+          Error("Windows PowerShell","Add-Type -TypeDefinition 'class Broken { int x = ; }'")?.Contains("CS")==true&&
+          Error("Windows PowerShell","Add-Type -TypeDefinition 'class Broken { int x = false; }'")?.Contains("CS0029")==true,
+          "Preflight: shell, embedded syntax and type errors");
+        Assert(Error("Windows PowerShell","Add-Type -TypeDefinition 'class C { string M(System.DateTime t){return t.ToString(\"HH:mm:ss\");}}'")==null&&
+          Error("Windows PowerShell","Add-Type -TypeDefinition $dynamicSource")==null&&
+          Error("CMD","echo a ^|") ==null,"Preflight: valid date, dynamic code and escaped shell pipe stay intact");
+        Assert(await TerminalValidation.Preview("Windows PowerShell","Write-Host (1 + )",()=>true,
+          (r,t,c)=>Task.FromResult(TerminalValidation.Patch+"\n1 + )\n1 + 2)"),s=>{},4000,ct)=="Write-Host (1 + 2)",
+          "Preflight: corrected PowerShell syntax is accepted after reparsing");
+        int calls=0;
+        string patch=TerminalValidation.Patch+"\n"+fmt+"\n"+fixedFmt;
+        client.TestCodex=(rules,text,image,token,progress)=>{
+          calls++;
+          if(rules==TerminalValidation.RepairRules){
+            Assert(image==null&&client.TestAgent==null&&client.TestSearch==null&&
+              text.Contains("FormatException")&&text.Contains(sample)&&!text.Contains("模拟倒计时"),
+              "Preflight: isolated text-only repair with diagnostic, no capture or tools");
+            return Task.FromResult(patch);
+          }
+          return Task.FromResult(sample);
+        };
+        var reply=await panel.CombinedProbe(new Discussion{CanChoose=true},"WindowsTerminal.exe","模拟倒计时",FieldKind.Text,new byte[]{1,2,3},ct);
+        Assert(calls==2&&reply.StartsWith("+@\t")&&reply.Contains("已修复")&&reply.EndsWith("\t"+good,StringComparison.Ordinal),
+          "Preflight: only the repaired and rechecked command reaches preview");
+        patch=TerminalValidation.Patch+"\n"+fmt+"\n"+fixedFmt+"\nextra";
+        var fail=await panel.CombinedProbe(new Discussion{CanChoose=true},"cmd.exe","模拟倒计时",FieldKind.Text,null,ct);
+        Assert(fail.StartsWith("!\t")&&!fail.Contains(sample),"Preflight: malformed fix never reaches preview");
+        int tries=0;
+        try{
+          await TerminalValidation.Preview("CMD","echo a |",()=>true,(r,t,c)=>{
+            tries++;return Task.FromResult(TerminalValidation.Patch+(tries==1?"\na\nb":"\nb\nc"));
+          },s=>{},3000,ct);
+          Assert(false,"invalid output leaked");
+        }catch(InvalidOperationException){Assert(tries==2,"Preflight: recheck each attempt and bound model calls");}
+        bool current=true;
+        try{
+          await TerminalValidation.Preview("CMD","dir |",()=>current,(r,t,c)=>{
+            current=false;return Task.FromResult(TerminalValidation.Patch+"\n |\n");
+          },s=>{},3000,ct);
+          Assert(false,"expired preview leaked");
+        }catch(InvalidOperationException e){Assert(e.Message==CodexText.Changed,"Preflight: stale repair discarded");}
+        int sends=0;
+        try{
+          await TerminalValidation.Preview("CMD","echo password=sample |",()=>true,(r,t,c)=>{
+            sends++;return Task.FromResult("NONE");},s=>{},3000,ct);
+          Assert(false,"private preview leaked");
+        }catch(InvalidOperationException){Assert(sends==0,"Preflight: do not resend a sensitive command");}
+        string request="i~m\ti3\t去重\t\ts\t\td\t1\t2\tL今天今天";
+        Assert(FieldEdit.Unwrap(ref request,out var prefix)&&prefix=="L今天今天"&&request=="i~k\ti3\t去重\t\ts\t\td\t1\t2",
+          "Edit: strip optional TSF snapshot before normal command decoding");
+        Assert(FieldEdit.For("S测试",FieldKind.Text,false)==null&&FieldEdit.For("L密码是123",FieldKind.Chat,true)==null&&
+          FieldEdit.For("S地址",FieldKind.Address,true)==null&&FieldEdit.For("S一\n二",FieldKind.Text,true)==null&&
+          FieldEdit.For("S"+new string('a',513),FieldKind.Text,true)==null,"Edit: context opt-out, protected data, URL, multiline and overflow ignored");
+        var response=FieldEdit.Delete+"\n今天";
+        client.TestCodex=(r,t,i,c,p)=>Task.FromResult(response);
+        Assert(await panel.EditProbe("notepad.exe",prefix,"帮我删掉重复的词")=="!E\tD\t今天",
+          "Edit: only propose deletion of the live suffix, never an insert packet");
+        Assert((await panel.EditProbe("notepad.exe","S今天今天","帮我删掉重复的词")).StartsWith("!\t"),
+          "Edit: partial overwrite of a selection is forbidden");
+        response=FieldEdit.Replace+"\n旧内容\n新内容";
+        Assert(await panel.EditProbe("notepad.exe","S旧内容","替换选区")=="!E\tR\t旧内容\t新内容",
+          "Edit: replacement requires a separate confirmation packet");
+        Assert((await panel.EditProbe("notepad.exe","L新内容","改一下")).StartsWith("!\t"),
+          "Edit: reject invented or stale originals");
+        response=FieldEdit.Replace+"\n旧命令\nWrite-Host (";
+        Assert((await panel.EditProbe("powershell.exe","S旧命令","修复命令")).StartsWith("!\t"),
+          "Edit: terminal replacements also pass through preflight");
+      }finally{client.TestCodex=saved;}
+    }
+    // Opt-in, read a single fixture from stdin. Never interpret it, log its
+    // contents or type it into a host. Only the repair uses live Codex.
+    static async Task<int> TerminalRepairProbe(){
+      Console.InputEncoding=new System.Text.UTF8Encoding(false);
+      var candidate=TerminalCommand.Parse(Console.ReadLine(),null);
+      var timer=System.Diagnostics.Stopwatch.StartNew();
+      using(var worker=new CodexText())
+      using(var timeout=new CancellationTokenSource(45000)){
+        int calls=0;
+        string error=TerminalValidation.Check("终端",candidate,timeout.Token,out var scope);
+        Console.WriteLine("static: "+scope+" "+error+" "+timer.ElapsedMilliseconds+"ms");
+        if(error==null||!error.Contains("FormatException"))return 2;
+        string result=await TerminalValidation.Preview("终端",candidate,()=>true,
+          (role,text,cancel)=>{calls++;return worker.Generate(role,text,null,cancel);},
+          status=>Console.WriteLine("preview: "+status),32000,timeout.Token);
+        var recheck=TerminalValidation.Check("终端",result,timeout.Token,out var newScope);
+        Console.WriteLine("rechecked="+(recheck==null)+" calls="+calls+" units="+result.Length+" ms="+timer.ElapsedMilliseconds);
+        // Report only whether the fixture changed *exclusively* in the two
+        // escape sequences. Never save revised shell text to the test folder.
+        bool exact=candidate.Replace(@"hh\\:mm\\:ss",@"hh\:mm\:ss")==result;
+        Console.WriteLine("only-format-changed="+exact);
+        return recheck==null&&newScope==scope&&calls>0&&candidate!=result?0:3;
+      }
+    }
+
     static async Task CheckTerminalCommands(ModelService client,Action<bool> toggle){
       var saved=client.TestCodex;
       byte[] frame={1,2,3};
       string prompt="给我一个炫酷的倒计时";
       var power="Write-Host \"a\u0060nb\u0060t$env:OS\"; 1..60 | ForEach-Object { Write-Host '"+new string('=',400)+"' }";
-      var cmd="echo "+new string('*',Writing.ResultLimit-5);
+      var cmd="echo "+new string('*',TerminalCommand.Limit-8)+"末🌟";
       var target=new Native.Target{App="WindowsTerminal.exe",Field=FieldKind.Text};
       Assert(Native.CanInsert(target,cmd)&&!Native.CanInsert(target,cmd+"x")&&!Native.CanInsert(target,"echo OK\r\n")&&
         !Native.CanInsert(new Native.Target{App="notepad.exe"},power),"Terminal: panel insert boundary and existing editor limit");
@@ -28,16 +158,25 @@ namespace EeveeIme {
           calls++;rules=role;received=image;return Task.FromResult(answer);
         };
         foreach(string app in new[]{"cmd.exe","powershell.exe","pwsh.exe","WindowsTerminal.exe","conhost.exe","openconsole.exe","windowsterminalpreview.exe"}){
-          var text=app=="cmd.exe"?cmd:power;
+          var text=app=="cmd.exe"||app=="WindowsTerminal.exe"?cmd:power;
           answer="[[EEVEE_FIELD:命令行]]\n"+text;
           var request=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true};
           int before=calls;
           var result=await Probe(app,request);
-          Assert(result.StartsWith("+@\t")&&result.EndsWith("\t"+text,StringComparison.Ordinal)&&result.Length<=2048&&
+          Assert(result.StartsWith("+@\t")&&result.EndsWith("\t"+text,StringComparison.Ordinal)&&result.Length<=PanelApp.ReplyUnits&&
             !result.Contains("[[EEVEE_")&&calls==before+1&&received==frame&&request.Refill==null&&request.Options==null&&
-            rules.Contains("终端命令预览")&&rules.Contains(Writing.VisualInstruction)&&!rules.Contains(CommandChoice.Fill)&&
+            rules.Contains("8000")&&rules.Contains("终端命令预览")&&rules.Contains(FieldEdit.Unavailable)&&rules.Contains(Writing.VisualInstruction)&&!rules.Contains(CommandChoice.Fill)&&
             !rules.Contains(CommandField.FocusRules),"Terminal: full screenshot and exact long preview for "+app);
         }
+        var packet="+@\t"+new string('a',32)+"\t"+new string('T',64)+"\t"+cmd;
+        Assert(cmd.Length==8000&&packet.Length==8101&&PanelApp.FitReply(packet,true)==packet&&
+          PanelApp.FitReply(packet,false).StartsWith("!\t")&&PanelApp.FitReply(new string('X',8193),true).StartsWith("!\t"),
+          "Terminal: complete wide reply, oversized and legacy readers get no command prefix");
+        var prior=new DialogueBook(folder);
+        var turn=prior.Complete(null,"cmd.exe","512","",prompt,cmd,null,CancellationToken.None);
+        Assert(prior.Read(null,"512",turn,"上一次",terminal:true).Contains(cmd)&&
+          !prior.Read(null,"512",turn,"上一次").Contains(cmd),
+          "Terminal: preserve final argument on a direct follow-up without expanding general history");
         answer="\u0060\u0060\u0060powershell\r\n"+power+"\r\n\u0060\u0060\u0060";
         Assert((await Probe("pwsh.exe")).EndsWith("\t"+power),"Terminal: remove fence but preserve PowerShell escapes and pipes");
         answer=CommandChoice.Enough+"[[EEVEE_FIELD:命令]]\n"+CommandChoice.Tag+"\n"+cmd+CommandChoice.InfoTag+"测试";
@@ -58,6 +197,7 @@ namespace EeveeIme {
         answer="[[EEVEE_FIELD:名称]]"+new string('x',301);
         Assert((await Probe("notepad.exe")).StartsWith("!\t无法确认字段内容")&&rules.Contains(CommandField.FocusRules),
           "Terminal: unchanged 300-unit ordinary field validation");
+        await CheckPreflight(client);
       }finally{client.TestCodex=saved;toggle(false);}
     }
   }

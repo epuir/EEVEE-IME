@@ -13,6 +13,9 @@ using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Collections.Generic;
 namespace EeveeIme{
+  internal partial class PanelApp{
+    internal static Func<string,object,object> TestOptions;
+  }
   internal static partial class Checks{
     static PanelApp panel;
     static string where=Environment.GetEnvironmentVariable("EEVEE_CHECK_DIR")??Path.GetTempPath();
@@ -28,6 +31,51 @@ namespace EeveeIme{
       bmp.Render(w);
       var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
       using(var stream=File.Create(Path.Combine(where,name+".png")))enc.Save(stream);
+    }
+    static void CheckFirstUse(){
+      var home=Path.Combine(folder,"first-use");
+      var values=new Dictionary<string,object>();
+      object Read(string name)=>values.TryGetValue(name,out var value)?value:null;
+      void Start(string dir)=>PanelApp.InitializeDefaults(dir,Read,(name,value)=>values[name]=value);
+      Start(home);
+      Assert((int)Read("UseCodex")==1&&(int)Read("CodexWritingShot")==1&&values.Count==2,
+        "Fresh profile: both TSF flags on, no extra permissions");
+      PanelApp.TestOptions=(name,fallback)=>Read(name)??fallback;
+      try{
+        var first=new PanelApp(home,false);
+        try{
+          // The site card refreshes on IsVisibleChanged. Show it offscreen
+          // without activating it or stealing the user's input focus.
+          var w=first.Window;
+          w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-5000;w.Top=-2500;
+          w.ShowActivated=false;w.ShowInTaskbar=false;w.PreviewGotKeyboardFocus+=(s,e)=>e.Handled=true;
+          w.Show();
+          first.Get<Button>("ModelMenu").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+          w.UpdateLayout();
+          Assert(first.Get<Border>("SiteMemoryCard").IsVisible,"Fresh profile: site settings card loaded");
+          Assert(first.Get<ComboBox>("Provider").SelectedIndex==4&&
+            first.Get<CheckBox>("Automatic").IsChecked==true&&first.Get<CheckBox>("Remember").IsChecked==true,
+            "Fresh profile: Codex is selected with panel completion and context");
+          foreach(var name in new[]{"BuddySpeech","ImeHints","ImeContext","WritingShot","ImeAuto",
+            "OwnerEnabled","OwnerLearn","LearnHabits","RememberSites"})
+            Assert(first.Get<CheckBox>(name).IsChecked==true,"Fresh profile: "+name+" on");
+          first.OwnerForTest.Clear();
+        }finally{first.Window.Close();}
+      }finally{PanelApp.TestOptions=null;}
+      values["UseCodex"]=values["CodexWritingShot"]=0;
+      Start(home);
+      Assert((int)Read("UseCodex")==0&&(int)Read("CodexWritingShot")==0&&!new OwnerMemory(home).View().Enabled,
+        "Restart: keep manual opt-outs and cleared owner memory");
+      values.Clear();
+      Start(home);
+      Assert(values.Count==0&&!new OwnerMemory(home).View().Enabled,"Upgrade: legacy habit database prevents reseeding");
+      var old=Path.Combine(folder,"existing-profile");
+      ModelProfile.Preset(2).Save(old);
+      Start(old);
+      Assert(values.Count==0&&!new OwnerMemory(old).View().Enabled,"Upgrade: retain saved provider without registry settings");
+      values["UseCodex"]=1;
+      Start(Path.Combine(folder,"legacy-codex"));
+      Assert(Read("CodexWritingShot")==null,"Upgrade: never silently add screenshots to a legacy Codex profile");
     }
     static void CheckShortcuts(){
       var defs=Shortcuts.Defaults();
@@ -91,6 +139,9 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-repair")return TerminalRepairProbe().GetAwaiter().GetResult();
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="cocos-console")return CocosConsoleDemo(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="edit-preview")return EditPreviewProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="draft-demo")return DraftDemo().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="refill-demo")return RefillDemo(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="combined-demo")return CombinedDemo(app);
@@ -207,6 +258,9 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          CheckFirstUse();
+          CheckCommandLength();
+          CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&
             panel.Get<TextBlock>("Placeholder").Text.Contains("全拼"),"Panel starts in mixed pinyin");
           Click("Example1");

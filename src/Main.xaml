@@ -308,13 +308,20 @@
       <TextBlock Text="系统输入法   ·   修改立即保存" Foreground="#87401E" FontWeight="SemiBold" FontSize="13"/>
       <CheckBox x:Name="BuddySpeech" Content="伊布偶尔说话和吐槽" ToolTip="根据打字、切换候选等操作在本机显示。关闭后，保留伊布和选项简介。新打开的输入框生效。" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
       <CheckBox x:Name="ImeHints" Content="点击输入框时显示用途提示（仅本机）" VerticalContentAlignment="Center" Margin="0,8,0,0" ToolTip="点击后稍停，显示已识别的输入框用途。开始打字即收起。不截图，不调用模型。"/>
-      <CheckBox x:Name="ImeContext" Content="参考光标前的文字和同一输入框近 2 分钟的上屏内容" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+      <CheckBox x:Name="ImeContext" Content="参考光标前的文字和近 2 分钟上屏内容，指令可附选区" ToolTip="提交 Codex 指令时可附单行选区或光标前最多 512 个字符。删除和替换需单独点击确认。" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
       <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对 deepseek-v4-pro 生效。截图补全在预览中单独选择，自动快选不变。">
        <TextBlock x:Name="ThinkingShortcut" Text="DeepSeek Pro 纯文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
        <ComboBox x:Name="ImeProThinking" Width="126" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
       </WrapPanel>
       <CheckBox x:Name="WritingShot" Content="使用 AI 指令时，向 Codex 附加当前应用的完整窗口截图" VerticalContentAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
       <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
+      <Grid Margin="0,10,0,0">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="82"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock Text="命令长度上限" Margin="0,0,10,0" VerticalAlignment="Center"/>
+       <TextBox x:Name="CommandLength" Grid.Column="1" Style="{StaticResource field}" Height="32" TextAlignment="Center" Padding="5,2" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="单条命令长度上限" ToolTip="每条命令可设 512 至 32000 个 UTF-16 单元。按回车或离开输入框即保存。Cocos Console 使用此上限，CMD 和 PowerShell 最多 8000。"/>
+       <TextBlock Grid.Column="2" x:Name="CommandLengthHint" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
+       <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Background="#FADEBF" Foreground="#87401E" ToolTip="恢复为每条命令 8000 个字符"/>
+      </Grid>
      </StackPanel>
     </Border>
     <Border x:Name="OwnerCard" Background="#FFF0DF" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
@@ -421,6 +428,51 @@
         </StackPanel>
        </Grid>
       </StackPanel>
+     </StackPanel>
+    </Border>
+    <Border x:Name="SiteMemoryCard" Background="#ECF2E6" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">
+     <StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <CheckBox x:Name="RememberSites" Content="官网记忆" FontWeight="SemiBold" Foreground="#40644D" VerticalAlignment="Center" ToolTip="关闭后暂停学习和调用，已有记录保留在本机。"/>
+       <TextBlock x:Name="SiteCount" Grid.Column="1" FontSize="12" Foreground="#4D634C" Margin="12,0,4,0" VerticalAlignment="Center"/>
+       <Button x:Name="ManageSites" Grid.Column="2" Content="管理官网" Foreground="#40644D" Background="#DCEBD9" Padding="10,5" FontSize="13"/>
+      </Grid>
+      <TextBlock x:Name="SiteHint" TextWrapping="Wrap" FontSize="12" Foreground="#4D634C" LineHeight="19" Margin="0,5,0,0"/>
+      <StackPanel x:Name="SiteDetails" Visibility="Collapsed" Margin="0,9,0,0">
+       <Border Background="White" CornerRadius="7" Padding="4">
+        <StackPanel>
+         <Grid Margin="10,5,14,4">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <TextBlock Text="网站名称" Style="{StaticResource label}"/>
+          <TextBlock Text="官网域名" Grid.Column="1" Style="{StaticResource label}"/>
+         </Grid>
+         <ListBox x:Name="SiteRows" MaxHeight="175" SelectedValuePath="Key" AutomationProperties.Name="已记住的官网" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+          <ListBox.ItemTemplate>
+           <DataTemplate>
+            <Grid>
+             <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition/></Grid.ColumnDefinitions>
+             <TextBlock Text="{Binding Key}" ToolTip="{Binding Key}" Margin="0,0,10,0" TextTrimming="CharacterEllipsis" FontSize="13"/>
+             <TextBlock Text="{Binding Host}" ToolTip="{Binding Host}" Grid.Column="1" TextTrimming="CharacterEllipsis" FontSize="13" Foreground="#40644D"/>
+            </Grid>
+           </DataTemplate>
+          </ListBox.ItemTemplate>
+         </ListBox>
+         <TextBlock x:Name="SiteEmpty" Text="还没有记住的官网" Foreground="#5C715B" HorizontalAlignment="Center" Margin="0,12,0,14"/>
+        </StackPanel>
+       </Border>
+       <StackPanel x:Name="SiteActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+        <Button x:Name="ForgetSite" Content="忘记选中项" FontSize="13" Foreground="#40644D" IsEnabled="False" AutomationProperties.Name="忘记选中的官网"/>
+        <Button x:Name="ClearSites" Content="清空官网记忆" FontSize="13" Foreground="#A53C28" IsEnabled="False"/>
+       </StackPanel>
+       <Grid x:Name="SiteClearPrompt" Visibility="Collapsed" Margin="0,6,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="清空所有官网记忆？此操作无法撤销。" TextWrapping="Wrap" FontSize="13" Foreground="#87401E" VerticalAlignment="Center"/>
+        <Button x:Name="ConfirmClearSites" Grid.Column="1" Content="确认清空" Foreground="#A53C28" Background="#FADEBF" FontSize="13" AutomationProperties.Name="确认清空官网记忆"/>
+        <Button x:Name="CancelClearSites" Grid.Column="2" Content="取消" Foreground="#40644D" FontSize="13" Margin="5,0,0,0" AutomationProperties.Name="取消清空官网记忆"/>
+       </Grid>
+      </StackPanel>
+      <TextBlock x:Name="SiteStatus" Visibility="Collapsed" Foreground="#87401E" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
      </StackPanel>
     </Border>
     <Border x:Name="RecentPageCard" Background="#ECF2E6" CornerRadius="9" Padding="13,9" Margin="0,6,0,2">

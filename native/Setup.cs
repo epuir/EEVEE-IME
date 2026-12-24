@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.65.4.0")]
+[assembly:AssemblyVersion("2.66.0.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -378,7 +378,9 @@ static class Setup {
             if(args.Contains("--machine-add")){MachineInstall();return 0;}
             if(args.Contains("--machine-remove")){MachineRemove();return 0;}
             if(!automatic&&!args.Contains("--enable")){
-                if(MessageBox.Show(remove?"要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。":"将 EEVEE输入法安装到 Program Files 并加入简体中文输入法列表。现有输入法会保留。是否继续？",name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
+                const string notice="将 EEVEE输入法安装到 Program Files 并加入简体中文输入法列表。现有输入法会保留。\n\n"+
+                    "新用户默认使用 Codex。停顿补全会向 OpenAI 发送输入和相关前文，提交 AI 指令时默认附当前窗口截图，消耗账号额度。可在设置中关闭。升级保留原设置。\n\n是否继续？";
+                if(MessageBox.Show(remove?"要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。":notice,name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
             }
             bool migrate=!remove&&File.Exists(Target("EeveeTip-x64.dll"))&&!File.Exists(Target("EeveeBridge-x64.dll"));
             // Once the stable keyboard is enabled, an engine update needs no

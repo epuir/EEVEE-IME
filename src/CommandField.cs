@@ -91,18 +91,21 @@ namespace EeveeIme {
       });
       return await Task.WhenAny(check,Task.Delay(350)).ConfigureAwait(false)==check&&await check.ConfigureAwait(false);
     }
-    static FieldKind Read(Native.Target t,FieldKind scope,out FocusBox box,out int[] runtime){
-      box=null;runtime=null;
+    static FieldKind Read(Native.Target t,FieldKind scope,out FocusBox box,out int[] runtime,out bool? cocosConsole){
+      box=null;runtime=null;cocosConsole=null;
       try{
         if(!Current(t))return FieldKind.Protected;
         var el=AutomationElement.FocusedElement;
         if(el==null||el.Current.ProcessId!=t.Process)return scope;
         if(el.Current.IsPassword)return FieldKind.Protected;
         var type=el.Current.ControlType;
+        if(CocosFocus.IsApp(t.App)&&(type==ControlType.Spinner||type==ControlType.ComboBox))cocosConsole=false;
         if(type!=ControlType.Edit&&type!=ControlType.ComboBox&&type!=ControlType.Document)return scope;
         bool doc=type==ControlType.Document;
         if(doc){
           if(t.Selection==null&&scope!=FieldKind.Address)box=Locate(t,el,true);
+          if(scope==FieldKind.Text&&CocosFocus.IsApp(t.App)&&el.Current.HasKeyboardFocus)
+            cocosConsole=CocosFocus.Identify(el.Current.AutomationId,el.Current.ClassName,el.Current.Name);
           return scope;
         }
         try{if(el.Current.HasKeyboardFocus)runtime=el.GetRuntimeId();}catch{}
@@ -136,23 +139,28 @@ namespace EeveeIme {
           }catch{}
         }
         if(t.Selection==null&&detected!=FieldKind.Address)box=Locate(t,el,doc);
+        if(detected==FieldKind.Text&&type==ControlType.Edit&&CocosFocus.IsApp(t.App))
+          cocosConsole=CocosFocus.Read(t,el,id,cls,label);
         return detected;
       }catch{return scope;}
       finally{probes.Release();}
     }
     internal static async Task<FieldKind> Detect(Native.Target t,FieldKind scope,CancellationToken ct){
+      if(t!=null)t.CocosConsole=null;
       if(!Current(t))return FieldKind.Protected;
       t.DialogueField=FieldKey(t,scope,null,Native.SingleEditor(t));
       if(!probes.Wait(0))return scope;
       var probe=Task.Run(()=>{
-        var kind=Read(t,scope,out var box,out var runtime);
-        return new{kind,box,runtime};
+        var kind=Read(t,scope,out var box,out var runtime,out var cocosConsole);
+        return new{kind,box,runtime,cocosConsole};
       });
       var done=await Task.WhenAny(probe,Task.Delay(320,ct)).ConfigureAwait(false);
       ct.ThrowIfCancellationRequested();
       if(!Current(t))return FieldKind.Protected;
       var result=done==probe?await probe.ConfigureAwait(false):null;
       var kind=result?.kind??scope;
+      // A late UIA lookup must never update a request after the timeout.
+      if(kind==FieldKind.Text)t.CocosConsole=result?.cocosConsole;
       t.DialogueField=FieldKey(t,kind,result?.runtime,Native.SingleEditor(t));
       if(kind==FieldKind.Protected||kind==FieldKind.Address)t.Selection=null;
       else if(t.Selection==null)t.Selection=result?.box??Native.CaretPosition(t);
@@ -190,7 +198,7 @@ namespace EeveeIme {
       "目标宽泛时优先提供可直接使用的选择，遵循本轮候选格式。若缺少不可替代的信息，先输出 "+AskTag+
       " 再问用户一个最有用的简短问题。收到补充后继续原请求。只在向操作者澄清时用此标记，代写问句时不要用。"+
       "不能冒充已打开页面、已发送消息或已操作应用。";
-    internal const string AddressRule="浏览器地址栏用于导航。自行理解要到达的目的地。可开放探索时优先选择能直接体验的具体网页，避免介绍文章和搜索结果页。"+
+    internal const string AddressRule=SiteNavigation.Rules+"浏览器地址栏用于导航。自行理解要到达的目的地。可开放探索时优先选择能直接体验的具体网页，避免介绍文章和搜索结果页。"+
       "不要擅自限定城市或推测位置。先用 search_public_web 查证，根据候选规则给出本轮可核对的完整 HTTP(S) 网址。没有候选规则时只输出一个网址。"+
       "若确实需要补充条件才可导航，用 "+AskTag+" 提问，不要伪造网址。";
     internal static string Rules(FieldKind field,string app,bool image){

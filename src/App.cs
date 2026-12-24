@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.65.4.0")]
+[assembly: AssemblyVersion("2.66.0.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -35,6 +35,9 @@ namespace EeveeIme{
           var newFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
           var userModel=Path.Combine(newFolder,"llm");
           if(!ModelService.Installed&&File.Exists(Path.Combine(userModel,"llama-server.exe")))ModelService.Folder=userModel;
+          // An imported JianYu API profile stays available as an alternative
+          // without changing a new EEVEE user's selected provider.
+          PanelApp.InitializeDefaults(newFolder);
           string previous=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianYu","AI");
           if(!File.Exists(ModelProfile.SettingsPath(newFolder))&&File.Exists(ModelProfile.SettingsPath(previous))&&!File.Exists(Path.Combine(newFolder,".migrated"))){
             try{
@@ -96,6 +99,7 @@ namespace EeveeIme{
     void On(string id,Action action){B(id).Click+=(sender,e)=>action();}
     readonly MemoryBook memory;
     readonly OwnerMemory owner;
+    readonly SiteMemory sites;
     readonly HabitStore habits;
     Language engine;
     readonly TextBox keys,context,newKey,newText;
@@ -116,6 +120,7 @@ namespace EeveeIme{
       system=enable;
       memory=new MemoryBook(folder);
       owner=new OwnerMemory(folder,enable);
+      sites=new SiteMemory(folder);
       habits=new HabitStore(folder);
       using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
         Window=(Window)XamlReader.Load(stream);
@@ -127,7 +132,7 @@ namespace EeveeIme{
       choices=Get<ListBox>("Options");entries=Get<ListBox>("Entries");
       InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();
       if(system)RecentPages.UseCodex(profile.Codex());
-      InitRecentPageSettings();
+      InitRecentPageSettings();InitSiteMemorySettings();
       InitOwnerPanel();
       Window.Deactivated+=(s,e)=>commandTarget=null;
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
@@ -409,14 +414,19 @@ namespace EeveeIme{
         if(Copy(txt)){Remember(txt,null);if(learn)RecordConfirmed(spelling,wasFull,txt,AppScope.Panel);}
         ModelHint();return;
       }
+      var siteTurn=writing&&!raw&&target.Field==FieldKind.Address?panelTurn:null;
+      bool consoleCode=writing&&!raw&&(choices.SelectedItem as Candidate)?.ConsoleCode==true;
+      int siteIndex=choices.SelectedIndex;
       if(writing)pending?.Cancel();
       transferring=true;
       var anchor=target;target=null;Window.Hide();
       bool ok=false;
-      try{ok=await Native.Insert(anchor,txt);}catch{ok=false;}
+      try{ok=await Native.Insert(anchor,txt,consoleCode);}catch{ok=false;}
       transferring=false;
       if(ok){
         if(!writing)Remember(txt,anchor);
+        if(!string.IsNullOrEmpty(siteTurn)&&Native.SiteWindow(anchor))
+          sites.Confirm(anchor.DialogueField!=null?anchor.Process.ToString():"panel",siteTurn,siteIndex,txt);
         if(learn)RecordConfirmed(spelling,wasFull,txt,anchor.App);
         keys.Clear();context.Clear();ContextVisible(false);Footer();
       }else{

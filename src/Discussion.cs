@@ -185,7 +185,7 @@ namespace EeveeIme {
     // editor. A failed presentation must not consume a usable preview.
     internal async Task<string> DeliverChat(Discussion request,string result,CancellationToken ct,bool supported=true){
       if(result==Discussion.Opened)return Discussion.Acknowledge(await OpenChat(request,ct).ConfigureAwait(false),supported);
-      if(request?.Explanation!=null&&(result.StartsWith("+",StringComparison.Ordinal)||result.StartsWith("~@",StringComparison.Ordinal)||result.StartsWith("~#",StringComparison.Ordinal))){
+      if(request?.Explanation!=null&&(result.StartsWith("+",StringComparison.Ordinal)||result.StartsWith("~@",StringComparison.Ordinal)||result.StartsWith("~#",StringComparison.Ordinal)||result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal))){
         ct.ThrowIfCancellationRequested();
         var opened=await OpenChat(request.Explanation,ct).ConfigureAwait(false);
         if(opened!=Discussion.Opened){

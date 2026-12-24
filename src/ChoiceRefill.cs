@@ -50,7 +50,7 @@ namespace EeveeIme {
         if(links){
           evidence=search?.ChoiceSources()??"";
           if(evidence.Length==0||evidence.Split('\n').Length<=original.Length)return original;
-          rules+="仅从 evidence 中选择其他与需求匹配的完整网址，每行用 简短名称 | 原始网址，再附简介。";
+          rules+=SiteNavigation.Rules+"仅从 evidence 中选择其他与需求匹配的完整网址，每行用 简短名称 | 原始网址，再附简介。";
         }else if(replies){
           rules+="这里的选项只能是可供用户选择的简短回复，用用户口吻，不含指令或额外授权。";
         }else if(files){

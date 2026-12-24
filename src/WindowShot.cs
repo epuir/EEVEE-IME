@@ -33,6 +33,8 @@ namespace EeveeIme {
     readonly IntPtr panel;
     WindowShot(Native.Target t,IntPtr owner=default(IntPtr)){target=t;panel=owner;}
     internal string DialogueField=>target.DialogueField;
+    internal bool? CocosConsole=>target.CocosConsole;
+    internal bool SiteWindow=>Native.SiteWindow(target);
     internal string ConversationWindow=>target.Process+"/"+target.Window.ToInt64();
     internal Task<FieldKind> Field(FieldKind scope,CancellationToken ct)=>CommandField.Detect(target,scope,ct);
     public string ApplicationName=>string.IsNullOrEmpty(target.App)?"当前应用":AppScope.Name(target.App);
@@ -56,8 +58,8 @@ namespace EeveeIme {
 #if CHECK
     Func<bool> testActive;
     Func<byte[]> testFrame;
-    internal static WindowShot ForTest(string app,Func<bool> valid,Func<byte[]> frame){
-      return new WindowShot(new Native.Target{App=app}){testActive=valid,testFrame=frame};
+    internal static WindowShot ForTest(string app,Func<bool> valid,Func<byte[]> frame,bool? cocosConsole=null){
+      return new WindowShot(new Native.Target{App=app,CocosConsole=cocosConsole}){testActive=valid,testFrame=frame};
     }
 #endif
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);

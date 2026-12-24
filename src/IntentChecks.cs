@@ -66,8 +66,23 @@ namespace EeveeIme {
               if(probe.Refill!=null)await probe.MoreChoices(System.Threading.CancellationToken.None);
               Console.WriteLine("First "+firstTime+"ms complete "+watch.ElapsedMilliseconds+"ms");
               Assert(firstUrl!=null&&firstUrl==probe.Options[0].Value,"First selectable URL keeps its position");
-              Assert(!probe.Open&&probe.ChoosingLink&&probe.Options?.Length>=2,"Verified destinations precede clarification");
-              foreach(var row in probe.Options)Assert(evidence.VerifiedLink(row.Value)==row.Value,"Verified "+row.Display);
+              var home=SiteNavigation.Direct(sample);
+              if(home!=null)Assert(firstUrl==home.Value&&wire.Contains("官网直达"),"Official homepage before search results");
+              var expected=Environment.GetEnvironmentVariable("EEVEE_NAV_EXPECTED");
+              if(!string.IsNullOrEmpty(expected))Assert(firstUrl==expected,"Requested homepage is the first result");
+              int minimum=home==null&&string.IsNullOrEmpty(expected)?2:1;
+              Assert(!probe.Open&&probe.ChoosingLink&&probe.Options?.Length>=minimum,"Verified destinations precede clarification");
+              foreach(var row in probe.Options)Assert(row.Value==home?.Value||evidence.VerifiedLink(row.Value)==row.Value,"Verified "+row.Display);
+              var again=Environment.GetEnvironmentVariable("EEVEE_NAV_RECALL");
+              if(!string.IsNullOrEmpty(again)){
+                Assert(panel.TestSites.Receipt("test-address","ic\t"+wire.Split('\t')[1]+"\t0"),"Simulated successful site commit");
+                Assert(new SiteMemory(folder).Begin(again,"new-process")?.Recall==firstUrl,"Persisted homepage");
+                watch.Restart();
+                var repeat=await panel.TestAddress(again,null,new Discussion{CanChoose=true},fieldKey:key);
+                Console.WriteLine("Recall "+watch.ElapsedMilliseconds+"ms -> "+repeat);
+                Assert(repeat.EndsWith(firstUrl)&&repeat.Contains("官网记忆")&&!repeat.Contains("已联网")&&panel.LastNavigation==evidence,
+                  "No second search or model call");
+              }
               code=0;return;
             }
             const string text="我想玩游戏了";

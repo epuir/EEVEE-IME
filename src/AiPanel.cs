@@ -23,6 +23,27 @@ namespace EeveeIme{
     volatile Native.Target commandTarget;
     Thinking imeProThinking;
     const string ImeOptions=@"Software\EEVEE-IME";
+    // Seed once, before opening the habit DB. Older profiles can legitimately
+    // have no owner file (Clear) or no screenshot flag (previously opt-in).
+    internal static void InitializeDefaults(string folder,Func<string,object> read,Action<string,int> write){
+      if(read("UseCodex")!=null||read("CodexWritingShot")!=null||File.Exists(ModelProfile.SettingsPath(folder))||
+        new[]{HabitStore.FileName,OwnerMemory.FileName,TaskBook.FileName,"sites.v1","phrases.json",".migrated"}
+          .Any(name=>File.Exists(Path.Combine(folder,name))))return;
+      new OwnerMemory(folder).Configure(true,true,"",0,0);
+      // Both TSF architectures and the panel read the same values. Select
+      // the provider last, after the per-user profile is ready.
+      write("CodexWritingShot",1);
+      write("UseCodex",1);
+    }
+    internal static void InitializeDefaults(string folder){
+      try{
+        using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+          InitializeDefaults(folder,options.GetValue,(key,value)=>options.SetValue(key,value));
+      }catch(Exception ex)when(ex is IOException||ex is UnauthorizedAccessException||
+        ex is System.Security.SecurityException||ex is InvalidOperationException){
+        // Leave local typing available when the profile cannot be initialized.
+      }
+    }
     bool imeHints=true;
     FieldHintMonitor fieldHints;
     bool SetFieldHints(bool enabled){
@@ -41,27 +62,32 @@ namespace EeveeIme{
       }
       imeHints=enabled;return true;
     }
+    void ReadImeOptions(Func<string,object,object> read){
+      commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
+      PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
+      imeHints=(int)read("FieldHints",1)!=0;
+      imeContext=(int)read("ContextEpoch",1)!=0;
+      imeAuto=(int)read("AutoLocal",1)!=0;
+      writingShot=(int)read("CodexWritingShot",0)==1;
+      if((int)read("UseCodex",0)==1){
+        profile=ModelProfile.Preset(4);
+        profile.Auto=(int)read("CodexPanelAuto",1)!=0;
+        profile.Recall=(int)read("CodexRecall",1)!=0;
+      }
+      int effort=(int)read("DeepSeekProThinking",0);
+      if(Enum.IsDefined(typeof(Thinking),effort))imeProThinking=(Thinking)effort;
+    }
     void LoadImeOptions(){
-#if !CHECK
+#if CHECK
+      if(TestOptions!=null)ReadImeOptions(TestOptions);
+#else
       try{
         using(var options=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ImeOptions)){
-          if(options!=null){
-            PanelMotion.Talk=(int)options.GetValue("BuddySpeech",1)!=0;
-            imeHints=(int)options.GetValue("FieldHints",1)!=0;
-            imeContext=(int)options.GetValue("ContextEpoch",1)!=0;
-            imeAuto=(int)options.GetValue("AutoLocal",1)!=0;
-            writingShot=(int)options.GetValue("CodexWritingShot",0)==1;
-            if((int)options.GetValue("UseCodex",0)==1){
-              profile=ModelProfile.Preset(4);
-              profile.Auto=(int)options.GetValue("CodexPanelAuto",1)!=0;
-              profile.Recall=(int)options.GetValue("CodexRecall",1)!=0;
-            }
-            int effort=(int)options.GetValue("DeepSeekProThinking",0);
-            if(Enum.IsDefined(typeof(Thinking),effort))imeProThinking=(Thinking)effort;
-          }
+          if(options!=null)ReadImeOptions(options.GetValue);
         }
       }catch{imeContext=imeAuto=false;}
 #endif
+      InitCommandLength();
       var speech=Get<CheckBox>("BuddySpeech");
       speech.IsChecked=PanelMotion.Talk;
       speech.Click+=(s,e)=>{
@@ -196,6 +222,7 @@ namespace EeveeIme{
       Label("ActiveName").Text=HasKey?profile.Name()+"  ·  模型":"连接 OpenAI";
       B("ModelMenu").ToolTip=profile.Model+"  ·  更换模型与接口";
       Label("ModelTip").Text=!HasKey?"连接 OpenAI、DeepSeek 或其他兼容服务，开启智能补全。":
+        profile.Codex()&&!CodexText.Installed?"本地快选可用。请安装并登录 Windows 版 Codex 以使用 AI。":
         profile.Auto?profile.Name()+" 会在停笔后补全，也可按 "+KeyHint("PanelComplete")+" 手动补全。":
         "按 "+KeyHint("PanelComplete")+" 用 "+profile.Name()+" 补全整句。";
     }
@@ -223,7 +250,8 @@ namespace EeveeIme{
       Show("ApiFields",!p.Extended());Show("LocalInfo",p.Extended());Show("ThinkingOptions",i==1);
       Get<CheckBox>("ImeAuto").Content=p.Codex()?"普通打字和指令草稿停顿后用 Codex 补全，消耗账号额度":"停顿后自动用本机千问补全，未安装时只用快选";
       Label("LocalInfo").Text=p.Codex()?
-        "使用 ChatGPT 额度。发送拼音、锁定字及已开启的前文、任务和项目背景。":
+        (!CodexText.Installed?"请先安装并登录 Windows 版 Codex。仍可用本地快选。":
+        "使用 ChatGPT 额度。发送拼音、锁定字及已开启的前文、任务和项目背景。"):
         ModelService.Installed?"已找到 "+ModelService.LocalName+"。按需加载，空闲约 5 分钟后释放。":"未找到完整的本机千问模型。请检查两个权重分片，或手动选择 API。";
       ProviderUseHint(i);
       Label("ProfileStatus").Text=i==2?"兼容 Chat Completions，可填写 /v1 或完整请求地址。":i==0?"使用 OpenAI API 密钥。保存后才会启用。":"";
@@ -298,6 +326,7 @@ namespace EeveeIme{
     }
     async void Expand(bool auto){
       if(currentPage!="Compose"||WritingMode||keys.Text.Trim().Length==0||generating)return;
+      if(auto&&profile.Codex()&&!CodexText.Installed)return;
       if(!HasKey){if(!auto)Settings();return;}
       if(!auto&&aiRequest!=null&&B("Expand").Content.ToString()=="停止"){CancelExpand();ModelHint();return;}
       if(!auto)userPicked=false;

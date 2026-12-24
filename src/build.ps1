@@ -20,10 +20,13 @@ if($Check -or $Bench){
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = (Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $opts = @('/nologo','/langversion:latest','/codepage:65001','/optimize+','/platform:x64','/deterministic+')
+if(!$Bench){
+ $opts+="/r:$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Management.Automation\v4.0_3.0.0.0__31bf3856ad364e35\System.Management.Automation.dll"
+}
 foreach($ref in @('System.dll','System.Core.dll','System.Security.dll','System.Net.Http.dll','WPF\UIAutomationClient.dll','WPF\UIAutomationTypes.dll','netstandard.dll','System.Xml.dll','System.IO.Compression.dll','System.Xaml.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll')) {
  $opts+="/r:$fx\$ref"
 }
-foreach($ref in (Get-ChildItem -LiteralPath "$dir\runtime" -Filter '*.dll' | Where-Object {$_.Name -match '^(Microsoft|System)'})) {
+foreach($ref in (Get-ChildItem -LiteralPath "$dir\runtime" -Filter '*.dll' | Where-Object {$_.Name -match '^(Microsoft|System|Esprima\.)'})) {
  $opts+="/r:$($ref.FullName)"
 }
 $opts+="/resource:$PSScriptRoot\phrases.tsv,phrases.tsv"

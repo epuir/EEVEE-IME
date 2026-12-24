@@ -183,6 +183,120 @@ namespace EeveeIme {
           done=await panel.TestAddress("找课程",null,live,fieldKey:"new-topic-test");
           Assert(calls==1&&frames.Count==1&&done==frames[0]&&done.EndsWith(fresh)&&!live.Open&&live.Options.Length==1,
             "Address: exact nominated hit survives ranking timeout without a retry or chat");
+
+          // Simulate a stale continuation and an article that outranks the
+          // destination in search. The first packet is already selectable.
+          const string home="https://www.bilibili.com/",article="https://news.example.com/bilibili";
+          foreach(bool streamArticle in new[]{true,false}){
+            var key="named-site-"+streamArticle;
+            book.Dialogues.Complete(null,"msedge.exe","test-address","","找游戏攻略","游戏资讯",null,
+              CancellationToken.None,visit:book.Dialogues.BeginField(null,"test-address",key));
+            var packets=new List<string[]>();
+            var named=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=streamArticle,
+              Progress=(packet,rows)=>packets.Add(rows.Select(row=>row.Value).ToArray())};
+            client.TestCodex=(role,body,image,token,update)=>{
+              if(client.TestSearch==null)return Task.FromResult("NONE");
+              Assert(!body.Contains("找游戏攻略")&&!role.Contains(DialogueBook.ReopenRules)&&image==null,
+                "Address: standalone site skips unrelated history and does not send an image");
+              if(!streamArticle){
+                client.TestSearch.NavigationSources(ActionFor("B站"),new[]{Hit(article,"B站功能介绍")});
+                return Task.FromResult(article);
+              }
+              if(packets.Count!=1||packets[0].Single()!=home)throw new Exception("Home blocked on web search");
+              client.TestSearch.NavigationSources(ActionFor("B站"),new[]{Hit(article,"B站功能介绍"),Hit(home,"哔哩哔哩")});
+              string partial=CommandChoice.Tag+"\n功能介绍 | "+article+"\n";
+              update(partial);
+              return Task.FromResult(partial+"哔哩哔哩 | "+home);
+            };
+            var wire=await panel.TestAddress("我想看b站了",null,named,fieldKey:key);
+            Assert(!named.Open&&wire.Contains(home)&&(!wire.Contains(article)||wire.IndexOf(home,StringComparison.Ordinal)<wire.IndexOf(article,StringComparison.Ordinal)),
+              "Address: named website outranks third-party news even after a prior turn, streaming="+streamArticle);
+            if(streamArticle)Assert(packets.Count>0&&packets.All(urls=>urls.First()==home&&urls.Count(u=>u==home)==1)&&
+              named.Options.Select(row=>row.Value).SequenceEqual(new[]{home,article})&&named.Options[1].Label=="news.example.com",
+              "Address: first packet offers the homepage, related coverage stays available second, no duplicate homepage");
+          }
+          const string video=home+"video/BV1abc123456/";
+          client.TestCodex=(role,body,image,token,update)=>{
+            if(client.TestSearch==null)return Task.FromResult("NONE");
+            client.TestSearch.NavigationSources(ActionFor("B站 摄影入门"),new[]{Hit(home,"哔哩哔哩"),Hit(video,"摄影入门教学视频")});
+            return Task.FromResult(video);
+          };
+          var specific=await panel.TestAddress("我想看B站上的摄影入门教学视频",null,new Discussion{CanChoose=true});
+          Assert(specific.Contains(video)&&specific.IndexOf(home,StringComparison.Ordinal)==specific.IndexOf(video,StringComparison.Ordinal),
+            "Address: keep a requested on-site video ahead of the generic homepage");
+
+          string prior=book.Dialogues.Complete(null,"msedge.exe","test-address","","去视频网站学摄影","推荐首页",null,CancellationToken.None);
+          var rejectedSite=new Discussion{CanChoose=true,ParentChoice=-1};
+          client.TestCodex=(role,body,image,token,update)=>{
+            if(client.TestSearch==null)return Task.FromResult("NONE");
+            if(!role.Contains(CommandChoice.Different)||!body.Contains("去视频网站学摄影"))throw new Exception("Lost prior request");
+            client.TestSearch.NavigationSources(ActionFor(home),new[]{Hit(home,"哔哩哔哩"),Hit(video,"另一门摄影课")});
+            return Task.FromResult(video);
+          };
+          var adjusted=await panel.TestAddress("B站",null,rejectedSite,parent:prior);
+          Assert(adjusted.EndsWith(video)&&!adjusted.Contains("官网直达"),"Address: explicit rejection uses the platform as a refinement");
+          var memory=panel.TestSites;
+          string receipt=null;
+          var fast=new Discussion{CanChoose=true,StreamChoices=true,Progress=(packet,rows)=>{
+            if(receipt==null)receipt="ic\t"+packet.Split('\t')[1]+"\t0";
+          }};
+          client.TestCodex=(role,body,image,token,update)=>{
+            Assert(receipt!=null&&memory.Snapshot().Length==0,"Site: preview and highlight cannot train");
+            Assert(!memory.Receipt("wrong-process",receipt)&&!memory.Receipt("test-address",receipt+"0"),
+              "Site: wrong owner and malformed receipt ignored");
+            Assert(memory.Receipt("test-address",receipt)&&!memory.Receipt("test-address",receipt),
+              "Site: commit during first packet is accepted exactly once, before ranking completes");
+            return Task.FromResult("NONE");
+          };
+          await panel.TestAddress("我想看b站了",null,fast);
+          Assert(memory.Snapshot().Single().Value==home,"Site: Bilibili selection stored");
+          int lookupsBeforeRecall=0;
+          client.TestCodex=(role,body,image,token,update)=>{lookupsBeforeRecall++;throw new Exception("Cache miss");};
+          var hit=await panel.TestAddress("打开哔哩哔哩官网",null,new Discussion{CanChoose=true},fieldKey:"named-site-True");
+          Assert(hit.Contains("官网记忆")&&!hit.Contains("已联网")&&hit.EndsWith(home)&&lookupsBeforeRecall==0,
+            "Site: recall across aliases without a planner, topic request, search or refill");
+          Assert(new SiteMemory(folder).Begin("去B站","new-process")?.Recall==home&&
+            !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(folder,"sites.v1"))).Contains("bilibili"),
+            "Site: encrypted address survives process restart");
+          Assert(memory.Begin("看B站的摄影教程","test-address")?.Recall==null,"Site: specific content is not a shortcut");
+          memory.Enabled=false;
+          Assert(new SiteMemory(folder).Begin("去B站","test-address")==null,"Site: paused after restart");
+          memory.Enabled=true;
+          Click("ManageSites");
+          var siteList=panel.Get<ListBox>("SiteRows");
+          siteList.SelectedIndex=0;
+          Assert(siteList.Items.Count==1&&siteList.SelectedValue is string&&panel.Get<Button>("ForgetSite").IsEnabled,
+            "Site: settings list offers only the confirmed entry");
+          Click("ForgetSite");Click("ManageSites");
+          Assert(new SiteMemory(folder).Snapshot().Length==0&&memory.Begin("打开B站","a")?.Recall==null,"Site: forget one site");
+          const string douban="https://www.douban.com/";
+          client.TestCodex=(role,body,image,token,update)=>{
+            if(client.TestSearch==null)return Task.FromResult("NONE");
+            client.TestSearch.NavigationSources(ActionFor("豆瓣"),new[]{Hit(article,"豆瓣新闻"),Hit(douban,"豆瓣")});
+            return Task.FromResult(CommandChoice.Tag+"\n新闻 | "+article+"\n官网 | "+douban);
+          };
+          async Task<string> OfferSite(){
+            var result=await panel.TestAddress("打开豆瓣",null,new Discussion{CanChoose=true,StreamChoices=true});
+            return "ic\t"+result.Split('\t')[1]+"\t";
+          }
+          string news=await OfferSite();
+          Assert(!memory.Receipt("test-address",news+"0")&&!memory.Receipt("test-address",news+"1")&&memory.Snapshot().Length==0,
+            "Site: article cannot train or be replayed as another selection");
+          string stale=await OfferSite();
+          memory.Clear();
+          Assert(!memory.Receipt("test-address",stale+"1"),"Site: clear revokes old cards");
+          string other=await OfferSite();
+          Assert(memory.Receipt("test-address",other+"1")&&memory.Begin("我想去豆瓣","later")?.Recall==douban,
+            "Site: learn a non-built-in homepage from the second choice");
+          foreach(var invalid in new[]{douban+"?id=1",douban+"#/page",article,"https://www.douban.com.example.org/","https://login.example.org/"}){
+            var lookup=PublicSearch.For("打开豆瓣");lookup.CanChoose=true;lookup.AddressBar("chrome.exe");
+            lookup.NavigationSources(ActionFor("豆瓣"),new[]{Hit(invalid,"豆瓣新闻")});
+            Assert(!lookup.SiteMatch("豆瓣",invalid),"Site: avoid unrelated or non-home link "+invalid);
+          }
+          Click("ManageSites");Click("ClearSites");Click("CancelClearSites");
+          Assert(memory.Snapshot().Length==1,"Site: cancel clear keeps the address");
+          Click("ClearSites");Click("ConfirmClearSites");Click("ManageSites");
+          Assert(new SiteMemory(folder).Snapshot().Length==0,"Site: clear from settings removes persisted addresses");
           frames.Clear();
           using(var cancelLive=new CancellationTokenSource()){
             var stream=new Discussion{CanChoose=true,StreamChoices=true,Progress=(packet,rows)=>{frames.Add(packet);cancelLive.Cancel();}};

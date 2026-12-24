@@ -19,12 +19,33 @@ namespace EeveeIme {
     const string LoginMessage="请先在 Codex 中使用 ChatGPT 账号登录";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false);
 
+    // Warm-up and manual connections already look up the Windows package.
+    // After a miss, retry on demand at most once every 30 seconds.
+#if CHECK
+    internal static bool Installed=true;
+#else
+    static volatile int missingAt;
+    internal static bool Installed {
+      get{
+        int last=missingAt;
+        return last==0||unchecked((uint)(Environment.TickCount-last))>=30000&&Executable()!=null;
+      }
+    }
+#endif
+
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern int GetPackagesByPackageFamily(string family,ref uint count,IntPtr names,ref uint length,IntPtr buffer);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern int GetPackagePathByFullName(string name,ref uint length,StringBuilder path);
 
     internal static string Executable(){
+      var exe=FindExecutable();
+#if !CHECK
+      missingAt=exe==null?Environment.TickCount:0;
+#endif
+      return exe;
+    }
+    static string FindExecutable(){
       uint count=0,size=0;
       if(GetPackagesByPackageFamily(Family,ref count,IntPtr.Zero,ref size,IntPtr.Zero)!=122||
          count==0||count>128||size>65536)return null;

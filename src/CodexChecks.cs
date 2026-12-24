@@ -139,6 +139,13 @@ namespace EeveeIme {
       Click("SaveModel");Click("ModelMenu");Snap("codex-settings");Click("SettingsBack");
       Assert(File.ReadAllText(ModelProfile.SettingsPath(folder))==old,"Codex preserves the previous encrypted settings");
       const string raw="jtwsyqcfm";
+      CodexText.Installed=false;
+      try{
+        var offline=await panel.TestIme('q',raw);
+        var skipped=await panel.TestIme('a',raw);
+        Assert(offline.StartsWith("+\t")&&offline.Split('\t').Length>2&&skipped=="!\t"&&calls==0,
+          "No Codex installed: keep local candidates, skip automatic requests");
+      }finally{CodexText.Installed=true;}
       var quick=await panel.TestIme('q',raw);
       Assert(quick.StartsWith("*\t")&&calls==0,"Codex mode keeps instant results offline");
       var auto=await panel.TestIme('a',raw,before:"今天有空，",last:"试试",app:"dingtalk.exe");
@@ -230,6 +237,7 @@ namespace EeveeIme {
       await CheckFieldHints();
       await CheckCommandFields(client,ToggleShot);
       await CheckTerminalCommands(client,ToggleShot);
+      await CheckCocosConsole(client,ToggleShot);
       await CheckRecentPages(client);
       await CheckOwnerMemory(client,ToggleShot);
       await CheckReopen(client);
