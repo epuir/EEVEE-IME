@@ -46,7 +46,7 @@ namespace EeveeIme {
     internal static bool Proposed(string answer)=>answer!=null&&
       (answer.Contains("[[EEVEE_DELETE")||answer.Contains("[[EEVEE_REPLACE"));
     static readonly System.Text.RegularExpressions.Regex lineBreak=new System.Text.RegularExpressions.Regex(@"\r?\n");
-    internal string Verify(string answer,out string replacement,int limit=TerminalCommand.LegacyLimit,Func<string,string> scriptBody=null){
+    internal string Verify(string answer,out string replacement,int limit=TerminalCommand.LegacyLimit,Func<string,string> scriptBody=null,bool terminal=false){
       // Only a terminal can parse a script in the third field. Keep its
       // internal CRLFs verbatim and verify the original range independently.
       var lines=scriptBody==null?answer.Replace("\r\n","\n").Trim('\n').Split('\n'):
@@ -61,7 +61,7 @@ namespace EeveeIme {
         throw new InvalidOperationException("修改建议与输入框原文不符，原文未改");
       replacement=replace?(scriptBody==null?lines[2]:scriptBody(lines[2])):null;
       if(replace&&(!(scriptBody==null?Clean(replacement,limit):TerminalPayload.ValidScript(replacement,limit))||
-         replacement.Contains("\uFFFC")||replacement.Contains("\uFFFD")||replacement==old||DialogueBook.IsSensitive(replacement)))
+         replacement.Contains("\uFFFC")||replacement.Contains("\uFFFD")||replacement==old||(!terminal&&DialogueBook.IsSensitive(replacement))))
         throw new InvalidOperationException("修改建议与输入框原文不符，原文未改");
       return old;
     }

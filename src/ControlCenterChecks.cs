@@ -14,6 +14,11 @@ namespace EeveeIme {
   internal static partial class Checks {
     static async Task CheckHub(){
       bool Shown(string id)=>panel.Get<FrameworkElement>(id).IsVisible;
+      TerminalCenter OpenTerminal(string entry){
+        Assert(Shown(entry)&&panel.Get<Button>(entry).IsEnabled,"Center: visible task entry "+entry);
+        Click(entry);
+        return Application.Current.Windows.OfType<TerminalCenter>().Single();
+      }
       void Go(string button,string page){
         if(!Shown(button)||!panel.Get<Button>(button).IsEnabled)throw new Exception("Unavailable route "+button);
         Click(button);panel.Window.UpdateLayout();
@@ -44,6 +49,32 @@ namespace EeveeIme {
           Go("NavMemory","MemoryPage");Snap("hub-memory");
           Go("WorkingSettings","WorkingPage");Go("WorkingBack","MemoryPage");
           Go("NavHome","HomePage");await Task.Delay(60);Snap("hub-home");
+          var hub=panel.TestHub;
+          var center=OpenTerminal("HomeTerminal");
+          try{
+            Assert(center.IsVisible&&Shown("HomePage")&&!Shown("HomeRunningBadge"),
+              "Center: a window alone is not a running task");
+            center.WindowState=WindowState.Minimized;
+            Go("NavAI","SettingsPage");
+            Assert(center==OpenTerminal("NavTerminal")&&center.WindowState==WindowState.Normal&&Shown("SettingsPage"),
+              "Center: sidebar restores the same task window without navigating away");
+            Assert(center==OpenTerminal("ShowTerminalCenter"),"Center: legacy settings entry reuses the same task window");
+            Go("NavHome","HomePage");
+            Assert(hub.Apply(EffectPlan.Parse("start stars","CMD",hub.Snapshot()))==null&&
+              Shown("HomeRunningBadge")&&panel.Get<TextBlock>("HomeRunningCount").Text=="1",
+              "Center: homepage shows the running count immediately");
+            panel.Window.UpdateLayout();Snap("hub-running");
+            center.Close();
+            Assert(hub.HasTasks&&hub.Control(hub.Snapshot().Single(),"pause")==null&&!Shown("HomeRunningBadge"),
+              "Center: closing the center leaves the task running, then pausing hides the badge");
+            Assert(hub.Control(hub.Snapshot().Single(),"resume")==null&&Shown("HomeRunningBadge")&&
+              !new EffectState{Kind="script",PlaybackStatus="已结束"}.Running,
+              "Center: resumed tasks count, finished scripts do not");
+          }finally{
+            if(center.IsVisible)center.Close();
+            hub.CloseAllTasks();
+          }
+          Assert(!Shown("HomeRunningBadge"),"Center: stopping all tasks clears the count");
           Assert(panel.Get<TextBlock>("HomeTask").Text=="活动联调"&&panel.Get<TextBlock>("HomeSources").Text.Contains("Excel")&&
             panel.Get<TextBlock>("HomeMemoryState").Text.Contains("3 条")&&panel.Get<Image>("HomeBuddy").Source==SkinCatalog.Get(5).Buddy,
             "Center: current skin and permitted task render with recent activity");
@@ -73,9 +104,15 @@ namespace EeveeIme {
           var confirm=panel.Get<Button>("Confirm");
           Assert(confirm.TranslatePoint(new Point(0,confirm.ActualHeight),panel.Window).Y<panel.Window.ActualHeight-40,
             "Center: a contextual candidate does not push confirm off screen");
-          Snap("hub-compact");Click("Clear");Click("ContextButton");
+          Snap("hub-compact");
+          var draft=panel.Get<TextBox>("Keys").Text;
+          OpenTerminal("QuickTerminal").Close();
+          Assert(draft.Length>0&&panel.Get<TextBox>("Keys").Text==draft&&Shown("Keys")&&!Shown("HubSidebar"),
+            "Center: the compact terminal shortcut keeps the draft and composer");
+          Click("Clear");Click("ContextButton");
           Go("HubCenter","HomePage");Go("QuickCompose","Compose");
-          Assert(Shown("HubSidebar")&&!Shown("QuickCompose"),"Center: compose entry keeps navigation in the full window");
+          Assert(Shown("HubSidebar")&&Shown("NavTerminal")&&!Shown("QuickTerminal")&&!Shown("QuickCompose"),
+            "Center: full input window has just the sidebar task shortcut");
         }finally{panel.taskBook=old;panel.HubTestProvider(prior);SkinUI.Apply(skin);}
       }
     }

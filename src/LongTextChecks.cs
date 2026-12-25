@@ -14,10 +14,10 @@ namespace EeveeIme {
   internal static partial class Checks {
     static async Task CheckLongText(ModelService model){
       var ct=CancellationToken.None;
-      string tabbed="  test\r\n\treturn 42;\n"+new string('甲',32000-20);
+      string tabbed="  test\r\n\treturn 42;\n"+new string('甲',Writing.Limit-20);
       string wire="i\t"+tabbed.Replace('\t','\v')+"\t\ts";
       Assert(tabbed.Length==Writing.Limit&&Writing.TryParse(wire,out string txt,out _,out _,nativeText:true)&&txt==tabbed&&
-        !Writing.TryParse(wire,out _,out _,out _),"Long text: 32,000 native characters with CRLF and tabs");
+        !Writing.TryParse(wire,out _,out _,out _),"Long text: 200,000 native characters with CRLF and tabs");
       string article=new string('文',11999)+"🧡\r\n\t"+new string('Z',13000)+"END";
       var input=new LongText(article);
       string role="",body="";
@@ -28,6 +28,14 @@ namespace EeveeIme {
         new Dictionary<string,object>{{"document",id},{"offset",offset}},ct);
       string Find(LongText doc,int id,string query)=>doc.Call("eevee_search_text",
         new Dictionary<string,object>{{"document",id},{"query",query}},ct);
+      var fullDraft=new LongText(tabbed);
+      var all=new StringBuilder();
+      while(all.Length<tabbed.Length){
+        string block=Read(fullDraft,1,all.Length);
+        if(!block.Contains("\n"))break;
+        all.Append(block.Substring(block.IndexOf('\n')+1));
+      }
+      Assert(all.ToString()==tabbed,"Long text: one tool budget can read the entire 200,000-unit draft");
       var copy=new StringBuilder();
       while(copy.Length<article.Length){
         string chunk=Read(input,1,copy.Length);

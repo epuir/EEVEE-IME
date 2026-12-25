@@ -88,7 +88,7 @@ namespace EeveeIme {
     }
   }
 
-  internal sealed class DiscussionWindow {
+  internal sealed partial class DiscussionWindow {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool SetProp(IntPtr hwnd,string name,IntPtr data);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr RemoveProp(IntPtr hwnd,string name);
     const string Composer="EEVEE.Discussion.Input.v1";
@@ -105,6 +105,9 @@ namespace EeveeIme {
     readonly TextBlock notice;
     readonly TextBox input;
     readonly Button send;
+    readonly Button effort;
+    readonly TextBlock effortTimer;
+    int? effortOverride;
     readonly Func<Discussion,string,CancellationToken,Task<Discussion>> submit;
     Discussion last;
     StackPanel activeOptions;
@@ -130,7 +133,7 @@ namespace EeveeIme {
     T Find<T>(string name)where T:FrameworkElement=>(T)View.FindName(name);
     static TextBlock Caption(string text)=>new TextBlock{Text=text,FontSize=12,Foreground=SkinUI.Muted,VerticalAlignment=VerticalAlignment.Center};
     internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index,OwnerMemory owner){
-      last=first;submit=sendTurn;
+      last=first;submit=sendTurn;scope=ScopeOf(first);
       using(var xml=Assembly.GetExecutingAssembly().GetManifestResourceStream("Discussion.xaml"))View=(Window)XamlReader.Load(xml);
       View.ShowActivated=activate;
       var area=SystemParameters.WorkArea;
@@ -153,12 +156,12 @@ namespace EeveeIme {
         };
       }
       View.SetResourceReference(Window.IconProperty,"SkinIcon");
-      string app=AppScope.Name(first.App);
-      var origin=Find<TextBlock>("Origin");
-      origin.Text=app+(first.Title==null?"  ·  独立对话":"  ·  "+first.Title);
-      origin.ToolTip=origin.Text;
+      SetOrigin(first);
+      View.StateChanged+=(s,e)=>ReadOnRestore();
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
       notice=Find<TextBlock>("Notice");input=Find<TextBox>("Input");send=Find<Button>("Send");
+      effort=Find<Button>("ChatEffort");effortTimer=Find<TextBlock>("ChatEffortTimer");
+      InitEffort();
       usage=Find<TextBlock>("Usage");context=Find<TextBlock>("ContextInfo");attach=Find<Button>("Attach");
       fileList=Find<WrapPanel>("Files");editor=Find<Border>("DocumentEditor");fileText=Find<TextBox>("FileText");
       InitializeAttachments();
@@ -176,14 +179,14 @@ namespace EeveeIme {
       Find<Button>("Minimize").Click+=(s,e)=>View.WindowState=WindowState.Minimized;
       var hint=Find<TextBlock>("Hint");
       input.IsKeyboardFocusedChanged+=(s,e)=>MarkInput();
-      View.Activated+=(s,e)=>MarkInput();
+      View.Activated+=(s,e)=>{MarkInput();RefreshEffort();};
       View.Deactivated+=(s,e)=>MarkInput();
       View.Closing+=(s,e)=>{closed=true;MarkInput();};
       View.PreviewKeyDown+=(s,e)=>{
         // Let the active system IME finish composing before interpreting chat keys.
         if(editor.Visibility==Visibility.Visible||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
         if(Shortcuts.Match("ChatCancel",e)&&pending!=null){e.Handled=true;pending.Cancel();return;}
-        if(pending!=null||activeOptions==null||e.IsRepeat)return;
+        if(pending!=null||activeOptions==null||!activeOptions.IsEnabled||e.IsRepeat)return;
         bool reject=Shortcuts.Match("ChatReject",e);
         int index=reject?last.Options.Length:ChoiceKeys.Index("ChatPick",last.Options.Length,e);
         if(index<0&&!input.IsKeyboardFocusWithin){
@@ -194,7 +197,7 @@ namespace EeveeIme {
         e.Handled=true;
         ((Button)activeOptions.Children[index]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       };
-      input.TextChanged+=(s,e)=>{if(!changingChoice)selectedDraft=null;hint.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;Update();};
+      input.TextChanged+=(s,e)=>{if(!changingChoice)selectedDraft=null;hint.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;ReleaseEmptyDraft();Update();};
       input.PreviewKeyDown+=async(s,e)=>{
         if(e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
         if(Shortcuts.Match("ChatNewline",e)){
@@ -216,7 +219,7 @@ namespace EeveeIme {
       };
       send.Click+=async(s,e)=>{if(pending!=null)pending.Cancel();else await Send();};
       View.Closed+=(s,e)=>{closed=true;pending?.Cancel();};
-      View.Loaded+=(s,e)=>{history.ScrollToHome();if(activate)input.Focus();};
+      View.Loaded+=(s,e)=>{if(turns.Children.Count<=2)history.ScrollToHome();if(activate)input.Focus();};
       if(first.Answer!=null){
         Message(first.Question,true,first.Image?"已附原窗口截图":null);
         Message(first.Answer,false,first.Status);
@@ -227,6 +230,34 @@ namespace EeveeIme {
       }
       Ready();
     }
+    // A manual choice belongs to this chat, not to a task or an incoming
+    // command. A window following settings takes a fresh snapshot on send.
+    void InitEffort(){
+      var menu=new ContextMenu{PlacementTarget=effort,Placement=PlacementMode.Top,
+        Background=SkinUI.Paper,Foreground=SkinUI.Ink,BorderBrush=SkinUI.Border};
+      void Add(int? value){
+        var item=new MenuItem{Tag=value,Header=value.HasValue?CodexEffort.Labels[value.Value]:"跟随设置"};
+        item.Click+=(s,e)=>{effortOverride=value;RefreshEffort();};
+        menu.Items.Add(item);
+      }
+      Add(null);menu.Items.Add(new Separator());
+      for(int i=0;i<CodexEffort.Labels.Length;i++)Add(i);
+      menu.Opened+=(s,e)=>{
+        foreach(var item in menu.Items.OfType<MenuItem>()){
+          if(item.Tag==null)item.Header="跟随设置   ·   "+CodexEffort.Labels[CodexEffort.Default];
+          item.IsChecked=Equals(item.Tag,effortOverride);
+        }
+      };
+      menu.Closed+=(s,e)=>{if(!closed&&View.IsActive&&input.IsEnabled&&!input.IsReadOnly)input.Focus();};
+      effort.ContextMenu=menu;
+      effort.Click+=(s,e)=>menu.IsOpen=true;
+      RefreshEffort();
+    }
+    void RefreshEffort(){
+      string label=CodexEffort.Labels[effortOverride??CodexEffort.Default];
+      Find<TextBlock>("ChatEffortLabel").Text="推理 · "+label;
+      effort.ToolTip=(effortOverride.HasValue?"当前聊天":"跟随设置")+" · "+label+"。切换仅对本窗口后续消息生效。";
+    }
     bool CanContinue=>last.LocalProfile||last.Answer==null||!string.IsNullOrEmpty(last.Id);
     string OptionHint()=>ChoiceKeys.Labels("ChatPick",last.Options.Length)+(last.ChoosingLink?
       " 复制网址   ·   不会自动打开":" 选择   ·   可修改，"+Shortcuts.Label("ChatSend")+" 发送");
@@ -234,7 +265,7 @@ namespace EeveeIme {
       var label=Find<TextBlock>("ChatKeyHint");
       label.Text=Shortcuts.Label("ChatSend")+" 发送    "+Shortcuts.Label("ChatNewline")+" 换行";
       if(activeOptions!=null&&CanContinue){
-        if(pending==null&&!last.RejectNext)notice.Text=OptionHint();
+        if(pending==null&&draftParent==null&&!last.RejectNext)notice.Text=OptionHint();
         if(activeOptions.Children.Count>last.Options.Length)
           LabelReject((Button)activeOptions.Children[last.Options.Length]);
       }
@@ -248,6 +279,7 @@ namespace EeveeIme {
       notice.Text=CanContinue?(last.Navigation?"补充要求可继续找网址   ·   仅聊天，不上屏":idle):"本轮未保存，无法继续引用。你仍可复制回答。";
       if(last.Alongside&&CanContinue)notice.Text="在原输入框选词上屏   ·   在这里继续追问";
       if(activeOptions!=null&&CanContinue)notice.Text=OptionHint();
+      if(draftParent!=null)notice.Text=ReplyHint();
       input.IsEnabled=CanContinue;Update();
     }
     void Update(){
@@ -256,6 +288,7 @@ namespace EeveeIme {
       if(pending==null)usage.Text=total.ToString("N0")+" 字符"+(over?" · 超出单次上限":files.Count>0?
         " · "+files.Count+" 份附件":total>LongText.InlineChars?" · 长文按需读取":"");
       send.IsEnabled=pending!=null||CanContinue&&!reading&&!over&&(files.Count!=0||!string.IsNullOrWhiteSpace(input.Text));
+      if(activeOptions!=null)activeOptions.IsEnabled=pending==null&&draftParent==null;
       if(activePages!=null)activePages.IsEnabled=pending==null&&!reading;
       attach.IsEnabled=CanContinue&&!reading&&pending==null;
       fileList.IsEnabled=attach.IsEnabled;
@@ -321,7 +354,7 @@ namespace EeveeIme {
         files.AddRange(batch);RenderFiles();
       }catch(InvalidOperationException ex){notice.Text=ex.Message;}
        catch(Exception){notice.Text="本次未添加文件，请检查文件类型和访问权限。";}
-      finally{reading=false;if(!closed){Update();if(View.IsActive)input.Focus();}}
+      finally{reading=false;if(!closed){ReleaseEmptyDraft();Update();if(View.IsActive)input.Focus();}}
     }
     internal bool HandlePaste(string text){
       if(input.IsReadOnly||text.Length==0)return false;
@@ -361,8 +394,8 @@ namespace EeveeIme {
       }
       var scroll=Find<ScrollViewer>("Attachments");
       scroll.Visibility=files.Count==0?Visibility.Collapsed:Visibility.Visible;scroll.ScrollToEnd();
-      if(files.Count>0)notice.Text="点击附件编辑副本，发送时交给 Codex 按需读取。";
-      else Ready();
+      if(files.Count>0)notice.Text=draftParent!=null?ReplyHint():"点击附件编辑副本，发送时交给 Codex 按需读取。";
+      else{ReleaseEmptyDraft();Ready();}
       Update();
     }
     ChatAttachment editing;
@@ -478,7 +511,7 @@ namespace EeveeIme {
       };
       list.Children.Add(reject);
     }
-    Border Message(string text,bool mine,string meta){
+    Border Message(string text,bool mine,string meta,Border before=null){
       text=text??"";
       bool longText=text.Length>ChatAttachment.PageSize;
       var body=new TextBox{IsReadOnly=true,IsReadOnlyCaretVisible=false,IsTabStop=false,
@@ -542,7 +575,9 @@ namespace EeveeIme {
         CornerRadius=mine?new CornerRadius(14,4,14,14):new CornerRadius(4,14,14,14),
         HorizontalAlignment=mine?HorizontalAlignment.Right:HorizontalAlignment.Stretch,
         Margin=new Thickness(mine?28:0,0,0,13)};
-      turns.Children.Add(card);
+      if(!mine)card.Tag=last.Id;
+      if(before==null)turns.Children.Add(card);
+      else turns.Children.Insert(turns.Children.IndexOf(before),card);
       return card;
     }
     async Task Send(){
@@ -553,11 +588,11 @@ namespace EeveeIme {
       bool standalone=draft.Length==0&&files.Count==1&&files[0].FromPaste;
       string question=standalone?files[0].Text:draft;
       var docs=standalone||files.Count==0?null:files.ToArray();
-      var previous=last;
+      var previous=draftParent??last;
       if(last.Answer==null)turns.Children.Clear();
       var bubble=Message(question,true,docs==null?null:"附件 · "+string.Join("、",docs.Select(f=>f.Name)));
       using(var request=new CancellationTokenSource()){
-        pending=request;if(activeOptions!=null)activeOptions.IsEnabled=false;
+        pending=request;pendingQuestion=bubble;draftParent=null;
         input.Clear();input.IsReadOnly=true;MarkInput();Update();
         Find<ScrollViewer>("Attachments").Visibility=Visibility.Collapsed;
         buddy.Say("我帮你守着","等我抖抖耳朵","让我想想呀");
@@ -568,11 +603,22 @@ namespace EeveeIme {
         // Model callbacks may run outside the dispatcher. Keep one pending
         // cumulative snapshot and let the UI consume it at a bounded rate.
         string update=null,usageUpdate=null;
+        int choice=effortOverride??CodexEffort.Default;
+        int actual=0;
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        previous.EffortChoice=choice;
+        previous.EffortStatus=level=>Interlocked.Exchange(ref actual,level);
+        effort.Visibility=Visibility.Collapsed;
+        effortTimer.Visibility=Visibility.Visible;
         previous.Documents=docs;
         previous.StreamText=text=>Interlocked.Exchange(ref update,text);
         previous.ContextStatus=text=>Interlocked.Exchange(ref usageUpdate,text);
         var live=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=15,LineHeight=24,Foreground=SkinUI.Ink,Margin=new Thickness(12,0,12,12)};
         void Meter(){
+          int level=Volatile.Read(ref actual);
+          string caption=level>0&&level<CodexEffort.Labels.Length
+            ?(choice==0?"自动 · ":"")+CodexEffort.Labels[level]:choice==0?"判断中":CodexEffort.Labels[choice];
+          effortTimer.Text=caption+" · "+elapsed.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
           string status=Interlocked.Exchange(ref usageUpdate,null);
           if(string.IsNullOrEmpty(status))return;
           context.Text=status;context.Visibility=Visibility.Visible;
@@ -591,32 +637,37 @@ namespace EeveeIme {
           notice.Text="正在回答 · "+text.Length.ToString("N0")+" 字符";
           if(follow)history.ScrollToEnd();
         };
-        timer.Start();
+        Meter();timer.Start();
         try{
           var next=await submit(previous,question,request.Token);
           request.Token.ThrowIfCancellationRequested();
           if(closed)return;
           if(string.IsNullOrEmpty(next?.Answer))throw new InvalidOperationException("未收到回答，请重试。");
-          timer.Stop();turns.Children.Remove(live);Meter();
-          last=next;
+          timer.Stop();elapsed.Stop();turns.Children.Remove(live);Meter();
+          last=next;SetOrigin(next);
           buddy.Say("有回音啦！","一起看看？","等到啦！");
-          var answer=Message(next.Answer,false,next.Status);
-          while(turns.Children.Count>80)turns.Children.RemoveAt(0);
-          files.Clear();fileList.Children.Clear();Ready();history.UpdateLayout();
-          history.ScrollToVerticalOffset(answer.TranslatePoint(new Point(),turns).Y);
+          string meta=next.Status;
+          if(Volatile.Read(ref actual)>0)meta=string.IsNullOrEmpty(meta)?effortTimer.Text:meta+"  ·  "+effortTimer.Text;
+          var answer=Message(next.Answer,false,meta);
+          TrimHistory();
+          files.Clear();fileList.Children.Clear();Ready();ShowReply(answer);
         }catch(Exception e){
           if(closed)return;
           turns.Children.Remove(live);
           turns.Children.Remove(bubble);
           context.Visibility=Visibility.Collapsed;
           if(files.Count>0)Find<ScrollViewer>("Attachments").Visibility=Visibility.Visible;
+          if(previous!=last)draftParent=previous;
           input.Text=draft;input.CaretIndex=input.Text.Length;
           notice.Text=request.IsCancellationRequested?"已停止，消息已放回输入框":e is InvalidOperationException?e.Message:"发送失败，请重试";
         }finally{
           timer.Stop();
-          previous.Documents=null;previous.StreamText=null;previous.ContextStatus=null;
-          pending=null;
-          if(!closed){if(activeOptions!=null)activeOptions.IsEnabled=true;input.IsReadOnly=false;MarkInput();Update();if(View.IsActive)input.Focus();}
+          previous.Documents=null;previous.StreamText=null;previous.ContextStatus=null;previous.EffortStatus=null;
+          pending=null;pendingQuestion=null;
+          if(!closed){
+            effortTimer.Visibility=Visibility.Collapsed;effort.Visibility=Visibility.Visible;RefreshEffort();
+            input.IsReadOnly=false;MarkInput();Update();if(View.IsActive)input.Focus();
+          }
         }
       }
     }

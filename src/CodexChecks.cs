@@ -17,6 +17,7 @@ namespace EeveeIme {
     static async Task CheckResident(){
       int processes=0,threads=0,turns=0,released=0,interrupted=0;
       bool isolated=true;
+      var efforts=new List<string>();
       var json=new JavaScriptSerializer();
       using(var worker=new CodexText())
       using(var cancel=new CancellationTokenSource()){
@@ -39,6 +40,7 @@ namespace EeveeIme {
               break;
             case "turn/start":
               turns++;
+              efforts.Add((string)args["effort"]);
               if(turns==3)Assert(message.IndexOf("base64,AQI=",StringComparison.Ordinal)>0&&
                 message.IndexOf("base64,AwQ=",StringComparison.Ordinal)>message.IndexOf("base64,AQI=",StringComparison.Ordinal),
                 "Focus: entire window followed by the matching detail on one turn");
@@ -69,9 +71,20 @@ namespace EeveeIme {
           catch(InvalidOperationException){refused=true;}
           Assert(refused&&turns==3,"Focus: reject orphaned or over-budget detail");
         }
+        Assert(efforts.All(e=>e=="low"),"Effort: completions use Low by default");
+        var previous=CodexEffort.Default;
+        try{
+          CodexEffort.Default=4;
+          foreach(int choice in new[]{1,2,3,4})
+            await worker.Generate("测试","同一后台切换档位",null,CancellationToken.None,codexEffort:choice);
+          await worker.Generate("普通输入","拼音",null,CancellationToken.None);
+          Assert(efforts.Skip(3).SequenceEqual(new[]{"low","medium","high","ultra","low"})&&processes==1,
+            "Effort: exact per-turn wire levels, no Ultra leak into typing on a reused server");
+        }finally{CodexEffort.Default=previous;}
       }
     }
     static async Task CheckCodex(ModelService client){
+      CheckEffortRouting();
       await CheckResident();
       await CheckPublicSearch();
       CheckFields();
@@ -242,6 +255,8 @@ namespace EeveeIme {
       await CheckOwnerMemory(client,ToggleShot);
       await CheckReopen(client);
       await CheckDiscussion(client);
+      await CheckDiscussionReuse(client);
+      await CheckPanelEffort(client);
       await CheckLongText(client);
       await CheckCombined(client);
       await CheckRefill(client);

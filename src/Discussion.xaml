@@ -68,8 +68,22 @@
     <StackPanel Name="Turns" Margin="17,14,14,0"/>
    </ScrollViewer>
    <StackPanel Name="Composer" Grid.Row="2" Margin="15,0,15,14">
-    <TextBlock Name="Notice" Foreground="{DynamicResource Accent}" FontSize="12" TextWrapping="Wrap" Margin="4,7,4,6"
-      MaxHeight="54" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+    <DockPanel Margin="4,3,0,4">
+     <Grid DockPanel.Dock="Right" Height="26" Margin="8,0,0,0">
+      <Button Name="ChatEffort" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}"
+        Padding="10,2" AutomationProperties.Name="聊天推理强度">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock Name="ChatEffortLabel" VerticalAlignment="Center"/>
+        <Path Stroke="{DynamicResource Accent}" StrokeThickness="1.4" StrokeLineJoin="Round" Data="M0,0 L4,4 8,0"
+          VerticalAlignment="Center" Margin="7,1,0,0"/>
+       </StackPanel>
+      </Button>
+      <TextBlock Name="ChatEffortTimer" Visibility="Collapsed" VerticalAlignment="Center" FontSize="12"
+        Foreground="{DynamicResource Accent}" FontWeight="SemiBold" Margin="0,0,4,0"/>
+     </Grid>
+     <TextBlock Name="Notice" Foreground="{DynamicResource Accent}" FontSize="12" TextWrapping="Wrap"
+       VerticalAlignment="Center" MaxHeight="54" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+    </DockPanel>
     <TextBlock Name="ContextInfo" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="12" Margin="4,0,4,6"
       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
     <Border Background="White" BorderBrush="{DynamicResource Line}" CornerRadius="13" BorderThickness="1" Padding="12,10,10,9">

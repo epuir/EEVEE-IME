@@ -10,7 +10,7 @@ namespace EeveeIme {
   // local path. Offsets and the UI meter both count UTF-16 code units.
   internal sealed class LongText {
     internal const int InlineChars=12000,MaxChars=4*1024*1024,StorageChars=MaxChars+16384;
-    const int InlineBudget=4*InlineChars,ReadBudget=16*InlineChars;
+    const int InlineBudget=4*InlineChars,ReadBudget=18*InlineChars;
     const string Read="eevee_read_text",Search="eevee_search_text";
     readonly List<KeyValuePair<string,string>> items=new List<KeyValuePair<string,string>>();
     readonly int current,units;

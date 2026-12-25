@@ -181,12 +181,21 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="team"||Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live")
+        return TeamProbe(app,Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live");
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="effect-library")return EffectTrackProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="script-tasks")return ProgramProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-tasks")
+        return EffectProbe(app,Environment.GetEnvironmentVariable("EEVEE_REAL")=="1");
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="effort-live"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")
+        return ProbeEffort().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-repair")return TerminalRepairProbe().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="cocos-console")return CocosConsoleDemo(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="edit-preview")return EditPreviewProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="stitch")return StitchProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-script")return TerminalScriptWindowProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-live")return TerminalLiveProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="nested-live")return NestedLiveProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="draft-demo")return DraftDemo().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="refill-demo")return RefillDemo(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="combined-demo")return CombinedDemo(app);
@@ -309,8 +318,13 @@ namespace EeveeIme{
           CheckSkins();
           CheckLongHistory();
           CheckLongCodex();
+          await CheckTeamTransport();
+          CheckTeamCSharp();
+          await CheckTeamRounds();
           await CheckLongUi();
           CheckCommandLength();
+          CheckEffects();
+          CheckEffectLibrary();
           CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&
             panel.Get<TextBlock>("Placeholder").Text.Contains("全拼"),"Panel starts in mixed pinyin");

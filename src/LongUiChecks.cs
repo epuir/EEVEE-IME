@@ -11,6 +11,23 @@ using System.Windows.Controls;
 namespace EeveeIme {
   internal static partial class Checks {
     static async Task CheckLongUi(){
+      var testText=new string('波',200000)+"🌊尾";
+      var preview=LongResultWindow.Create(testText,"超长预览测试");
+      preview.WindowStartupLocation=WindowStartupLocation.Manual;
+      preview.Left=-5000;preview.Top=-2500;preview.ShowInTaskbar=false;
+      try{
+        preview.Show();preview.UpdateLayout();
+        var editor=(TextBox)LogicalTreeHelper.FindLogicalNode(preview,"PreviewText");
+        var next=(Button)LogicalTreeHelper.FindLogicalNode(preview,"NextPage");
+        Assert(editor.IsReadOnly&&!preview.ShowActivated&&editor.ActualHeight>0&&next.IsEnabled,
+          "Long result: viewer is non-activating, read-only and paginated");
+        var full=new StringBuilder(editor.Text);
+        for(int i=0;next.IsEnabled&&i<18;i++){
+          next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+          full.Append(editor.Text);
+        }
+        Assert(!next.IsEnabled&&full.ToString()==testText,"Long result: all 200003 units visible through the last page");
+      }finally{preview.Close();}
       var dir=Path.Combine(folder,"long-ui");
       Directory.CreateDirectory(dir);
       string code="\t<div>\r\n"+new string('字',ChatAttachment.PageSize-9)+"😀\n"+new string('z',9000)+"\r\n\t</div>\n";

@@ -40,6 +40,14 @@ namespace EeveeIme {
       try{
         var ct=CancellationToken.None;
         string Error(string host,string cmd)=>TerminalValidation.Check(host,cmd,ct,out _);
+        const string code="$src='public class Overlay { int GetAsyncKeyState(int n){return 0;} void Close(){} "+
+          "void Tick(){ if(GetAsyncKeyState(27)<0){Close();return;} } }';"+
+          "try{if(-not ('Overlay' -as [type])){Add-Type -TypeDefinition $src}}catch{}";
+        Assert(Error("Windows PowerShell",code)?.Contains("全局按键退出")==true&&
+          Error("Windows PowerShell",code.Replace("(27)","(1)"))==null&&
+          Error("Windows PowerShell",code.Replace("Close();",""))==null&&
+          Error("Windows PowerShell",code.Replace("try{","$src=$other;try{"))==null,
+          "Preflight: guarded literal shortcut exit, mouse polling, non-exit use and reassignment");
         const string fmt=@"hh\\:mm\\:ss",fixedFmt=@"hh\:mm\:ss";
         string sample="powershell -NoProfile -STA -Command \"Add-Type -TypeDefinition 'using System; public class Clock { "+
           "public string Draw(){ var left=TimeSpan.FromSeconds(30);return left.ToString(@\\\""+fmt+"\\\");} }'\"";
@@ -89,11 +97,13 @@ namespace EeveeIme {
           Assert(false,"expired preview leaked");
         }catch(InvalidOperationException e){Assert(e.Message==CodexText.Changed,"Preflight: stale repair discarded");}
         int sends=0;
-        try{
-          await TerminalValidation.Preview("CMD","echo password=sample |",()=>true,(r,t,c)=>{
-            sends++;return Task.FromResult("NONE");},s=>{},3000,ct);
-          Assert(false,"private preview leaked");
-        }catch(InvalidOperationException){Assert(sends==0,"Preflight: do not resend a sensitive command");}
+        const string fixture="echo password=sample |";
+        string repaired=await TerminalValidation.Preview("CMD",fixture,()=>true,(r,t,c)=>{
+          Assert(t.EndsWith(fixture,StringComparison.Ordinal),"Preflight: repair gets the generated fixture intact");
+          sends++;return Task.FromResult(TerminalValidation.Patch+"\nsample |\nsample");
+        },s=>{},3000,ct);
+        Assert(sends==1&&repaired=="echo password=sample",
+          "Preflight: a generated password-like string permits a rechecked syntax repair");
         string request="i~m\ti3\t去重\t\ts\t\td\t1\t2\tL今天今天";
         Assert(FieldEdit.Unwrap(ref request,out var prefix)&&prefix=="L今天今天"&&request=="i~k\ti3\t去重\t\ts\t\td\t1\t2",
           "Edit: strip optional TSF snapshot before normal command decoding");
@@ -114,6 +124,11 @@ namespace EeveeIme {
         response=FieldEdit.Replace+"\n旧命令\nWrite-Host (";
         Assert((await panel.EditProbe("powershell.exe","S旧命令","修复命令")).StartsWith("!\t"),
           "Edit: terminal replacements also pass through preflight");
+        const string wave="Write-Output 3.141592653589793";
+        response=FieldEdit.Replace+"\n旧命令\n"+wave;
+        Assert(await panel.EditProbe("powershell.exe","S旧命令","修复命令")=="!E\tR\t旧命令\t"+wave&&
+          (await panel.EditProbe("notepad.exe","S旧命令","替换选区")).StartsWith("!\t"),
+          "Edit: generated terminal decimal constants retain confirmation without changing ordinary edit protection");
       }finally{client.TestCodex=saved;}
     }
     // Opt-in, read a single fixture from stdin. Never interpret it, log its
@@ -268,6 +283,7 @@ namespace EeveeIme {
         await panel.WithTestCommandLimit(32000,()=>CheckLongPowerShell(client));
         await panel.WithTestCommandLimit(32000,()=>CheckTerminalScripts(client));
         await panel.WithTestCommandLimit(32000,()=>CheckPowerShellFormats(client));
+        await panel.WithTestCommandLimit(32000,()=>CheckTerminalInline(client));
       }finally{client.TestCodex=saved;toggle(false);}
     }
   }

@@ -29,21 +29,27 @@ namespace EeveeIme {
     bool compactInput;
     void InitCenter(){
       var bar=Get<StackPanel>("HubNav");
-      foreach(var row in sections){
-        if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,14,10,14)});
-        var glyph=new Path{Data=Geometry.Parse(row.Shape),StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
+      void AddEntry(string name,string title,Geometry shape,Action open){
+        var glyph=new Path{Data=shape,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
           StrokeLineJoin=PenLineJoin.Round,StrokeThickness=1.85,Width=24,Height=24,SnapsToDevicePixels=false};
         var content=new StackPanel{Orientation=Orientation.Horizontal};
         content.Children.Add(new Viewbox{Child=glyph,Width=21,Height=21,Margin=new Thickness(0,0,13,0)});
-        content.Children.Add(new TextBlock{Text=row.Title,VerticalAlignment=VerticalAlignment.Center});
-        var button=new Button{Name=row.Name,Content=content,FontSize=15,Height=44,Margin=new Thickness(0,2,0,2),
+        content.Children.Add(new TextBlock{Text=title,VerticalAlignment=VerticalAlignment.Center});
+        var button=new Button{Name=name,Content=content,FontSize=15,Height=44,Margin=new Thickness(0,2,0,2),
           HorizontalContentAlignment=HorizontalAlignment.Left,Padding=new Thickness(16,0,0,0)};
         glyph.SetBinding(Path.StrokeProperty,new System.Windows.Data.Binding("Foreground"){Source=button});
-        AutomationProperties.SetName(button,row.Title);
-        Window.RegisterName(row.Name,button);
+        AutomationProperties.SetName(button,title);
+        Window.RegisterName(name,button);
         bar.Children.Add(button);
-        button.Click+=(s,e)=>GoHub(row.Page);
+        button.Click+=(s,e)=>open();
       }
+      foreach(var row in sections){
+        if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,14,10,14)});
+        AddEntry(row.Name,row.Title,Geometry.Parse(row.Shape),()=>GoHub(row.Page));
+        // The task center opens separately so the current page and draft stay in place.
+        if(row.Name=="NavChat")AddEntry("NavTerminal","终端任务中心",(Geometry)Window.FindResource("TerminalGlyph"),effects.Open);
+      }
+      WireTerminalCenter();
       Get<Grid>("BrandArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       On("QuickCompose",()=>GoHub("Compose"));
       On("HubCenter",()=>GoHub("HomePage"));
@@ -107,7 +113,7 @@ namespace EeveeIme {
       if(to=="HomePage")compactInput=false;
       bool compose=to=="Compose",compact=compose&&compactInput;
       Show("HubSidebar",!compact);Show("QuickCompose",!compose);
-      Show("Book",compose);Show("HubCenter",compact);
+      Show("Book",compose);Show("HubCenter",compact);Show("QuickTerminal",compact);
       Show("HubFooter",compose||to=="DictionaryPage");
       var surface=Get<Border>("HubSurface");
       surface.Width=compact?620:844;

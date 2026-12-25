@@ -1,5 +1,6 @@
 // Test harness: a real TSF context backed by an isolated in-memory text store.
 // Key calls target only the test document, never another application.
+#define EEVEE_TASK_WIRE_TEST
 #include "Identity.h"
 #include <ctffunc.h>
 #include "Shortcuts.h"
@@ -158,7 +159,7 @@ struct EditCheckSession final:ITfEditSession{
     HRESULT result=E_FAIL;
     return ctx->RequestEditSession(id,this,TF_ES_SYNC|(write?TF_ES_READWRITE:TF_ES_READ),&result)==S_OK&&result==S_OK;
   }
-  bool propose(const wstring& wire){return edit.proposal(wire,from,to);}
+  bool propose(const wstring& wire,bool managedPreview=false){return edit.proposal(wire,from,to,managedPreview);}
 };
 
 template<class Check>
@@ -236,6 +237,11 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   draft.scroll(1000000);
   check(labels.find(L"确认替换")!=wstring::npos&&labels.find(L"原文已变化")!=wstring::npos&&draft.maxOffset>0&&
         draft.offset==draft.maxOffset&&draft.editReplacement.back()==L'尾',"long unbroken replacement scrolls without losing the warning or final character");
+  draft.editLaunch=L"short launcher";paint();
+  check(labels.find(L"仅替换为启动命令")!=wstring::npos&&labels.find(L"确认替换")!=wstring::npos&&
+        hit(draft.copyBox)==5&&hit(draft.action)==1&&draft.maxOffset>0&&draft.editReplacement.back()==L'尾',
+        "managed edit preserves the entire preview and explicit copy and confirmation");
+  draft.editLaunch.clear();
   draft.floating=true;paint();
   check(labels.find(L"回原窗口")!=wstring::npos&&labels.find(L"确认替换")==wstring::npos&&hit(draft.back)==2,
         "floating preview offers restoration or cancellation, never a direct edit");
@@ -257,6 +263,123 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   check(draft.maxOffset>0&&draft.offset==draft.maxOffset&&!draft.previewEnds.empty()&&
         draft.previewEnds.back()==32000&&draft.answer==command&&labels.find(L"回原窗口")!=wstring::npos,
         "floating terminal preview reaches the last character without adding line breaks or writing to the editor");
+  const auto taskBody=L"echo "+wstring(199992,L'x')+L"🌟尾";
+  const auto longTicket=L"& '"+helperPath()+L"' --task "+wstring(32,L'a')+L" run";
+  const auto longProposal=L"!E\tR\told\t"+taskBody;
+  draft.answer=taskBody;draft.picks.launches={longTicket};
+  paint();draft.scroll(draft.maxOffset);paint();
+  check(taskBody.size()==200000&&draft.maxOffset>0&&draft.offset==draft.maxOffset&&!draft.previewEnds.empty()&&
+        draft.previewEnds.back()==200000&&draft.previewText==taskBody&&draft.answer==taskBody&&
+        draft.picks.insertion(draft.answer)==&draft.picks.launches[0]&&hit(draft.copyBox)==5,
+        "200000-unit managed command scrolls to the last UTF-16 unit and retains the short insertion");
+  store->replace(L"old",0,3);
+  check(session->request(id)&&!session->propose(longProposal,true),
+        "a preview flag alone cannot authorize a larger non-terminal edit");
+  session->edit.terminalCommand=true;
+  check(!session->propose(longProposal)&&!session->propose(longProposal+L"x",true)&&
+        session->propose(longProposal,true)&&session->to==taskBody&&
+        !session->request(id,true)&&store->text==L"old",
+        "a managed preview is never valid as a 200000-unit direct edit");
+  draft={};draft.active=draft.codex=draft.editPending=draft.editSelection=true;
+  draft.editOriginal=session->from;draft.editReplacement=session->to;draft.editLaunch=longTicket;
+  paint();draft.scroll(draft.maxOffset);paint();
+  check(!draft.previewEnds.empty()&&draft.previewEnds.back()==200000&&draft.offset==draft.maxOffset&&
+        draft.maxOffset>0&&hit(draft.action)==1&&hit(draft.copyBox)==5&&draft.editReplacement==taskBody,
+        "a managed edit scrolls through the complete command before confirmation");
+  session->to=draft.editLaunch;
+  check(TerminalWire::launcher(session->to)&&session->request(id,true)&&store->text==longTicket,
+        "only the launch ticket reaches the private store after confirmation");
+  store->replace(L"",0,0);
+}
+
+// Send each slice through a fresh local message boundary. Only the last
+// message of a valid sequence may change the caller's output buffer.
+template<class Check>
+static void longReplyChecks(Check check){
+  auto name=L"\\\\.\\pipe\\Eevee.Check.Long."+to_wstring(GetCurrentProcessId());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,65536,4096,0,nullptr);
+  if(server==INVALID_HANDLE_VALUE){check(false,"create long reply fixture");return;}
+  HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+  DWORD mode=PIPE_READMODE_MESSAGE;
+  if(reader==INVALID_HANDLE_VALUE||!SetNamedPipeHandleState(reader,&mode,nullptr,nullptr)){
+    if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
+    CloseHandle(server);check(false,"open long reply fixture");return;
+  }
+  LongReplyReader chunks;
+  wstring out;
+  auto send=[&](const wstring& packet){
+    DWORD sent=0,bytes=DWORD(packet.size()*sizeof(wchar_t));
+    return WriteFile(server,packet.data(),bytes,&sent,nullptr)&&sent==bytes;
+  };
+  auto read=[&](){return readReply(reader,true,out,ReplyKind::Ordinary,nullptr,&chunks);};
+  auto part=[](size_t offset,size_t total,const wstring& data){
+    return L"~L\t"+to_wstring(offset)+L"\t"+to_wstring(total)+L"\t"+data;
+  };
+  auto roundTrip=[&](const wstring& wire,bool nested){
+    chunks.reset(nested);out=L"unchanged";
+    for(size_t at=0;at<wire.size();){
+      size_t n=min(size_t(8000),wire.size()-at);
+      if(IS_HIGH_SURROGATE(wire[at+n-1]))--n;
+      if(!n||!send(part(at,wire.size(),wire.substr(at,n))))return false;
+      at+=n;
+      if(at==wire.size())return read()==1&&out==wire&&!chunks.active();
+      if(read()!=0||!chunks.active()||read()!=0||out!=L"unchanged")return false;
+    }
+    return false;
+  };
+  const auto body=wstring(7997,L'水')+L"🌊\n"+wstring(191999,L'流')+L"尾";
+  const auto linked=L"+@\t"+wstring(32,L'f')+L"\t"+wstring(64,L'字')+L"\t";
+  check(body.size()==200000&&roundTrip(L"+\t"+body,true)&&roundTrip(linked+body,false)&&
+        roundTrip(L"+\t"+wstring(8191,L'x'),true),
+        "200000 body units reassemble atomically across a surrogate boundary with or without a turn");
+  const auto head=L"+\t"+wstring(7998,L'a');
+  const auto first=part(0,8200,head),last=part(8000,8200,wstring(200,L'b'));
+  chunks.reset(true);out.clear();
+  check(send(L"~\teffort\t3")&&send(first)&&send(last)&&read()==2&&out==L"~\teffort\t3"&&
+        read()==0&&out==L"~\teffort\t3"&&read()==1&&out==head+wstring(200,L'b'),
+        "queued status and fragments retain message boundaries");
+  out.clear();
+  check(send(first)&&readReply(reader,true,out)==-1&&send(first)&&
+        readReply(reader,true,out,ReplyKind::Terminal,nullptr,&chunks)==-1&&
+        send(first)&&readReply(reader,false,out,ReplyKind::Ordinary,nullptr,&chunks)==-1&&
+        out.empty()&&send(L"+\tshort")&&read()==1&&out==L"+\tshort",
+        "chunks are opt-in only for streaming ordinary replies; short answers still work");
+  auto rejected=[&](const wstring& packet,bool nested=true){
+    chunks.reset(nested);out.clear();
+    return send(packet)&&read()==-1&&out.empty();
+  };
+  check(rejected(part(0,200003,head))&&rejected(part(0,8192,head))&&rejected(last)&&
+        rejected(L"~L\t00\t8200\t"+head)&&rejected(L"~L\t0\t99999999999\t"+head)&&
+        rejected(part(0,8200,head+L"x"))&&rejected(part(0,8200,head.substr(0,7998)))&&
+        rejected(part(0,8200,head.substr(0,7999)+wchar_t(0xD83C)))&&
+        rejected(part(0,8200,head.substr(0,7999)+wchar_t(0xDF0A))),
+        "invalid sizes, missing start and invalid UTF-16 fail without exposing text");
+  auto badHeader=[&](const wstring& prefix,bool nested=false){
+    return rejected(part(0,8200,prefix+wstring(8000-prefix.size(),L'a')),nested);
+  };
+  check(badHeader(linked,true)&&badHeader(L"+@\t"+wstring(32,L'z')+L"\tlabel\t")&&
+        badHeader(L"+@\t"+wstring(32,L'a')+L"\t\t")&&badHeader(L"+\ttext\t")&&
+        badHeader(L"~T\t")&&badHeader(L"~J\t")&&badHeader(L"!E\tR\t")&&badHeader(L"~#\t"),
+        "no nested turn, malformed metadata, command, edit or choice frames in chunks");
+  auto mixed=[&](const wstring& next){
+    chunks.reset(true);out.clear();
+    return send(first)&&read()==0&&send(next)&&read()==-1&&out.empty();
+  };
+  check(mixed(L"+\tother")&&mixed(L"~\taddress")&&mixed(first)&&mixed(part(8001,8200,L"x"))&&
+        mixed(part(8000,8201,wstring(201,L'x')))&&mixed(last+L"x")&&mixed(last.substr(0,last.size()-1)+L"\r"),
+        "reject interleaving, duplicate slices, gaps, changed totals and invalid suffixes");
+  chunks.reset(true);out.clear();
+  check(send(part(0,8200,head.substr(0,7999)))&&read()==0&&
+        send(part(7999,8200,wstring(201,L'x')))&&read()==-1&&out.empty(),
+        "a short non-final slice must be followed by a surrogate pair");
+  chunks.reset(true);
+  check(send(first)&&read()==0&&rejected(last),"reset cannot attach a stale suffix to another request");
+  chunks.reset(true);out.clear();
+  bool pending=send(first)&&read()==0;
+  CloseHandle(server);
+  check(pending&&read()==-1&&out.empty(),"disconnect never returns a partial answer");
+  CloseHandle(reader);
 }
 
 // The local test pipe never connects to a real broker. Allocate one full
@@ -885,6 +1008,64 @@ int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount){
   return errors?1:0;
 }
 template<class Check>
+void effortChecks(Check check){
+  WritingDraft draft;draft.active=draft.codex=draft.canAttach=draft.attach=true;
+  draft.append(L"用原来的方案再检查一下");
+  auto& e=draft.effort;
+  auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+  for(int dpi:{96,144}){
+    int width=dpi==96?480:375;
+    auto px=[&](int v){return MulDiv(v,dpi,96);};
+    SkinBuffer canvas(nullptr,px(width),px(300));
+    if(!canvas.dc){check(false,"create effort selector surface");return;}
+    BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
+    auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
+    auto font=[&](int size,int weight){return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+    auto paint=[&](){
+      labels.clear();
+      int h=draft.height(nullptr,px(width),dpi,voice.enabled);
+      draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,e.running,L"",voice,art,keys);
+      return h;
+    };
+    auto height=paint();
+    check(hit(e.chip)==CommandEffort::toggle&&hit(draft.attachment)==3&&hit(draft.closeBox)==4&&
+          e.chip.left>draft.attachment.right&&e.chip.right<draft.closeBox.left&&
+          (width<480||hit(draft.chatBox)==7&&draft.chatBox.right<draft.attachment.left),
+          "Codex selector leaves chat, capture and close independent");
+    bool all=true;
+    for(int i=0;i<CommandEffort::levels;++i){
+      all=all&&e.select(hit(e.chip))&&paint()==height+CommandEffort::rowHeight&&
+          labels.find(CommandEffort::label(i))!=wstring::npos&&e.options[i].bottom<draft.draftView.top&&
+          e.select(hit(e.options[i]))&&e.choice==i&&!e.expanded&&paint()==height;
+    }
+    check(all&&e.choice==4&&draft.draftText()==L"用原来的方案再检查一下","all five efforts preserve the draft and collapse after selection");
+    const wstring body=L"if\ti3\t测试";
+    e.begin(1000);e.advance(3450);paint();
+    check(e.frame(body)==L"i~E4\t"+body&&e.frame(body).size()==CommandEffort::headerSize+body.size()&&
+          IsRectEmpty(&e.chip)&&!e.select(CommandEffort::toggle)&&
+          labels.find(L"Ultra · 2.4 秒")!=wstring::npos,"manual effort is locked and timed after submission");
+    e.choice=0;e.begin(5000);
+    check(e.receive(L"~\teffort\t2")&&e.receive(L"~\teffort\t3")&&
+          !e.receive(L"~\teffort\t5")&&!e.receive(L"~\teffort\t11")&&!e.receive(L"~\taddress")&&
+          e.advance(6200)&&!e.advance(6260)&&e.status()==L"自动 → High · 1.2 秒",
+          "auto effort follows only valid status frames without resetting elapsed time");
+    const auto stopBox=draft.back;
+    const wstring progress=L"并行生成 1/3 · 1250 字";
+    check(e.receiveTeam(L"~\tteam\t"+progress)&&!e.receiveTeam(L"~\tteam\t")&&
+          !e.receiveTeam(L"~\tteam\t+\t写入")&&!e.receiveTeam(L"~\tteam\t"+wstring(33,L'长'))&&
+          !e.receiveTeam(L"~\teffort\t2")&&e.progress==progress&&paint()==height&&
+          EqualRect(&stopBox,&draft.back)&&hit(draft.back)==2&&labels.find(progress)!=wstring::npos&&
+          labels.find(L"自动 → High · 1.2 秒")!=wstring::npos&&draft.answer.empty()&&draft.picks.rows.empty(),
+          "team progress keeps stop, timer and effort in place without creating candidate text");
+    e.begin(7000);
+    check(e.progress.empty(),"next request clears team status");
+    e.running=false;
+    draft.codex=false;paint();
+    check(IsRectEmpty(&e.chip)&&!e.receive(L"~\teffort\t4")&&!e.receiveTeam(L"~\tteam\t完成"),"local model and idle drafts ignore effort status");
+    draft.codex=true;
+  }
+}
+template<class Check>
 void draftCaretChecks(Check check){
   WritingDraft draft;draft.active=true;
   draft.append(L"甲\U0001F603\r\n乙");
@@ -934,9 +1115,17 @@ void draftCaretChecks(Check check){
   paint();
   draft.erase();
   check(placed&&draft.body==L"为什么我啊"&&draft.caret()==4,"backward selection removes only the three repeated Chinese characters");
-  draft.selectAll();draft.append(wstring(32000,L'8'));paint();
-  check(draft.body.size()==32000&&draft.caret()==32000&&draft.offset>0,
+  draft.selectAll();draft.append(wstring(200000,L'8'));paint();
+  check(draft.body.size()==200000&&draft.caret()==200000&&draft.offset>0,
         "full-length replacement fits and its caret scrolls into view");
+  draft.erase();draft.erase();paint();
+  draft.append(L"\r\n");paint();
+  check(draft.longEnds.size()>2&&draft.longEnds.back()==200001&&
+        draft.lineStart(draft.caretRow())==200001&&draft.advances.size()==200001,
+        "reflow handles a trailing blank row after a large paste");
+  draft.erase();draft.append(L"88");paint();
+  check(draft.longPreview==L"<"+draft.body&&draft.lineEnd(draft.caretRow())==200001,
+        "replacing a final CRLF with two digits refreshes the last row");
   draft.scroll(-draft.maxOffset);paint();
   check(draft.offset==0&&draft.placeCaret(MAKELPARAM(25,64))&&draft.caret()==0,
         "manual scrolling survives repaint and clicking targets the visible line");
@@ -948,9 +1137,31 @@ int run(int argc,wchar_t** argv){
   if(argc==2&&!wcscmp(argv[1],L"--long-draft")){
     int errors=0;
     auto check=[&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);};
+    longReplyChecks(check);
+    for(int depth=1;depth<=WritingDraft::maxDepth;++depth){
+      WritingDraft layer;layer.depth=depth;layer.active=true;
+      wstring text=wstring(7997,L'x')+L"🌊\n"+wstring(191999,L'水')+L"尾";
+      check(text.size()==200000&&layer.append(text)&&layer.body==text&&layer.commandBody()==text,
+            "all five draft layers accept a complete 200000-unit result");
+      layer.setCaret(1);
+      check(!layer.append(L"x")&&layer.body==text&&layer.caret()==1,
+            "oversized fill leaves parent, cursor and child untouched");
+      layer.selectAll();
+      check(layer.append(text)&&layer.body==text,"replacement takes selection into account");
+      layer.answer=text;layer.offset=INT_MAX;
+      auto dc=CreateCompatibleDC(nullptr);
+      if(dc){
+        const auto& ends=layer.previewLines(dc,text,300,18);
+        check(!ends.empty()&&ends.back()==200000&&find(ends.begin(),ends.end(),8000)!=ends.end(),
+              "multiline preview preserves the newline and final character");
+        DeleteDC(dc);
+      }else check(false,"multiline test display context");
+    }
     WritingDraft draft;
     wstring error;
     auto pasted=[&](const wstring& s){return WritingDraft::pastedText(s.c_str(),s.size()+1,error);};
+    check(WritingDraft::limit==200000&&WritingDraft::packetLimit==204096&&WritingDraft::draftLimit==720,
+          "submission has its own 200000-unit budget and protocol headroom");
     wstring markup=L"<html>\r\n\t<p>甲</p>\n</html>";
     check(draft.append(pasted(markup))&&draft.body==markup&&draft.commandBody()==L"<html>\r\n\v<p>甲</p>\n</html>"&&
           draft.completionContext().find_first_of(L"\t\r\n\v")==wstring::npos,
@@ -963,24 +1174,24 @@ int run(int argc,wchar_t** argv){
     draft.setCaret(2);
     check(draft.completionContext().empty(),"short prefix of an oversized draft stays private");
     draft.setCaret(draft.body.size());
-    draft.append(wstring(31998-draft.body.size(),L'b'));
-    check(draft.append(L"\r\n")&&!draft.append(L"x")&&draft.commandBody().size()==32000&&draft.heading().size()<70,
-          "32000-unit limit and bounded paint header");
+    draft.append(wstring(199998-draft.body.size(),L'b'));
+    check(draft.append(L"\r\n")&&!draft.append(L"x")&&draft.commandBody().size()==200000&&draft.heading().size()<70,
+          "200000-unit limit and bounded paint header");
     const auto original=draft.body;
     draft.setCaret(2);
     check(!draft.append(L"xyz")&&draft.body==original&&draft.caret()==2,
           "oversized middle insertion preserves text and caret");
     draft.setCaret(draft.body.size());
     check(pasted(draft.body)==draft.body&&pasted(draft.body+L"z").empty()&&error==WritingDraft::tooLong&&
-          draft.body.size()==32000,"oversized paste is rejected as a whole without changing the draft");
+          draft.body.size()==200000,"oversized paste is rejected as a whole without changing the draft");
     draft.erase();
-    check(draft.body.size()==31998&&draft.append(L"\U0001F603")&&!draft.append(L"x"),"CRLF and supplementary text boundaries");
+    check(draft.body.size()==199998&&draft.append(L"\U0001F603")&&!draft.append(L"x"),"CRLF and supplementary text boundaries");
     draft.erase();
-    check(draft.body.size()==31998,"erase does not split a surrogate pair");
+    check(draft.body.size()==199998,"erase does not split a surrogate pair");
     HDC dc=CreateCompatibleDC(nullptr);
     check(dc&&draft.editLines(dc,L"\r\n\r\na\nb\rc",256,true)==vector<int>{2,4,6,8,9},"multiline display offsets");
     auto lines=draft.editLines(dc,draft.body,420,true);
-    check(!lines.empty()&&lines.back()==31998,"long preview reaches the last character");
+    check(!lines.empty()&&lines.back()==199998,"long preview reaches the last character");
     if(dc)DeleteDC(dc);
     draftCaretChecks(check);
     return errors?1:0;
@@ -1311,15 +1522,25 @@ int run(int argc,wchar_t** argv){
         return WriteFile(server,text.data(),size,&sent,nullptr)&&sent==size;
       };
       wstring out;
+      bool team=kind==ReplyKind::ExtendedTask||kind==ReplyKind::ExtendedTaskEdit;
       bool ok=reader!=INVALID_HANDLE_VALUE&&readReply(reader,streaming,out,kind)==0&&
         (!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
-        (!streaming||odd||send(L"~\taddress"))&&
-        send(payload,odd)&&(!streaming||odd||(readReply(reader,true,out,kind)==2&&out==L"~\taddress"));
+        (!streaming||odd||(send(L"~\taddress")&&send(L"~\teffort\t4")&&(!team||send(L"~\tteam\t汇总校验"))))&&
+        send(payload,odd)&&(!streaming||odd||(readReply(reader,true,out,kind)==2&&out==L"~\taddress"&&
+          readReply(reader,true,out,kind)==2&&out==L"~\teffort\t4"&&
+          (!team||(readReply(reader,true,out,kind)==2&&out==L"~\tteam\t汇总校验"))));
       if(ok){
         out.clear();
-        int status=readReply(reader,streaming,out,kind);
+        vector<wstring> launches;
+        int status=readReply(reader,streaming,out,kind,&launches);
+        wstring prefix;
+        if(!launches.empty()){
+          prefix=L"~T\t";
+          for(auto& value:launches)prefix+=value+L"\t";
+          prefix+=L"\n";
+        }
         ok=(odd||reject||(kind==ReplyKind::Ordinary&&payload.size()>8192))?
-          status==-1&&out.empty():status==1&&out==payload;
+          status==-1&&out.empty()&&launches.empty():status==1&&prefix+out==payload;
       }
       if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
       CloseHandle(server);
@@ -1333,11 +1554,72 @@ int run(int argc,wchar_t** argv){
           TerminalWire::caller(L"WindowsTerminal.exe")&&TerminalWire::caller(L"conhost.exe")&&
           !TerminalWire::caller(L"notcmd.exe")&&!TerminalWire::caller(L"powershell.exe.old")&&
           !TerminalWire::caller(L"CocosCreator.exe"),"only exact terminal hosts opt in to long commands");
+    {
+      const auto pid=GetCurrentProcessId();
+      const auto name=L"Local\\EEVEE.TeamProgress."+to_wstring(pid);
+      auto marker=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+      check(marker&&TerminalWire::teamHeader(L"i~V\ti3\t",pid)==L'X'&&TerminalWire::teamHeader(L"i~W\ti3\t",pid)==L'Y'&&
+            !TerminalWire::teamHeader(L"iV\t",pid)&&!TerminalWire::teamHeader(L"i~U\t",pid)&&!TerminalWire::teamHeader(L"i~k\t",pid),
+            "only streamed managed terminal clients negotiate team progress");
+      if(marker)CloseHandle(marker);
+      check(!TerminalWire::teamHeader(L"i~V\ti3\t",pid),"older broker keeps V/W without retrying the command");
+    }
     const auto command=L"echo "+wstring(31992,L'x')+L"🌟尾";
     const auto linked=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\t"+command;
     const auto replacement=L"!E\tR\t"+wstring(512,L'o')+L"\t"+command;
+    const auto ps=L"& '"+helperPath()+L"' --task "+wstring(32,L'3')+L" run";
+    const auto cmd=L"\""+helperPath()+L"\" --task "+wstring(32,L'4')+L" run";
+    const auto wrapped=L"powershell.exe -NoProfile -Command \""+ps+L"\"";
+    const auto one=L"~T\t"+ps+L"\t\n",pair=L"~T\t"+ps+L"\t"+cmd+L"\t\n";
+    const auto options=L"~#\t"+wstring(32,L'a')+L"\t命令\t甲\techo a\t第一项\t乙\techo b\t第二项";
+    const auto taskBody=L"echo "+wstring(199992,L'x')+L"🌟尾";
+    const auto taskWire=L"+@\t"+wstring(32,L'b')+L"\t"+wstring(64,L'T')+L"\t"+taskBody;
+    const auto taskReplacement=L"!E\tR\t"+wstring(512,L'o')+L"\t"+taskBody;
+    CommandChoices tasks;wstring taskTurn,taskScope,preview=command;
+    tasks.launches={ps};
+    check(tasks.insertion(preview)==&tasks.launches[0]&&preview==command,"single terminal task preserves the raw command");
+    bool parsed=tasks.read(options,taskTurn,taskScope);
+    check(parsed&&!tasks.managed(),"a new reply resets the previous task ticket");
+    tasks.launches={ps,cmd};
+    check(parsed&&tasks.preview()&&tasks.choose(1,preview)&&preview==L"echo b"&&
+          tasks.insertion(preview)==&tasks.launches[1]&&!tasks.insertion(L"echo a")&&!tasks.extend(options,taskTurn,preview),
+          "only the selected command can insert its own launch ticket");
+    tasks.launches.pop_back();
+    check(!tasks.insertion(preview),"mismatched ticket count never falls back to the original script");
     for(bool stream:{false,true}){
       auto simple=replyKind(stream?L"i~p\t":L"ip\t"),editing=replyKind(stream?L"i~u\t":L"iu\t");
+      auto task=replyKind(stream?L"i~P\t":L"iP\t"),taskEdit=replyKind(stream?L"i~U\t":L"iU\t");
+      auto extended=replyKind(stream?L"i~V\t":L"iV\t"),extendedEdit=replyKind(stream?L"i~W\t":L"iW\t");
+      check(extended==ReplyKind::ExtendedTask&&extendedEdit==ReplyKind::ExtendedTaskEdit&&
+            replyTest(stream,one+L"+\t"+taskBody,false,extended)&&replyTest(stream,one+taskWire,false,extended)&&
+            replyTest(stream,one+taskReplacement,false,extendedEdit)&&replyTest(stream,one+taskWire,false,extendedEdit)&&
+            replyTest(stream,pair+options,false,extended)&&replyTest(stream,linked,false,extended)&&
+            replyTest(stream,replacement,false,extendedEdit),
+            "V/W accept 200000-unit managed previews and unchanged legacy commands in either pipe mode");
+      check(replyTest(stream,one+taskWire+L"x",false,extended,true)&&
+            replyTest(stream,one+taskReplacement+L"x",false,extendedEdit,true)&&
+            replyTest(stream,one+taskReplacement,false,extended,true)&&
+            replyTest(stream,one+taskWire,true,extended)&&replyTest(stream,pair+taskWire,false,extended,true)&&
+            replyTest(stream,pair+options+wstring(2048,L'a'),false,extended,true)&&
+            replyTest(stream,L"~T\t"+ps+L" & exit\t\n"+taskWire,false,extended,true)&&
+            replyTest(stream,one+linked+L"x",false,task,true)&&replyTest(stream,one+replacement+L"x",false,taskEdit,true)&&
+            replyTest(stream,linked+L"x",false,extended,true)&&replyTest(stream,replacement+L"x",false,extendedEdit,true)&&
+            replyTest(stream,taskWire,false,extended,true)&&replyTest(stream,taskReplacement,false,extendedEdit,true),
+            "V/W reject oversized, malformed, wrong-count and unticketed previews; P/U keep the old limit");
+      check(task==ReplyKind::TerminalTask&&taskEdit==ReplyKind::TerminalTaskEdit&&
+            replyTest(stream,one+linked,false,task)&&replyTest(stream,one+replacement,false,taskEdit)&&
+            replyTest(stream,pair+options,false,task)&&replyTest(stream,L"~T\t"+wrapped+L"\t\n+\techo hello",false,task)&&
+            replyTest(stream,linked,false,task)&&replyTest(stream,replacement,false,taskEdit),
+            "managed task readers support long previews, choices, edits and legacy replies");
+      check(replyTest(stream,one+wire,false,simple,true)&&replyTest(stream,one+wire,false,editing,true)&&
+            replyTest(stream,one+wire,false,ReplyKind::Console,true)&&replyTest(stream,one+L"+\techo x",false,ReplyKind::Ordinary,true)&&
+            replyTest(stream,one+replacement,false,task,true)&&replyTest(stream,pair+linked,false,task,true)&&
+            replyTest(stream,one+options,false,task,true)&&
+            replyTest(stream,L"~T\t"+ps+L"\n+\tx",false,task,true)&&replyTest(stream,L"~T\t"+ps+L" & exit\t\n+\tx",false,task,true)&&
+            replyTest(stream,L"~T\t"+ps+L"\t"+ps+L"\t\n"+options,false,task,true)&&
+            replyTest(stream,L"~T\t"+wstring(513,L'x')+L"\t\n+\tx",false,task,true)&&
+            replyTest(stream,L"~T\t\"C:\\other.exe\" --task "+wstring(32,L'a')+L" run\t\n+\tx",false,task,true),
+            "reject unrequested, malformed, stale or mismatched terminal launchers atomically");
       check(simple==ReplyKind::Terminal&&editing==ReplyKind::TerminalEdit&&
             replyTest(stream,L"+\t"+command,false,simple)&&replyTest(stream,linked,false,simple)&&
             replyTest(stream,replacement,false,editing)&&replyTest(stream,L"!\t已取消",false,editing),
@@ -1349,6 +1631,7 @@ int run(int argc,wchar_t** argv){
             replyTest(stream,linked,false,ReplyKind::Console,true),
             "no oversized, incomplete, multiline or cross-protocol terminal replies");
     }
+    effortChecks(check);
     fieldEditChecks(ctx.Get(),id,store.Get(),check);
     WritingDraft nav;
     nav.active=nav.codex=nav.navigation=true;

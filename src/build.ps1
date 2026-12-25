@@ -21,6 +21,12 @@ $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = (Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $opts = @('/nologo','/langversion:latest','/codepage:65001','/optimize+','/platform:x64','/deterministic+')
 if(!$Bench){
+ $metadata=Join-Path (Split-Path $PSScriptRoot -Parent) 'tmp\sdk\c\UnionMetadata\10.0.26100.0\Windows.winmd'
+ if(!(Test-Path -LiteralPath $metadata)){
+  & python "$PSScriptRoot\..\native\prepare_sdk.py" --metadata
+  if($LASTEXITCODE){throw 'Windows metadata preparation failed'}
+ }
+ $opts+="/r:$fx\System.Runtime.dll","/r:$fx\System.Runtime.WindowsRuntime.dll","/r:$fx\System.Runtime.InteropServices.WindowsRuntime.dll","/r:$metadata"
  $opts+="/r:$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Management.Automation\v4.0_3.0.0.0__31bf3856ad364e35\System.Management.Automation.dll"
 }
 foreach($ref in @('System.dll','System.Core.dll','System.Security.dll','System.Net.Http.dll','WPF\UIAutomationClient.dll','WPF\UIAutomationTypes.dll','netstandard.dll','System.Xml.dll','System.IO.Compression.dll','System.Xaml.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll')) {
@@ -52,6 +58,7 @@ if($Bench){
  $opts+="/win32icon:$(Split-Path $PSScriptRoot -Parent)\tmp\theme\Face.ico"
  $opts+="/resource:$PSScriptRoot\Main.xaml,Main.xaml"
  $opts+="/resource:$PSScriptRoot\Discussion.xaml,Discussion.xaml"
+  $opts+="/resource:$PSScriptRoot\TerminalCenter.xaml,TerminalCenter.xaml"
  $opts+="/win32manifest:$PSScriptRoot\app.manifest"
 }
 $opts+="/out:$exe"

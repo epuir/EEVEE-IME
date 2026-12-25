@@ -59,19 +59,20 @@ namespace EeveeIme {
       DockPanel.SetDock(child,Dock.Right);parent.Children.Add(child);
     }
     void ActivateChatWindow(Button anchor){
-      var rooms=discussions.Select(d=>d.View).ToArray();
+      var rooms=discussions.OrderByDescending(d=>d.Unread).ToArray();
       void Return(Window room){
         if(!discussions.Any(d=>d.View==room)){RefreshHubChat();return;}
         if(room.WindowState==WindowState.Minimized)room.WindowState=WindowState.Normal;
         room.Activate();
       }
       if(rooms.Length==0){RefreshHubChat();return;}
-      if(rooms.Length==1){Return(rooms[0]);return;}
+      if(rooms.Length==1){Return(rooms[0].View);return;}
       var menu=new ContextMenu{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,
         Background=SkinUI.Paper,Foreground=SkinUI.Ink,BorderBrush=SkinUI.Border};
       foreach(var room in rooms){
-        var choice=new MenuItem{Header=(menu.Items.Count+1)+"   "+((TextBlock)room.FindName("Origin")).Text};
-        choice.Click+=(s,e)=>Return(room);menu.Items.Add(choice);
+        string unread=room.Unread>0?"   ·   "+room.Unread+" 条未读":"";
+        var choice=new MenuItem{Header=(menu.Items.Count+1)+"   "+((TextBlock)room.View.FindName("Origin")).Text+unread};
+        choice.Click+=(s,e)=>Return(room.View);menu.Items.Add(choice);
       }
       menu.IsOpen=true;
     }
@@ -103,7 +104,7 @@ namespace EeveeIme {
       title.ToolTip=title.Text;
       scope.Children.Add(title);
       var about=ChatLine(!active?"选择 Codex 后即可在独立窗口中聊天。":
-        task==null?"使用独立窗口聊天，不会自动上屏。":"新对话会参考当前任务，不会自动上屏。",12,SkinUI.Muted);
+        task==null?"使用独立窗口聊天，不会自动上屏。":"同一任务共用聊天窗，最小化后仅提醒。",12,SkinUI.Muted);
       about.Margin=new Thickness(0,4,0,0);scope.Children.Add(about);
       header.Children.Add(scope);host.Children.Add(header);
 

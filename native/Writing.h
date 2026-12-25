@@ -1,6 +1,7 @@
 #pragma once
 #include "CommandChoices.h"
 #include "BuddySpeech.h"
+#include "CommandEffort.h"
 
 namespace WritingWindows {
 constexpr wchar_t card[]=L"EEVEE.Command.Window.v1";
@@ -97,15 +98,16 @@ struct Placement {
 // Temporary composition only. All commits of individual words go here until
 // the user explicitly accepts an answer or requests the literal brackets.
 struct WritingDraft {
-  // One broker request is at most 32,768 UTF-16 units. Keep room for
-  // the optional field snapshot (512), context handles and geometry.
-  static constexpr size_t limit=32000,packetLimit=32768,draftLimit=720;
+  // UTF-16 units. Reserve space for the optional field snapshot, handles
+  // and geometry. The autocomplete budget stays independent of submission.
+  static constexpr size_t limit=200000,packetLimit=204096,draftLimit=720;
   static constexpr int maxDepth=5;
   int depth=1;
   bool replacing=false,hasParentText=false;
   bool nested()const{return depth>1;}
-  static constexpr auto tooLong=L"指令超过 32,000 字，请用独立聊天";
+  static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
   bool active=false,codex=false,canAttach=false,attach=false;
+  CommandEffort effort;
   wchar_t field=L'd'; // TSF purpose only, never the field value or URL
   wstring body,spelling,answer;
   // These are offsets in the draft only. The opening '<', pending pinyin
@@ -150,7 +152,7 @@ struct WritingDraft {
   // An edit proposal is never an insertable answer. Keep the exact two
   // values separate from the ordinary composition and its shortcuts.
   bool editContext=false,editPending=false,editSelection=false,editFailed=false;
-  wstring editOriginal,editReplacement;
+  wstring editOriginal,editReplacement,editLaunch;
   bool canReject()const{return !nested()&&!editPending&&codex&&!asking&&!turn.empty()&&!answer.empty();}
   CommandChoices picks;
   // The broker owns the offered URLs. A receipt only identifies the turn
@@ -258,8 +260,8 @@ struct WritingDraft {
   POINT position={},grab={};
   bool copy(HWND owner,bool selectionOnly=false)const{
     // Only an explicit copy or cut may write to the clipboard.
-    if(editPending||(selectionOnly&&!hasSelection()))return false;
-    wstring value=selectionOnly?body.substr(rangeStart(),rangeEnd()-rangeStart()):answer.empty()?draftText():answer;
+    if((editPending&&(editLaunch.empty()||selectionOnly))||(selectionOnly&&!hasSelection()))return false;
+    wstring value=editPending?editReplacement:selectionOnly?body.substr(rangeStart(),rangeEnd()-rangeStart()):answer.empty()?draftText():answer;
     if(value.empty())return false;
     wstring normalized;
     for(auto c:value){
@@ -334,7 +336,9 @@ struct WritingDraft {
   void eraseForward(){erase(true);}
   int hit(LPARAM coords)const{
     POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
-    if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:0;
+    if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:
+      !editLaunch.empty()&&PtInRect(&copyBox,pt)?5:0;
+    if(codex&&answer.empty()&&!floating)if(int choice=effort.hit(pt))return choice;
     if(pageRequest.empty()){
       for(int i=0;i<maxSites;i++)if(PtInRect(&siteBoxes[i],pt)&&canMakePage())return siteButton+i;
       if(!selection.empty()&&PtInRect(&clearSitesBox,pt)&&canMakePage())return clearSitesButton;
@@ -403,6 +407,9 @@ struct WritingDraft {
   // Long pasted scripts can be a single line or have thousands of lines.
   // Cache display-only offsets so animation frames only paint visible rows.
   wstring longPreview;
+  wstring measuredBody,measuredSpelling;
+  size_t measuredStart=0,measuredEnd=0;
+  bool measuredWaiting=false;
   vector<int> longEnds,advances;
   bool terminalPreview=false;
   wstring previewText;
@@ -411,10 +418,13 @@ struct WritingDraft {
   int longWidth=0,longHeight=0,preferredX=-1;
   RECT draftView={};
   bool atWrapEnd=false;
-  static vector<int> editLines(HDC dc,const wstring& value,int width,bool multiline=false,vector<int>* widths=nullptr){
+  static vector<int> editLines(HDC dc,const wstring& value,int width,bool multiline=false,vector<int>* widths=nullptr,int first=0){
     vector<int> ends;
-    if(widths)widths->assign(value.size(),0);
-    for(int pos=0,posEnd=int(value.size());pos<posEnd;){
+    if(widths){
+      widths->resize(value.size());
+      fill(widths->begin()+first,widths->end(),0);
+    }
+    for(int pos=first,posEnd=int(value.size());pos<posEnd;){
       int fit=0;SIZE extent={};
       int count=min(posEnd-pos,128);
       if(pos+count<posEnd&&IS_HIGH_SURROGATE(value[pos+count-1]))--count;
@@ -441,11 +451,40 @@ struct WritingDraft {
     if(multiline&&!value.empty()&&(value.back()==L'\r'||value.back()==L'\n'))ends.push_back(int(value.size()));
     return ends;
   }
+  // Repainting the mascot or scrolling must not rebuild a large pasted
+  // draft. After an edit, keep all complete rows before the first change.
+  void measureDraft(HDC dc,int wrap,int line,bool waiting,bool editable){
+    const bool reuse=longWidth==wrap&&longHeight==line&&!longEnds.empty();
+    if(reuse&&measuredWaiting==waiting&&measuredSpelling==spelling&&
+       (spelling.empty()||(measuredStart==rangeStart()&&measuredEnd==rangeEnd()))&&
+       measuredBody==body)return;
+    measuredWaiting=waiting;measuredBody=body;measuredSpelling=spelling;
+    measuredStart=rangeStart();measuredEnd=rangeEnd();
+    wstring value;value.reserve(body.size()+spelling.size()+2);
+    value+=L'<';
+    if(spelling.empty())value+=body;
+    else value+=draftText();
+    if(waiting)value+=L'>';
+    replace(value.begin(),value.end(),L'\t',L'　');
+    if(reuse){
+      auto diff=mismatch(value.begin(),value.end(),longPreview.begin(),longPreview.end());
+      // Re-measure the preceding row on an exact boundary too. It can
+      // absorb the next character or a newly inserted line break.
+      auto row=lower_bound(longEnds.begin(),longEnds.end(),int(diff.first-value.begin()));
+      longEnds.erase(row,longEnds.end());
+    }else longEnds.clear();
+    longPreview=move(value);longWidth=wrap;longHeight=line;
+    int first=longEnds.empty()?0:longEnds.back();
+    auto suffix=editLines(dc,longPreview,wrap,true,&advances,first);
+    if(suffix.empty())longEnds.clear();
+    else longEnds.insert(longEnds.end(),suffix.begin(),suffix.end());
+    if(editable)revealCaret=true;
+  }
   // Long replacements and scalar terminal commands are read-only. Cache
   // their display offsets independently of the editable draft's caret.
   const vector<int>& previewLines(HDC dc,const wstring& value,int width,int line){
     if(previewWidth!=width||previewHeight!=line||previewText!=value||previewEnds.empty()){
-      previewEnds=editLines(dc,value,width);
+      previewEnds=editLines(dc,value,width,true);
       previewText=value;previewWidth=width;previewHeight=line;
     }
     return previewEnds;
@@ -527,9 +566,9 @@ struct WritingDraft {
     }
     const bool pages=canMakePage();
     int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
-    if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
-    if(answer.empty())return extra+(body.size()>38?216:154);
-    if(terminalPreview&&answer.size()>512)return extra+362;
+    if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
+    if(answer.empty())return extra+(body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
+    if(answer.size()>512)return extra+362;
     auto dc=GetDC(window);if(!dc)return 362+extra;
     auto font=CreateFontW(-MulDiv(16,dpi,96),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
     auto old=SelectObject(dc,font);
@@ -572,7 +611,7 @@ struct WritingDraft {
         int tagY=clamp(int(view.top),y,y+(int(ends.size())-1)*line);
         RECT tag={view.left,tagY,left-px(10),tagY+line};
         SetTextColor(dc,replacement?green:red);
-        DrawTextW(dc,replacement?L"改为":removing?L"删除":L"原文",-1,&tag,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+        DrawTextW(dc,replacement?(editLaunch.empty()?L"改为":L"命令"):removing?L"删除":L"原文",-1,&tag,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
         SetTextColor(dc,ink);
         int top=y;
         for(int i=max(0,(int(view.top)-top)/line);i<int(ends.size())&&top+i*line<view.bottom;++i){
@@ -608,7 +647,14 @@ struct WritingDraft {
     back={px(cancelAt),px(y),px(cancelAt+74),px(y+33)};
     canvas.panel(back,px(9),skin.soft(0xF6E9D6));
     text(L"取消",cancelAt,y,cancelAt+74,33,13,muted,500,true);
+    if(!editLaunch.empty()){
+      copyBox={px(cancelAt-80),px(y),px(cancelAt-6),px(y+33)};
+      canvas.panel(copyBox,px(9),skin.soft(0xF6E9D6));
+      text(L"复制命令",cancelAt-80,y,cancelAt-6,33,13,muted,500,true);
+      cancelAt-=80;
+    }
     auto hint=editFailed?L"原文已变化，请重新生成":!visible?L"无法显示完整预览，请取消":floating?L"请回原输入框确认":
+              !editLaunch.empty()?L"仅替换为启动命令，不执行":
               maxOffset?L"滚动查看全文 · 点击确认后修改":L"点击确认后才会修改原文";
     text(notice.empty()?wstring(hint):notice,15,y,cancelAt-6,33,12,notice.empty()&&visible&&!editFailed?muted:red);
   }
@@ -630,7 +676,9 @@ struct WritingDraft {
     canvas.panel(inner,px(12),skin.paper(),skin.wash());
     SetBkMode(dc,TRANSPARENT);
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
-    int titleEnd=width-(canAttach?265:132);
+    const bool chooseEffort=codex&&!waiting&&!ready&&!floating;
+    const int shift=chooseEffort?23:0;
+    int titleEnd=width-(canAttach?265:132)-shift;
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
       auto level=L"第 "+to_wstring(depth)+L" 层";
@@ -640,7 +688,7 @@ struct WritingDraft {
         canvas.panel({px(99),px(8),px(right),px(34)},px(9),skin.soft(0xF6E9D6));
         text(level+(replacing?L" · 替换选区":L" · 插入文字"),99,8,right,26,12,accent,600,true);
       }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
-    }else text(picks.scripts?L"JS 命令":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
+    }else text(picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
     const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&width>=(canAttach?480:355)&&
                      (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
@@ -651,7 +699,7 @@ struct WritingDraft {
       text(offer?L"追问":L"＋ 追问",x,8,r,26,13,accent,600,true);
     }
     if(offer){
-      int x=ready?159:119,r=ready?215:193;
+      int x=ready?159:110,r=ready?215:184;
       chatBox={px(x),px(8),px(r),px(34)};
       canvas.panel(chatBox,px(9),chatOnly?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
       text(ready?L"转聊天":chatOnly?L"✓ 聊天":L"聊天",x,8,r,26,13,chatOnly?RGB(255,255,255):accent,600,true);
@@ -660,21 +708,44 @@ struct WritingDraft {
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
     attachment={};
     if(canAttach){
-      RECT area={px(width-257),px(8),px(width-131),px(33)};
+      const int end=width-shift;
+      RECT area={px(end-257),px(8),px(end-131),px(33)};
       bool editable=!navigation&&!waiting&&!ready&&!floating;
       if(editable)attachment=area;
       canvas.panel(area,px(9),attach?skin.selected(0xFCE4BA):skin.soft(0xF1EDE5));
       if(editable){
-        canvas.panel({px(width-249),px(13),px(width-223),px(28)},px(8),attach?skin.accent(0xB75920):0x9B9289);
-        int pos=width-(attach?236:247);
+        canvas.panel({px(end-249),px(13),px(end-223),px(28)},px(8),attach?skin.accent(0xB75920):0x9B9289);
+        int pos=end-(attach?236:247);
         canvas.panel({px(pos),px(15),px(pos+11),px(26)},px(6),0xFFFFFF);
       }
       text(attach?(ready?L"已附整窗截图":L"附整窗截图"):L"仅文字",
-           width-(editable?219:257),8,width-131,25,12,attach?accent:muted,600,true);
+           end-(editable?219:257),8,end-131,25,12,attach?accent:muted,600,true);
     }
-    canvas.panel({px(width-123),px(8),px(width-41),px(33)},px(9),0xEAF0DF);
-    text(codex?L"Codex 云端":L"本机千问",width-123,8,width-41,25,12,green,600,true);
+    RECT model={px(width-123-shift),px(8),px(width-41),px(33)};
+    canvas.panel(model,px(9),0xEAF0DF);
+    effort.chip=chooseEffort?model:RECT{};
+    if(chooseEffort){
+      text(wstring(L"Codex  ")+CommandEffort::label(effort.choice),width-144,8,width-58,25,12,green,600,true);
+      text(effort.expanded?L"\uE70E":L"\uE70D",width-60,8,width-44,25,10,green,500,true,L"Segoe MDL2 Assets");
+    }else text(codex?L"Codex 云端":L"本机千问",width-123,8,width-41,25,12,green,600,true);
     int top=44,base=height-50;
+    // Paint a disclosure row inside the no-activate card. A native popup
+    // menu would steal the host editor's focus in some TSF applications.
+    if(chooseEffort&&effort.expanded){
+      bool caption=width>=416;
+      if(caption)text(L"推理强度",17,top,83,28,13,muted,600);
+      int x=caption?87:12,span=width-12-x;
+      for(int i=0;i<CommandEffort::levels;++i){
+        int left=x+i*span/CommandEffort::levels,right=x+(i+1)*span/CommandEffort::levels-3;
+        auto& box=effort.options[i];
+        box={px(left),px(top),px(right),px(top+28)};
+        bool selected=i==effort.choice;
+        canvas.panel(box,px(8),selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
+        text(CommandEffort::label(i),left,top,right,28,width>=355?13:11,
+             selected?RGB(255,255,255):ink,selected?700:500,true);
+      }
+      top+=CommandEffort::rowHeight;
+    }
     const bool pages=canMakePage();
     rejectBox={};
     // Keep the two toolbar rows in place while checking URLs. The join
@@ -835,21 +906,15 @@ struct WritingDraft {
         SetDCBrushColor(dc,accent);
         FillRect(dc,&bar,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
       };
-      const bool terminal=terminalPreview&&ready&&picks.rows.empty();
-      if(terminal||picks.scripts||(draft&&!empty)){
+      const bool cached=ready&&(((terminalPreview||answer.size()>512)&&picks.rows.empty())||picks.managed());
+      if(cached||picks.scripts||(draft&&!empty)){
         auto face=picks.scripts?CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas"):font(16,400);
         auto old=SelectObject(dc,face);SetTextColor(dc,RGB(57,56,65));
         int line=max(1,px(picks.scripts?20:22)),wrap=viewport.right-viewport.left-(draft?stroke:0);
         if(draft){
-          auto value=L"<"+draftText()+(waiting?L">":L"");
-          replace(value.begin(),value.end(),L'\t',L'　');
-          if(longWidth!=wrap||longHeight!=line||longPreview!=value||longEnds.empty()){
-            longPreview=move(value);longWidth=wrap;longHeight=line;
-            longEnds=editLines(dc,longPreview,wrap,true,&advances);
-            if(editable)revealCaret=true;
-          }
+          measureDraft(dc,wrap,line,waiting,editable);
           SetTextColor(dc,ink);
-        }else if(terminal){
+        }else if(cached){
           SetTextColor(dc,ink);
         }else{
           auto& row=picks.rows[picks.current];
@@ -858,8 +923,8 @@ struct WritingDraft {
             row.wrapWidth=wrap;row.lineHeight=line;
           }
         }
-        const auto& ends=draft?longEnds:terminal?previewLines(dc,answer,wrap,line):picks.rows[picks.current].ends;
-        const auto& value=draft?longPreview:terminal?answer:picks.rows[picks.current].value;
+        const auto& ends=draft?longEnds:cached?previewLines(dc,answer,wrap,line):picks.rows[picks.current].ends;
+        const auto& value=draft?longPreview:cached?answer:picks.rows[picks.current].value;
         // Code may be one unbroken token. Draw only visible hard-wrapped
         // slices. The inserted value has no display-only line separators.
         maxOffset=max(0,int(ends.size())*line-span);
@@ -877,6 +942,7 @@ struct WritingDraft {
         int y=viewport.top-offset%line;
         for(int i=offset/line;i<int(ends.size())&&y<viewport.bottom;++i,y+=line){
           int start=i?ends[i-1]:0,end=draft?lineEnd(i):ends[i];
+          if(cached)while(end>start&&(value[end-1]==L'\n'||value[end-1]==L'\r'))--end;
           RECT slice={viewport.left,y,viewport.right,y+line};
           if(editable&&from<to&&from<ends[i]&&to>start){
             int left=viewport.left+lineX(i,max(from,start));
@@ -931,11 +997,13 @@ struct WritingDraft {
       hint=esc+L" 取消";
       if(maxOffset)hint=key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 滚动   "+hint;
       if(nested())hint=esc+L" 取消并返回上层";
+      else if(picks.managed())hint=L"仅填入启动命令，不自动执行";
       else if(!turn.empty())hint=dialogue;
       if(!picks.rows.empty()){
         auto slots=shortcuts.picks(unsigned(picks.rows.size()));
         if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.current));
         if(nested())hint=slots+L" 选择   "+esc+L" 返回上层";
+        else if(picks.managed())hint=slots+L" 选择 · 仅填启动命令";
         else hint=picks.scripts?slots+L" 选择 · 仅填入，不执行":slots+L" 选择   "+key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 切换";
       }
     }else if(nested()){
@@ -968,7 +1036,7 @@ struct WritingDraft {
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
-      auto verb=nested()&&ready?L"填回上层":asking?L"回答":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
+      auto verb=nested()&&ready?L"填回上层":asking?L"回答":picks.managed()?L"填入":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
       text(floating?L"回原窗口":(binding.size()>(nested()&&ready?3u:5u)?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
     }
     if((ready&&!floating)||waiting){
@@ -981,10 +1049,18 @@ struct WritingDraft {
     if(ready||(floating&&!waiting&&!empty)){
       copyBox={px(left-63),px(y),px(left),px(y+33)};
       canvas.panel(copyBox,px(9),skin.soft(0xF6E9D6));
-      text(L"复制",left-63,y,left,33,13,accent,600,true);
+      text(picks.managed()?L"复制命令":L"复制",left-63,y,left,33,13,accent,600,true);
       left-=70;
     }
-    text(notice.empty()?hint:notice,15,y,left,33,12,
-      notice.empty()?muted:accent);
+    if(waiting&&effort.running&&!effort.progress.empty()){
+      // Keep the stop button fixed, even on the compact 375-DIP card.
+      text(effort.progress,15,y-1,left,18,12,accent,600);
+      text(effort.status(),15,y+17,left,16,11,muted,500);
+    }else if(effort.running){
+      auto timing=effort.status();
+      if(waiting)timing+=L"    "+(notice.empty()?hint:notice);
+      else timing+=L" · 补充中";
+      text(timing,15,y,left,33,12,accent,600);
+    }else text(notice.empty()?hint:notice,15,y,left,33,12,notice.empty()?muted:accent);
   }
 };

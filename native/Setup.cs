@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.76.0.0")]
+[assembly:AssemblyVersion("2.83.4.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -58,19 +58,25 @@ static class Setup {
         try{
             if(previous.HasExited)return;
             IntPtr hidden=IntPtr.Zero;
-            bool chatting=false;
+            bool busy=false;
             foreach(ProcessThread thread in previous.Threads){
                 EnumThreadWindows((uint)thread.Id,(window,param)=>{
                     var text=new System.Text.StringBuilder(120);
                     GetWindowText(window,text,text.Capacity);
-                    if(text.ToString()=="EEVEE · 聊天"&&IsWindowVisible(window))chatting=true;
                     // Accept the old window title when upgrading a pre-2.65 background instance.
                     string title=text.ToString();
+                    // Older particle surfaces have an empty title. Don't send
+                    // WM_CLOSE to their owner, even when its panel is hidden.
+                    if(IsWindowVisible(window)&&(title=="EEVEE · 聊天"||title=="EEVEE · 长结果预览"||title.Length==0))busy=true;
                     if((title=="EEVEE输入法 · 输入面板"||title=="EEVEE输入法 · 输入和翻译")&&!IsWindowVisible(window))hidden=window;
                     return true;
                 },IntPtr.Zero);
-                if(chatting)return;
+                if(busy)return;
             }
+            // 2.78/2.79 do not guard their main window against shutdown. An
+            // AudioGraph can also be active without any visible surface.
+            if(previous.MainModule.FileVersionInfo.FileMinorPart is 78 or 79 &&
+               previous.Modules.Cast<ProcessModule>().Any(m=>m.ModuleName.StartsWith("Windows.Media.",StringComparison.OrdinalIgnoreCase)))return;
             if(hidden!=IntPtr.Zero&&!IsWindowVisible(hidden)&&PostMessage(hidden,0x0010,IntPtr.Zero,IntPtr.Zero))
                 previous.WaitForExit(2500);
         }catch{}finally{previous.Dispose();}

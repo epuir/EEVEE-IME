@@ -100,15 +100,19 @@ struct FieldEdit {
     position=start;selection=selected;text=move(value);document=ctx;
     return true;
   }
-  bool matches(const wstring& oldText,const wstring& replacement)const{
+  bool matches(const wstring& oldText,const wstring& replacement,bool managedPreview=false)const{
+    // The extra room belongs to the read-only preview. apply() rechecks
+    // the actual insertion with the normal limit inside the TSF session.
+    auto budget=consoleScript?ConsoleWire::commandLimit:!terminalCommand?replacementLimit:
+                managedPreview?TerminalWire::taskPreviewLimit:TerminalWire::commandLimit;
     if(oldText.empty()||oldText.size()>text.size()||oldText==replacement||
-       replacement.size()>(consoleScript?ConsoleWire::commandLimit:terminalCommand?TerminalWire::commandLimit:replacementLimit)||!plain(replacement))return false;
+       replacement.size()>budget||!plain(replacement))return false;
     if(requireLine&&(!completeLine||oldText!=text))return false;
     const size_t first=text.size()-oldText.size();
     return (!selection||!first)&&text.compare(first,oldText.size(),oldText)==0&&
       !continuation(oldText.data(),oldText.size())&&!continuation(replacement.data(),replacement.size());
   }
-  bool proposal(const wstring& reply,wstring& oldText,wstring& replacement)const{
+  bool proposal(const wstring& reply,wstring& oldText,wstring& replacement,bool managedPreview=false)const{
     oldText.clear();replacement.clear();
     bool remove=reply.rfind(L"!E\tD\t",0)==0;
     if(!remove&&reply.rfind(L"!E\tR\t",0)!=0)return false;
@@ -116,7 +120,7 @@ struct FieldEdit {
     if(remove!=(split==wstring::npos)||(!remove&&split+1==reply.size()))return false;
     auto original=reply.substr(5,split-5);
     auto next=remove?wstring{}:reply.substr(split+1);
-    if(!matches(original,next))return false;
+    if(!matches(original,next,managedPreview))return false;
     oldText=move(original);replacement=move(next);return true;
   }
   // Check the two splice boundaries only on click. Adjacent code units

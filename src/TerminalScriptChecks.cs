@@ -11,6 +11,17 @@ namespace EeveeIme {
   }
   internal static partial class Checks {
     static async Task CheckTerminalScripts(ModelService client){
+      CheckTerminalSaveIntent();
+      string team="i~X\ti3\t请求",teamEdit="i~Y\ti3\t请求\tS选中",previous="i~V\ti3\t请求",noStream="iX\ti3\t请求";
+      Assert(PanelApp.UnwrapTerminal(ref team,out var jobs,out var wide,out var reports)&&jobs&&wide&&reports&&team=="i~k\ti3\t请求"&&
+        PanelApp.UnwrapTerminal(ref teamEdit,out jobs,out wide,out reports)&&jobs&&wide&&reports&&
+        FieldEdit.Unwrap(ref teamEdit,out var teamSelection)&&teamSelection=="S选中"&&teamEdit==team&&
+        PanelApp.UnwrapTerminal(ref previous,out jobs,out wide,out reports)&&jobs&&wide&&!reports&&previous==team&&
+        !PanelApp.UnwrapTerminal(ref noStream,out _,out _,out reports)&&!reports,
+        "Terminal teams: negotiated stream only, preserving preview, original edit and legacy capabilities");
+      Assert(System.Text.Encoding.Unicode.GetString(PanelApp.TeamFrame("并行生成 1/3 · 1250 字"))=="~\tteam\t并行生成 1/3 · 1250 字"&&
+        PanelApp.TeamFrame("")==null&&PanelApp.TeamFrame("生成\n+\t写入")==null&&PanelApp.TeamFrame(new string('长',33))==null,
+        "Terminal teams: progress cannot carry extra fields, commands or unbounded output");
       foreach(var prefix in new[]{"i","i~"}){
         string normal=prefix+"p\tq",edit=prefix+"u\tq\tS旧",legacy=prefix+"k\tq";
         Assert(PanelApp.UnwrapTerminal(ref normal)&&normal==legacy&&!PanelApp.UnwrapTerminal(ref legacy)&&
@@ -26,7 +37,8 @@ namespace EeveeIme {
       var mode=TerminalChoice.Cancel;
       int reviews=0,conversions=0;
       TerminalScript shown=null;
-      Task<string> Probe(string host="cmd.exe",string snapshot=null)=>panel.EditProbe(host,snapshot,"输出一行文字");
+      bool save=false;
+      Task<string> Probe(string host="cmd.exe",string snapshot=null)=>panel.EditProbe(host,snapshot,save?"输出一行文字，保存为 .ps1":"输出一行文字");
       try{
         panel.TestScriptChoice=preview=>{
           reviews++;shown=preview;
@@ -48,9 +60,9 @@ namespace EeveeIme {
           "Terminal scripts: 8191 goes directly to CMD preview");
         Assert((await panel.LegacyTerminalProbe()).StartsWith("!\t")&&reviews==0,
           "Terminal scripts: stale native reader retains 8000 limit");
-        answer+="B";
+        answer+="B";save=true;
         Assert((await Probe()).StartsWith("!\t")&&conversions==1&&reviews==1&&!shown.CanDirect&&!Directory.Exists(home),
-          "Terminal scripts: 8192 converts with explicit confirmation, cancel leaves no file");
+          "Terminal scripts: 8192 converts on explicit save request, cancel leaves no file");
         answer=marked;
         mode=TerminalChoice.Direct;
         Assert((await Probe("WindowsTerminal.exe")).EndsWith("\t"+body,StringComparison.Ordinal)&&
@@ -58,6 +70,12 @@ namespace EeveeIme {
         Assert((await Probe()).StartsWith("!\t")&&!shown.CanDirect&&!Directory.Exists(home),
           "Terminal scripts: cannot force a long direct line to CMD");
         mode=TerminalChoice.Save;
+        save=false;
+        var direct=await Probe("WindowsTerminal.exe");
+        Assert(direct.StartsWith("+@\t")&&direct.EndsWith("\t"+body,StringComparison.Ordinal)&&
+          direct.Contains("仅 PowerShell")&&reviews==3&&!Directory.Exists(home),
+          "Terminal scripts: a 32000-unit PS marker never requests a save, even after a save turn");
+        save=true;
         int prior=reviews;
         foreach(var invalid in new[]{marked+"x",marked+"\necho 1",TerminalCommand.ScriptTag+"Write-Output (1 + )",
             TerminalCommand.ScriptTag+"#requires -Version 5.1"}){

@@ -43,7 +43,7 @@ namespace EeveeIme {
     // execution. Console examples use async IIFEs, valid classic scripts.
     internal static string Diagnostic(string text,CancellationToken ct){
       ct.ThrowIfCancellationRequested();
-      if(!SingleLine(text,PanelApp.MaxCommandLimit))return "JavaScript 必须是完整的单行代码";
+      if(!SingleLine(text,PanelApp.DirectCommandLimit))return "JavaScript 必须是完整的单行代码";
       try{
         var tree=new JavaScriptParser(new ParserOptions{Tolerant=false,RegExpParseMode=RegExpParseMode.Validate}).ParseScript(text);
         if(tree.Body.Count==0||tree.Body.All(s=>s is EmptyStatement||

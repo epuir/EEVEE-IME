@@ -66,6 +66,8 @@ namespace EeveeIme{
       SkinUI.Apply(read("SkinId",0) is int id?id:0);
       landing=read("LandingPage",0) is int page&&page>=0&&page<landingPages.Length?page:0;
       commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
+      terminalTeams=read("TerminalTeams",1) is int enabled&&enabled==1;
+      CodexEffort.Default=ReadDefaultEffort(read("CodexEffort",0));
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
       imeContext=(int)read("ContextEpoch",1)!=0;
@@ -90,6 +92,22 @@ namespace EeveeIme{
       }catch{imeContext=imeAuto=false;}
 #endif
       InitCommandLength();
+      var teams=Get<CheckBox>("TerminalTeams");
+      teams.IsChecked=terminalTeams;
+      teams.Click+=(s,e)=>{
+        bool next=teams.IsChecked==true;
+        try{
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("TerminalTeams",next?1:0);
+#endif
+          terminalTeams=next;
+        }catch{
+          teams.IsChecked=terminalTeams;
+          Label("ProfileStatus").Text="无法保存终端协作设置。";
+        }
+      };
+      InitCodexEffort();
       var speech=Get<CheckBox>("BuddySpeech");
       speech.IsChecked=PanelMotion.Talk;
       speech.Click+=(s,e)=>{
@@ -220,6 +238,11 @@ namespace EeveeIme{
       service.Dispose();
     }
     void ModelHint(){
+      if(!profile.Codex()||!WritingMode){
+        Show("PanelEffortPicker",false);
+        Show("PanelEffortRun",false);
+        panelEffort.SelectedIndex=CodexEffort.Default;
+      }
       B("Configure").Content="AI 能力";
       Label("ActiveName").Text=profile.Name();
       Label("HubModelDetail").Text=HasKey?profile.Model:"配置模型";
@@ -249,6 +272,7 @@ namespace EeveeIme{
       Get<CheckBox>("Automatic").IsChecked=p.Auto;Get<CheckBox>("Remember").IsChecked=p.Recall;
       editingSettings=false;
       Show("WritingShot",p.Codex());
+      Show("CodexEffortOptions",p.Codex());
       Show("ApiFields",!p.Extended());Show("LocalInfo",p.Extended());Show("ThinkingOptions",i==1);
       Get<CheckBox>("ImeAuto").Content=p.Codex()?"普通打字和指令草稿停顿后用 Codex 补全，消耗账号额度":"停顿后自动用本机千问补全，未安装时只用快选";
       Label("LocalInfo").Text=p.Codex()?

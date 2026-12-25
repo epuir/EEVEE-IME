@@ -62,7 +62,7 @@ namespace EeveeIme {
         value=value.Substring(start,close.Index-start).TrimEnd('\r','\n');
         declared|=StripMarker(ref value);
       }
-      if(value.Length>limit)throw new InvalidOperationException("命令超过 "+limit+" 个字符，未截断。请缩短命令或调整设置");
+      if(value.Length>limit)throw new OversizedCommand(value,limit);
       if(!ValidScript(value,limit)||value.Trim().Equals("NONE",StringComparison.OrdinalIgnoreCase)||
          (cmdFence&&declared))
         throw new InvalidOperationException("没有可核对的完整命令，未保存。请提供目标终端和具体需求");

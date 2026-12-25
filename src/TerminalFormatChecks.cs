@@ -33,15 +33,16 @@ namespace EeveeIme {
       TerminalChoice choice=TerminalChoice.Direct;
       panel.TestScriptFolder=home;
       panel.TestScriptChoice=script=>{preview=script;return choice;};
+      bool save=false;
       Task<string> Probe(string app,string snapshot=null){
         preview=null;
-        return panel.EditProbe(app,snapshot,prompt);
+        return panel.EditProbe(app,snapshot,prompt+(save?"，保存为 .ps1":""));
       }
       try{
         client.TestCodex=(role,text,image,ct,progress)=>{
-          if(role==TerminalScript.ConvertRules){
+          if(role==TerminalCommand.InlineRules){
             conversions++;
-            Assert(text.EndsWith(cmd,StringComparison.Ordinal)&&image==null,"PS format: fallback receives only the original long command");
+            Assert(text.EndsWith(cmd,StringComparison.Ordinal)&&image==null,"PS format: isolated single-line fallback receives just the command");
             return Task.FromResult(converted);
           }
           if(role==TerminalValidation.RepairRules)return Task.FromResult(TerminalValidation.Patch+"\n1 + )\n1 + 2)");
@@ -53,16 +54,16 @@ namespace EeveeIme {
         foreach(var format in forms){
           first=format;
           var result=await Probe(host);
-          Assert(conversions==0&&preview?.Body==sample&&preview.CanDirect&&result.EndsWith("\t"+sample,StringComparison.Ordinal),
-            "PS format: 3D request recovers the full long script locally, without conversion");
+          Assert(conversions==0&&preview==null&&result.EndsWith("\t"+sample,StringComparison.Ordinal),
+            "PS format: 3D request recovers a direct long candidate locally, no dialog or conversion");
         }
         first=cmd;
         foreach(var format in forms){
           converted=format;
           int before=conversions;
           string result=await Probe(host);
-          Assert(conversions==before+1&&preview?.Body==sample&&result.EndsWith("\t"+sample,StringComparison.Ordinal),
-            "PS format: converted reply accepts identical script with or without a tag or fence");
+          Assert(conversions==before+1&&preview==null&&result.EndsWith("\t"+sample,StringComparison.Ordinal),
+            "PS format: inline retry accepts the same direct candidate with or without a tag or fence");
         }
         foreach(var bad in new[]{"NONE","未能转换","This cannot be converted",Fence("我无法完成转换"),Fence(sample)+"\r\n"+Fence("Get-Date"),
             Fence("Get-Date","js"),ticks+"PS1\nGet-Date","Write-Output 'x'\u202e","Write-Output 'x'\0",Fence("NONE")}){
@@ -70,14 +71,15 @@ namespace EeveeIme {
           Assert((await Probe(host)).StartsWith("!\t")&&preview==null&&!Directory.Exists(home),
             "PS format: ambiguous, unsupported, incomplete or invisible text cannot be saved");
         }
-        first=Fence("Write-Output 42");
+        first=Fence("Write-Output 42");save=true;
         choice=TerminalChoice.Cancel;
         Assert((await Probe("cmd.exe")).StartsWith("!\t")&&preview?.Body=="Write-Output 42"&&!preview.CanDirect,
           "PS format: a short standalone PS script is not pasted literally into CMD");
+        save=false;
         Assert((await Probe("powershell.exe")).EndsWith("\tWrite-Output 42",StringComparison.Ordinal)&&preview==null,
           "PS format: a simple PS command stays directly usable in PowerShell");
         string multiline="$label=@'\r\n3D 旋转\r\n'@\r\n# 保留注释和缩进\r\n\tWrite-Output $label";
-        first=Fence(multiline);
+        first=Fence(multiline);save=true;
         choice=TerminalChoice.Direct;
         Assert((await Probe(host)).StartsWith("!\t")&&preview?.Body==multiline&&!preview.CanDirect&&!Directory.Exists(home),
           "PS format: a multiline here-string never flows directly to a terminal");

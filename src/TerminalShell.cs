@@ -17,6 +17,7 @@ namespace EeveeIme {
     // Some directives can trigger module or DSC resource discovery during parsing.
     static readonly Regex directive=new Regex(@"#\s*requires\b|\busing\s+(?:module|assembly)\b|\b(?:configuration\s+[\w$]|Import-DscResource\b)",RegexOptions.IgnoreCase);
 
+    internal static bool HasDirective(string text)=>directive.IsMatch(text);
     internal static bool LooksPowerShell(string command){
       if(string.IsNullOrWhiteSpace(command)||command.Length>TerminalCommand.Limit)return false;
       var line=command.Trim();
@@ -144,16 +145,31 @@ namespace EeveeIme {
 
     static string Literal(Ast value)=>(value as StringConstantExpressionAst)?.Value;
 
-    // Also recognize $src='...'; Add-Type $src. Only the immediately
-    // preceding literal assignment is usable, never a live variable value.
+    // Also recognize a literal just before a guarded Add-Type. Only climb
+    // through the first statement in try/if bodies, never through a function,
+    // a different script scope, an intervening command or a reassignment.
     static string SourceLiteral(CommandAst command,Ast value){
       if(!(value is VariableExpressionAst variable))return Literal(value);
       if(!variable.VariablePath.IsUnscopedVariable||!(command.Parent is PipelineAst pipe)||
-        pipe.PipelineElements.Count!=1||!(pipe.Parent is NamedBlockAst block))return null;
-      int index=block.Statements.IndexOf(pipe);
-      if(index<1||!(block.Statements[index-1] is AssignmentStatementAst assign)||assign.Operator!=TokenKind.Equals||
-        !(assign.Left is VariableExpressionAst left)||!Is(left.VariablePath.UserPath,variable.VariablePath.UserPath))return null;
-      return Literal((assign.Right as CommandExpressionAst)?.Expression);
+        pipe.PipelineElements.Count!=1)return null;
+      StatementAst current=pipe;
+      for(int depth=0;depth<=4;depth++){
+        var statements=(current.Parent as NamedBlockAst)?.Statements??(current.Parent as StatementBlockAst)?.Statements;
+        if(statements==null)return null;
+        int index=statements.IndexOf(current);
+        if(index>0){
+          if(!(statements[index-1] is AssignmentStatementAst assign)||assign.Operator!=TokenKind.Equals||
+            !(assign.Left is VariableExpressionAst left)||!Is(left.VariablePath.UserPath,variable.VariablePath.UserPath))return null;
+          return Literal((assign.Right as CommandExpressionAst)?.Expression);
+        }
+        if(index!=0||!(current.Parent is StatementBlockAst body))return null;
+        if(body.Parent is TryStatementAst attempt&&attempt.Body==body)current=attempt;
+        else if(body.Parent is IfStatementAst guard&&guard.Clauses[0].Item2==body&&
+            guard.Clauses[0].Item1.Find(a=>a is VariableExpressionAst||a is CommandAst||
+              a is AssignmentStatementAst||a is InvokeMemberExpressionAst,true)==null)current=guard;
+        else return null;
+      }
+      return null;
     }
 
     static string Source(CommandAst command){

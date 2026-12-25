@@ -233,7 +233,7 @@ namespace EeveeIme {
       if(field==FieldKind.Subject||field==FieldKind.Search)return text.Length<=180&&!text.Contains("\n");
       return true;
     }
-    internal static string Format(FieldKind field,string raw,string prompt,PublicSearch search,bool singleValue=false){
+    internal static string Format(FieldKind field,string raw,string prompt,PublicSearch search,bool singleValue=false,bool longText=false){
       if(field==FieldKind.Address){
         if(search!=null&&search.Used){
           var link=search.VerifiedLink(raw);
@@ -244,7 +244,7 @@ namespace EeveeIme {
       // An identifier may contain e.g. leading and trailing underscores.
       // Keep the validated scalar intact instead of applying prose cleanup.
       if(singleValue&&field==FieldKind.Text)return raw;
-      var text=Writing.Format(raw,prompt);
+      var text=Writing.Format(raw,prompt,longText);
       if(field==FieldKind.Number&&!Accepts(field,text))throw new InvalidOperationException("无法确定唯一数值，请补充条件");
       if(field==FieldKind.Search||field==FieldKind.Subject){
         text=Regex.Replace(text,@"^(?:搜索词|关键词|主题|邮件主题|Subject)\s*[：:]\s*","",RegexOptions.IgnoreCase).Trim('“','”','"');

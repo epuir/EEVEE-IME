@@ -16,11 +16,12 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.76.0.0")]
+[assembly: AssemblyVersion("2.83.4.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
       try{
+        if(args.Length>0&&args[0]=="--task")return PanelApp.RequestTask(args);
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
 #if CHECK
         return Checks.Run(app);
@@ -58,8 +59,10 @@ namespace EeveeIme{
             if(root.Window.IsVisible)deferred.Stop();else deferred.Start();
           };
           root.LastDiscussionClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
+          LongResultWindow.LastClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
+          root.EffectsChanged+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           deferred.Tick+=(s,e)=>{
-            if(root.Window.IsVisible||root.Transferring||root.InDiscussion)return;
+            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||root.RunningEffects||LongResultWindow.InUse)return;
             deferred.Stop();
             try{
               if(!File.Exists(Path.Combine(Path.GetDirectoryName(exe),"EeveeLive.v1")))return;
@@ -118,6 +121,11 @@ namespace EeveeIme{
     readonly PanelMotion buddy;
     public PanelApp(string folder,bool enable){
       system=enable;
+      effects=new EffectHub(
+#if CHECK
+        preview:true,
+#endif
+        folder:folder);
       memory=new MemoryBook(folder);
       owner=new OwnerMemory(folder,enable);
       sites=new SiteMemory(folder);
@@ -135,9 +143,18 @@ namespace EeveeIme{
       Window.Deactivated+=(s,e)=>commandTarget=null;
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
+      // This hidden window also owns the dispatcher. Neither Alt+F4 on the
+      // panel nor an updater's WM_CLOSE should dispose a live task.
+      Window.Closing+=(s,e)=>{
+        if(!effects.HasTasks&&!LongResultWindow.InUse)return;
+        e.Cancel=true;
+        if(Window.IsVisible)Window.Dispatcher.BeginInvoke(new Action(()=>{
+          if(!closing&&Window.IsVisible)Window.Hide();
+        }));
+      };
       Window.Closed+=(s,e)=>{
         if(system)RecentPages.UseCodex(false);
-        closing=true;fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
+        closing=true;effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
         if(registered)Native.UnregisterHotKey(hwnd,HotId);
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(gate.Wait(0))engine?.Dispose();
@@ -175,8 +192,8 @@ namespace EeveeIme{
       context.TextChanged+=(s,e)=>{Show("ContextHint",string.IsNullOrEmpty(context.Text));if(!WritingMode)Refresh(true);};
       choices.SelectionChanged+=(s,e)=>{
         if(e.AddedItems.Count>0&&e.RemovedItems.Count>0&&choices.Items.Count>1)buddy.Browse();
-        if(WritingMode&&choices.Items.Count>1&&choices.SelectedIndex>=0)
-          B("Confirm").Content=target==null||WritingCopyOnly(Selected())?"复制结果":"填入原窗口";
+        if(WritingMode&&choices.SelectedItem is Candidate item)
+          B("Confirm").Content=WritingAction(item);
       };
       choices.PreviewMouseDoubleClick+=(s,e)=>{if(choices.SelectedIndex>=0){e.Handled=true;Confirm(false);}};
       choices.PreviewMouseLeftButtonUp+=(s,e)=>Window.Dispatcher.BeginInvoke(new Action(FocusKeys));
@@ -217,6 +234,11 @@ namespace EeveeIme{
       RegisterStartupShortcuts();
       var menu=new Forms.ContextMenuStrip();
       menu.Items.Add("打开伊布小屋",null,(s,e)=>OpenCenter("HomePage"));
+      var terminal=menu.Items.Add("终端任务中心",null,(s,e)=>effects.Open());
+      menu.Opening+=(s,e)=>{
+        int count=effects.RunningCount;
+        terminal.Text=count>0?"终端任务中心  ·  "+count+" 项运行中":"终端任务中心";
+      };
       menu.Items.Add("输入面板",null,(s,e)=>{if(!Window.IsVisible)target=commandTarget=null;compactInput=true;Display();});
       menu.Items.Add("新建 Codex 聊天",null,(s,e)=>NewDiscussion());
       menu.Items.Add("继续最近的任务问答",null,(s,e)=>ResumeLatest());
@@ -226,7 +248,15 @@ namespace EeveeIme{
       menu.Items.Add("外观",null,(s,e)=>OpenCenter("SkinPage"));
       menu.Items.Add("个人词库",null,(s,e)=>OpenCenter("DictionaryPage"));
       menu.Items.Add("使用帮助",null,(s,e)=>OpenCenter("HelpPage"));
-      menu.Items.Add("退出",null,(s,e)=>Window.Close());
+      menu.Items.Add("退出",null,(s,e)=>{
+        if(LongResultWindow.InUse){
+          tray.ShowBalloonTip(3500,"EEVEE 仍在运行","长结果仅保留在预览窗口中，请先复制所需内容并关闭预览。",Forms.ToolTipIcon.Info);
+          return;
+        }
+        if(!effects.HasTasks){Window.Close();return;}
+        effects.Open();
+        tray.ShowBalloonTip(3500,"EEVEE 仍在运行","请先在终端任务中心关闭所有任务，再退出输入法。",Forms.ToolTipIcon.Info);
+      });
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
       RefreshShortcutHints();
@@ -253,7 +283,10 @@ namespace EeveeIme{
     }
     void Display(){
       if(closing)return;
-      Page("Compose");Footer();Refresh();Window.Show();Window.WindowState=WindowState.Normal;
+      Page("Compose");Footer();Refresh();ShowInputWindow();
+    }
+    void ShowInputWindow(){
+      Window.Show();Window.WindowState=WindowState.Normal;
       Window.Activate();Native.SetForegroundWindow(hwnd);FocusKeys();keys.SelectAll();
     }
     void Dismiss(){
@@ -271,7 +304,7 @@ namespace EeveeIme{
       string note=target!=null?"回填目标   "+(target.App==null?"当前窗口":AppScope.Name(target.App)):"AI 指令   "+KeyHint("Command")+" 输入要求 "+KeyHint("Generate");
       Label("Shortcut").Text="输入  "+shortcut;
       Label("Note").Text=note;
-      B("Confirm").Content=panelAsking?"回答问题":WritingMode&&WritingCopyOnly(Selected())?"复制结果":target!=null?"填入原窗口":"复制所选";
+      B("Confirm").Content=WritingMode&&choices.SelectedItem is Candidate item?WritingAction(item):target!=null?"填入原窗口":"复制所选";
       Show("Copy",target!=null);
     }
     void Note(string message){
@@ -357,6 +390,7 @@ namespace EeveeIme{
       Label("Caption").Text=empty?"点一个例子试试":!ready?"正在加载模型…":
         choices.Items.Count==0?"正在补全…":ctx.Length>0?"结合上文的候选":"候选";
       B("Edit").IsEnabled=!empty;
+      B("Copy").Content="复制";
       B("Confirm").Content=target!=null?"填入原窗口":"复制所选";
       if(panelTurn.Length>0)SetPanelTurn();
       UpdateShortcutGuide();
@@ -418,21 +452,23 @@ namespace EeveeIme{
       var txt=raw?keys.Text:Selected();if(string.IsNullOrWhiteSpace(txt))return;
       string spelling=keys.Text;
       bool writing=WritingMode;
+      var candidate=writing&&!raw?choices.SelectedItem as Candidate:null;
       bool learn=!writing&&!raw&&(choices.SelectedItem as Candidate)?.Kind!="原文",wasFull=Lexicon.UsesSyllables(spelling,full);
       CancelExpand();
-      if(writing&&(target==null||WritingCopyOnly(txt))){Copy(txt);return;}
+      var insertion=writing?PanelInsertion(target,raw?new Candidate{Text=txt}:candidate):txt;
+      if(writing&&insertion==null){Copy(txt);return;}
       if(target==null){
         if(Copy(txt)){Remember(txt,null);if(learn)RecordConfirmed(spelling,wasFull,txt,AppScope.Panel);}
         ModelHint();return;
       }
       var siteTurn=writing&&!raw&&target.Field==FieldKind.Address?panelTurn:null;
-      bool consoleCode=writing&&!raw&&(choices.SelectedItem as Candidate)?.ConsoleCode==true;
+      bool consoleCode=candidate?.ConsoleCode==true;
       int siteIndex=choices.SelectedIndex;
       if(writing)pending?.Cancel();
       transferring=true;
       var anchor=target;target=null;Window.Hide();
       bool ok=false;
-      try{ok=await Native.Insert(anchor,txt,consoleCode);}catch{ok=false;}
+      try{ok=await Native.Insert(anchor,insertion,consoleCode);}catch{ok=false;}
       transferring=false;
       if(ok){
         if(!writing)Remember(txt,anchor);
@@ -440,6 +476,11 @@ namespace EeveeIme{
           sites.Confirm(anchor.DialogueField!=null?anchor.Process.ToString():"panel",siteTurn,siteIndex,txt);
         if(learn)RecordConfirmed(spelling,wasFull,txt,anchor.App);
         keys.Clear();context.Clear();ContextVisible(false);Footer();
+      }else if(candidate?.TaskLaunch!=null&&!closing&&currentPage=="Compose"&&choices.SelectedItem==candidate){
+        // Display() refreshes and discards the candidate. Keep its original
+        // command available to copy, without redirecting the launch ticket.
+        Footer();ShowInputWindow();
+        Label("ModelTip").Text="终端焦点已变化。可复制原命令，也可在任务中心的「最近」中运行。";
       }else{
         Display();Note("目标焦点已变化或无法填入，请点「复制所选」。");
       }

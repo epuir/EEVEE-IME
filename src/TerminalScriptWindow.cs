@@ -72,7 +72,7 @@ namespace EeveeIme {
         (script.IndexOf('\n')>=0?"多行脚本仅保存为文件":"请先核对内容"),17,SkinUI.Ink);
       count.FontWeight=FontWeights.SemiBold;
       title.Children.Add(count);
-      title.Children.Add(Label("请检查脚本内容。下一步只显示候选，选中确认后才填入终端，不会自动执行。",13,SkinUI.Accent));
+      title.Children.Add(Label("你要求保存脚本。请先核对正文和位置，确认后只提供启动命令，不自动执行。",13,SkinUI.Accent));
 
       var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
       DockAt(actions,Dock.Bottom);

@@ -14,13 +14,14 @@ namespace EeveeIme {
       try{
         taskBook=book;profile=ModelProfile.Preset(4);service=model;writingShot=shots;
         return await WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,frame,
-          appName:app,owner:"nested-owner",field:field,fieldKey:"nested-field",chat:room,nativeText:true,nested:nested);
+          appName:app,owner:"nested-owner",field:field,fieldKey:"nested-field",chat:room,nativeText:true,nested:nested,longText:true);
       }finally{taskBook=oldBook;profile=oldProfile;service=oldModel;writingShot=oldShots;}
     }
   }
 
   internal static partial class Checks {
     static async Task CheckNested(){
+      CheckLongReplies();
       const string plain="i3\t改写这段话\t\ts\t\td\t1\t2";
       const string image="i3+\t补充中间的内容\t\ts\t\td\t1\t2";
       const string start="i~n\t";
@@ -99,7 +100,77 @@ namespace EeveeIme {
         Assert(!book.NeedsUpdate&&book.Snapshot().Active==task.Id&&book.Snapshot().Items.Count==1&&
           book.Dialogues.Read(task,"nested-owner","","内容")==""&&book.Dialogues.BeginField(task,"nested-owner","nested-field").Parent==null,
           "Nested: no automatic topic, conversation turn or stale field continuation");
+        var oldViewer=panel.TestLongResult;
+        string saved=null;
+        panel.TestLongResult=(value,reason)=>saved=value;
+        try{
+          answer=new string('水',Writing.Limit-3)+"\n🌊";
+          result=await panel.TestNested(model,book,context,"提供完整正文",app,FieldKind.Text,null,room,false);
+          Assert(result=="+\t"+answer&&saved==null&&NestedLiveRoundTrip(result,out var count)&&count==26,
+            "Nested: complete 200000-unit model reply survives the segmented transport");
+          answer+="尾";
+          result=await panel.TestNested(model,book,context,"提供完整正文",app,FieldKind.Text,null,room,false);
+          Assert(result.StartsWith("!\t")&&saved==answer&&!room.Open,
+            "Nested: 200001 units go to read-only recovery without returning a prefix or opening a chat");
+          saved=null;
+          model.TestCodex=(role,input,photo,ct,progress)=>Task.FromResult(IncompleteAnswer().Raw);
+          result=await panel.TestNested(model,book,context,"提供完整正文",app,FieldKind.Text,null,room,false);
+          Assert(result.StartsWith("!\t")&&saved=="未完成的正文"&&!room.Open,
+            "Nested: only the final answer fragment is recoverable after a provider output cap");
+          saved=null;
+          answer=new string('甲',Writing.Limit-1)+"尾";
+          model.TestCodex=(role,input,photo,ct,progress)=>Task.FromResult(answer);
+          var rootRoom=new Discussion{CanChoose=true,CanDescribe=true};
+          result=await panel.TestNested(model,book,null,"输出 Markdown 格式的正文",app,FieldKind.Text,null,rootRoom,false);
+          int startAt=LongReply.BodyStart(result,false);
+          Assert(startAt>0&&result.Substring(startAt)==answer&&saved==null&&!rootRoom.Open&&
+            NestedLiveRoundTrip(result,out _),"Root text: model output reaches a negotiated long command card");
+        }finally{panel.TestLongResult=oldViewer;}
       }
+    }
+    static CodexText.Answer IncompleteAnswer(){
+      var reply=new CodexText.Answer("nested",keepFinal:true);
+      void Feed(string method,CodexText.Notice data){
+        data.threadId="nested";data.turnId="1";
+        reply.Observe(new CodexText.Frame{method=method,@params=data});
+      }
+      Feed("item/started",new CodexText.Notice{item=new CodexText.Data{id="a",type="agentMessage",phase="final_answer"}});
+      Feed("item/agentMessage/delta",new CodexText.Notice{itemId="other",delta="其他消息"});
+      Feed("item/agentMessage/delta",new CodexText.Notice{itemId="a",delta="未完成的正文"});
+      Feed("turn/completed",new CodexText.Notice{turn=new CodexText.Data{id="1",status="incomplete",finish_reason="max_output_tokens"}});
+      return reply;
+    }
+    static void CheckLongReplies(){
+      var large=new string('海',Writing.Limit);
+      var wire="i~E3\t"+LongReply.Prefix+"i~n\tS"+large+"\ti3\t"+large+"\t\ts\t\td\t1\t2";
+      Assert(wire.Length<=LongReply.MaxPacket&&CodexEffort.Unwrap(ref wire,out var level)&&level==3&&
+        LongReply.Unwrap(ref wire,out var support)&&support&&NestedCommand.Unwrap(ref wire,out var layer)&&layer!=null,
+        "Nested: selected text and prompt each get 200000 independent units under the effort envelope");
+      foreach(var outside in new[]{"i~V\t","it\t","i~z\t",LongReply.Prefix,"settings"}){
+        wire=LongReply.Prefix+outside;
+        Assert(!LongReply.Unwrap(ref wire,out _),"Long replies: reject unrelated envelope");
+      }
+      foreach(var n in new[]{8189,8190,8191,32000,199999,200000}){
+        string body=new string('甲',7997)+"🐟\n"+new string('乙',n-8000);
+        foreach(var header in new[]{"+\t","+@\t"+Guid.NewGuid().ToString("N")+"\t本输入框\t"}){
+          wire=header+body;
+          Assert(NestedLiveRoundTrip(wire,out int parts)&&(parts==1)==(wire.Length<=PanelApp.ReplyUnits),
+            "Long replies: correct packet count and exact reassembly for "+n+" units");
+          foreach(string part in LongReply.Frames(wire))new System.Text.UnicodeEncoding(false,false,true).GetBytes(part);
+        }
+      }
+      int boundary=LongResultWindow.PageSize-1;
+      foreach(var tail in new[]{"\r\n","🌊"}){
+        string body=new string('字',boundary)+tail+large;
+        int start=0;var joined=new System.Text.StringBuilder();
+        while(start<body.Length){
+          int end=LongResultWindow.PageEnd(body,start);
+          if(end<=start||start==0&&end!=boundary)throw new Exception("invalid page boundary");
+          joined.Append(body,start,end-start);start=end;
+        }
+        Assert(joined.ToString()==body,"Long replies: read-only pages retain line endings and Unicode");
+      }
+      Assert(Writing.Format(large,"保留 Markdown 格式",true)==large,"Root text: 200000-unit preview is valid");
     }
   }
 }

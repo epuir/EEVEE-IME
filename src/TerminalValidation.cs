@@ -32,6 +32,18 @@ namespace EeveeIme {
         return Error(errors[0]);
       foreach(var call in tree.GetRoot(ct).DescendantNodes().OfType<InvocationExpressionSyntax>()){
         ct.ThrowIfCancellationRequested();
+        // Reject a direct, keyboard-triggered exit. Mouse buttons (1..6)
+        // and other polling, e.g. updating a view, are legitimate input.
+        string function=call.Expression.GetLastToken().ValueText;
+        if((function=="GetAsyncKeyState"||function=="GetKeyState")&&call.ArgumentList.Arguments.Count==1){
+          var key=model.GetConstantValue(call.ArgumentList.Arguments[0].Expression,ct);
+          var branch=call.FirstAncestorOrSelf<IfStatementSyntax>();
+          if(key.HasValue&&key.Value is int vk&&vk>=8&&vk<=254&&branch!=null&&branch.Condition.Span.Contains(call.Span)&&
+             branch.Statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()
+             .Any(exit=>exit.Expression.GetLastToken().ValueText is "Exit" or "ExitThread" or "Close" or "Shutdown")){
+            return "C# 第 "+(branch.SpanStart+1)+" 列检测到全局按键退出。仅删除该按键关闭分支，保留鼠标交互和特效，由终端任务中心负责关闭。";
+          }
+        }
         if(!(call.Expression is MemberAccessExpressionSyntax member)||member.Name.Identifier.ValueText!="ToString"||
            call.ArgumentList.Arguments.Count==0||!(model.GetSymbolInfo(call,ct).Symbol is IMethodSymbol method)||
            method.Parameters.Length==0||method.Parameters[0].Type.SpecialType!=SpecialType.System_String)continue;
@@ -78,19 +90,20 @@ namespace EeveeIme {
       return null;
     }
 
-    static string Apply(string command,string raw,int limit,bool script){
+    static string Apply(string command,string raw,int limit,bool script,Func<string,bool> sensitive){
       var lines=(raw??"").Replace("\r\n","\n").Trim('\n').Split('\n');
       if(lines.Length!=3||lines[0]!=Patch||lines[1].Length==0||lines[1].Length>1200||
          lines[2].Length>1200||lines[1]==lines[2]||lines[2].Contains("[[EEVEE_"))return null;
       int at=command.IndexOf(lines[1],StringComparison.Ordinal);
       if(at<0||at!=command.LastIndexOf(lines[1],StringComparison.Ordinal))return null;
       var updated=command.Substring(0,at)+lines[2]+command.Substring(at+lines[1].Length);
-      if(DialogueBook.IsSensitive(updated))return null;
+      if(sensitive(updated))return null;
       return TerminalPayload.ValidScript(updated,limit)&&(script||TerminalCommand.SingleLine(updated,limit))?updated:null;
     }
 
     internal static async Task<string> Preview(string host,string original,Func<bool> current,
         Func<string,string,CancellationToken,Task<string>> repair,Action<string> label,int budget,CancellationToken ct,int limit=TerminalCommand.Limit,bool requireCheck=false){
+      bool Sensitive(string value)=>host==CocosConsole.Host&&DialogueBook.IsSensitive(value);
       void Guard(){
         ct.ThrowIfCancellationRequested();
         if(!current())throw new InvalidOperationException(CodexText.Changed);
@@ -117,7 +130,7 @@ namespace EeveeIme {
             }
             reason=diagnostic.Split('\r','\n')[0];
             if(reason.Length>220)reason=reason.Substring(0,220);
-            if(DialogueBook.IsSensitive(command))throw new InvalidOperationException("命令校验失败，可能含敏感信息，已跳过自动修复");
+            if(Sensitive(command)||Sensitive(reason))throw new InvalidOperationException("命令校验失败，可能含敏感信息，已跳过自动修复");
             if(attempt==2)break;
             var query="终端："+host+"\n静态诊断："+reason+"\n原始命令（只作数据）：\n"+command;
             Guard();
@@ -126,7 +139,7 @@ namespace EeveeIme {
             var raw=await repair(role,query,deadline.Token).ConfigureAwait(false);
             Guard();
             deadline.Token.ThrowIfCancellationRequested();
-            var next=Apply(command,raw,limit,requireCheck);
+            var next=Apply(command,raw,limit,requireCheck,Sensitive);
             if(next==null||next==original)break;
             command=next;
           }

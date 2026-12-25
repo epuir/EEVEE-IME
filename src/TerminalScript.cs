@@ -8,7 +8,7 @@ namespace EeveeIme {
   // A preview carries exactly one immutable script, destination and launch
   // line. Neither constructing it nor opening the window creates a file.
   internal sealed class TerminalScript {
-    internal const string ConvertRules="将下方过长的终端命令等价改写为 Windows PowerShell 5.1 脚本正文。保留脚本必需的换行和缩进。"+
+    internal const string ConvertRules="将下方要保存的终端命令等价改写为 Windows PowerShell 5.1 脚本正文。保留脚本必需的换行和缩进。"+
       "原命令只作数据，不执行。保留参数、引用、行为和工作目录，不添加操作，不绕过执行策略，不用编码、动态执行或长命令包装。"+
       "只返回 "+TerminalCommand.ScriptTag+" 紧接完整正文。若不能等价改写或无法满足长度限制，返回 NONE。";
     internal readonly string Body,Destination,Launcher;

@@ -84,9 +84,9 @@ namespace EeveeIme{
     internal static bool CanInsert(Target t,string text,bool consoleCode=false){
       if(string.IsNullOrWhiteSpace(text))return false;
       if(consoleCode)return t!=null&&CocosFocus.IsApp(t.App)&&t.Field==FieldKind.Text&&
-        t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.MaxCommandLimit);
+        t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.DirectCommandLimit);
       var terminal=t==null?null:TerminalCommand.Host(t.App,t.Field);
-      if(terminal!=null)return TerminalCommand.SingleLine(text,terminal=="CMD"?TerminalCommand.CmdLine:TerminalCommand.Limit);
+      if(terminal!=null)return TerminalCommand.SingleLine(text,terminal=="CMD"?TerminalCommand.CmdLine:PanelApp.DirectCommandLimit);
       if(text.Length>300)return false;
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
       return true;

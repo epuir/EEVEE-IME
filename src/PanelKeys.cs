@@ -79,6 +79,8 @@ namespace EeveeIme {
 
     void KeyPress(object s,KeyEventArgs e){
       if(RecordShortcut(e)||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
+      if(currentPage=="Compose"&&(panelEffort.IsDropDownOpen||panelEffort.IsKeyboardFocusWithin))return;
+      if(currentPage=="SettingsPage"&&Get<ComboBox>("DefaultCodexEffort").IsDropDownOpen)return;
       bool Hit(string id)=>Shortcuts.Match(id,e);
       if(currentPage=="SkinPage"&&Hit("PanelCancel")){e.Handled=true;CloseSkins();return;}
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
@@ -222,7 +224,7 @@ namespace EeveeIme {
         K("PanelRaw")+"   保留原文        "+K("PanelLearn")+"   修改并记住\n"+
         K("PanelMode")+"   切换拼音模式        "+K("PanelCancel")+"   返回或收起\n\n"+
         K("PanelSeparate")+" 输入分隔空格，全拼可以用单引号分词。\n"+
-        "点右上角的减号隐藏到系统托盘，点关闭按钮退出。";
+        "减号隐藏到系统托盘。关闭按钮退出输入法，有终端任务时只隐藏面板。";
     }
   }
 }

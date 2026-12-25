@@ -51,6 +51,8 @@ namespace EeveeIme {
     internal Action<string,CommandChoice[]> Progress;
     internal ChatAttachment[] Documents;
     internal Action<string> StreamText,ContextStatus;
+    internal int? EffortChoice;
+    internal Action<int> EffortStatus;
     internal bool StreamChoices;
     internal Func<Task<string>> Refill;
     internal async Task<string> MoreChoices(CancellationToken ct){
@@ -180,7 +182,7 @@ namespace EeveeIme {
         var task=book.Hint(AppScope.Panel);
         var turn=await Task.Run(()=>book.Dialogues.ResumeTask(task,id),ct).ConfigureAwait(false);
         if(turn==null||!task.Current())return "!\t当前任务没有可恢复的问答";
-        return await OpenChat(turn,ct).ConfigureAwait(false);
+        return await OpenChat(turn,ct,true).ConfigureAwait(false);
       }catch(OperationCanceledException){throw;}
        catch{return "!\t无法恢复原问答，请检查对话任务";}
     }
@@ -198,6 +200,13 @@ namespace EeveeIme {
     internal DiscussionWindow Present(Discussion first,bool activate){
       if(closing||!profile.Codex()||(first.Navigation?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
       BindPage(first);
+      // The dispatcher owns both lookup and creation, even when several
+      // background commands finish at once. Never bypass the grant check above.
+      var shared=discussions.FirstOrDefault(d=>d.Accepts(first));
+      if(shared!=null){
+        shared.Receive(first,activate);
+        return shared;
+      }
       var room=new DiscussionWindow(first,Discuss,activate,discussions.Count,owner);
       room.View.Closed+=(s,e)=>{
         discussions.Remove(room);
@@ -207,10 +216,10 @@ namespace EeveeIme {
       discussions.Add(room);
       return room;
     }
-    async Task<string> OpenChat(Discussion first,CancellationToken ct){
+    async Task<string> OpenChat(Discussion first,CancellationToken ct,bool activate=false){
       try{
         if(first==null)return "!\t原问答已清除或任务已切换";
-        await Window.Dispatcher.InvokeAsync(()=>{ct.ThrowIfCancellationRequested();Present(first,false);});
+        await Window.Dispatcher.InvokeAsync(()=>{ct.ThrowIfCancellationRequested();Present(first,activate);});
         return Discussion.Opened;
       }catch(OperationCanceledException){throw;}
        catch{return "!\t聊天窗口未打开，请确认当前任务和模型后重试";}
@@ -235,13 +244,15 @@ namespace EeveeIme {
       next.Documents=previous.Documents;
       next.StreamText=previous.StreamText;
       next.ContextStatus=previous.ContextStatus;
+      next.EffortChoice=previous.EffortChoice;
+      next.EffortStatus=previous.EffortStatus;
       string result;
       try{
         result=await Task.Run(()=>WriteFromPrompt("",ct,appName:previous.App,parent:previous.Id,
           owner:previous.Owner,fieldKey:previous.FieldKey,field:previous.Navigation?FieldKind.Address:FieldKind.Text,
           chat:next,directText:input??""),ct);
       }finally{
-        next.Documents=null;next.StreamText=null;next.ContextStatus=null;
+        next.Documents=null;next.StreamText=null;next.ContextStatus=null;next.EffortStatus=null;
       }
       ct.ThrowIfCancellationRequested();
       if(result.StartsWith("!\t"))throw new InvalidOperationException(result.Substring(2));

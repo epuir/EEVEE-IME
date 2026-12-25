@@ -1,0 +1,492 @@
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Forms=System.Windows.Forms;
+
+namespace EeveeIme {
+  internal sealed class TerminalCenter : Window, Forms.IWin32Window {
+    enum Page { Current, Recent, Favorites }
+    readonly EffectHub hub;
+    readonly ListBox tasks,records;
+    readonly ComboBox audio;
+    readonly CheckBox pile;
+    readonly DispatcherTimer meter=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
+    readonly DataTemplate row,recordRow;
+    EffectState selected;
+    EffectRecord record;
+    Page page;
+    string activeCount;
+    Slider dragging;
+    bool updating,examples,closed,loadingRecords,libraryBusy,confirmClear;
+    IntPtr Forms.IWin32Window.Handle=>new WindowInteropHelper(this).Handle;
+    T Get<T>(string name) where T:FrameworkElement=>(T)FindName(name);
+    TextBlock Label(string name)=>Get<TextBlock>(name);
+
+    internal TerminalCenter(EffectHub hub){
+      this.hub=hub;
+      Title="EEVEE · 终端任务中心";
+      WindowStartupLocation=WindowStartupLocation.CenterScreen;
+      var work=SystemParameters.WorkArea;
+      Width=Math.Min(688,work.Width-16);MinWidth=Math.Min(628,Width);
+      Height=Math.Min(522,work.Height-16);MinHeight=Math.Min(356,Height);
+      Background=SkinUI.Paper;Foreground=SkinUI.Ink;UseLayoutRounding=true;
+      FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
+      SetResourceReference(IconProperty,"SkinIcon");
+      InputMethod.SetIsInputMethodEnabled(this,false);
+      // Main.xaml owns the controls' skins. Share only styles, never its visual tree.
+      foreach(var key in new object[]{typeof(Button),"primary",typeof(ListBox),typeof(CheckBox),
+                                      typeof(ComboBox),typeof(ComboBoxItem),typeof(ScrollBar)}){
+        if(Application.Current?.MainWindow?.TryFindResource(key) is Style style)Resources[key]=style;
+      }
+      using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TerminalCenter.xaml")){
+        var view=(Grid)XamlReader.Load(stream);
+        NameScope.SetNameScope(this,NameScope.GetNameScope(view));
+        row=(DataTemplate)view.Resources["TaskRow"];
+        recordRow=(DataTemplate)view.Resources["RecordRow"];
+        Content=view;
+      }
+      tasks=Get<ListBox>("Tasks");audio=Get<ComboBox>("Audio");pile=Get<CheckBox>("Pile");
+      tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
+      records=Get<ListBox>("Records");
+      records.SelectionChanged+=(s,e)=>{if(!loadingRecords)ShowRecord();};
+      records.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
+        if(page==Page.Favorites&&e.OriginalSource is Button button&&button.Name=="QuickReplay"&&
+           button.IsVisible&&button.Tag is EffectRecord item&&item.IsFavorite){
+          e.Handled=true;
+          Replay(item);
+        }
+      }));
+      Get<Button>("CurrentTab").Click+=(s,e)=>SwitchTo(Page.Current);
+      Get<Button>("RecentTab").Click+=(s,e)=>SwitchTo(Page.Recent);
+      Get<Button>("FavoritesTab").Click+=(s,e)=>SwitchTo(Page.Favorites);
+      Get<Button>("Star").Click+=(s,e)=>{
+        if(selected!=null)LibraryAction(()=>hub.ToggleStar(selected));
+      };
+      Get<Button>("RecordStar").Click+=(s,e)=>{
+        if(record!=null)LibraryAction(()=>hub.ToggleStar(record));
+      };
+      Get<Button>("Replay").Click+=(s,e)=>Replay(record);
+      Get<Button>("CopyRecord").Click+=(s,e)=>CopyCommand(record?.Command);
+      Get<Button>("CopyCurrent").Click+=(s,e)=>CopyCommand(selected?.Command);
+      Get<Button>("Forget").Click+=(s,e)=>{
+        if(page==Page.Recent&&record!=null)LibraryAction(()=>hub.Forget(record));
+      };
+      var clear=Get<Button>("ClearRecent");
+      clear.Click+=(s,e)=>{
+        if(page!=Page.Recent||record==null)return;
+        if(confirmClear){CancelClear();LibraryAction(hub.ClearRecent);}
+        else{
+          confirmClear=true;clear.Content="确认清空";
+          Notice("再次点击清空最近记录，收藏会保留。按 Esc 取消。");
+        }
+      };
+      clear.LostKeyboardFocus+=(s,e)=>CancelClear();
+      // A second click must not launch another copy or operate on the next row.
+      PreviewMouseLeftButtonDown+=(s,e)=>{
+        if(e.ClickCount>1&&!Get<TextBox>("CurrentCommand").IsMouseOver&&!Get<TextBox>("RecordCommand").IsMouseOver)
+          e.Handled=true;
+      };
+      PreviewKeyDown+=(s,e)=>{
+        if(e.IsRepeat&&(e.Key==Key.Enter||e.Key==Key.Space)&&Keyboard.Modifiers==ModifierKeys.None&&
+           Keyboard.FocusedElement is Button)e.Handled=true;
+      };
+      Get<Button>("Examples").Click+=(s,e)=>{examples=!examples;ShowPage();};
+      Get<Button>("Pause").Click+=(s,e)=>Run(selected,selected?.Paused==true?"resume":"pause");
+      // These two buttons cannot take keyboard focus. A deliberate click (or
+      // accessibility Invoke) is independent of the terminal command protocol.
+      Get<Button>("Stop").Click+=(s,e)=>{if(CanCloseTasks())hub.CloseTask(selected.Id);};
+      Get<Button>("StopAll").Click+=(s,e)=>{if(CanCloseTasks())hub.CloseAllTasks();};
+      Get<Button>("Tint").Click+=(s,e)=>PickColor(selected);
+      Get<Button>("AutoColor").Click+=(s,e)=>Run(selected,"set color=auto");
+      pile.Click+=(s,e)=>Run(selected,"set pile="+(pile.IsChecked==true?"on":"off"));
+      audio.SelectionChanged+=(s,e)=>{
+        if(updating||selected==null||!(audio.SelectedValue is string id)||selected.Source==id)return;
+        Run(selected,id==""?"unlink":"link "+id);
+      };
+      // Scrolling past a focused picker should not enable audio capture.
+      audio.PreviewMouseWheel+=(s,e)=>{
+        if(audio.IsDropDownOpen)return;
+        e.Handled=true;
+        var scroll=Get<ScrollViewer>("Detail");
+        scroll.ScrollToVerticalOffset(scroll.VerticalOffset-e.Delta*.4);
+      };
+      foreach(string key in new[]{"Speed","Density","Wind","Sensitivity"})WireSlider(key);
+      KeyDown+=(s,e)=>{
+        if(e.Key!=Key.Escape||Keyboard.Modifiers!=ModifierKeys.None||audio.IsDropDownOpen)return;
+        e.Handled=true;
+        if(confirmClear)CancelClear();
+        else if(examples){examples=false;ShowPage();}else Close();
+      };
+      meter.Tick+=(s,e)=>UpdateStatus();
+      IsVisibleChanged+=(s,e)=>UpdateMeter();
+      StateChanged+=(s,e)=>UpdateMeter();
+      Closed+=(s,e)=>{closed=true;hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
+      RefreshTasks();
+      SwitchTo(Page.Current);
+      hub.Changed+=RefreshTasks;
+      hub.LibraryChanged+=RefreshLibrary;
+    }
+
+    bool CanCloseTasks()=>!closed&&!updating&&page==Page.Current&&!examples&&selected!=null&&
+      IsVisible&&WindowState!=WindowState.Minimized;
+
+    void Run(EffectState target,string action){
+      if(closed||updating||target==null||target.Script)return;
+      string error=hub.Control(target,action);
+      if(error==null)return; // Successful operations raise Changed synchronously.
+      RefreshTasks();
+      Notice(error);
+    }
+
+    // A drag uses one revision, even if a terminal updates a task mid-gesture.
+    // Keyboard steps and direct track clicks are single edits.
+    void WireSlider(string key){
+      var slider=Get<Slider>(key);
+      EffectState target=null;
+      double initial=0;
+      void Commit(EffectState state){
+        string value=slider.Value.ToString("0.##",CultureInfo.InvariantCulture);
+        Run(state,"set "+key.ToLowerInvariant()+"="+value);
+      }
+      slider.AddHandler(Thumb.DragStartedEvent,new DragStartedEventHandler((s,e)=>{
+        target=selected;initial=slider.Value;dragging=slider;
+      }),true);
+      slider.AddHandler(Thumb.DragCompletedEvent,new DragCompletedEventHandler((s,e)=>{
+        dragging=null;
+        if(!e.Canceled&&slider.Value!=initial&&target?.Id==selected?.Id)Commit(target);
+        else RefreshTasks();
+        target=null;
+      }),true);
+      slider.ValueChanged+=(s,e)=>{
+        Describe(slider);
+        if(!updating&&dragging!=slider&&slider.IsVisible&&slider.IsEnabled)Commit(selected);
+      };
+    }
+    void Describe(Slider slider){
+      double v=slider.Value;
+      string value=v.ToString("0.0#",CultureInfo.InvariantCulture)+"×";
+      if(slider.Name=="Wind")value=v==0?"无风":(v<0?"← ":"→ ")+Math.Abs(v).ToString("0.0#",CultureInfo.InvariantCulture);
+      Label(slider.Name+"Value").Text=value;
+    }
+    void ReadSlider(string key,double value){
+      var slider=Get<Slider>(key);
+      if(slider==dragging)return;
+      slider.Value=value;
+      Describe(slider);
+    }
+    void PickColor(EffectState target){
+      if(target==null||target.Music||target.Script)return;
+      using(var picker=new Forms.ColorDialog{FullOpen=true,AnyColor=true}){
+        if(target.Color!="auto")picker.Color=System.Drawing.ColorTranslator.FromHtml(target.Color);
+        else picker.Color=System.Drawing.Color.White;
+        if(picker.ShowDialog(this)!=Forms.DialogResult.OK)return;
+        string color="#"+(picker.Color.ToArgb()&0xFFFFFF).ToString("X6");
+        if(color!=target.Color)Run(target,"set color="+color);
+      }
+    }
+
+    static string Glyph(string kind){
+      switch(kind){
+        case "script":return "M2,2 H18 Q20,2 20,4 V16 Q20,18 18,18 H2 Q0,18 0,16 V4 Q0,2 2,2 Z M4,7 L8,10 4,13 M11,13 H16";
+        case "snow":return "M10,0 V20 M1.34,5 L18.66,15 M1.34,15 L18.66,5 M7,2 L10,5 13,2 M7,18 L10,15 13,18 M2,9 L5.7,7.5 5,3.5 M15,16.5 L14.3,12.5 18,11 M2,11 L5.7,12.5 5,16.5 M15,3.5 L14.3,7.5 18,9";
+        case "rain":return "M3,11 C-1,10 0,4 4,4 C6,-1 14,0 15,5 C21,4 22,11 17,11 M7,10 L4,16 M12,10 L8,19 M16,12 L13,18";
+        case "stars":return "M8,3 Q9,10 16,11 Q9,12 8,19 Q7,12 0,11 Q7,10 8,3 Z M17,0 V6 M14,3 H20 M17,16 V20 M15,18 H19";
+        case "confetti":return "M6,6 L0,20 14,14 Z M4,11 L9,16 M3,15 L5,18 M10,7 Q15,4 12,0 M13,9 L18,4 M15,12 Q19,10 20,13 M6,1 V2 M18,17 V18";
+        default:return "M6,15 V4 L19,1 V12 M6,8 L19,5 M6,15 A3,2.6 0 1 0 6,16 Z M19,12 A3,2.6 0 1 0 19,13 Z";
+      }
+    }
+    void RefreshTasks(){
+      if(closed||updating)return;
+      updating=true;
+      try{
+        var live=hub.Snapshot();
+        // Do not close a task that appeared while the user held the button.
+        var stopAll=Get<Button>("StopAll");
+        if(stopAll.IsMouseCaptured&&live.Length!=tasks.Items.Count)stopAll.ReleaseMouseCapture();
+        int index=Math.Max(0,tasks.SelectedIndex);
+        // Keep each item in place. Refreshing the list wholesale would drop
+        // keyboard focus, scroll position and the selected task after each edit.
+        foreach(var item in tasks.Items.Cast<ListBoxItem>().ToArray())
+          if(!live.Any(t=>t.Id==((EffectState)item.Tag).Id))tasks.Items.Remove(item);
+        foreach(var state in live){
+          var item=tasks.Items.Cast<ListBoxItem>().FirstOrDefault(i=>((EffectState)i.Tag).Id==state.Id);
+          if(item==null){
+            item=new ListBoxItem{ContentTemplate=row,Tag=state};
+            tasks.Items.Add(item);
+          }
+          var old=(EffectState)item.Tag;
+          if(item.Content==null||old.Paused!=state.Paused||old.PlaybackStatus!=state.PlaybackStatus){
+            string status=!string.IsNullOrEmpty(state.PlaybackStatus)?state.PlaybackStatus:state.Paused?"已暂停":"运行中";
+            item.Content=new{state.Title,state.Id,Glyph=Glyph(state.Kind),
+              State=state.Script&&status.Length>5?"已结束":status};
+            System.Windows.Automation.AutomationProperties.SetName(item,state.Title+" "+state.Id+" "+status);
+          }
+          item.Tag=state;
+        }
+        if(tasks.SelectedIndex<0&&live.Length>0)tasks.SelectedIndex=Math.Min(index,live.Length-1);
+        var next=(tasks.SelectedItem as ListBoxItem)?.Tag as EffectState;
+        if(next?.Id!=selected?.Id){
+          // Do not let a pending mouse release act on an automatic replacement.
+          var detail=Get<ScrollViewer>("Detail");
+          if(detail.IsMouseCaptureWithin)Mouse.Capture(null);
+          audio.IsDropDownOpen=false;
+          detail.ScrollToTop();
+          if(next!=null)tasks.ScrollIntoView(tasks.SelectedItem);
+        }
+        selected=next;
+        int scripts=live.Count(t=>t.Script&&t.Running);
+        int running=hub.RunningCount;
+        activeCount=live.Length==0?"暂无活动任务":"共 "+live.Length+" 项  ·  运行中 "+running+
+          (scripts>0?" 项（含 "+scripts+" 个脚本）":" 项");
+        if(selected!=null)ShowDetails(selected,live);
+        else ShowScript("Current",null,null);
+        if(page==Page.Current)ShowPage();
+      }finally{updating=false;}
+    }
+    void ShowDetails(EffectState state,EffectState[] live){
+      Label("TaskTitle").Text=state.Title;
+      Label("TaskTitle").ToolTip=state.Title;
+      Label("Origin").Text=state.Origin+"  ·  "+state.Started.ToString("HH:mm:ss")+" 启动";
+      Get<Button>("Pause").Visibility=state.Script?Visibility.Collapsed:Visibility.Visible;
+      Get<Button>("Pause").Content=state.PlaybackStatus=="已播完"?"重播":
+        state.PlaybackStatus=="播放失败"?"重试":state.Paused?"继续":"暂停";
+      Get<Ellipse>("Dot").Opacity=state.Paused||!string.IsNullOrEmpty(state.PlaybackStatus) ? .4 : 1;
+      Get<Grid>("Tuning").Visibility=state.Music||state.Script?Visibility.Collapsed:Visibility.Visible;
+      Get<StackPanel>("Music").Visibility=state.Music?Visibility.Visible:Visibility.Collapsed;
+      ShowScript("Current",state.Script?state.Command:null,state.DirectoryPath);
+      if(state.Script)return;
+      if(state.Music){
+        var links=live.Where(t=>t.Source==state.Id).Select(t=>t.Title+"  ·  "+t.Id);
+        Label("Links").Text=string.Join("\n",links.DefaultIfEmpty("还没有特效跟随这项音乐。"));
+        return;
+      }
+      ReadSlider("Speed",state.Speed);ReadSlider("Density",state.Density);
+      ReadSlider("Wind",state.Wind);ReadSlider("Sensitivity",state.Sensitivity);
+      pile.IsChecked=state.Pile;
+      bool auto=state.Color=="auto";
+      Get<Button>("AutoColor").IsEnabled=!auto;
+      Label("ColorText").Text=auto?"自动配色":state.Color;
+      var swatch=Get<Rectangle>("Swatch");
+      if(auto)swatch.SetResourceReference(Shape.FillProperty,"SkinHeader");
+      else swatch.Fill=new SolidColorBrush((Color)ColorConverter.ConvertFromString(state.Color));
+      var choices=new[]{new{Id="",Label="不联动"},new{Id="output",Label="系统播放的声音"}}
+        .Concat(live.Where(t=>t.Music).Select(t=>new{t.Id,Label=t.Title+"  ·  "+t.Id})).ToArray();
+      if(!audio.Items.Cast<object>().SequenceEqual(choices))audio.ItemsSource=choices;
+      audio.SelectedValue=state.Source;
+      Get<Slider>("Sensitivity").IsEnabled=state.Source!="";
+      if(state.Source=="")Label("SensitivityValue").Text="—";
+    }
+
+    void ShowScript(string prefix,string command,string directory){
+      var editor=Get<TextBox>(prefix+"Command");
+      var location=Label(prefix+"Directory");
+      bool visible=!string.IsNullOrEmpty(command);
+      Get<StackPanel>(prefix+"Script").Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+      location.Text=visible?"工作目录  "+(string.IsNullOrWhiteSpace(directory)?
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile):directory):"";
+      location.ToolTip=location.Text;
+      // A different task's status can refresh the list while the user is
+      // selecting text here. Do not disturb the scroll position or selection.
+      if(editor.Text!=(command??"")){
+        editor.Text=command??"";
+        editor.Select(0,0);
+        editor.ScrollToHome();
+      }
+      if(visible)Label(prefix=="Current"?"CurrentCaption":"ScriptCaption").Text=
+        "原命令  ·  "+command.Length.ToString("N0")+" 字符";
+    }
+    void CopyCommand(string command){
+      if(string.IsNullOrEmpty(command))return;
+      try{Clipboard.SetText(command);Notice("已复制原命令。");}
+      catch(System.Runtime.InteropServices.ExternalException){Notice("剪贴板正忙，请稍后重试。");}
+    }
+    void ShowCurrentStar(){
+      if(selected!=null)ShowStar("Star",hub.Starred(selected),selected.Music||selected.Source!=""&&selected.Source!="output",selected.Script);
+    }
+    void ShowStar(string key,bool starred,bool music,bool script){
+      var button=Get<Button>(key);
+      button.Content=!starred?"☆ 收藏":key=="RecordStar"?"★ 取消收藏":"★ 已收藏";
+      button.Background=starred ? SkinUI.Soft : Brushes.Transparent;
+      string hint=starred?"取消收藏":script?"收藏原命令和工作目录":"收藏当前配置";
+      button.ToolTip=script&&!starred?hint+"，以后可一键执行。":music?hint+"。收藏音乐会在本机加密记住选曲。":hint;
+      System.Windows.Automation.AutomationProperties.SetName(button,hint);
+    }
+    void SwitchTo(Page next){
+      CancelClear();
+      examples=false;
+      if(page!=next){
+        page=next;
+        record=null;
+        ShowScript("Record",null,null);
+        loadingRecords=true;
+        try{records.Items.Clear();}
+        finally{loadingRecords=false;}
+      }
+      foreach(Page tab in Enum.GetValues(typeof(Page))){
+        var button=Get<Button>(tab+"Tab");
+        button.Background=tab==page?Brushes.White:Brushes.Transparent;
+        button.Foreground=tab==page?SkinUI.Accent:SkinUI.Muted;
+        button.FontWeight=tab==page?FontWeights.SemiBold:FontWeights.Normal;
+      }
+      if(page==Page.Current)ShowPage();
+      else RefreshLibrary();
+    }
+    void CancelClear(){
+      if(!confirmClear)return;
+      confirmClear=false;
+      Get<Button>("ClearRecent").Content="清空最近";
+      Notice();
+    }
+    void LibraryAction(Func<string> action){
+      if(closed||libraryBusy)return;
+      CancelClear();
+      libraryBusy=true;
+      try{Notice(action());}
+      finally{libraryBusy=false;}
+    }
+    void Replay(EffectRecord item){
+      if(item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
+         item.IsFavorite!=(page==Page.Favorites)||!records.IsVisible)return;
+      LibraryAction(()=>{
+        var before=hub.Snapshot();
+        string error=hub.Replay(item);
+        if(error!=null||closed)return error;
+        // A music-linked scene may start both a player and a visual. Prefer
+        // the requested kind, including a player reused by the hub.
+        var matches=tasks.Items.Cast<ListBoxItem>().Where(i=>((EffectState)i.Tag).Kind==item.Kind);
+        var target=matches.LastOrDefault(i=>!before.Any(t=>t.Id==((EffectState)i.Tag).Id))??matches.LastOrDefault();
+        SwitchTo(Page.Current);
+        if(target!=null)tasks.SelectedItem=target;
+        return null;
+      });
+    }
+    void RefreshLibrary(){
+      if(closed)return;
+      CancelClear();
+      if(page==Page.Current){
+        ShowCurrentStar();
+        Notice();
+        return;
+      }
+      bool favorites=page==Page.Favorites;
+      var rows=favorites?hub.Favorites():hub.Recent();
+      // Library updates are independent of live tasks. Keep the same selected
+      // record and list item even if a new terminal preview arrives above it.
+      if(records.IsMouseCaptureWithin&&Mouse.Captured is Button)Mouse.Capture(null);
+      loadingRecords=true;
+      try{
+        int index=Math.Max(0,records.SelectedIndex);
+        var existing=records.Items.Cast<ListBoxItem>().ToDictionary(it=>((EffectRecord)it.Tag).Id);
+        var incoming=rows.ToDictionary(r=>r.Id);
+        foreach(var old in existing)
+          if(!incoming.ContainsKey(old.Key))records.Items.Remove(old.Value);
+        for(int i=0;i<rows.Length;i++){
+          var entry=rows[i];
+          bool add=!existing.TryGetValue(entry.Id,out var item);
+          if(add)item=new ListBoxItem{ContentTemplate=recordRow};
+          else if(records.Items[i]!=item){records.Items.Remove(item);add=true;}
+          item.Tag=entry;
+          item.Content=new{
+            Record=entry,entry.Title,Glyph=Glyph(entry.Kind),
+            Summary=entry.ListSummary,
+            Time=entry.Created.ToString("MM-dd HH:mm")+"  ·  "+entry.Status,
+            Quick=favorites?Visibility.Visible:Visibility.Collapsed,
+            Mark=entry.Starred&&!favorites?Visibility.Visible:Visibility.Collapsed,
+            RunTip=(entry.Script?"立即执行原命令 · ":"一键运行 · ")+entry.Title
+          };
+          System.Windows.Automation.AutomationProperties.SetName(item,entry.Title+" "+entry.Status);
+          if(add)records.Items.Insert(i,item);
+        }
+        if(rows.Length>0&&records.SelectedIndex<0)records.SelectedIndex=Math.Min(index,rows.Length-1);
+      }finally{loadingRecords=false;}
+      ShowRecord();
+      ShowPage();
+    }
+    void ShowRecord(){
+      CancelClear();
+      var next=(records.SelectedItem as ListBoxItem)?.Tag as EffectRecord;
+      if(next?.Id!=record?.Id||next?.Command!=record?.Command||next?.DirectoryPath!=record?.DirectoryPath){
+        var detail=Get<ScrollViewer>("RecordDetail");
+        if(detail.IsMouseCaptureWithin)Mouse.Capture(null);
+        detail.ScrollToTop();
+        if(next!=null)records.ScrollIntoView(records.SelectedItem);
+      }
+      record=next;
+      bool favorites=page==Page.Favorites;
+      ShowScript("Record",record?.Script==true?record.Command:null,record?.DirectoryPath);
+      if(record==null){
+        Get<Path>("EmptyGlyph").Data=Geometry.Parse(favorites?
+          "M12,2 L15,8.5 22,9.5 17,14.5 18,22 12,18.5 6,22 7,14.5 2,9.5 9,8.5 Z":
+          "M3,5 V10 H8 M3,10 A10,10 0 1 1 4,17 M12,6 V12 L16,15");
+        Label("EmptyTitle").Text=favorites?"还没有收藏":"还没有最近记录";
+        Label("EmptyHint").Text=favorites?"在「当前」或「最近」中点 ☆ 收藏，就能在这里一键运行。":"用 EEVEE 在终端生成命令、脚本、桌面特效或音乐任务后，这里会保留最近 20 条。";
+        return;
+      }
+      Label("RecordTitle").Text=record.Title;
+      Label("RecordTitle").ToolTip=record.Title;
+      Label("RecordTime").Text=record.Created.ToString("yyyy-MM-dd HH:mm:ss")+
+        (string.IsNullOrEmpty(record.Origin)?"":"  ·  "+record.Origin);
+      Label("RecordStatus").Text=record.Status;
+      Get<Border>("RecordSettings").Visibility=record.Script?Visibility.Collapsed:Visibility.Visible;
+      Label("RecordCaption").Text=record.Music?"音乐设置":"效果参数";
+      Label("RecordSummary").Text=record.Script?"":record.Summary;
+      var track=Label("TrackName");
+      track.Visibility=string.IsNullOrEmpty(record.TrackName)?Visibility.Collapsed:Visibility.Visible;
+      track.Text=record.TrackName;track.ToolTip=record.TrackName;
+      Label("RecordHint").Text=record.Script?"将在独立终端执行原命令，请先核对内容。":
+        record.NeedsFile?"选择本机音乐后即可运行。收藏音乐会在本机加密记住选曲。":
+        record.Source=="output"?"特效会跟随系统正在播放的声音。":
+        record.Music||record.Source=="player"?"若音乐文件不可用，运行时会提示重新选曲。":
+        "按上面的参数启动独立副本，运行后可以继续调整。";
+      ShowStar("RecordStar",record.Starred,record.Music||record.Source=="player",record.Script);
+      Get<Button>("Replay").Content=record.Script?"运行原命令":favorites?"一键运行":record.NeedsFile?"选择文件":"启动副本";
+      Get<Button>("Forget").Visibility=Get<Button>("ClearRecent").Visibility=favorites?Visibility.Collapsed:Visibility.Visible;
+      Notice();
+    }
+    void Notice(string message=null){
+      if(closed)return;
+      if(string.IsNullOrEmpty(message))message=hub.LibraryError;
+      bool alert=!string.IsNullOrEmpty(message);
+      Label("Notice").Foreground=alert?SkinUI.Accent:SkinUI.Muted;
+      Label("Notice").Text=alert?message:
+        page!=Page.Current&&record?.Script==true?"原命令和工作目录在本机加密保存。收藏后可直接运行。":
+        page==Page.Favorites?"收藏的任务可以一键运行。收藏音乐会在本机加密记住选曲。":
+        page==Page.Recent?"选择任务查看详情。切换选项不会执行命令。":
+        selected?.Script==true?"关闭窗口不影响脚本。关闭任务会结束它和受管理的子进程。":
+        selected==null?"任务启动后，列表会自动更新。":"任务只在这里手动关闭。关窗、切换应用或使用快捷键都不影响任务。";
+    }
+    void ShowPage(){
+      if(selected==null)examples=false;
+      bool current=page==Page.Current,guide=examples||selected==null;
+      if(current)ShowCurrentStar();
+      Label("Count").Text=current?activeCount:page==Page.Favorites?"已收藏 "+records.Items.Count+" 项":"最近生成  "+records.Items.Count+" / 20";
+      Get<Grid>("Workspace").Visibility=current&&!guide?Visibility.Visible:Visibility.Collapsed;
+      Get<ScrollViewer>("Guide").Visibility=current&&guide?Visibility.Visible:Visibility.Collapsed;
+      Get<Grid>("Library").Visibility=!current&&record!=null?Visibility.Visible:Visibility.Collapsed;
+      Get<StackPanel>("RecordEmpty").Visibility=!current&&record==null?Visibility.Visible:Visibility.Collapsed;
+      var button=Get<Button>("Examples");
+      button.Visibility=current&&selected!=null?Visibility.Visible:Visibility.Collapsed;
+      button.Content=examples?"返回任务":"使用示例";
+      Notice();
+      UpdateMeter();
+    }
+    void UpdateMeter(){
+      if(closed||page!=Page.Current||!IsVisible||WindowState==WindowState.Minimized||selected==null||examples){meter.Stop();return;}
+      UpdateStatus();
+      if(selected.Source!=""&&!selected.Paused)meter.Start();else meter.Stop();
+    }
+    void UpdateStatus(){
+      if(selected!=null)Label("Status").Text=hub.Status(selected);
+    }
+  }
+}

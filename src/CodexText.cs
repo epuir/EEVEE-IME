@@ -88,6 +88,7 @@ namespace EeveeIme {
 
 #if CHECK
     internal Action<string,Action<string>> TestTransport;
+    internal int? TestTeamIdleMs,TestTeamCapMs;
     internal static Action<string> TestTiming;
 #endif
     internal Task Warm(bool live=false){
@@ -105,7 +106,7 @@ namespace EeveeIme {
         if(worker==null||!worker.Alive){
           worker?.Dispose();
 #if CHECK
-          worker=TestTransport!=null?new Server(TestTransport):new Server(live);
+          worker=TestTransport!=null?new Server(TestTransport,TestTeamIdleMs,TestTeamCapMs):new Server(live);
 #else
           worker=new Server(live);
 #endif
@@ -122,8 +123,10 @@ namespace EeveeIme {
       worker?.Dispose();web?.Dispose();
     }
     internal Task<string> Generate(string instruction,string content,byte[] preview,CancellationToken token,Action<string> onLines=null,Func<bool> canSend=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,
-                                   LongText documents=null,Action<string> streamText=null,bool longCommand=false){
+                                   LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
       if(documents!=null&&search!=null)throw new CodexFailure(Unsupported);
+      if(teamProgress!=null&&(onLines!=null||streamText!=null||search?.PageTopic!=null||search?.LinkOnly==true))
+        throw new CodexFailure(Unsupported);
       if(preview!=null&&(preview.Length==0||preview.Length>2*1024*1024)||
          detail!=null&&(preview==null||detail.Length==0||detail.Length>2*1024*1024-preview.Length))
         throw new CodexFailure("无效的截图");
@@ -133,13 +136,13 @@ namespace EeveeIme {
           token.ThrowIfCancellationRequested();
           if(search?.PageTopic!=null){
             if(agent!=null||preview!=null||documents!=null||onLines!=null||streamText!=null)throw new CodexFailure(Unsupported);
-            return Server.Lookup(()=>EnsureReady(true),search.PageTopic,token,canSend,search);
+            return Server.Lookup(()=>EnsureReady(true),search.PageTopic,token,canSend,search,codexEffort:codexEffort);
           }
           string destination=agent==null&&preview==null&&documents==null?search?.NavigationQuery:null;
-          if(destination!=null)return Server.Lookup(()=>EnsureReady(true),destination,token,canSend,search,true,onLines);
+          if(destination!=null)return Server.Lookup(()=>EnsureReady(true),destination,token,canSend,search,true,onLines,codexEffort);
           Server worker=EnsureReady();
           token.ThrowIfCancellationRequested();
-          try{return worker.Generate(instruction,content,preview,token,onLines,canSend,agent,search,()=>EnsureReady(true),detail,documents,streamText,longCommand);}
+          try{return worker.Generate(instruction,content,preview,token,onLines,canSend,agent,search,()=>EnsureReady(true),detail,documents,streamText,longCommand,codexEffort,teamProgress);}
           catch(OperationCanceledException)when(token.IsCancellationRequested){throw;}
           catch(CodexFailure ex)when(ex.Message==Changed||ex.Message==OutputCut){throw;}
           catch{worker.Dispose();throw;}
@@ -149,7 +152,16 @@ namespace EeveeIme {
         finally{lane.Release();}
       },token);
     }
-    sealed class CodexFailure:InvalidOperationException { public CodexFailure(string reason):base(reason){} }
+    sealed class CodexFailure:InvalidOperationException {
+      internal readonly string Partial;
+      public CodexFailure(string reason,string partial=null):base(reason){Partial=partial;}
+    }
+    // Never include the unfinished body in a diagnostic, log, or successful command.
+    internal static string Unfinished(Exception error)=>(error as CodexFailure)?.Partial;
+    // Only retry a completed but unusable generation. A disconnect, account
+    // error, cancellation or changed permissions must not start another turn.
+    internal static string TeamOutputError(Exception error)=>error is CodexFailure?
+      error.Message==InvalidReply?"没有返回正文":error.Message==OutputCut?"输出被截断":null:null;
     internal static bool SearchTimedOut(Exception error)=>error is CodexFailure&&error.Message==TimedOut;
     internal static bool SearchUnavailable(Exception error)=>error is CodexFailure&&(error.Message==Server.SearchFailed||error.Message==TimedOut);
     internal const string Changed="窗口、任务或设置已变化，请重试";
@@ -282,16 +294,56 @@ namespace EeveeIme {
         Text=Incomplete;return false;
       }
     }
+    // Workers report counts only. No script fragment or private reasoning is
+    // ever forwarded to a card, other worker or terminal as it is produced.
+    internal sealed class TeamMeter {
+      readonly Action<int> report;
+      readonly Action renew;
+      readonly Stopwatch timer=new Stopwatch();
+      string message,reasoning,commentary;
+      int length;
+      internal TeamMeter(Action<int> report,Action renew){
+        this.report=report;this.renew=renew;
+      }
+      internal void Observe(string method,Notice n){
+        if(method=="item/started"){
+          if(n.item?.type=="agentMessage"){
+            message=n.item.phase==null||n.item.phase=="final_answer"?n.item.id:null;
+            commentary=n.item.phase=="commentary"?n.item.id:null;
+            length=0;
+          }else if(n.item?.type=="reasoning")reasoning=n.item.id;
+          return;
+        }
+        if(method=="item/completed"){
+          if(n.item?.id==message)message=null;
+          if(n.item?.id==reasoning)reasoning=null;
+          if(n.item?.id==commentary)commentary=null;
+          return;
+        }
+        if(string.IsNullOrEmpty(n.itemId)||string.IsNullOrEmpty(n.delta))return;
+        if(method=="item/agentMessage/delta"&&n.itemId==message){
+          renew();
+          length=checked(length+n.delta.Length);
+          if(timer.IsRunning&&timer.ElapsedMilliseconds<500)return;
+          report(length);timer.Restart();
+        }else if(n.itemId==commentary&&method=="item/agentMessage/delta"||
+                 n.itemId==reasoning&&(method=="item/reasoning/summaryTextDelta"||method=="item/reasoning/textDelta")){
+          renew();
+        }
+      }
+    }
     internal sealed class Answer {
       readonly string threadId;
       readonly Action<string> onLines;
       readonly Action<StringBuilder> chatDelta;
       readonly HashSet<string> previousTurns;
+      readonly TeamMeter meter;
+      readonly bool keepFinal;
       string final,turnId,messageId;
       StringBuilder partial;
       int published;
-      public Answer(string thread,Action<string> progress=null,Action<StringBuilder> chat=null,HashSet<string> previous=null){
-        threadId=thread;onLines=progress;chatDelta=chat;previousTurns=previous;
+      public Answer(string thread,Action<string> progress=null,Action<StringBuilder> chat=null,HashSet<string> previous=null,TeamMeter meter=null,bool keepFinal=false){
+        this.keepFinal=keepFinal;threadId=thread;onLines=progress;chatDelta=chat;previousTurns=previous;this.meter=meter;
       }
       // Deltas are fragments of one item. Never interpret reasoning, commentary,
       // a different turn's output, or an unfinished line as a selectable result.
@@ -303,9 +355,9 @@ namespace EeveeIme {
           published=0;
         }else if(row.method=="item/agentMessage/delta"&&partial!=null&&
                  n.itemId==messageId&&n.turnId==turnId&&!string.IsNullOrEmpty(n.delta)){
-          if(chatDelta!=null){
+          if(chatDelta!=null||keepFinal){
             if(partial.Length+n.delta.Length>ChatReply.MaxPart){partial=null;return;}
-            partial.Append(n.delta);chatDelta(partial);
+            partial.Append(n.delta);chatDelta?.Invoke(partial);
             return;
           }
           if(partial.Length+n.delta.Length>2048){partial=null;return;}
@@ -331,7 +383,7 @@ namespace EeveeIme {
         get{
           // Only a private chat can resume a partial reply. A truncated
           // command can still parse successfully, but have a different effect.
-          if(Truncated&&chatDelta==null)throw new CodexFailure(OutputCut);
+          if(Truncated&&chatDelta==null)throw new CodexFailure(OutputCut,Done&&keepFinal?final:null);
           if(!Done||string.IsNullOrWhiteSpace(final))throw new CodexFailure(InvalidReply);
           return final;
         }
@@ -340,14 +392,15 @@ namespace EeveeIme {
         var n=row.@params;
         if(n==null||n.threadId!=threadId||Done)return;
         if(previousTurns!=null&&previousTurns.Contains(n.turnId??n.turn?.id))return;
-        if(onLines!=null||chatDelta!=null)Stream(row,n);
+        if(turnId!=null&&n.turnId==turnId)meter?.Observe(row.method,n);
+        if(onLines!=null||chatDelta!=null||keepFinal)Stream(row,n);
         if(row.method=="item/completed"&&n.item?.type=="webSearch"){
           Bind(n.turnId);
           if(n.item.status is string status&&status!="completed")return;
           Searched=true;OnSources?.Invoke(n.item);
         }
         if(row.method=="item/completed"&&n.item?.type=="agentMessage"&&n.item.phase!="commentary"&&
-            (chatDelta==null||n.item.phase==null||n.item.phase=="final_answer")){
+            (chatDelta==null&&!keepFinal||n.item.phase==null||n.item.phase=="final_answer")){
           Bind(n.turnId);final=n.item.text;
           Truncated|=n.item.OutputLimited();
           if(Truncated&&string.IsNullOrEmpty(final)&&n.item.id==messageId)final=partial?.ToString();
@@ -376,12 +429,16 @@ namespace EeveeIme {
       readonly BlockingCollection<string> lines=new BlockingCollection<string>(512);
       readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=5*1024*1024};
       readonly CancellationTokenSource lifetime=new CancellationTokenSource();
+      readonly int teamIdleMs=120000,teamCapMs=900000;
       int sequence,stopped;
       bool initialized;
       public bool Alive=>Volatile.Read(ref stopped)==0&&!lines.IsAddingCompleted&&child?.HasExited!=true;
 #if CHECK
       readonly Action<string,Action<string>> transport;
-      public Server(Action<string,Action<string>> mock){transport=mock;dir=Path.GetTempPath();}
+      public Server(Action<string,Action<string>> mock,int? idle,int? cap){
+        transport=mock;dir=Path.GetTempPath();
+        teamIdleMs=idle??teamIdleMs;teamCapMs=cap??teamCapMs;
+      }
 #endif
       public Server(bool publicOnly=false){
         string exe=Executable();
@@ -478,7 +535,7 @@ namespace EeveeIme {
       }
       // Reuse the transport only. A live thread never receives private tools,
       // images or history and is unsubscribed at the end of every request.
-      public static string Lookup(Func<Server> getWeb,string query,CancellationToken ct,Func<bool> canSend,PublicSearch request,bool navigate=false,Action<string> onLines=null){
+      public static string Lookup(Func<Server> getWeb,string query,CancellationToken ct,Func<bool> canSend,PublicSearch request,bool navigate=false,Action<string> onLines=null,int codexEffort=1){
         ct.ThrowIfCancellationRequested();
         if(canSend!=null&&!canSend())throw new CodexFailure(Changed);
         var worker=getWeb();
@@ -494,14 +551,14 @@ namespace EeveeIme {
                   (request.CanChoose?"先给可填入的网址，按候选格式输出。":"仅返回网址或澄清问题。"):"。按检索词查询，限 800 字。")
             });
             if(!Ephemeral(ready)||ready.isolatedDynamicTools)throw new CodexFailure(SearchFailed);
-            return worker.Run(ready.thread.id,request.WebInput(query),null,ct,navigate?onLines:null,canSend,null,null,request,navigate);
+            return worker.Run(ready.thread.id,request.WebInput(query),null,ct,navigate?onLines:null,canSend,null,null,request,navigate,codexEffort:codexEffort);
           }catch(Exception)when(ct.IsCancellationRequested){throw new OperationCanceledException(ct);}
            catch(CodexFailure e)when(e.Message==Changed||e.Message==Limit||e.Message==LoginMessage||e.Message==TimedOut){throw;}
            catch{worker.Dispose();throw new CodexFailure(SearchFailed);}
         }
       }
       internal const string SearchFailed="本次未能完成联网查询，无法核实实时信息，请稍后重试";
-      public string Generate(string role,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,ProjectContext.Agent agent,PublicSearch search,Func<Server> getWeb,byte[] detail,LongText documents,Action<string> streamText,bool longCommand){
+      public string Generate(string role,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,ProjectContext.Agent agent,PublicSearch search,Func<Server> getWeb,byte[] detail,LongText documents,Action<string> streamText,bool longCommand,int codexEffort,Action<int> teamProgress){
         var tools=agent?.Tools??Array.Empty<object>();
         if(documents!=null){
           tools=tools.Concat(documents.Tools).ToArray();
@@ -516,11 +573,11 @@ namespace EeveeIme {
           developerInstructions=search==null?role:role+search.PlannerRules+" 本机日期 "+DateTime.Today.ToString("yyyy-MM-dd")+"。"
         });
         if(!Isolated(ready))throw new CodexFailure(Unsupported);
-        return Run(ready.thread.id,text,preview,ct,onLines,canSend,agent,search,null,getWeb:getWeb,detail:detail,documents:documents,streamText:streamText,longCommand:longCommand);
+        return Run(ready.thread.id,text,preview,ct,onLines,canSend,agent,search,null,getWeb:getWeb,detail:detail,documents:documents,streamText:streamText,longCommand:longCommand,codexEffort:codexEffort,teamProgress:teamProgress);
       }
       string Run(string threadId,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,
                  ProjectContext.Agent agent,PublicSearch search,PublicSearch publicRequest,bool navigate=false,Func<Server> getWeb=null,byte[] detail=null,
-                 LongText documents=null,Action<string> streamText=null,bool longCommand=false){
+                 LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
         bool requireSearch=publicRequest!=null;
         var chat=streamText==null?null:new ChatReply(value=>{
           ct.ThrowIfCancellationRequested();
@@ -546,9 +603,18 @@ namespace EeveeIme {
           var input=new List<object>{body};
           foreach(var picture in new[]{preview,detail})
             if(picture!=null)input.Add(new{type="image",url="data:image/jpeg;base64,"+Convert.ToBase64String(picture)});
-          using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token)){
-            bool extended=longCommand||chat!=null||documents!=null||publicRequest?.PageTopic!=null;
-            if(extended)deadline.CancelAfter(180000);
+          // Team work has a sliding inactivity timer and an independent hard
+          // limit. Neither can extend a caller's deadline or revive a cancelled job.
+          using(var cap=teamProgress==null?null:new CancellationTokenSource(teamCapMs))
+          using(var deadline=cap==null?CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token):
+                CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token,cap.Token)){
+            bool extended=teamProgress!=null||codexEffort>=3||longCommand||chat!=null||documents!=null||publicRequest?.PageTopic!=null;
+            TeamMeter meter=null;
+            if(teamProgress!=null){
+              void Renew(){deadline.Token.ThrowIfCancellationRequested();deadline.CancelAfter(teamIdleMs);}
+              Renew();
+              meter=new TeamMeter(teamProgress,Renew);
+            }else if(extended)deadline.CancelAfter(codexEffort==4?270000:180000);
             var calls=new HashSet<string>(StringComparer.Ordinal);
             int documentCalls=0;
             for(int turn=0;;turn++)try{
@@ -561,11 +627,11 @@ namespace EeveeIme {
                 input.Add(new{type="text",text=ChatReply.Resume,text_elements=Array.Empty<object>()});
               }
               // Wait for the turn's finish reason before exposing a command.
-              answer=new Answer(threadId,longCommand?null:onLines,chat==null?null:(Action<StringBuilder>)chat.Delta,previous);
+              answer=new Answer(threadId,longCommand?null:onLines,chat==null?null:(Action<StringBuilder>)chat.Delta,previous,meter,longCommand);
               if(requireSearch)answer.OnSources=sources;
               if(canSend!=null&&!canSend())throw new CodexFailure(Changed);
               deadline.Token.ThrowIfCancellationRequested();
-              turnId=Rpc("turn/start",new{threadId,input,effort=agent==null?"low":"medium"},answer).turn?.id;
+              turnId=Rpc("turn/start",new{threadId,input,effort=CodexEffort.Wire(codexEffort)},answer).turn?.id;
               answer.Bind(turnId);
               if(!extended)deadline.CancelAfter(search?.LinkOnly==true?35000:agent==null&&search==null?48000:88000);
               while(!answer.Done&&verified==null){
@@ -576,12 +642,15 @@ namespace EeveeIme {
                   !string.IsNullOrEmpty(n.@namespace)||string.IsNullOrEmpty(n.callId)||!calls.Add(n.callId))
                   throw new CodexFailure(Unsupported);
                 if(canSend!=null&&!canSend())throw new CodexFailure(Changed);
+                // The planner can inspect an authorized project or document.
+                // Its own tool round trips are activity, unrelated frames aren't.
+                if(meter!=null)deadline.CancelAfter(teamIdleMs);
                 ProjectContext.Agent.Output output;
                 if(documents!=null&&documents.Handles(n.tool)){
                   if(++documentCalls>50)throw new CodexFailure("本轮已达文本读取上限，请缩小范围");
                   output=new ProjectContext.Agent.Output{Ok=true,Text=documents.Call(n.tool,n.arguments as Dictionary<string,object>,deadline.Token)};
                 }else if(n.tool==PublicSearch.Name&&search!=null){
-                  output=search.Call(n.arguments as Dictionary<string,object>,q=>Lookup(getWeb,q,deadline.Token,canSend,search));
+                  output=search.Call(n.arguments as Dictionary<string,object>,q=>Lookup(getWeb,q,deadline.Token,canSend,search,codexEffort:codexEffort));
                 }else if(agent!=null){
                   try{output=agent.Call(n.tool,n.arguments as Dictionary<string,object>,deadline.Token);}
                   catch(OperationCanceledException)when(!deadline.IsCancellationRequested){throw new CodexFailure("已取消作者选择，停止查询");}
@@ -589,6 +658,7 @@ namespace EeveeIme {
                 }else throw new CodexFailure(Unsupported);
                 deadline.Token.ThrowIfCancellationRequested();
                 if(canSend!=null&&!canSend())throw new CodexFailure(Changed);
+                if(meter!=null)deadline.CancelAfter(teamIdleMs);
                 SendTool(frame.id,output.Ok,output.Text);
               }
               ct.ThrowIfCancellationRequested();
@@ -600,10 +670,22 @@ namespace EeveeIme {
               }
               // A preselected URL matched the top live result. Interrupt the now
               // redundant generation in finally, before releasing this lane.
-              if(chat==null)return verified??answer.Text;
+              if(chat==null){
+                string result=verified??answer.Text;
+                if(teamProgress!=null){
+                  deadline.Token.ThrowIfCancellationRequested();
+                  teamProgress(result.Length);
+                  deadline.Token.ThrowIfCancellationRequested();
+                }
+                return result;
+              }
               if(!chat.Accept(answer.Raw,answer.Truncated,turn))return chat.Text.Trim();
             }
-            catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new CodexFailure(lifetime.IsCancellationRequested?Changed:TimedOut);}
+            catch(OperationCanceledException)when(!ct.IsCancellationRequested){
+              if(lifetime.IsCancellationRequested)throw new CodexFailure(Changed);
+              if(cap==null)throw new CodexFailure(TimedOut);
+              throw new CodexFailure(cap.IsCancellationRequested?"协作生成已满 15 分钟，请分批重试":"协作生成连续 120 秒没有新进展，请重试");
+            }
           }
         }catch(CodexFailure e)when(chat!=null&&chat.Text.Length>0&&(e.Message==TimedOut||e.Message==Disconnected||
               e.Message==Limit||e.Message==InvalidReply)){

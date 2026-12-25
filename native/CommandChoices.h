@@ -1,7 +1,7 @@
 #pragma once
 #include "FieldEdit.h"
-// Each row carries an optional display label plus the exact value. Only
-// the selected value ever reaches Copy or the commit path.
+// Each row carries an optional display label plus the exact value. Copy
+// always uses the displayed value. Managed commands insert a paired ticket.
 struct CommandChoices {
   struct Row {
     wstring label,value,intro;
@@ -13,6 +13,16 @@ struct CommandChoices {
   vector<Row> rows;
   int current=0;
   bool scripts=false;
+  vector<wstring> launches;
+  bool managed()const{return !launches.empty();}
+  // Covers a single preview with no rows as well as a selected alternative.
+  // Refuse stale selections rather than returning the raw script on error.
+  const wstring* insertion(const wstring& answer)const{
+    if(!managed())return &answer;
+    if(current<0||current>=int(launches.size())||launches.size()!=max(size_t(1),rows.size())||
+       (!rows.empty()&&rows[current].value!=answer))return nullptr;
+    return &launches[current];
+  }
   bool read(const wstring& wire,wstring& turn,wstring& context,bool console=false){
     bool js=console&&wire.rfind(L"~J\t",0)==0;
     bool detailed=js||wire.rfind(L"~#\t",0)==0;
@@ -40,11 +50,11 @@ struct CommandChoices {
       if(detailed&&parts[i+2].size()>48)return false;
       parsed.push_back({parts[i],parts[i+1],detailed?parts[i+2]:L""});
     }
-    rows=move(parsed);scripts=js;current=0;turn=parts[0];context=parts[1];return true;
+    rows=move(parsed);launches.clear();scripts=js;current=0;turn=parts[0];context=parts[1];return true;
   }
   // A refill may grow this turn, never replace a visible value or renumber it.
   bool extend(const wstring& wire,const wstring& turn,const wstring& answer){
-    if(scripts)return false;
+    if(scripts||managed())return false;
     CommandChoices more;wstring id,scope;
     if(turn.empty()||!more.read(wire,id,scope)||turn!=id||more.rows.size()<=rows.size())return false;
     if(current<0||current>=int(more.rows.size())||more.rows[current].value!=answer)return false;
@@ -67,7 +77,7 @@ struct CommandChoices {
     return any_of(rows.begin(),rows.end(),[](const Row& r){return !r.intro.empty();});
   }
   bool preview()const{
-    if(scripts)return true;
+    if(scripts||managed())return true;
     for(const auto& row:rows)if(row.value.size()>(row.label.empty()?23u:16u)||(!row.label.empty()&&!described()))return true;
     return false;
   }

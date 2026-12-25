@@ -123,7 +123,7 @@ namespace EeveeIme {
     }
     internal Func<bool> TestSendGuard;
 #endif
-    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false){
+    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
       cancellation.ThrowIfCancellationRequested();
       profile.Validate();
       if(canSend!=null&&!canSend())throw new InvalidOperationException(CodexText.Changed);
@@ -139,15 +139,15 @@ namespace EeveeIme {
           if((useNavigationWorker||search?.LinkOnly==true)&&codex!=null){
             if(navigationWorker==null)navigationWorker=new CodexText();
             worker=navigationWorker;
-          }else if((agent!=null||search!=null||documents!=null||streamText!=null)&&codex!=null){
+          }else if((codexEffort>1||agent!=null||search!=null||documents!=null||streamText!=null)&&codex!=null){
             if(projectWorker==null)projectWorker=new CodexText();
             worker=projectWorker;
           }else worker=codex;
         }
-        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand).ConfigureAwait(false);
+        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress).ConfigureAwait(false);
         // Only a connection test for a provider that has not been saved yet.
         using(var test=new CodexText())
-          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand).ConfigureAwait(false);
+          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress).ConfigureAwait(false);
       }
       if(effort!=Thinking.Off&&(profile.Provider!=1||profile.Model!="deepseek-v4-pro"||preview!=null))
         throw new InvalidOperationException("深度推理仅使用 DeepSeek Pro 文字接口");

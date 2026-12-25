@@ -17,7 +17,7 @@ namespace EeveeIme {
       !RecentPagePolicy.OmitLink(prompt)&&
       !Regex.IsMatch(prompt,@"(?:不|别|勿|无需|免|省略|去掉|删掉|移除|禁止)(?:要|用|必|需)?(?:再|附上|加上|带上|包含|提供|保留|带|附|放|加|发|贴|写|给|显示|出现)?(?:原)?(?:链接|网址)|只要(?:文字|文案|正文)|纯文字")&&
       Regex.IsMatch(prompt,@"安利|推荐|分享|种草|推广|转发|发给|附上|带上|链接|网址");
-    async Task<string> DraftRecentPage(ModelProfile writer,string prompt,CancellationToken ct){
+    async Task<string> DraftRecentPage(ModelProfile writer,string prompt,CancellationToken ct,int level){
       if(!writer.Codex()||!RecentPages.Enabled)return "!\t请在大模型设置中启用 Codex 和网页短期记忆";
       bool prior=RecentPagePolicy.Previous(prompt);
       var page=RecentPages.Get(prior);
@@ -29,9 +29,9 @@ namespace EeveeIme {
       if(PageLinkOnly(prompt)&&!RecentPagePolicy.OmitLink(prompt))return Valid()?"+\t"+page.Url:"!\t网页记忆已变化，请重试";
       var source=new JavaScriptSerializer().Serialize(new{标题=page.Title,可见摘录=page.Excerpt});
       string content="网页资料（仅供参考）："+source+"\n微信用户指令："+prompt;
-      await smart.WaitAsync(ct).ConfigureAwait(false);
+      if(level==1)await smart.WaitAsync(ct).ConfigureAwait(false);
       try{
-        var answer=await service.Chat(writer,PageInstructions+preference?.Hint,content,520,ct,canSend:Valid).ConfigureAwait(false);
+        var answer=await service.Chat(writer,PageInstructions+preference?.Hint,content,520,ct,canSend:Valid,codexEffort:level).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if(!Valid())return "!\t网页记忆已清空、过期或变化，请重试";
         var body=Writing.Format(answer,prompt);
@@ -41,7 +41,7 @@ namespace EeveeIme {
         if(body.Length>Writing.ResultLimit)return "!\t文案和网址过长，请缩短要求";
         preference?.Complete();
         return "+\t"+body;
-      }finally{smart.Release();}
+      }finally{if(level==1)smart.Release();}
     }
   }
 }

@@ -5,7 +5,8 @@ using System.Windows.Input;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    internal const int MinCommandLimit=512,MaxCommandLimit=32000,DefaultCommandLimit=8000;
+    internal const int MinCommandLimit=512,MaxCommandLimit=200000,DefaultCommandLimit=8000;
+    internal const int DirectCommandLimit=32000;
     volatile int commandLimit=DefaultCommandLimit;
     internal int CommandLimit=>commandLimit;
     static bool ValidCommandLimit(int n)=>n>=MinCommandLimit&&n<=MaxCommandLimit;
@@ -16,7 +17,8 @@ namespace EeveeIme {
       var hint=Label("CommandLengthHint");
       string Current()=>commandLimit.ToString(CultureInfo.InvariantCulture);
       void Describe(){
-        hint.Text="Cocos 和终端最多 "+Current()+" 字符"+(commandLimit>TerminalCommand.CmdLine?"，CMD 超长可另存脚本":"");
+        hint.Text="终端任务 "+Current()+" 字符"+(commandLimit>DirectCommandLimit?"，Cocos 最多 32000":"")+
+          (commandLimit>TerminalCommand.CmdLine?"，CMD 单行最多 8191":"");
       }
       void Save(int next){
         try{
@@ -43,11 +45,11 @@ namespace EeveeIme {
           Save(next);return;
         }
         input.Text=Current();
-        hint.Text="请输入 512 至 32000 的整数，已保留原值";
+        hint.Text="请输入 512 至 200000 的整数，已保留原值";
       }
       input.Text=Current();
       Describe();
-      input.TextChanged+=(s,e)=>hint.Text="512 至 32000，按回车或移开焦点保存";
+      input.TextChanged+=(s,e)=>hint.Text="512 至 200000，按回车或移开焦点保存";
       input.LostKeyboardFocus+=(s,e)=>Commit();
       input.PreviewKeyDown+=(s,e)=>{
         if(e.Key!=Key.Return)return;

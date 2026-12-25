@@ -19,12 +19,24 @@ namespace EeveeIme {
     readonly SemaphoreSlim smart = new SemaphoreSlim(1,1);
     internal const int ReplyUnits=8192;
     internal const int TerminalReplyUnits=32768;
-    internal static bool UnwrapTerminal(ref string message){
+    internal static bool UnwrapTerminal(ref string message)=>UnwrapTerminal(ref message,out _,out _);
+    internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview)=>
+      UnwrapTerminal(ref message,out programs,out largePreview,out _);
+    internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview,out bool team){
+      programs=largePreview=team=false;
       int i=message.StartsWith("i~",StringComparison.Ordinal)?2:1;
-      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t'||(message[i]!='p'&&message[i]!='u'))return false;
-      message=message.Substring(0,i)+(message[i]=='p'?"k":"m")+message.Substring(i+1);
+      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t')return false;
+      team=i==2&&(message[i]=='X'||message[i]=='Y');
+      if(!team&&!"puPUVW".Contains(message[i]))return false;
+      largePreview=team||message[i]=='V'||message[i]=='W';
+      programs=largePreview||message[i]=='P'||message[i]=='U';
+      message=message.Substring(0,i)+("pPVX".Contains(message[i])?"k":"m")+message.Substring(i+1);
       return true;
     }
+    // Optional terminal status messages are display-only. A worker never
+    // writes directly to the pipe, even if several parts finish together.
+    internal static byte[] TeamFrame(string text)=>TerminalCommand.SingleLine(text,32)?
+      Encoding.Unicode.GetBytes("~\tteam\t"+text):null;
     // z/y add long JavaScript cards to the existing k/m transports. A
     // reported capability alone never identifies a Cocos process or field.
     internal static bool UnwrapConsole(ref string message){
@@ -53,7 +65,7 @@ namespace EeveeIme {
       }
       return stitch?StartStitch(id,appName,owner,selection):StartPage(id,appName,owner,selection);
     }
-    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false){
+    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false,bool managed=false){
       bool script=result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal);
       if(script&&!console)return "!\t当前输入组件不支持 JS 候选，请关闭指令框后重试";
       if(terminal&&wide&&(result.StartsWith("+\t",StringComparison.Ordinal)||result.StartsWith("+@\t",StringComparison.Ordinal)||
@@ -62,7 +74,8 @@ namespace EeveeIme {
         bool valid=parts.Length==2&&parts[0]=="+"||parts.Length==4&&
           (parts[0]=="+@"&&Guid.TryParseExact(parts[1],"N",out _)&&parts[2].Length<=64||
            parts[0]=="!E"&&parts[1]=="R"&&TerminalCommand.SingleLine(parts[2],512));
-        return valid&&result.Length<=TerminalReplyUnits&&TerminalCommand.SingleLine(parts[parts.Length-1])?
+        int max=managed?TerminalCommand.Limit:DirectCommandLimit;
+        return valid&&result.Length<=max+768&&TerminalCommand.SingleLine(parts[parts.Length-1],max)?
           result:"!\t命令格式或长度超出预览范围，未截断";
       }
       bool extended=console&&(script||result.StartsWith("!E\tR\t",StringComparison.Ordinal));
@@ -88,12 +101,23 @@ namespace EeveeIme {
         }
       }catch{return 6;}
     }
+    EventWaitHandle teamCapability,longReplyCapability;
     internal void StartIme(){
+      // The marker advertises only the wire format for this broker PID.
+      // Older clients keep V/W, and a new client can still use an old broker.
+      try{teamCapability=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\EEVEE.TeamProgress."+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
+      try{longReplyCapability=new EventWaitHandle(false,EventResetMode.ManualReset,LongReply.Marker+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
       pipeName="EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId;
       Task.Run(()=>AcceptRequests(stopPipes.Token,false));
       Task.Run(()=>AcceptRequests(stopPipes.Token,true));
     }
-    void StopIme(){stopPipes.Cancel();}
+    void StopIme(){stopPipes.Cancel();teamCapability?.Dispose();longReplyCapability?.Dispose();}
     async Task AcceptRequests(CancellationToken stop,bool chat){
       string name=chat?"EeveeIme.Qwen4.Chat."+Process.GetCurrentProcess().SessionId:pipeName;
       var capacity=chat?new SemaphoreSlim(2,2):clients;
@@ -107,7 +131,8 @@ namespace EeveeIme {
         NamedPipeServerStream stream=null;
         try{
           await capacity.WaitAsync(stop).ConfigureAwait(false);
-          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,chat?32768:65536,chat?4096:CocosConsole.ReplyUnits*sizeof(char),access);
+          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,
+            chat?32768:LongReply.MaxPacket*sizeof(char),chat?4096:Math.Max(CocosConsole.ReplyUnits,TerminalSubmission.MaxPacket)*sizeof(char),access);
           await stream.WaitForConnectionAsync(stop).ConfigureAwait(false);
           var channel=stream;
           _=Task.Run(()=>chat?AnswerChat(channel,stop,capacity):Answer(channel,stop));
@@ -134,7 +159,8 @@ namespace EeveeIme {
           var bytes=new byte[2048];
           int n=await channel.ReadAsync(bytes,0,bytes.Length,timeout.Token).ConfigureAwait(false);
           if(n>=2&&!channel.IsMessageComplete&&"aApPrRgGvVi".Contains((char)bytes[0])){
-            Array.Resize(ref bytes,65536);
+            int capacity=bytes[0]=='i'&&bytes[1]==0?LongReply.MaxPacket*sizeof(char):65536;
+            Array.Resize(ref bytes,capacity);
             while(!channel.IsMessageComplete&&n<bytes.Length){
               int got=await channel.ReadAsync(bytes,n,bytes.Length-n,timeout.Token).ConfigureAwait(false);
               if(got==0)return;
@@ -143,6 +169,13 @@ namespace EeveeIme {
           }
           if(n<6||n%2!=0||!channel.IsMessageComplete)return;
           var message=Encoding.Unicode.GetString(bytes,0,n);
+          if(message.Length>Writing.PacketLimit&&!message.StartsWith(LongReply.Prefix,StringComparison.Ordinal)&&
+             !(message.StartsWith("i~E",StringComparison.Ordinal)&&message.IndexOf(LongReply.Prefix,StringComparison.Ordinal)==5))return;
+          if(message.StartsWith("it\t",StringComparison.Ordinal)){
+            timeout.CancelAfter(8000);
+            await AnswerTask(channel,message.Substring(3),timeout.Token).ConfigureAwait(false);
+            return;
+          }
           if(message=="settings"){
             await Window.Dispatcher.InvokeAsync(OpenSettings);
             var ack=Encoding.Unicode.GetBytes("ok");
@@ -181,10 +214,13 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
+          if(!CodexEffort.Unwrap(ref message,out var requestedEffort))return;
+          if(!LongReply.Unwrap(ref message,out var longText))return;
           if(!NestedCommand.Unwrap(ref message,out var nested))return;
           // Only k clients can read a long single-command preview. An old
           // core can still be loaded while a floating card keeps it busy.
-          bool terminalClient=UnwrapTerminal(ref message);
+          bool terminalClient=UnwrapTerminal(ref message,out var supportsPrograms,out var largePreview,out var teamClient);
+          if(teamClient&&!requestedEffort.HasValue)return;
           bool jsClient=UnwrapConsole(ref message);
           if(!FieldEdit.Unwrap(ref message,out var snapshot))return;
           bool wideStream=message.StartsWith("i~k\t",StringComparison.Ordinal);
@@ -199,11 +235,20 @@ namespace EeveeIme {
           if(streamCommand&&chat!=null)chat.StreamChoices=true;
           bool positioned=message.StartsWith("i4+\t",StringComparison.Ordinal);
           bool scoped=positioned||message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
+          if(requestedEffort.HasValue){
+            if(!scoped||chat==null||!supportsChat&&nested==null)return;
+            chat.EffortChoice=requestedEffort;
+            chat.EffortStatus=level=>{
+              timeout.Token.ThrowIfCancellationRequested();
+              var packet=Encoding.Unicode.GetBytes("~\teffort\t"+level);
+              channel.Write(packet,0,packet.Length);
+            };
+          }
           bool dialogue=scoped||message.StartsWith("i2\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal);
           bool illustrated=positioned||message.StartsWith("i+\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
           if(supportsChat&&!scoped)return;
           if(dialogue||illustrated||message.StartsWith("i\t",StringComparison.Ordinal)){
-            timeout.CancelAfter(106000);
+            timeout.CancelAfter(requestedEffort.HasValue||longText?300000:106000);
             _=ObserveClose(channel,timeout);
             WindowShot origin=null;
             var fields=message.Split('\t');
@@ -235,16 +280,45 @@ namespace EeveeIme {
             }
             var appName=AppScope.FromProcess(caller);
             terminalClient=terminalClient&&nested==null&&scoped&&TerminalCommand.Host(appName,kind)!=null;
-            if(terminalClient)timeout.CancelAfter(300000);
+            var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview}:null;
+            Action endProgress=null;
+            if(terminalClient&&teamClient&&profile.Codex()){
+              timeout.CancelAfter(900000);
+              var gate=new object();
+              long next=0;
+              string phase=null;
+              var elapsed=Stopwatch.StartNew();
+              var token=timeout.Token;
+              endProgress=()=>{lock(gate)submission.TeamProgress=null;};
+              submission.TeamProgress=text=>{
+                lock(gate){
+                  token.ThrowIfCancellationRequested();
+                  if(submission.TeamProgress==null)return;
+                  var packet=TeamFrame(text);
+                  if(packet==null)return;
+                  // Throttle repeated counts, never the start of a stage.
+                  var stage=text.Split(' ')[0];
+                  if(stage==phase&&elapsed.ElapsedMilliseconds<next)return;
+                  phase=stage;
+                  next=elapsed.ElapsedMilliseconds+120;
+                  try{channel.WriteAsync(packet,0,packet.Length,token).GetAwaiter().GetResult();}
+                  catch(IOException){timeout.Cancel();throw new OperationCanceledException(token);}
+                }
+              };
+            }else if(terminalClient)timeout.CancelAfter(300000);
             jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
-            string result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
-              await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
-                parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
-                jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,
-                allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
-                edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
+            string result;
+            try{
+              result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
+                await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
+                  parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
+                  jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,submission:submission,longText:longText,
+                  allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
+                  edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
+            }finally{endProgress?.Invoke();}
+            if(chat!=null)chat.EffortStatus=null;
             if(nested==null)result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
             if(streamCommand&&chat?.Refill!=null&&result.Length<=2046){
               var first=Encoding.Unicode.GetBytes("~\t"+result);
@@ -252,7 +326,24 @@ namespace EeveeIme {
               // ObserveClose cancels the optional request on commit, edit or Esc.
               result=await chat.MoreChoices(timeout.Token).ConfigureAwait(false)??".";
             }
-            var responseBytes=Encoding.Unicode.GetBytes(FitReply(result,wide||nested!=null,jsClient,terminalClient));
+            if((longText||nested!=null)&&result.Length>ReplyUnits){
+              int bodyAt=LongReply.BodyStart(result,nested!=null);
+              if(bodyAt>=0){
+                if(!longText||result.Length-bodyAt>Writing.Limit){
+                  result=await KeepLongResult(result.Substring(bodyAt),longText?"结果超过 20 万字，未填入。":"旧版指令框放不下，更新后可直接填回。",timeout.Token).ConfigureAwait(false);
+                }else{
+                  foreach(var frame in LongReply.Frames(result,nested!=null)){
+                    var part=Encoding.Unicode.GetBytes(frame);
+                    await channel.WriteAsync(part,0,part.Length,timeout.Token).ConfigureAwait(false);
+                  }
+                  return;
+                }
+              }
+            }
+            var preview=FitReply(result,wide||nested!=null,jsClient,terminalClient,largePreview&&submission?.Launchers!=null);
+            if(submission?.Launchers!=null)preview=supportsPrograms?submission.Frame(preview):
+              "!\t命令已存到任务中心「最近」，请重开指令框使用新版预览";
+            var responseBytes=Encoding.Unicode.GetBytes(preview);
             await channel.WriteAsync(responseBytes,0,responseBytes.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
