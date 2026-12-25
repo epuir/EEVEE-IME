@@ -27,6 +27,13 @@ def get_package(pair):
         if hashlib.sha256(license_text).hexdigest()!='c8642f25f131685102609e99b92da47d51c2ad4ecadccb6d96e6d906c2f357d6':raise ValueError('Esprima license checksum mismatch')
         (notices/'Esprima-LICENSE.txt').write_bytes(license_text)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if pkg=='microsoft.web.webview2':
+            if hashlib.sha256(raw).hexdigest()!='ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b':raise ValueError('WebView2 checksum mismatch')
+            for dll in ('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll'):
+                (runtime/dll).write_bytes(z.read('lib/net462/'+dll))
+            (runtime/'WebView2Loader.dll').write_bytes(z.read('runtimes/win-x64/native/WebView2Loader.dll'))
+            for f in ('LICENSE.txt','NOTICE.txt'):(notices/('WebView2-'+f)).write_bytes(z.read(f))
+            return
         dll={'microsoft.ml.onnxruntime.managed':'Microsoft.ML.OnnxRuntime.dll',
              'microsoft.codeanalysis.common':'Microsoft.CodeAnalysis.dll'}.get(pkg,name+'.dll')
         paths=[p for p in z.namelist() if p.endswith('/'+dll) and p.startswith('lib/')]
@@ -36,7 +43,7 @@ def get_package(pair):
             if 'license' in f.lower() or 'thirdpartynotices' in f.lower(): (notices/(name+'-'+Path(f).name)).write_bytes(z.read(f))
 with concurrent.futures.ThreadPoolExecutor(5) as pool:
     list(pool.map(get_package,[('Microsoft.ML.OnnxRuntime.Managed','1.24.4'),('System.Memory','4.5.5'),('System.Buffers','4.5.1'),('System.Numerics.Vectors','4.5.0'),('System.Runtime.CompilerServices.Unsafe','6.0.0'),
-        ('Esprima','3.0.5'),('Microsoft.CodeAnalysis.Common','4.8.0'),('Microsoft.CodeAnalysis.CSharp','4.8.0'),
+        ('Microsoft.Web.WebView2','1.0.4402.50'),('Esprima','3.0.5'),('Microsoft.CodeAnalysis.Common','4.8.0'),('Microsoft.CodeAnalysis.CSharp','4.8.0'),
         ('System.Collections.Immutable','7.0.0'),('System.Reflection.Metadata','7.0.0'),
         ('System.Text.Encoding.CodePages','7.0.0'),('System.Threading.Tasks.Extensions','4.5.4')]))
 # Both Roslyn NuGet packages specify the MIT expression and copyright in their

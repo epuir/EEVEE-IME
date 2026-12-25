@@ -6,6 +6,11 @@ using System.Collections.Generic;
 using System.Windows;
 
 namespace EeveeIme {
+  internal sealed class PageActions {
+    internal readonly Func<string> Build,Stitch;
+    internal PageActions(Func<string> build,Func<string> stitch){Build=build;Stitch=stitch;}
+  }
+
   // Describes an answer on its way to the UI. Never retain the window image
   // or the original editor itself. A room has no way to write to the editor.
   internal sealed class Discussion {
@@ -44,6 +49,8 @@ namespace EeveeIme {
     // Verified address rows may arrive during search. The optional Refill
     // still runs at most once, after the primary generation has finished.
     internal Action<string,CommandChoice[]> Progress;
+    internal ChatAttachment[] Documents;
+    internal Action<string> StreamText,ContextStatus;
     internal bool StreamChoices;
     internal Func<Task<string>> Refill;
     internal async Task<string> MoreChoices(CancellationToken ct){
@@ -66,12 +73,24 @@ namespace EeveeIme {
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
     internal bool LocalProfile;
     internal CommandChoice[] Options;
+    internal PageActions Pages;
     // Positive numbers identify a selected value. A rejection refers to the
     // whole turn, never to the visually highlighted default.
     internal int ParentChoice;
+    // Null is an ordinary command. An empty string means replace all
+    // destinations. A nonempty value contains only broker-issued row handles.
+    internal string PageSelection;
     internal bool RejectNext;
     internal static bool ReadParent(ref string id,Discussion request){
       if(id.Length==0)return true;
+      if(request?.CanChoose==true&&id.Length>=35&&id.Substring(32,3)=="#0:"){
+        var refs=id.Substring(35);
+        if(refs.Length>4*33||refs.Length%33!=0||!Guid.TryParseExact(id.Substring(0,32),"N",out _))return false;
+        for(int i=0;i<refs.Length;i+=33)
+          if(!Guid.TryParseExact(refs.Substring(i,32),"N",out _)||refs[i+32]<'0'||refs[i+32]>'4')return false;
+        request.PageSelection=refs;
+        id=id.Substring(0,34);
+      }
       if(request?.CanChoose==true&&id.Length==34&&id[32]=='#'&&id[33]>='0'&&id[33]<='5'){
         request.ParentChoice=id[33]=='0'?-1:id[33]-'0';id=id.Substring(0,32);
       }
@@ -102,8 +121,8 @@ namespace EeveeIme {
       return true;
     }
     internal static string CleanReply(string answer,string question){
-      var t=(answer??"").Replace("\r\n","\n").Replace('\r','\n').Replace('\t',' ').Trim();
-      if(t.Length==0||t.Length>6000||t.Contains("[[EEVEE_")||t.Any(c=>char.IsControl(c)&&c!='\n')||Writing.IsQuestionEcho(question,t))
+      var t=(answer??"").Replace("\r\n","\n").Replace('\r','\n').Trim();
+      if(t.Length==0||t.Contains("[[EEVEE_")||t.Any(c=>char.IsControl(c)&&c!='\n'&&c!='\t')||Writing.IsQuestionEcho(question,t))
         throw new InvalidOperationException("未得到可用的聊天内容，请重试");
       return t;
     }
@@ -122,13 +141,17 @@ namespace EeveeIme {
     // Recover an existing preview from the same authorized application. The
     // client sends only the opaque handle, never an answer, path or task ID.
     internal Discussion Transfer(TaskHint task,string owner,string app,string id){
-      if(string.IsNullOrEmpty(owner)||!Guid.TryParseExact(id,"N",out _)||task!=null&&!task.Current())return null;
+      if(string.IsNullOrEmpty(owner)||!Guid.TryParseExact(id,"N",out _))return null;
+      // An address-bar turn stays isolated even when the browser has an active task.
+      if(task!=null&&PageQuestion(id,app,owner)!=null)task=null;
+      if(task!=null&&!task.Current())return null;
       lock(io){
         var turn=(task==null?isolated:Load(task.Id)).FirstOrDefault(t=>t.Id==id&&Allowed(t,task,owner)&&(task==null||t.App==app));
-        if(turn==null)return null;
+        if(turn==null||turn.PageApp!=null&&turn.PageApp!=app)return null;
         string prefix=(task?.Id??"-")+"|"+owner+"|";
         var slot=fields.FirstOrDefault(x=>x.Value.Id==id&&x.Key.StartsWith(prefix,StringComparison.Ordinal)).Key;
         return new Discussion{App=app,Owner=owner,Question=turn.Question,Answer=turn.Answer,Id=id,
+          Navigation=turn.PageApp==app&&turn.PageApp!=null,
           TaskId=task?.Id,Title=task?.Title,FieldKey=slot?.Substring(prefix.Length),Status="来自结果预览"};
       }
     }
@@ -136,10 +159,20 @@ namespace EeveeIme {
 
   internal partial class PanelApp {
     readonly HashSet<DiscussionWindow> discussions=new HashSet<DiscussionWindow>();
-    internal bool InDiscussion=>discussions.Count!=0;
+    internal bool InDiscussion=>discussions.Count!=0||pageWindows.Count!=0||stitchWindows.Count!=0;
     internal event Action LastDiscussionClosed;
     void CloseDiscussions(){
       foreach(var room in discussions.ToArray())room.View.Close();
+      foreach(var window in pageWindows.Values.ToArray())window.Close();
+      foreach(var window in stitchWindows.Values.ToArray())window.Close();
+    }
+    // Bind the saved turn, never the current selection or an unsent draft.
+    PageActions ActionsForPage(string id,string app,string owner){
+      if(string.IsNullOrEmpty(id)||!CanBuildPage(id,app,owner))return null;
+      return new PageActions(()=>StartPage(id,app,owner),()=>StartStitch(id,app,owner));
+    }
+    void BindPage(Discussion turn){
+      turn.Pages=turn.Navigation?ActionsForPage(turn.Id,turn.App,turn.Owner):null;
     }
     async Task<string> ResumeDiscussion(string id,CancellationToken ct){
       try{
@@ -164,6 +197,7 @@ namespace EeveeIme {
     }
     internal DiscussionWindow Present(Discussion first,bool activate){
       if(closing||!profile.Codex()||(first.Navigation?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
+      BindPage(first);
       var room=new DiscussionWindow(first,Discuss,activate,discussions.Count,owner);
       room.View.Closed+=(s,e)=>{
         discussions.Remove(room);
@@ -198,11 +232,21 @@ namespace EeveeIme {
     async Task<Discussion> Discuss(Discussion previous,string input,CancellationToken ct){
       if(!profile.Codex()||closing)throw new InvalidOperationException("当前模型已切换，请重新打开聊天");
       var next=previous.Next();
-      string result=await WriteFromPrompt("i\t"+input+"\t\ts",ct,appName:previous.App,parent:previous.Id,
-        owner:previous.Owner,fieldKey:previous.FieldKey,field:previous.Navigation?FieldKind.Address:FieldKind.Text,chat:next);
+      next.Documents=previous.Documents;
+      next.StreamText=previous.StreamText;
+      next.ContextStatus=previous.ContextStatus;
+      string result;
+      try{
+        result=await Task.Run(()=>WriteFromPrompt("",ct,appName:previous.App,parent:previous.Id,
+          owner:previous.Owner,fieldKey:previous.FieldKey,field:previous.Navigation?FieldKind.Address:FieldKind.Text,
+          chat:next,directText:input??""),ct);
+      }finally{
+        next.Documents=null;next.StreamText=null;next.ContextStatus=null;
+      }
       ct.ThrowIfCancellationRequested();
       if(result.StartsWith("!\t"))throw new InvalidOperationException(result.Substring(2));
       if(!next.Open||string.IsNullOrEmpty(next.Answer))throw new InvalidOperationException("未收到聊天回答，请重试");
+      BindPage(next);
       return next;
     }
   }

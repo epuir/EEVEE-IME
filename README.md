@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.67.0/EEVEE-Setup-2.67.0.exe">↓ 下载 Windows 安装包 · 2.67.0</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases">版本记录</a>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.76.0/EEVEE-Setup-2.76.0.exe">↓ 下载 Windows 安装包 · 2.76.0</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.76.0">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
   &nbsp; · &nbsp; <a href="#从源码构建">从源码构建</a>
 </p>
@@ -14,56 +14,79 @@
   <strong>AI 时代的输入法，把意图变成结果。</strong>
 </p>
 
-同一句 `<帮我起个名字>`，在周末徒步群的群名栏里，候选可以是「山野漫游社」。在 Cocos Creator 里给组队邀请弹窗命名，候选可以是 `TeamInvitePopup`。
+**EEVEE 是一款 Windows 中文输入法。** 想好怎么说了，就打拼音，全拼和简拼可以混着用。只知道要做什么，就在当前输入框里用 `<指令>` 告诉伊布。
 
-**EEVEE 是一款 Windows 中文输入法。** 平时打字，全拼简拼可以混着用，本地先出词，Codex 结合前文补全整句。还没想好怎么写，就用 `<指令>` 说出你想做的事。EEVEE 会结合当前应用、输入框用途和可用的上下文给出候选，由你决定填入哪一项。
+同一句 `<帮我起个名字>`，在周末徒步群的群名栏里，可以得到「山野漫游社」。在 Cocos Creator 里给组队邀请弹窗命名，可以得到 `TeamInvitePopup`。EEVEE 会参考当前应用、输入框用途和你允许使用的上下文，**由你选中并确认填入**。
 
 <p align="center">
-  <img src="docs/mixed.png" width="48%" alt="混拼实测，输入 woxiangquly，首选是我想去旅游">
-  <img src="docs/choices.png" width="48%" alt="AI 指令示例，三个徒步群名中选中山野漫游社，下方显示选项简介">
+  <img src="docs/mixed.png" width="48%" alt="混拼输入 woxiangquly，首选为我想去旅游">
+  <img src="docs/choices.png" width="48%" alt="AI 指令提供三个徒步群名，选中山野漫游社后显示简介">
 </p>
 
 ## 第一次使用
 
-1. **安装**　在 Windows 10 / 11 x64 运行安装包，确认管理员提示。按 <kbd>Win</kbd> + <kbd>空格</kbd> 选「EEVEE输入法」。
-2. **试试混拼**　输入 `woxiangquly`，「我想去」打全拼，「旅游」只打 `ly`。按空格选「我想去旅游」。按 <kbd>Ctrl</kbd> + <kbd>空格</kbd> 切换中英文。
-3. **试试 AI**　在 Windows 版 Codex 登录 ChatGPT，再到候选框的「设置」里选「Codex · ChatGPT」并保存。输入 `<给周末徒步群起个名字>`。有多个答案时，按 ↑ ↓ 看简介，回车填入，按 `0` 补充要求。
+1. 在 **Windows 10 / 11 x64** 上运行安装包，确认管理员提示。按 <kbd>Win</kbd> + <kbd>空格</kbd> 选择「EEVEE输入法」。
+2. 输入 `woxiangquly`，按空格选「我想去旅游」。本地快选离线可用。按 <kbd>Ctrl</kbd> + <kbd>空格</kbd> 切换中英文。
+3. 要使用默认的 AI 服务，在 Windows 版 Codex 登录 ChatGPT。输入 `<给周末徒步群起个名字>`，用 ↑ ↓ 浏览候选和简介，回车填入。都不合适就按 `0` 补充要求。
 
-## 换一只伊布陪你打字
+> [!IMPORTANT]
+> 全新安装默认使用 Codex，开启停顿补全和指令附图，会消耗登录账号的额度。普通打字停顿时可能向 OpenAI 发送输入和相关前文，不自动截图。提交 AI 指令时可能附上当前应用的完整窗口截图，已识别的浏览器地址栏只发文字。可在「AI 能力 → 系统补全与指令」分别关闭，或在提交前切到「仅文字」。升级保留已有设置。
 
-[2.67.0](https://github.com/epuir/EEVEE-IME/releases/tag/v2.67.0) 内置九套皮肤。从候选框进入「设置 → 皮肤」，或右击托盘伊布选择「切换皮肤」。点选后立即生效，重启后保留选择。
+## 2.76.0 · 伊布小屋
+
+单击托盘伊布，回到新版控制中心。首页能看到最近在做的事，点任务就能检查伊布记住了什么。只想打字时，在目标输入框按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>J</kbd> 直接打开独立输入面板。
+
+<p align="center">
+  <img src="docs/control-center.png" width="760" alt="伊布小屋首页显示活动联调任务、最近使用的三个应用、记忆和输入面板入口">
+</p>
+
+### 换个软件，接着刚才的事
+
+假设你在 VS Code 查了活动入口，又在 Excel 核对奖励表。切到钉钉输入 `<帮我跟测试说一下>`，伊布就能参考同一任务的近期记录，给出一条可编辑的消息。
+
+> 麻烦重点验证一下活动入口、奖励配置和领取流程。
+
+在「工作空间」开启[跨软件任务记忆](docs/guide.md#跨软件对话任务)并选择允许的软件后，才能这样接着问。这个功能默认关闭。短期记录保留 30 分钟，可以在「伊布记忆」逐条查看、纠正或删除。「AI 对话」可以继续当前任务允许共享的问答。
+
+<p align="center">
+  <a href="docs/chat.png"><img src="docs/chat.png" width="48%" alt="AI 对话展示同一任务在钉钉、Cocos Creator、Excel 和 VS Code 中的四次问答"></a>
+  <a href="docs/memory.png"><img src="docs/memory.png" width="48%" alt="伊布记忆集中管理短期工作、个人偏好、常用选词和网页记忆"></a>
+</p>
 
 <details>
-<summary>查看九套皮肤</summary>
+<summary>查看工作空间和九套伊布皮肤</summary>
 
-<p align="center"><img src="docs/skins.png" width="530" alt="九套皮肤的选择页，当前选中仙子伊布"></p>
+<p align="center">
+  <a href="docs/workspace.png"><img src="docs/workspace.png" width="48%" alt="工作空间中的任务与项目、自动话题、使用范围和项目资料"></a>
+  <a href="docs/skins.png"><img src="docs/skins.png" width="48%" alt="外观中的九套皮肤，当前选中月亮伊布"></a>
+</p>
 
-普通伊布会眨眼、抖耳朵，打字越快尾巴摇得越快。八种进化形态各有静态插画和专属配色，候选框、AI 指令、聊天窗和面板一起换装。
+在「外观」里点选皮肤，候选框、指令、聊天和面板一起换装。普通伊布会眨眼、抖耳朵，打字越快尾巴摇得越快。八种进化形态各有静态插画和专属配色。
 
 </details>
 
-## 在输入框里用 Codex
+*截图使用演示任务和示例设置。*
 
-| 在哪里 | 输入什么 | 可以得到什么 |
+## 在不同的输入框里试试
+
+| 在哪里 | 输入什么 | 接下来 |
 | --- | --- | --- |
-| 聊天框 | `<委婉地提醒大家明早九点集合>` | 可编辑的消息，确认后填入 |
-| 邮件正文 | `<把“行程改到周日”翻成英文>` | 可直接写进邮件的英文译文 |
-| 浏览器地址栏 | `<找几个适合自学英语的网站>` | 联网核对网址，填入后再按回车打开 |
-| Cocos Creator | `<这个按钮引用了哪张图？>` | 绑定项目后，查找资源路径并解释依据 |
+| 邮件正文 | `<把“行程改到周日”翻成英文>` | 预览译文，确认后填入邮件 |
+| 浏览器地址栏 | `<找几个适合自学英语的网站>` | 直接选网址，或勾选至少两个网站，点「拼接原网页」分栏浏览 |
+| 浏览器地址栏 | `<对比这几种英语学习方法>` | 点「AI 生成网页」，在本机保存带来源的资料页 |
+| Cocos Creator | `<这个按钮引用了哪张图？>` | [绑定项目](docs/guide.md#绑定项目文件)后，查找资源路径，在聊天窗查看依据 |
+| PowerShell | `<列出本周改过的文件，按时间倒序>` | 先检查命令并预览，确认后只填入，由你决定是否执行 |
 
-**想接着问？** 点「追问」继续，也可以转到独立聊天窗。开启[跨软件任务记忆](docs/guide.md#跨软件对话任务)后，同一个话题可以从浏览器带到聊天软件。需要查代码、配表或 Git 时，可为任务[绑定项目资料](docs/guide.md#绑定项目文件)。相关文件片段和提交记录可能发给 OpenAI。
+[网页工具](docs/guide.md#地址栏与官网记忆) · [长消息和代码附件](docs/guide.md#长消息和代码附件) · [终端命令](docs/guide.md#在-cmd-和-powershell-生成命令) · [系统输入法快捷键](docs/guide.md#系统输入法快捷键)
 
-## 本地和云端怎么选
+## 模型与数据
 
-- **本地快选**　离线也能打拼音，安装时不会自动下载千问。
-- **使用 Codex**　补全和指令消耗登录账号的额度。普通打字不截图。已识别的地址栏指令只发文字。关闭停顿补全后，仍能按 <kbd>Ctrl</kbd> + <kbd>G</kbd> 手动补全。
-- **其他模型**　OpenAI API、DeepSeek 和兼容服务可用于文字补全。尖括号指令使用 Codex 或[另行安装的本机千问](docs/guide.md#可选的本机大模型)。
-
-> [!IMPORTANT]
-> **2.67.0 全新安装**默认选用 Codex，开启停顿补全和指令附图。停顿时可能向 OpenAI 发送输入和相关前文，提交指令时可能附上当前应用的完整窗口截图。可在「设置 → 系统输入法」分别关闭。临时切到「仅文字」只关闭本次附图。升级保留已有设置。
+- **本地快选**随安装包提供，不会自动下载千问。候选框里按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 打开「AI 能力」，关闭停顿补全后仍可用 <kbd>Ctrl</kbd> + <kbd>G</kbd> 手动补全。
+- **Codex** 支持补全、指令和独立聊天。开启任务整理或绑定项目后，相关选词、指令、文件片段和 Git 记录可能发给 OpenAI。查看[使用范围与任务记忆](docs/guide.md#跨软件对话任务)。
+- **其他模型**可选 OpenAI API、DeepSeek 和兼容服务做文字补全。尖括号指令使用 Codex 或[另行安装的本机千问](docs/guide.md#可选的本机大模型)。
 
 ## 从源码构建
 
 需要 Windows x64、Visual Studio 2022 的 .NET 和 C++ 桌面开发组件、.NET Framework 4.8 和 Python 3.11 x64。首次构建会下载拼音模型和依赖。
 
-[构建与测试步骤](docs/guide.md#从源码构建) · [系统输入法快捷键](docs/guide.md#系统输入法快捷键) · [模型与数据](docs/guide.md#模型与数据) · [相关组件](docs/guide.md#相关组件)
+[构建与测试步骤](docs/guide.md#从源码构建) · [模型与数据](docs/guide.md#模型与数据) · [相关组件](docs/guide.md#相关组件) · [全部发行版](https://github.com/epuir/EEVEE-IME/releases)

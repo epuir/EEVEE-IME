@@ -117,7 +117,7 @@ namespace EeveeIme {
   }
   internal partial class PanelApp {
     internal Task<string> TestAddress(string prompt,WindowShot shot,Discussion chat=null,System.Threading.CancellationToken ct=default(System.Threading.CancellationToken),FieldKind field=FieldKind.Address,string parent="",string fieldKey=null)=>
-      WriteFromPrompt("i\t"+prompt+"\t\ts",ct,shot,appName:"msedge.exe",owner:"test-address",field:field,chat:chat,parent:parent,fieldKey:fieldKey,allowSites:true);
+      WriteFromPrompt("i\t"+prompt+"\t\ts",ct,shot,appName:"msedge.exe",owner:"test-address",field:field,chat:chat,parent:parent,fieldKey:fieldKey,allowSites:true,nativeText:chat?.PageSelection!=null);
     internal SiteMemory TestSites=>sites;
   }
 }

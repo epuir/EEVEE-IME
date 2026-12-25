@@ -5,7 +5,7 @@
 // Stable ID, active scopes, original dispatch code, factory binding, group, title
 
 EEVEE_KEY(Language, 0x807, 0x420, 0x220) // 中英文与指令|切换中文和英文
-EEVEE_KEY(Command, 0x69, 0x4BC, 0x4BC) // 中英文与指令|打开指令 · 连按两次输入 <
+EEVEE_KEY(Command, 0x69, 0x4BC, 0x4BC) // 中英文与指令|打开指令或在草稿中打开子指令
 EEVEE_KEY(Generate, 0x98, 0x4BE, 0x4BE) // 中英文与指令|生成指令
 EEVEE_KEY(DraftEnter, 0xA8, 0x0D, 0x0D) // 中英文与指令|提交指令或确认答案
 EEVEE_KEY(Literal, 0xB8, 0x20D, 0x20D) // 中英文与指令|保留指令原文或继续追问

@@ -67,24 +67,53 @@
    <ScrollViewer Name="History" Grid.Row="1" Margin="0,2,3,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Name="Turns" Margin="17,14,14,0"/>
    </ScrollViewer>
-   <StackPanel Grid.Row="2" Margin="15,0,15,14">
-    <TextBlock Name="Notice" Foreground="{DynamicResource Accent}" FontSize="12" TextWrapping="Wrap" Margin="4,7,4,8"/>
+   <StackPanel Name="Composer" Grid.Row="2" Margin="15,0,15,14">
+    <TextBlock Name="Notice" Foreground="{DynamicResource Accent}" FontSize="12" TextWrapping="Wrap" Margin="4,7,4,6"
+      MaxHeight="54" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+    <TextBlock Name="ContextInfo" Visibility="Collapsed" Foreground="{DynamicResource Muted}" FontSize="12" Margin="4,0,4,6"
+      TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
     <Border Background="White" BorderBrush="{DynamicResource Line}" CornerRadius="13" BorderThickness="1" Padding="12,10,10,9">
      <StackPanel>
+      <ScrollViewer Name="Attachments" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+        MaxHeight="68" Visibility="Collapsed" Margin="0,0,0,5">
+       <WrapPanel Name="Files"/>
+      </ScrollViewer>
       <Grid>
-       <TextBlock Name="Hint" Text="输入消息…" Foreground="{DynamicResource Muted}" Margin="2,2" IsHitTestVisible="False"/>
-       <TextBox Name="Input" MinHeight="50" MaxHeight="108" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="720"
+       <TextBlock Name="Hint" Text="输入消息，或拖入文本、代码文件…" Foreground="{DynamicResource Muted}" Margin="2,2" IsHitTestVisible="False"/>
+       <TextBox Name="Input" MinHeight="50" MaxHeight="160" TextWrapping="Wrap" AcceptsReturn="True" AcceptsTab="True"
          VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}"
          FontSize="15" Padding="0" CaretBrush="{DynamicResource Accent}" SelectionBrush="{DynamicResource Highlight}" FocusVisualStyle="{x:Null}"/>
       </Grid>
-      <DockPanel LastChildFill="False" Margin="0,6,0,0">
+      <DockPanel Margin="0,6,0,0">
        <Button DockPanel.Dock="Right" Name="Send" Content="发送" Background="{DynamicResource Accent}" Foreground="White"
          FontWeight="SemiBold" FontSize="14" Padding="14,6" MinWidth="80"/>
-       <TextBlock Name="ChatKeyHint" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+       <Button Name="Attach" Style="{StaticResource Icon}" Content="&#xE723;" Background="{DynamicResource Soft}" Margin="0,0,7,0"
+         ToolTip="添加文本或代码文件，可多选。文件内容只在发送时提供给 Codex。"/>
+       <StackPanel VerticalAlignment="Center" Margin="0,0,4,0">
+        <TextBlock Name="Usage" FontSize="12" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis"
+          ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+        <TextBlock Name="ChatKeyHint" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{DynamicResource Muted}"/>
+       </StackPanel>
       </DockPanel>
      </StackPanel>
     </Border>
    </StackPanel>
+   <Border Name="DocumentEditor" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" Padding="16,10,16,14" Background="{DynamicResource Paper}">
+    <DockPanel>
+     <TextBlock Name="FileTitle" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,8"/>
+     <DockPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
+      <Button DockPanel.Dock="Right" Name="SaveFile" Content="保存" Background="{DynamicResource Accent}" Foreground="White" Padding="14,6"/>
+      <Button DockPanel.Dock="Right" Name="CancelFile" Content="取消" Margin="0,0,5,0"/>
+      <Button Name="PrevFile" Content="上一页" Background="{DynamicResource Soft}" Padding="7,5"/>
+      <Button DockPanel.Dock="Right" Name="NextFile" Content="下一页" Background="{DynamicResource Soft}" Padding="7,5"/>
+      <TextBlock Name="FilePage" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Muted}"/>
+     </DockPanel>
+     <TextBlock Name="FileNotice" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="12" Foreground="{DynamicResource Muted}"/>
+     <TextBox Name="FileText" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas,Microsoft YaHei UI" FontSize="14"
+       Padding="8" Background="White" BorderBrush="{DynamicResource Line}" Foreground="{DynamicResource Ink}"
+       TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" SelectionBrush="{DynamicResource Highlight}"/>
+    </DockPanel>
+   </Border>
   </Grid>
  </Border>
 </Window>

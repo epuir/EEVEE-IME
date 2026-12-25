@@ -97,6 +97,7 @@ namespace EeveeIme {
         // images belong to the separately submitted command.
         string excerpts=!draft&&p.Codex()?await task.Reference(context,raw,full?null:engine,false,ct).ConfigureAwait(false):"";
         task.Attach(ref sys,ref user,excerpts);
+        if(p.Codex())task.AttachWork(ref sys,ref user,false);
       }
       if(p.Codex()&&rejected!=null&&rejected.Length>0)
         user+="\n用户已翻页，请换一组不同的解读，优先考虑不常见但自然的含义。";

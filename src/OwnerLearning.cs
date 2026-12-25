@@ -72,7 +72,7 @@ namespace EeveeIme {
         "本次指令和既定格式优先。不给代写内容加私人称呼，不谈偏好或记忆，不影响代码、原文翻译和精确值。";
     }
     internal Turn Begin(string prompt,FieldKind field,bool terminal=false,bool style=true){
-      if(field!=FieldKind.Text&&field!=FieldKind.Chat||string.IsNullOrWhiteSpace(prompt)||prompt.Length>Writing.Limit)return null;
+      if(field!=FieldKind.Text&&field!=FieldKind.Chat||string.IsNullOrWhiteSpace(prompt)||prompt.Length>Writing.DraftLimit)return null;
       lock(sync){
         if(!state.Enabled||DialogueBook.IsSensitive(prompt)||Regex.IsMatch(prompt,@"https?://|www\.",RegexOptions.IgnoreCase))return null;
         // Suppress signals in quotations, code blocks and pasted payloads.

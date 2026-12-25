@@ -22,7 +22,7 @@ namespace EeveeIme {
         "追问资源位置或之前未找到的原因时，先按本轮工具和上轮文件名重新查证，不沿用旧的能力描述或编号。给出节点、相对路径及实际动画名，区分代码尝试播放、编辑器默认值、资源实际存在和运行时动态替换。找不到要说明核对范围，不猜路径。"+
         "查某人提交时给 git_log 传完整可见姓名或账号，无法确定用 ? 请求本机点选。不可省略或改换指定作者来凑结论。"+
         "用实际工具结果作答。无充分证据时区分未查到、未覆盖、未授权与确认不存在。不要把提交时间当作推送时间。"+
-        "引用文件位置时，label 表示绑定来源，relative 是来源下的相对路径。提供了两者才可拼接路径，缺少 relative 时分别写来源和文件名，不猜目录。用简明中文纯文本，按用户指定格式优先。给可核对的简短出处，如文件名和行号、表格单元格、提交号及时间。不要输出思考过程、工具过程或多余开场，限 1200 字。";
+        "引用文件位置时，label 表示绑定来源，relative 是来源下的相对路径。提供了两者才可拼接路径，缺少 relative 时分别写来源和文件名，不猜目录。用简明中文纯文本，按用户指定格式优先。给可核对的简短出处，如文件名和行号、表格单元格、提交号及时间。不要输出思考过程、工具过程或多余开场，按需展开。";
       const int MaxCalls=18,MaxChars=48000;
       ProjectContext project;
       readonly JavaScriptSerializer json=new JavaScriptSerializer();
@@ -109,6 +109,7 @@ namespace EeveeIme {
         if(id=="")return null;
         return project.links.FirstOrDefault(l=>Source(l)==id)??throw new BadInput("请使用 project_sources 返回的来源编号");
       }
+      internal bool IncludeSelectedWork;
       object Sources()=>project.links.Select(l=>new{source=Source(l),label=l.Source,kind=l.Folder?"目录":"文件"}).ToArray();
       internal Output Call(string tool,Dictionary<string,object> values,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
@@ -141,7 +142,15 @@ namespace EeveeIme {
         usedProject=true;
         project.Report="本次指令正在查证 · 第 "+Calls+" 次检索";
         switch(tool){
-          case "project_sources":return Sources();
+          case "project_sources":
+            // A multi-project selector receives only names. Wait until a
+            // single project is locked before revealing its recent activity.
+            if(IncludeSelectedWork&&SelectedProject!=null){
+              IncludeSelectedWork=false;
+              var recent=SelectedProject.Work?.Invoke(true);
+              if(!string.IsNullOrEmpty(recent))return new{来源=Sources(),短期工作记忆=recent};
+            }
+            return Sources();
           case "find_files":case "search_text":return Search(a,tool=="search_text",ct);
           case "read_file":return Read(a,ct);
           case "cocos_assets":return CocosAssets(a,ct);

@@ -33,6 +33,11 @@ namespace EeveeIme {
       Set("Paper",Paper,skin.Paper);Set("Wash",Wash,skin.Wash);Set("Soft",Soft,skin.Soft);
       Set("Line",Border,skin.Border);Set("Selected",Selected,skin.Selected);Set("Highlight",Highlight,skin.Highlight);
       resources["SkinHeader"]=new LinearGradientBrush(skin.Selected,skin.Wash,0);
+      Color Light(Color v,int weight)=>Color.FromRgb((byte)(255-(255-v.R)*weight/100),
+        (byte)(255-(255-v.G)*weight/100),(byte)(255-(255-v.B)*weight/100));
+      resources["HubRule"]=new SolidColorBrush(Light(skin.Ink,13));
+      resources["HubSide"]=new LinearGradientBrush(Light(skin.Soft,68),Light(skin.Soft,28),90);
+      resources["HubSky"]=new LinearGradientBrush(Light(skin.Soft,66),Light(skin.Border,57),-12);
       resources["SkinBuddy"]=skin.Buddy;
       resources["SkinIcon"]=skin.Id==0?EeveeArt.Face:skin.Buddy;
       resources["SkinPaw"]=skin.Id==0?EeveeArt.PawPrint:EeveeArt.PawFor(skin.Accent);
@@ -54,7 +59,6 @@ namespace EeveeIme {
     static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wparam,IntPtr lparam);
 
     void InitSkins(){
-      On("SkinSettings",OpenSkins);
       On("SkinBack",CloseSkins);
       var limit=Math.Max(180,SystemParameters.WorkArea.Height-186);
       Get<ScrollViewer>("SkinPage").MaxHeight=limit;
@@ -94,7 +98,7 @@ namespace EeveeIme {
         AutomationProperties.SetName(card,SkinCatalog.Get(i).Name+(selected?"，当前皮肤":""));
       }
     }
-    void CloseSkins(){Page("SettingsPage");B("SkinSettings").Focus();}
+    void CloseSkins(){GoHub("HomePage");}
     void SelectSkin(SkinCatalog item){
 #if !CHECK
       if(system){

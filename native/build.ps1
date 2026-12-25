@@ -54,6 +54,8 @@ try{
    & $cl @options Check.cpp @libs "/OUT:$temp\Check.exe"
    if($LASTEXITCODE){throw 'Native test build failed'}
    if(!$CheckOnly){
+     & "$temp\Check.exe" --long-draft
+     if($LASTEXITCODE){throw "$arch long draft verification failed"}
      & "$temp\Check.exe" --skins $core
      if($LASTEXITCODE){throw "$arch skin verification failed"}
    }

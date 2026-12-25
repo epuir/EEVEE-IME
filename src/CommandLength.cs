@@ -16,7 +16,7 @@ namespace EeveeIme {
       var hint=Label("CommandLengthHint");
       string Current()=>commandLimit.ToString(CultureInfo.InvariantCulture);
       void Describe(){
-        hint.Text="Cocos 最多 "+Current()+" 字符，终端最多 "+Math.Min(commandLimit,TerminalCommand.Limit);
+        hint.Text="Cocos 和终端最多 "+Current()+" 字符"+(commandLimit>TerminalCommand.CmdLine?"，CMD 超长可另存脚本":"");
       }
       void Save(int next){
         try{

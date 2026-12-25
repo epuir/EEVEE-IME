@@ -13,21 +13,36 @@ namespace EeveeIme {
   // opens, decrypts, searches or locks the command log.
   internal sealed partial class DialogueBook {
     internal sealed class Turn {
-      public string Id,Parent,App,Question,Answer,Evidence;
+      public string Id,Parent,App,Evidence,Document;
+      public int Units;
       public long Time;
       public bool Project,Asking,Contact;
-    }
-    sealed class Snippet {
-      internal string App,Text;
+      // The JSON names remain backward compatible. Only a UI restore or
+      // explicit follow-up reads the full document behind these excerpts.
+      internal string ShortQuestion,ShortAnswer;
+      // Only set for an isolated address-bar turn. Never persisted to task history.
+      internal string PageApp,PageParent;
+      internal bool PageBatch;
+      internal PageCandidate[] PageRows;
+      internal Lazy<KeyValuePair<string,string>> Original;
+      public string Question {get=>Original?.Value.Key??ShortQuestion;set=>ShortQuestion=value;}
+      public string Answer {get=>Original?.Value.Value??ShortAnswer;set=>ShortAnswer=value;}
+      internal Turn IndexEntry(){
+        var copy=(Turn)MemberwiseClone();
+        copy.Original=null;
+        return copy;
+      }
     }
     readonly string folder;
     readonly object io=new object();
-    readonly Dictionary<string,List<Snippet>> snippets=new Dictionary<string,List<Snippet>>();
     readonly List<Turn> isolated=new List<Turn>();
     readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=2097152};
     const int Stored=80,Visible=20;
-    static readonly Regex sensitive=new Regex(@"密码|密钥|验证码|身份证|银行卡|私钥|助记词|登录码|支付码|授权码|sk-[a-z0-9_-]{8}|bearer\s+\S+|(?:password|token|secret|api[ _-]?key)\s*[:=]|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)\d{11,19}(?!\d)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-    internal static bool IsSensitive(string text)=>sensitive.IsMatch(text);
+    // Only one allowed character before @ needs to exist. Matching a whole
+    // user name here would rescan a long unbroken line from every offset.
+    static readonly Regex email=new Regex(@"[\w.+-]@[\w.-]+\.\w+",RegexOptions.CultureInvariant|RegexOptions.Compiled);
+    static readonly Regex sensitive=new Regex(@"密码|密钥|验证码|身份证|银行卡|私钥|助记词|登录码|支付码|授权码|sk-[a-z0-9_-]{8}|bearer\s+\S+|(?:password|token|secret|api[ _-]?key)\s*[:=]|\d(?<!\d\d)\d{10,18}(?!\d)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.Compiled);
+    internal static bool IsSensitive(string text)=>sensitive.IsMatch(text)||text.IndexOf('@')>=0&&email.IsMatch(text);
     internal DialogueBook(string directory){folder=directory;}
     string PathFor(string key){
       if(!Guid.TryParseExact(key,"N",out var id))throw new InvalidOperationException("任务编号无效");
@@ -38,15 +53,21 @@ namespace EeveeIme {
       if(!File.Exists(path))return new List<Turn>();
       if(new FileInfo(path).Length>4194304)throw new InvalidDataException();
       byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(path),Encoding.UTF8.GetBytes(key),DataProtectionScope.CurrentUser);
-      return json.Deserialize<List<Turn>>(Encoding.UTF8.GetString(plain))??new List<Turn>();
+      var rows=json.Deserialize<List<Turn>>(Encoding.UTF8.GetString(plain))??new List<Turn>();
+      foreach(var row in rows)if(row.Document!=null)
+        row.Original=new Lazy<KeyValuePair<string,string>>(()=>ReadOriginal(key,row));
+      return rows;
     }
     void Save(string key,List<Turn> turns){
       string path=PathFor(key),temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
       try{
         Directory.CreateDirectory(folder);
-        byte[] plain=Encoding.UTF8.GetBytes(json.Serialize(turns));
-        File.WriteAllBytes(temp,ProtectedData.Protect(plain,Encoding.UTF8.GetBytes(key),DataProtectionScope.CurrentUser));
+        byte[] plain=Encoding.UTF8.GetBytes(json.Serialize(turns.Select(t=>t.IndexEntry()).ToList()));
+        var encrypted=ProtectedData.Protect(plain,Encoding.UTF8.GetBytes(key),DataProtectionScope.CurrentUser);
+        if(encrypted.Length>4194304)throw new InvalidDataException("历史索引太大，保留原记录");
+        File.WriteAllBytes(temp,encrypted);
         if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        CollectOriginals(key,turns);
       }finally{try{File.Delete(temp);}catch{}}
     }
     internal void Unbind(string key){
@@ -56,38 +77,25 @@ namespace EeveeIme {
           ForgetTaskFields(key);
           var rows=Load(key);
           rows.RemoveAll(t=>t.Project);
-          if(rows.Count==0)File.Delete(PathFor(key));else Save(key,rows);
-        }catch{try{File.Delete(PathFor(key));}catch{}}
+          if(rows.Count==0){File.Delete(PathFor(key));CollectOriginals(key);}else Save(key,rows);
+        }catch{try{File.Delete(PathFor(key));CollectOriginals(key);}catch{}}
       }
     }
     internal bool Clear(string key){
       if(string.IsNullOrEmpty(key))return false;
-      lock(snippets)snippets.Remove(key);
       lock(io){
         ForgetTaskFields(key);
-        try{File.Delete(PathFor(key));return true;}catch{return false;}
+        try{File.Delete(PathFor(key));return CollectOriginals(key);}catch{return false;}
       }
     }
-    // A fragment has to match the accepted summary, then the present query.
-    // This index is deliberately not persisted with the question/answer log.
     static HashSet<string> Words(string text){
       var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
       foreach(Match m in Regex.Matches(text,@"[a-zA-Z0-9_]{3,}|[\u3400-\u9fff]{2,}")){
-        if(m.Value[0]<128)result.Add(m.Value);
-        else for(int i=1;i<m.Length;i++)result.Add(m.Value.Substring(i-1,2));
+        var word=m.Value;
+        if(word[0]<128)result.Add(word);
+        else for(int i=1;i<word.Length;i++)result.Add(word.Substring(i-1,2));
       }
       return result;
-    }
-    internal void Index(string id,string summary,IEnumerable<KeyValuePair<string,string>> items){
-      var topic=Words(summary);
-      lock(snippets){
-        if(!snippets.TryGetValue(id,out var list))snippets[id]=list=new List<Snippet>();
-        foreach(var pair in items){
-          if(!Words(pair.Value).Overlaps(topic))continue;
-          list.Add(new Snippet{App=pair.Key,Text=pair.Value});
-        }
-        if(list.Count>80)list.RemoveRange(0,list.Count-80);
-      }
     }
     static string Cut(string text,int n)=>text.Length<=n?text:text.Substring(0,char.IsHighSurrogate(text[n-1])?n-1:n)+"…";
     static bool Allowed(Turn t,TaskHint task,string owner)=>task==null?t.App==owner:
@@ -115,28 +123,21 @@ namespace EeveeIme {
         if(found==null||!chain.Add(cursor))break;
         // Only the user's own recent questions in this exact reply chain can
         // supply terms such as a city for a follow-up. Never answers or snippets.
-        if(chain.Count<=3)priorQuestion?.Invoke(found.Question);
+        if(chain.Count<=3&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))priorQuestion?.Invoke(found.ShortQuestion);
         cursor=found.Parent;
       }
       if(parent.Length>0&&!chain.Contains(parent))throw new InvalidOperationException(Expired);
-      var terms=Words(prompt);
+      var terms=Words(Excerpt(prompt,LongText.InlineChars));
       int Score(string text)=>Words(text).Count(s=>terms.Contains(s));
-      var snippetsForTurn=new List<string>();
-      if(task!=null&&task.ShareSelections&&terms.Count>0){
-        Snippet[] pending;
-        lock(snippets)pending=snippets.TryGetValue(task.Id,out var list)?list.ToArray():Array.Empty<Snippet>();
-        snippetsForTurn=pending.Reverse().Where(s=>task.Apps.Contains(s.App)).Select(s=>s.Text).Distinct()
-          .Select(s=>new{Text=s,Rank=Score(s)}).Where(x=>x.Rank>0).OrderByDescending(x=>x.Rank).Take(4).Select(x=>x.Text).ToList();
-      }
       // Keep recent turns, then retrieve relevant older ones; isolate private
       // unbound cards by following only their ancestry. Never include images.
       // A shared project or editor does not prove it is still the same person.
       var history=rows.Reverse().Where(t=>task!=null&&!t.Asking&&!t.Contact||chain.Contains(t.Id))
         .Select((t,i)=>new{Row=t,Index=i,Priority=t.Id==parent?4:chain.Contains(t.Id)?3:i<6?2:1,
-          Score=i<Visible&&rows.Length<=Visible?0:Score(t.Question+" "+t.Answer+" "+t.Evidence)})
+          Score=i<Visible&&rows.Length<=Visible?0:Score(t.ShortQuestion+" "+t.ShortAnswer+" "+t.Evidence)})
         .OrderByDescending(x=>x.Priority).ThenByDescending(x=>x.Score).Take(Visible).ToArray();
       count?.Invoke(history.Length);
-      if(history.Length==0&&snippetsForTurn.Count==0)return "";
+      if(history.Length==0)return "";
       int used=0;
       var messages=new List<object>();
       foreach(var item in history){
@@ -144,52 +145,67 @@ namespace EeveeIme {
         int limit=used<10000?1850:260;
         // A terminal follow-up may need the final arguments of the previous
         // command. Do not expand unrelated turns or their evidence budgets.
-        int answerLimit=terminal&&t.Id==parent&&TerminalCommand.SingleLine(t.Answer)?TerminalCommand.Limit:limit;
-        string answer=Cut(t.Answer,answerLimit),question=Cut(t.Question,limit);
+        bool command=terminal&&t.Id==parent&&(TerminalCommand.SingleLine(t.Answer)||
+          TerminalPayload.ValidScript(t.Answer)&&TerminalShell.LooksPowerShell(t.Answer));
+        string answer=command?Cut(t.Answer,TerminalCommand.Limit):Excerpt(t.ShortAnswer,limit);
+        string question=Excerpt(t.ShortQuestion,limit);
         string evidence=Cut(t.Evidence??"",limit);
         used+=answer.Length+question.Length+evidence.Length;
         messages.Add(new{序号=rows.Length-item.Index,关系=t.Id==parent?(automatic?"同输入框上次问答":"直接上文"):chain.Contains(t.Id)?"本框前文":"同任务",
           时间=new DateTime(t.Time,DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm"),提问=question,回答=answer,等待补充=t.Asking,查证线索=evidence});
       }
-      return "历史资料（按相关性排列，序号越大越新）"+new JavaScriptSerializer().Serialize(new{问答=messages,相关上屏=snippetsForTurn})+"\n";
+      return "历史资料（按相关性排列，序号越大越新）"+new JavaScriptSerializer().Serialize(new{问答=messages})+"\n";
     }
     // A follow-up can already refer to this turn. Amend its candidate list in
     // place, never create a second turn or restore a deleted conversation.
-    internal bool ExtendChoices(TaskHint task,string id,string previous,string updated,FieldVisit visit,CancellationToken ct){
-      if(string.IsNullOrEmpty(id)||sensitive.IsMatch(updated))return false;
+    internal bool ExtendChoices(TaskHint task,string id,string previous,string updated,FieldVisit visit,CancellationToken ct,PageCandidate[] pageRows=null){
+      if(string.IsNullOrEmpty(id)||updated.Length>LongText.MaxChars||IsSensitive(updated))return false;
       lock(io){
         ct.ThrowIfCancellationRequested();
         if(task!=null&&!task.Current()||!FieldValid(visit))return false;
-        var rows=task==null?isolated:Load(task.Id);
+        var rows=task==null?new List<Turn>(isolated):Load(task.Id);
         var row=rows.FirstOrDefault(t=>t.Id==id);
-        if(row==null||row.Answer!=previous||row.Asking)return false;
+        if(row==null||row.Answer!=previous||row.Asking||task!=null&&!Allowed(row,task,null))return false;
         ct.ThrowIfCancellationRequested();
-        row.Answer=updated;
-        if(task!=null)Save(task.Id,rows);
+        var next=row.IndexEntry();
+        next.Question=row.Question;
+        next.Answer=updated;
+        if(row.PageRows!=null){
+          if(pageRows==null||pageRows.Length<row.PageRows.Length)return false;
+          for(int i=0;i<row.PageRows.Length;i++)
+            if(pageRows[i].Index!=row.PageRows[i].Index||pageRows[i].Url!=row.PageRows[i].Url)return false;
+          next.PageRows=pageRows.ToArray();
+          Array.Copy(row.PageRows,next.PageRows,row.PageRows.Length);
+        }
+        rows[rows.IndexOf(row)]=next;
+        Store(task,rows,next,ct);
         return true;
       }
     }
-    internal string Complete(TaskHint task,string app,string owner,string parent,string prompt,string answer,string evidence,CancellationToken ct,bool asking=false,FieldVisit visit=null,bool contact=false){
+    internal string Complete(TaskHint task,string app,string owner,string parent,string prompt,string answer,string evidence,CancellationToken ct,bool asking=false,FieldVisit visit=null,bool contact=false,bool page=false,bool linkPageParent=false,PageCandidate[] pageRows=null,bool pageBatch=false){
       ct.ThrowIfCancellationRequested();
-      if(sensitive.IsMatch(prompt)||sensitive.IsMatch(answer)||sensitive.IsMatch(evidence??""))return "";
+      if(prompt.Length>LongText.StorageChars||answer.Length>LongText.MaxChars||
+        IsSensitive(prompt)||IsSensitive(answer)||IsSensitive(evidence??""))return "";
       var row=new Turn{Id=Guid.NewGuid().ToString("N"),Time=DateTime.UtcNow.Ticks,Parent=parent,
-        App=task==null?owner:app,Question=prompt,Answer=answer,Evidence=evidence,Asking=asking,Project=task?.Files!=null,Contact=contact};
+        App=task==null?owner:app,Question=prompt,Answer=answer,Evidence=Excerpt(evidence??"",1850),Asking=asking,Project=task?.Files!=null,Contact=contact};
       lock(io){
         ct.ThrowIfCancellationRequested();
         if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
         if(!FieldValid(visit))throw new InvalidOperationException(CodexText.Changed);
-        if(task==null){
-          isolated.Add(row);
-          if(isolated.Count>100)isolated.RemoveAt(0);
-        }else{
-          try{
-            var rows=Load(task.Id);
-            if(!string.IsNullOrEmpty(parent)&&rows.Any(t=>t.Id==parent&&t.Contact))row.Contact=true;
-            rows.Add(row);
-            if(rows.Count>Stored)rows.RemoveRange(0,rows.Count-Stored);
-            Save(task.Id,rows);
-          }catch{return "";} // A failed history write must not lose the actual answer.
-        }
+        try{
+          var rows=task==null?new List<Turn>(isolated):Load(task.Id);
+          if(!string.IsNullOrEmpty(parent)&&rows.Any(t=>t.Id==parent&&t.Contact))row.Contact=true;
+          if(page&&task==null&&!row.Contact&&!string.IsNullOrEmpty(owner)&&CommandField.Browser(app)&&PublicSearch.For(prompt,guarded:true)!=null){
+            row.PageApp=app;
+            if(linkPageParent)row.PageParent=parent;
+            if(!asking)row.PageRows=pageRows?.ToArray();
+            row.PageBatch=pageBatch&&row.PageRows!=null&&linkPageParent&&rows.Any(t=>
+              t.Id==parent&&t.PageApp==app&&t.App==owner&&t.PageRows!=null&&!t.Asking&&!t.Contact);
+          }
+          rows.Add(row);
+          Store(task,rows,row,ct);
+        }catch(OperationCanceledException){throw;}
+         catch{return "";} // A failed history write must not lose the actual answer.
         if(visit!=null)RememberField(visit,row.Id,row.Contact);
       }
       return row.Id;

@@ -5,6 +5,10 @@ using System.Threading.Tasks;
 using System.Windows.Controls;
 
 namespace EeveeIme {
+  internal partial class PanelApp {
+    internal Task<string> TestInlineSpelling(string wire)=>
+      WriteFromPrompt(wire,System.Threading.CancellationToken.None,nativeText:true);
+  }
   internal static partial class Checks {
     // Explicitly opt in for two isolated live Codex turns. No real window,
     // user-entered text, task, file, clipboard or conversation is read.
@@ -61,6 +65,7 @@ namespace EeveeIme {
     }
     static async Task CheckWriting(){
       CheckPlainWriting();
+      await CheckNested();
       var grammar=panel.TestDecoder.WritingGrammar;
       foreach(var pair in new[]{new[]{"scyssg","生成一首诗歌"},new[]{"xyfgxx","写一封感谢信"},
         new[]{"qbwxyss","请帮我写一首诗"},new[]{"czysgyctdsg","创作一首关于春天的诗歌"},
@@ -73,8 +78,15 @@ namespace EeveeIme {
              "Writing protocol accepts just a prompt");
       Assert(Writing.TryParse("i\t写\tshige\tf",out prompt,out tail,out full)&&full&&tail=="shige",
              "Optional final pinyin segment");
+      const string inline="i\t写一首\f，谢谢\tsg\ts";
+      Assert(Writing.TryParse(inline,out prompt,out tail,out full,out int slot,false,true)&&
+        prompt=="写一首，谢谢"&&slot==3&&tail=="sg"&&!full,"Inline pinyin retains its insert position");
+      Assert(!Writing.TryParse(inline,out prompt,out tail,out full),"Only native drafts use the insertion marker");
+      foreach(var bad in new[]{"i\t甲\f乙\t\ts","i\t甲\f\f乙\tsg\ts","i\t甲\f\tsg\ts",
+        "i\t\r\f\n\tsg\ts","i\t\ud83d\f\ude03\tsg\ts"})
+        Assert(!Writing.TryParse(bad,out prompt,out tail,out full,false,true),"Reject misplaced pinyin marker");
       foreach(var bad in new[]{"i\t\t\ts","i\t \t\ts","i\t指令\t\ts\tprivate","i\t指令\n\t\ts",
-        "i\t\t#\tf","i\t"+new string('字',721)+"\t\ts","i\t写诗\t\tx"})
+        "i\t\t#\tf","i\t"+new string('字',Writing.Limit+1)+"\t\ts","i\t写诗\t\tx"})
         Assert(!Writing.TryParse(bad,out prompt,out tail,out full),"Reject malformed writing request");
       Assert(Writing.Format(" 一行\r\n\r\n二行 \r\n")=="一行\n\n二行","Preserve verse and stanza boundaries");
       int calls=0;string received="";
@@ -100,6 +112,9 @@ namespace EeveeIme {
         Assert(calls==1&&List.Items.Count==0,"Editing inside brackets does not silently submit a second image");
         Box("Keys").Text="<修改>";await Task.Delay(207);Box("Keys").Text="";await Task.Delay(180);
         Assert(List.Items.Count==0&&!panel.Get<Button>("Confirm").IsEnabled,"Clear cancels a pending writing request");
+        int before=calls;
+        await panel.TestInlineSpelling(inline);
+        Assert(calls==before+1&&received=="写一首诗歌，谢谢","Resolve unconfirmed pinyin before the suffix when submitting a draft");
       }finally{panel.TestWriter=null;Box("Context").Clear();Box("Keys").Clear();}
     }
   }

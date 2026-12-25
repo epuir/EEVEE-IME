@@ -64,6 +64,7 @@ namespace EeveeIme{
     }
     void ReadImeOptions(Func<string,object,object> read){
       SkinUI.Apply(read("SkinId",0) is int id?id:0);
+      landing=read("LandingPage",0) is int page&&page>=0&&page<landingPages.Length?page:0;
       commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
@@ -185,12 +186,12 @@ namespace EeveeIme{
       try{profile=ModelProfile.Load(folder);}catch{profile=ModelProfile.Preset(0);}
       previousProfile=profile;
       providers=Get<ComboBox>("Provider");providers.ItemsSource=ModelProfile.Titles;
-      On("ModelMenu",Settings);On("Configure",()=>{Settings();if(profile.Local())providers.SelectedIndex=0;});On("SettingsBack",SettingsBack);
+      On("ModelMenu",()=>GoHub("SettingsPage"));On("Configure",Settings);On("SettingsBack",SettingsBack);
       On("TestModel",TestConnection);On("SaveModel",ApplyProfile);
       LoadImeOptions();
       service.UseCodex(profile.Codex());
       On("ClearRecall",()=>{
-        ClearMemory();taskBook.Dialogues.ClearFields();panelTurn=panelParent=panelQuestion="";panelAsking=false;Show("Follow",false);
+        ClearMemory();taskBook.ClearAllWork();taskBook.Dialogues.ClearFields();panelParent=panelQuestion="";SetPanelTurn();
         SaveImeOptions(imeContext,imeAuto,true);
         Label("ProfileStatus").Text="已清除上屏记忆和输入框临时对话，保留任务记录。";
       });
@@ -219,8 +220,9 @@ namespace EeveeIme{
       service.Dispose();
     }
     void ModelHint(){
-      B("Configure").Content=profile.Local()?"连接 OpenAI":"模型设置";
-      Label("ActiveName").Text=HasKey?profile.Name()+"  ·  模型":"连接 OpenAI";
+      B("Configure").Content="AI 能力";
+      Label("ActiveName").Text=profile.Name();
+      Label("HubModelDetail").Text=HasKey?profile.Model:"配置模型";
       B("ModelMenu").ToolTip=profile.Model+"  ·  更换模型与接口";
       Label("ModelTip").Text=!HasKey?"连接 OpenAI、DeepSeek 或其他兼容服务，开启智能补全。":
         profile.Codex()&&!CodexText.Installed?"本地快选可用。请安装并登录 Windows 版 Codex 以使用 AI。":
@@ -228,15 +230,13 @@ namespace EeveeIme{
         "按 "+KeyHint("PanelComplete")+" 用 "+profile.Name()+" 补全整句。";
     }
     void Settings(){
-      if(currentPage=="SkinPage"){CloseSkins();return;}
-      if(currentPage=="SettingsPage"){SettingsBack();return;}
+      if(currentPage=="SettingsPage")return;
       Page("SettingsPage");
       UpdateHabitStatus();
       editingSettings=true;providers.SelectedIndex=profile.Provider;editingSettings=false;PresetChanged();
     }
     void SettingsBack(){
-      Page("Compose");
-      if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
+      GoHub(settingsOrigin);
     }
     void PresetChanged(){
       testRequest?.Cancel();B("TestModel").IsEnabled=true;
@@ -307,7 +307,7 @@ namespace EeveeIme{
         if(system)RecentPages.UseCodex(profile.Codex());
         service.UseCodex(profile.Codex());
         testRequest?.Cancel();ClearMemory();taskBook.Dialogues.ClearFields();if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
-        SettingsBack();ModelHint();Note("已启用 "+profile.Name());
+        ModelHint();SettingsBack();Note("已启用 "+profile.Name());
       }catch(Exception ex){Label("ProfileStatus").Text=ModelService.Error(ex);}
     }
     static string TargetName(Native.Target t){return t==null?"compose":t.Process+"_"+t.Window;}

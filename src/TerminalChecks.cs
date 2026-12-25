@@ -5,6 +5,12 @@ using System.Threading.Tasks;
 
 namespace EeveeIme {
   internal partial class PanelApp {
+    internal async Task WithTestCommandLimit(int limit,Func<Task> check){
+      int original=commandLimit;
+      try{commandLimit=limit;await check();}
+      finally{commandLimit=original;}
+    }
+
     internal Task<string> EditProbe(string app,string snapshot,string request){
       return WriteFromPrompt("i\t"+request+"\t\ts",CancellationToken.None,appName:app,field:FieldKind.Text,
         owner:"514",chat:new Discussion{CanChoose=true},edit:FieldEdit.For(snapshot,FieldKind.Text,true));
@@ -135,14 +141,75 @@ namespace EeveeIme {
       }
     }
 
+    static async Task CheckLongPowerShell(ModelService client){
+      // Fixtures are only parsed, never pasted into an actual terminal.
+      const string prefix="Write-Output '",suffix="末🌟'";
+      string Line(int size)=>prefix+new string('*',size-prefix.Length-suffix.Length)+suffix;
+      var max=Line(32000);
+      var over=Line(32001);
+      string Fit(string result)=>PanelApp.FitReply(result,true,terminal:true);
+      var plain="+\t"+max;
+      var linked="+@\t"+new string('a',32)+"\t"+new string('T',64)+"\t"+max;
+      var old=new string('旧',512);
+      var edit="!E\tR\t"+old+"\t"+max;
+      foreach(var packet in new[]{plain,linked,edit}){
+        Assert(Fit(packet)==packet&&PanelApp.FitReply(packet,true).StartsWith("!\t")&&
+          PanelApp.FitReply(packet,false,terminal:true).StartsWith("!\t"),
+          "Terminal: only the new terminal reader accepts each full 32000-unit packet");
+        Assert(Fit(packet.Replace(max,over)).StartsWith("!\t"),
+          "Terminal: reject a 32001-unit payload even when its entire packet fits the buffer");
+      }
+      Assert(Fit(new string('X',32769)).StartsWith("!\t")&&Fit("+\t"+Line(9000)+"\r\n").StartsWith("!\t"),
+        "Terminal: reject oversized frames and trailing key strokes");
+      var saved=client.TestCodex;
+      try{
+        string answer=max,rules="";
+        client.TestCodex=(role,text,image,ct,progress)=>{rules=role;return Task.FromResult(answer);};
+        Task<string> Preview(string app)=>panel.EditProbe(app,null,"生成单行输出命令");
+        foreach(var app in new[]{"powershell.exe","pwsh.exe"}){
+          var target=new Native.Target{App=app,Field=FieldKind.Text};
+          Assert(Native.CanInsert(target,max)&&!Native.CanInsert(target,over)&&!Native.CanInsert(target,max+"\n"),
+            "Terminal: panel checks UTF-16 length and single-line boundaries for "+app);
+          answer=max;
+          var response=await Preview(app);
+          Assert(response.StartsWith("+@\t")&&response.EndsWith("\t"+max,StringComparison.Ordinal)&&
+            rules.Contains("32000")&&Fit(response)==response,"Terminal: full model preview including the last argument for "+app);
+          answer=over;
+          Assert((await Preview(app)).StartsWith("!\t"),"Terminal: never truncate a long preview for "+app);
+          answer=FieldEdit.Replace+"\n"+old+"\n"+max;
+          Assert(await panel.EditProbe(app,"S"+old,"替换选中的旧命令")==edit,
+            "Terminal: 32000-unit replacement requires confirmation for "+app);
+          answer+="x";
+          Assert((await panel.EditProbe(app,"S"+old,"替换选中的旧命令")).StartsWith("!\t"),
+            "Terminal: oversized replacement does not enter confirmation for "+app);
+        }
+        answer=FieldEdit.Replace+"\n旧\n"+Line(8001);
+        Assert((await panel.EditProbe("notepad.exe","S旧","替换选区")).StartsWith("!\t"),
+          "Terminal: terminal capability never expands the ordinary replacement limit");
+        const string tail="; Write-Output (1 + 2)";
+        var corrected=Line(32000-tail.Length)+tail;
+        var broken=corrected.Replace("1 + 2)","1 + )");
+        int repairs=0;
+        client.TestCodex=(role,input,image,ct,progress)=>{
+          if(role!=TerminalValidation.RepairRules)return Task.FromResult(broken);
+          repairs++;
+          Assert(input.EndsWith(broken,StringComparison.Ordinal)&&image==null,"Terminal: repair sees the complete long command");
+          return Task.FromResult(TerminalValidation.Patch+"\n1 + )\n1 + 2)");
+        };
+        var repaired=await Preview("powershell.exe");
+        Assert(repairs==1&&repaired.Contains("已修复")&&repaired.EndsWith("\t"+corrected,StringComparison.Ordinal)&&Fit(repaired)==repaired,
+          "Terminal: detect, repair and recheck a syntax error at the end of a 32000-unit PowerShell command");
+      }finally{client.TestCodex=saved;}
+    }
+
     static async Task CheckTerminalCommands(ModelService client,Action<bool> toggle){
       var saved=client.TestCodex;
       byte[] frame={1,2,3};
       string prompt="给我一个炫酷的倒计时";
       var power="Write-Host \"a\u0060nb\u0060t$env:OS\"; 1..60 | ForEach-Object { Write-Host '"+new string('=',400)+"' }";
-      var cmd="echo "+new string('*',TerminalCommand.Limit-8)+"末🌟";
-      var target=new Native.Target{App="WindowsTerminal.exe",Field=FieldKind.Text};
-      Assert(Native.CanInsert(target,cmd)&&!Native.CanInsert(target,cmd+"x")&&!Native.CanInsert(target,"echo OK\r\n")&&
+      var cmd="echo "+new string('*',TerminalCommand.LegacyLimit-8)+"末🌟";
+      var target=new Native.Target{App="powershell.exe",Field=FieldKind.Text};
+      Assert(Native.CanInsert(target,cmd)&&!Native.CanInsert(target,new string('x',32001))&&!Native.CanInsert(target,"echo OK\r\n")&&
         !Native.CanInsert(new Native.Target{App="notepad.exe"},power),"Terminal: panel insert boundary and existing editor limit");
       foreach(var kind in new[]{FieldKind.Number,FieldKind.Protected,FieldKind.Search,FieldKind.Address,FieldKind.Subject,FieldKind.Chat})
         Assert(TerminalCommand.Host("cmd.exe",kind)==null,"Terminal: keep field restrictions for "+kind);
@@ -198,6 +265,9 @@ namespace EeveeIme {
         Assert((await Probe("notepad.exe")).StartsWith("!\t无法确认字段内容")&&rules.Contains(CommandField.FocusRules),
           "Terminal: unchanged 300-unit ordinary field validation");
         await CheckPreflight(client);
+        await panel.WithTestCommandLimit(32000,()=>CheckLongPowerShell(client));
+        await panel.WithTestCommandLimit(32000,()=>CheckTerminalScripts(client));
+        await panel.WithTestCommandLimit(32000,()=>CheckPowerShellFormats(client));
       }finally{client.TestCodex=saved;toggle(false);}
     }
   }

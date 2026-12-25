@@ -78,7 +78,7 @@ namespace EeveeIme {
       return null;
     }
 
-    static string Apply(string command,string raw,int limit){
+    static string Apply(string command,string raw,int limit,bool script){
       var lines=(raw??"").Replace("\r\n","\n").Trim('\n').Split('\n');
       if(lines.Length!=3||lines[0]!=Patch||lines[1].Length==0||lines[1].Length>1200||
          lines[2].Length>1200||lines[1]==lines[2]||lines[2].Contains("[[EEVEE_"))return null;
@@ -86,17 +86,18 @@ namespace EeveeIme {
       if(at<0||at!=command.LastIndexOf(lines[1],StringComparison.Ordinal))return null;
       var updated=command.Substring(0,at)+lines[2]+command.Substring(at+lines[1].Length);
       if(DialogueBook.IsSensitive(updated))return null;
-      return TerminalCommand.SingleLine(updated,limit)&&!updated.Contains("[[EEVEE_")&&!updated.Contains("\u0060\u0060\u0060")?updated:null;
+      return TerminalPayload.ValidScript(updated,limit)&&(script||TerminalCommand.SingleLine(updated,limit))?updated:null;
     }
 
     internal static async Task<string> Preview(string host,string original,Func<bool> current,
-        Func<string,string,CancellationToken,Task<string>> repair,Action<string> label,int budget,CancellationToken ct,int limit=TerminalCommand.Limit){
+        Func<string,string,CancellationToken,Task<string>> repair,Action<string> label,int budget,CancellationToken ct,int limit=TerminalCommand.Limit,bool requireCheck=false){
       void Guard(){
         ct.ThrowIfCancellationRequested();
         if(!current())throw new InvalidOperationException(CodexText.Changed);
       }
       Guard();
       if(original.Length>limit)throw new InvalidOperationException("命令超过 "+limit+" 字符，未截断");
+      if(requireCheck&&!TerminalPayload.ValidScript(original,limit))throw new InvalidOperationException("脚本含无效字符，未保存");
       string command=original,reason=null,firstScope=null;
       using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct)){
         deadline.CancelAfter(Math.Max(1,budget));
@@ -108,6 +109,7 @@ namespace EeveeIme {
             deadline.Token.ThrowIfCancellationRequested();
             if(attempt==0)firstScope=scope;
             if(diagnostic==null){
+              if(requireCheck&&scope==null)throw new InvalidOperationException("无法静态检查这段脚本，未保存。请改用可检查的 PowerShell 语法");
               // Losing the previously inspectable script is not a fix.
               if(attempt>0&&(scope==null||scope!=firstScope&&!(firstScope=="PowerShell 语法"&&scope=="PowerShell + C#")))break;
               label((attempt>0?"已修复 · ":"")+(scope??"仅检查格式"));
@@ -124,7 +126,7 @@ namespace EeveeIme {
             var raw=await repair(role,query,deadline.Token).ConfigureAwait(false);
             Guard();
             deadline.Token.ThrowIfCancellationRequested();
-            var next=Apply(command,raw,limit);
+            var next=Apply(command,raw,limit,requireCheck);
             if(next==null||next==original)break;
             command=next;
           }

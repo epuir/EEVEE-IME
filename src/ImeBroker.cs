@@ -18,6 +18,13 @@ namespace EeveeIme {
     readonly SemaphoreSlim clients = new SemaphoreSlim(12,12);
     readonly SemaphoreSlim smart = new SemaphoreSlim(1,1);
     internal const int ReplyUnits=8192;
+    internal const int TerminalReplyUnits=32768;
+    internal static bool UnwrapTerminal(ref string message){
+      int i=message.StartsWith("i~",StringComparison.Ordinal)?2:1;
+      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t'||(message[i]!='p'&&message[i]!='u'))return false;
+      message=message.Substring(0,i)+(message[i]=='p'?"k":"m")+message.Substring(i+1);
+      return true;
+    }
     // z/y add long JavaScript cards to the existing k/m transports. A
     // reported capability alone never identifies a Cocos process or field.
     internal static bool UnwrapConsole(ref string message){
@@ -26,9 +33,38 @@ namespace EeveeIme {
       message=message.Substring(0,i)+(message[i]=='z'?"k":"m")+message.Substring(i+1);
       return true;
     }
-    internal static string FitReply(string result,bool wide,bool console=false){
+    // The current turn is the authorization root. An optional final field
+    // contains only fixed-width turn/index handles, never caller-supplied URLs.
+    const string InvalidPageSelection="!\t所选网页不可用，请回到网址候选重新勾选";
+    internal string OpenPageRequest(string message,string appName,string owner){
+      const int header=3+32,width=32+1;
+      if(message==null||message.Length<header||message.Length>header+1+5*width||
+         !(message.StartsWith("iw\t",StringComparison.Ordinal)||message.StartsWith("iZ\t",StringComparison.Ordinal)))
+        return InvalidPageSelection;
+      var id=message.Substring(3,32);
+      if(!Guid.TryParseExact(id,"N",out _))return InvalidPageSelection;
+      bool stitch=message[1]=='Z';
+      string selection=null;
+      if(message.Length>header){
+        int length=message.Length-header-1;
+        if(message[header]!='\t'||length<(stitch?2:1)*width||length%width!=0)return InvalidPageSelection;
+        // ChosenPages validates every handle, including its original row index.
+        selection=message.Substring(header+1);
+      }
+      return stitch?StartStitch(id,appName,owner,selection):StartPage(id,appName,owner,selection);
+    }
+    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false){
       bool script=result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal);
       if(script&&!console)return "!\t当前输入组件不支持 JS 候选，请关闭指令框后重试";
+      if(terminal&&wide&&(result.StartsWith("+\t",StringComparison.Ordinal)||result.StartsWith("+@\t",StringComparison.Ordinal)||
+                          result.StartsWith("!E\tR\t",StringComparison.Ordinal))){
+        var parts=result.Split(new[]{'\t'},4);
+        bool valid=parts.Length==2&&parts[0]=="+"||parts.Length==4&&
+          (parts[0]=="+@"&&Guid.TryParseExact(parts[1],"N",out _)&&parts[2].Length<=64||
+           parts[0]=="!E"&&parts[1]=="R"&&TerminalCommand.SingleLine(parts[2],512));
+        return valid&&result.Length<=TerminalReplyUnits&&TerminalCommand.SingleLine(parts[parts.Length-1])?
+          result:"!\t命令格式或长度超出预览范围，未截断";
+      }
       bool extended=console&&(script||result.StartsWith("!E\tR\t",StringComparison.Ordinal));
       if(result.Length<=(extended?CocosConsole.ReplyUnits:wide?ReplyUnits:2048))return result;
       return wide?"!\t结果超出预览容量，未截断，请转聊天":"!\t当前窗口仍使用旧版输入法，未截断。请关闭指令框后重试";
@@ -126,6 +162,16 @@ namespace EeveeIme {
             if(pid!=0)sites.Receipt(pid.ToString(),message);
             return;
           }
+          if(message.StartsWith("iw\t",StringComparison.Ordinal)||message.StartsWith("iZ\t",StringComparison.Ordinal)){
+            var pid=AppScope.CallerId(channel);
+            if(pid==0)return;
+            var pageApp=AppScope.FromProcess(pid);
+            var result=await Window.Dispatcher.InvokeAsync(()=>OpenPageRequest(message,pageApp,pid.ToString()),
+              System.Windows.Threading.DispatcherPriority.Normal,timeout.Token);
+            var ack=Encoding.Unicode.GetBytes(result);
+            await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
           if(message.StartsWith("it\t",StringComparison.Ordinal)){
             var pid=AppScope.CallerId(channel);
             if(pid==0)return;
@@ -135,8 +181,10 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
+          if(!NestedCommand.Unwrap(ref message,out var nested))return;
           // Only k clients can read a long single-command preview. An old
           // core can still be loaded while a floating card keeps it busy.
+          bool terminalClient=UnwrapTerminal(ref message);
           bool jsClient=UnwrapConsole(ref message);
           if(!FieldEdit.Unwrap(ref message,out var snapshot))return;
           bool wideStream=message.StartsWith("i~k\t",StringComparison.Ordinal);
@@ -174,7 +222,7 @@ namespace EeveeIme {
                 kind=await origin.Field(kind,timeout.Token).ConfigureAwait(false);
               }
             }
-            if(fieldStatus&&kind==FieldKind.Address){
+            if((fieldStatus||nested!=null)&&kind==FieldKind.Address){
               // Inform the new native card before the model runs. Older
               // streaming clients only understand candidate packets.
               var addressStatus=Encoding.Unicode.GetBytes("~\taddress");
@@ -186,23 +234,25 @@ namespace EeveeIme {
               };
             }
             var appName=AppScope.FromProcess(caller);
+            terminalClient=terminalClient&&nested==null&&scoped&&TerminalCommand.Host(appName,kind)!=null;
+            if(terminalClient)timeout.CancelAfter(300000);
             jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
             string result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
               await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
                 parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
-                jsClient:jsClient,consoleFocus:origin?.CocosConsole,
+                jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,
                 allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
                 edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
-            result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
+            if(nested==null)result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
             if(streamCommand&&chat?.Refill!=null&&result.Length<=2046){
               var first=Encoding.Unicode.GetBytes("~\t"+result);
               await channel.WriteAsync(first,0,first.Length,timeout.Token).ConfigureAwait(false);
               // ObserveClose cancels the optional request on commit, edit or Esc.
               result=await chat.MoreChoices(timeout.Token).ConfigureAwait(false)??".";
             }
-            var responseBytes=Encoding.Unicode.GetBytes(FitReply(result,wide,jsClient));
+            var responseBytes=Encoding.Unicode.GetBytes(FitReply(result,wide||nested!=null,jsClient,terminalClient));
             await channel.WriteAsync(responseBytes,0,responseBytes.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
@@ -325,7 +375,7 @@ namespace EeveeIme {
       bool address=draft&&selected.StartsWith("<u",StringComparison.Ordinal);
       bool privateDraft=false;
       if(draft){
-        if(shot!=null||before.Length>Writing.Limit)return "!\t指令补全仅支持文字";
+        if(shot!=null||before.Length>Writing.DraftLimit)return "!\t指令补全仅支持短草稿";
         selected=selected.Substring(address?2:1);
         last="";
         privateDraft=DialogueBook.IsSensitive(before);

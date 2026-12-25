@@ -51,6 +51,7 @@ namespace EeveeIme {
         if(!closing)Window.Dispatcher.BeginInvoke(new Action(()=>{if(!closing)DrawTasks();}));
       };
       workTimer.Tick+=(s,e)=>{
+        taskBook.ExpireWork();
         if(taskBook.NeedsUpdate)_=Task.Run(()=>taskBook.Update());
         if(currentPage=="TasksPage"){
           if(taskBook.Busy||taskBook.NeedsUpdate)Label("WorkStatus").Text=taskBook.Status;
@@ -60,7 +61,7 @@ namespace EeveeIme {
         if(currentPage=="Compose"&&Window.IsVisible)TaskBadge();
       };
       if(system)workTimer.Start();
-      On("TaskButton",OpenTasks);On("TaskSettings",OpenTasks);On("WorkBack",TasksBack);
+      On("TaskButton",OpenTasks);On("WorkBack",TasksBack);
       On("WorkNew",()=>{
         var input=Get<TextBox>("WorkTitle");
         if(!taskBook.Create(input.Text)){
@@ -133,9 +134,8 @@ namespace EeveeIme {
       if(system){Window.Show();Window.WindowState=WindowState.Normal;Window.Activate();Native.SetForegroundWindow(hwnd);}
     }
     void TasksBack(){
-      CloseGitNames();
       bool hide=taskOverlay;taskOverlay=false;
-      if(hide){Window.Hide();Page("Compose");}else Page("Compose");
+      if(hide){Window.Hide();Page("HomePage");}else GoHub(taskOrigin);
     }
     void DrawTasks(){
       TaskBadge();

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -7,11 +9,85 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
+using System.Text;
 
 namespace EeveeIme {
+  // A draft holds immutable text snapshots. Only the display name and content
+  // can reach the model, never the source path or a handle to a live file.
+  internal sealed class ChatAttachment {
+    internal readonly string Name,Text;
+    internal readonly bool FromPaste;
+    internal ChatAttachment(string name,string text){Name=name;Text=text;}
+    internal ChatAttachment(string name,string text,bool paste):this(name,text){FromPaste=paste;}
+    internal static string TooLarge=>"单次消息和附件合计最多 "+LongText.MaxChars.ToString("N0")+" 个字符，请分开发送。";
+    internal static void Validate(string text,int remaining){
+      if(text.Length>remaining)throw new InvalidOperationException(TooLarge);
+      if(string.IsNullOrWhiteSpace(text))throw new InvalidOperationException("文件没有可用文字。");
+      foreach(char c in text)if(char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t')
+        throw new InvalidOperationException("检测到二进制或控制字符，请添加纯文本文件。");
+    }
+    internal static ChatAttachment[] Read(string[] paths,int remaining){
+      var docs=new List<ChatAttachment>();
+      foreach(var path in paths){
+        var name=Path.GetFileName(path);
+        string error;
+        try{
+          byte[] bytes;
+          using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+          using(var reader=new BinaryReader(file)){
+            if(file.Length>remaining*3L+3)throw new InvalidOperationException(TooLarge);
+            bytes=reader.ReadBytes((int)file.Length);
+            if(bytes.Length!=file.Length)throw new IOException();
+          }
+          int skip=0;
+          Encoding encoding=new UTF8Encoding(false,true);
+          if(bytes.Length>=3&&bytes[0]==0xef&&bytes[1]==0xbb&&bytes[2]==0xbf)skip=3;
+          else if(bytes.Length>=2&&(bytes[0]==0xfe&&bytes[1]==0xff||bytes[0]==0xff&&bytes[1]==0xfe)){
+            encoding=new UnicodeEncoding(bytes[0]==0xfe,false,true);skip=2;
+          }
+          var text=encoding.GetString(bytes,skip,bytes.Length-skip);
+          Validate(text,remaining);
+          remaining-=text.Length;
+          docs.Add(new ChatAttachment(name,text));
+          continue;
+        }catch(DecoderFallbackException){error="请使用 UTF-8 或带 BOM 的 UTF-16 文本文件。";}
+         catch(InvalidOperationException ex){error=ex.Message;}
+         catch(Exception){error="无法读取，请检查文件类型和访问权限。";}
+        throw new InvalidOperationException("本次未添加文件。「"+name+"」"+error);
+      }
+      return docs.ToArray();
+    }
+
+    // Bound the WPF layout cost even for minified scripts. Keep mixed line
+    // endings and UTF-16 surrogate pairs intact at page boundaries.
+    internal const int PageSize=4800;
+    internal static IEnumerable<string> Pages(string text){
+      int start=0;
+      foreach(int end in PageStarts(text)){
+        if(end>start)yield return text.Substring(start,end-start);
+        start=end;
+      }
+    }
+    internal static IEnumerable<int> PageStarts(string text){
+      yield return 0;
+      for(int start=0;start<text.Length;){
+        int end=Math.Min(start+PageSize,text.Length);
+        if(end<text.Length){
+          int line=text.LastIndexOf('\n',end-1,PageSize/3);
+          if(line>=0)end=line+1;
+          else if(char.IsHighSurrogate(text[end-1])||text[end-1]=='\r'&&text[end]=='\n')end--;
+        }
+        yield return end;
+        start=end;
+      }
+    }
+  }
+
   internal sealed class DiscussionWindow {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool SetProp(IntPtr hwnd,string name,IntPtr data);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr RemoveProp(IntPtr hwnd,string name);
@@ -32,9 +108,18 @@ namespace EeveeIme {
     readonly Func<Discussion,string,CancellationToken,Task<Discussion>> submit;
     Discussion last;
     StackPanel activeOptions;
+    UniformGrid activePages;
     string selectedDraft;
     bool changingChoice;
     CancellationTokenSource pending;
+    readonly List<ChatAttachment> files=new List<ChatAttachment>();
+    readonly Button attach;
+    readonly TextBlock usage,context;
+    readonly Border editor;
+    readonly TextBox fileText;
+    readonly WrapPanel fileList;
+    bool reading;
+    int pasteNumber;
     bool closed;
     internal static double SideLeft(Rect area,double width,double focusX,int index){
       double pad=28+32*(index%6);
@@ -74,6 +159,9 @@ namespace EeveeIme {
       origin.ToolTip=origin.Text;
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
       notice=Find<TextBlock>("Notice");input=Find<TextBox>("Input");send=Find<Button>("Send");
+      usage=Find<TextBlock>("Usage");context=Find<TextBlock>("ContextInfo");attach=Find<Button>("Attach");
+      fileList=Find<WrapPanel>("Files");editor=Find<Border>("DocumentEditor");fileText=Find<TextBox>("FileText");
+      InitializeAttachments();
       RefreshShortcutHints();
       buddy=new PanelMotion(View,input,Find<Image>("Avatar"),null,owner);
       var pin=Find<Button>("Pin");
@@ -93,7 +181,7 @@ namespace EeveeIme {
       View.Closing+=(s,e)=>{closed=true;MarkInput();};
       View.PreviewKeyDown+=(s,e)=>{
         // Let the active system IME finish composing before interpreting chat keys.
-        if(e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
+        if(editor.Visibility==Visibility.Visible||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
         if(Shortcuts.Match("ChatCancel",e)&&pending!=null){e.Handled=true;pending.Cancel();return;}
         if(pending!=null||activeOptions==null||e.IsRepeat)return;
         bool reject=Shortcuts.Match("ChatReject",e);
@@ -111,7 +199,7 @@ namespace EeveeIme {
         if(e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
         if(Shortcuts.Match("ChatNewline",e)){
           e.Handled=true;
-          if(!input.IsReadOnly&&input.Text.Length-input.SelectionLength+Environment.NewLine.Length<=input.MaxLength){
+          if(!input.IsReadOnly){
             int start=input.SelectionStart;
             input.SelectedText=Environment.NewLine;
             input.CaretIndex=start+Environment.NewLine.Length;
@@ -163,9 +251,167 @@ namespace EeveeIme {
       input.IsEnabled=CanContinue;Update();
     }
     void Update(){
-      send.IsEnabled=pending!=null||CanContinue&&!string.IsNullOrWhiteSpace(input.Text);
+      var total=input.Text.Length+files.Sum(f=>f.Text.Length);
+      var over=total>LongText.MaxChars;
+      if(pending==null)usage.Text=total.ToString("N0")+" 字符"+(over?" · 超出单次上限":files.Count>0?
+        " · "+files.Count+" 份附件":total>LongText.InlineChars?" · 长文按需读取":"");
+      send.IsEnabled=pending!=null||CanContinue&&!reading&&!over&&(files.Count!=0||!string.IsNullOrWhiteSpace(input.Text));
+      if(activePages!=null)activePages.IsEnabled=pending==null&&!reading;
+      attach.IsEnabled=CanContinue&&!reading&&pending==null;
+      fileList.IsEnabled=attach.IsEnabled;
       send.Content=pending==null?"发送":"停止";
-      send.ToolTip=pending==null?Shortcuts.Label("ChatSend")+" 发送":Shortcuts.Label("ChatCancel")+" 停止";
+      send.ToolTip=pending==null?over?ChatAttachment.TooLarge:Shortcuts.Label("ChatSend")+" 发送":Shortcuts.Label("ChatCancel")+" 停止";
+    }
+    void InitializeAttachments(){
+      View.SizeChanged+=(s,e)=>input.MaxHeight=Math.Max(52,Math.Min(250,(e.NewSize.Height-260)*0.48));
+      View.AllowDrop=true;
+      View.PreviewDragOver+=(s,e)=>{
+        if(!e.Data.GetDataPresent(DataFormats.FileDrop))return;
+        e.Effects=attach.IsEnabled?DragDropEffects.Copy:DragDropEffects.None;
+        e.Handled=true;
+      };
+      View.PreviewDrop+=async(s,e)=>{
+        if(!e.Data.GetDataPresent(DataFormats.FileDrop))return;
+        e.Handled=true;e.Effects=DragDropEffects.None;
+        if(!attach.IsEnabled)return;
+        if(e.Data.GetData(DataFormats.FileDrop) is string[] paths){
+          e.Effects=DragDropEffects.Copy;
+          await AddFiles(paths);
+        }
+      };
+      attach.Click+=async(s,e)=>{
+        var dialog=new Microsoft.Win32.OpenFileDialog{Title="添加文本或代码文件",Multiselect=true,CheckFileExists=true,
+          Filter="文本和代码|*.txt;*.md;*.log;*.csv;*.ts;*.js;*.html;*.css;*.json;*.cs;*.py;*.xml;*.cpp;*.yml;*.sql|所有文件|*.*"};
+        if(dialog.ShowDialog(View)==true)await AddFiles(dialog.FileNames);
+      };
+      DataObject.AddPastingHandler(input,(s,e)=>{
+        if(e.DataObject.GetData(DataFormats.UnicodeText) is string text&&HandlePaste(text))e.CancelCommand();
+      });
+      Find<Button>("PrevFile").Click+=(s,e)=>ShowPage(page-1);
+      Find<Button>("NextFile").Click+=(s,e)=>ShowPage(page+1);
+      Find<Button>("SaveFile").Click+=(s,e)=>CloseEditor(true);
+      Find<Button>("CancelFile").Click+=(s,e)=>CloseEditor(false);
+      DataObject.AddPastingHandler(fileText,(s,e)=>{
+        if(!(e.DataObject.GetData(DataFormats.UnicodeText) is string text))return;
+        int length=fileText.Text.Length-fileText.SelectionLength+text.Length;
+        if(length<=ChatAttachment.PageSize)return;
+        e.CancelCommand();
+        var info=Find<TextBlock>("FileNotice");
+        try{
+          ChatAttachment.Validate(text,Remaining()+pages[page].Length-fileText.Text.Length+fileText.SelectionLength);
+          var merged=fileText.Text.Remove(fileText.SelectionStart,fileText.SelectionLength).Insert(fileText.SelectionStart,text);
+          pages.RemoveAt(page);pages.InsertRange(page,ChatAttachment.Pages(merged));
+          ShowPage(page,false);
+        }catch(InvalidOperationException ex){info.Text=ex.Message;}
+      });
+    }
+    const int MaxFiles=64;
+    bool CanAdd(int count){
+      if(closed||!attach.IsEnabled)return false;
+      if(files.Count+count<=MaxFiles)return true;
+      notice.Text="一次最多添加 "+MaxFiles+" 份文件，请分开发送。";return false;
+    }
+    internal async Task AddFiles(string[] paths){
+      if(!CanAdd(paths.Length))return;
+      int remaining=LongText.MaxChars-input.Text.Length-files.Sum(f=>f.Text.Length);
+      reading=true;Update();notice.Text="正在本机读取文件…";
+      try{
+        var batch=await Task.Run(()=>ChatAttachment.Read(paths,remaining));
+        if(closed)return;
+        files.AddRange(batch);RenderFiles();
+      }catch(InvalidOperationException ex){notice.Text=ex.Message;}
+       catch(Exception){notice.Text="本次未添加文件，请检查文件类型和访问权限。";}
+      finally{reading=false;if(!closed){Update();if(View.IsActive)input.Focus();}}
+    }
+    internal bool HandlePaste(string text){
+      if(input.IsReadOnly||text.Length==0)return false;
+      if(text.Length<=LongText.InlineChars&&input.Text.Length-input.SelectionLength+text.Length<=LongText.InlineChars)return false;
+      if(!CanAdd(1)){if(reading)notice.Text="正在读取文件，请稍后再粘贴长文。";return true;}
+      try{
+        int start=input.SelectionStart;
+        bool inPlace=start!=input.Text.Length||input.Text.Length+text.Length>LongText.InlineChars&&text.Length<=LongText.InlineChars;
+        int remaining=LongText.MaxChars-files.Sum(f=>f.Text.Length)-input.Text.Length+(inPlace?input.SelectionLength:0);
+        ChatAttachment.Validate(text,remaining);
+        // Pasting at the end keeps the short instruction in the composer.
+        // For an insertion or a selection, preserve the exact surrounding text.
+        if(inPlace)text=input.Text.Remove(start,input.SelectionLength).Insert(start,text);
+        files.Add(new ChatAttachment("粘贴文本 "+(++pasteNumber)+".txt",text,true));
+        if(inPlace)input.Clear();
+        RenderFiles();
+      }catch(InvalidOperationException ex){notice.Text=ex.Message;}
+      return true;
+    }
+    void RenderFiles(){
+      fileList.Children.Clear();
+      foreach(var doc in files){
+        var row=new StackPanel{Orientation=Orientation.Horizontal};
+        var title=Caption(doc.Name+" · "+doc.Text.Length.ToString("N0")+" 字符");title.MaxWidth=214;title.TextTrimming=TextTrimming.CharacterEllipsis;
+        var edit=new Button{Content=title,ToolTip="查看或编辑 "+doc.Name,Padding=new Thickness(9,5,4,5)};
+        edit.Click+=(s,e)=>{
+          editing=doc;pages=ChatAttachment.Pages(doc.Text).ToList();
+          Find<TextBlock>("FileTitle").Text="编辑副本  ·  "+doc.Name;
+          Find<FrameworkElement>("Composer").IsEnabled=history.IsEnabled=false;
+          editor.Visibility=Visibility.Visible;
+          ShowPage(0,false);
+        };
+        var remove=new Button{Content="×",ToolTip="移除 "+doc.Name,Padding=new Thickness(5,3,8,4),FontSize=15};
+        remove.Click+=(s,e)=>{files.Remove(doc);RenderFiles();input.Focus();};
+        row.Children.Add(edit);row.Children.Add(remove);
+        fileList.Children.Add(new Border{Child=row,CornerRadius=new CornerRadius(7),Background=SkinUI.Soft,Margin=new Thickness(0,0,5,4)});
+      }
+      var scroll=Find<ScrollViewer>("Attachments");
+      scroll.Visibility=files.Count==0?Visibility.Collapsed:Visibility.Visible;scroll.ScrollToEnd();
+      if(files.Count>0)notice.Text="点击附件编辑副本，发送时交给 Codex 按需读取。";
+      else Ready();
+      Update();
+    }
+    ChatAttachment editing;
+    List<string> pages;
+    int page;
+    int Remaining()=>LongText.MaxChars-input.Text.Length-files.Where(f=>f!=editing).Sum(f=>f.Text.Length)-pages.Sum(p=>p.Length);
+    void ShowPage(int index,bool flush=true){
+      if(flush)pages[page]=fileText.Text;
+      page=index;fileText.Text=pages[page];
+      fileText.CaretIndex=0;fileText.ScrollToHome();fileText.Focus();
+      Find<TextBlock>("FilePage").Text=(page+1)+" / "+pages.Count;
+      Find<TextBlock>("FileNotice").Text="保存只更新本轮附件，不修改原文件。";
+      Find<Button>("PrevFile").IsEnabled=page>0;Find<Button>("NextFile").IsEnabled=page<pages.Count-1;
+    }
+    void CloseEditor(bool save){
+      if(save){
+        pages[page]=fileText.Text;
+        try{
+          if(Remaining()<0)throw new InvalidOperationException(ChatAttachment.TooLarge);
+          var text=string.Concat(pages);
+          ChatAttachment.Validate(text,LongText.MaxChars);
+          files[files.IndexOf(editing)]=new ChatAttachment(editing.Name,text,editing.FromPaste);
+        }catch(InvalidOperationException ex){Find<TextBlock>("FileNotice").Text=ex.Message;return;}
+      }
+      editor.Visibility=Visibility.Collapsed;
+      Find<FrameworkElement>("Composer").IsEnabled=history.IsEnabled=true;
+      fileText.Clear();pages=null;editing=null;
+      if(save)RenderFiles();
+      input.Focus();
+    }
+    void OfferPage(StackPanel card,Discussion turn){
+      if(activePages?.Parent is StackPanel previous)previous.Children.Remove(activePages);
+      activePages=null;
+      if(turn.Pages==null)return;
+      var actions=activePages=new UniformGrid{Columns=2,Margin=new Thickness(-3,8,-3,0)};
+      void Add(string name,string label,string hint,Func<string> run){
+        var button=new Button{Name=name,Content=label,ToolTip=hint,Margin=new Thickness(3,0,3,0),
+          Padding=new Thickness(8,7,8,7),FontSize=13,FontWeight=FontWeights.SemiBold,
+          Background=SkinUI.Selected,Foreground=SkinUI.Accent};
+        button.Click+=(s,e)=>{
+          if(closed||pending!=null||reading||last!=turn)return;
+          var result=run();
+          if(result!="ok")notice.Text=result.Substring(2);
+        };
+        actions.Children.Add(button);
+      }
+      Add("BuildPage","AI 生成网页","由 AI 联网查证并整理资料，生成本地网页",turn.Pages.Build);
+      Add("StitchPages","拼接原网页","选择或手动添加公开网址，拼接原网页内容",turn.Pages.Stitch);
+      card.Children.Add(actions);
     }
     void OfferChoices(StackPanel card,Discussion turn){
       if(activeOptions!=null)activeOptions.IsEnabled=false;
@@ -233,23 +479,30 @@ namespace EeveeIme {
       list.Children.Add(reject);
     }
     Border Message(string text,bool mine,string meta){
-      var body=new TextBox{Text=text,IsReadOnly=true,IsReadOnlyCaretVisible=false,IsTabStop=false,
+      text=text??"";
+      bool longText=text.Length>ChatAttachment.PageSize;
+      var body=new TextBox{IsReadOnly=true,IsReadOnlyCaretVisible=false,IsTabStop=false,
         Background=Brushes.Transparent,BorderThickness=new Thickness(0),Foreground=SkinUI.Ink,
         FontSize=15,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(0),FocusVisualStyle=null,
         HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};
       TextBlock.SetLineHeight(body,24);
-      body.PreviewMouseWheel+=(s,e)=>{history.ScrollToVerticalOffset(history.VerticalOffset-e.Delta*0.55);e.Handled=true;};
+      body.PreviewMouseWheel+=(s,e)=>{
+        if(longText&&(e.Delta<0?body.VerticalOffset+body.ViewportHeight+1<body.ExtentHeight:body.VerticalOffset>0))return;
+        history.ScrollToVerticalOffset(history.VerticalOffset-e.Delta*0.55);e.Handled=true;
+      };
       var stack=new StackPanel();
-      if(!mine||meta!=null){
+      if(!mine||meta!=null||longText){
         var heading=new DockPanel{Margin=new Thickness(2,0,0,6)};
-        var label=Caption((mine?"":"Codex")+(meta==null?"":mine?meta:"  ·  "+meta));
+        var label=Caption((mine?meta??"我":"Codex"+(meta==null?"":"  ·  "+meta))+(longText?" · "+text.Length.ToString("N0")+" 字符":""));
         label.FontWeight=FontWeights.SemiBold;
-        if(!mine&&!last.ChoosingLink){
-          var copy=new Button{Content="复制",Background=SkinUI.Soft,Padding=new Thickness(10,3,10,3),FontSize=12};
+        label.TextTrimming=TextTrimming.CharacterEllipsis;label.ToolTip=label.Text;
+        if(longText||!mine&&!last.ChoosingLink){
+          string caption=longText?"复制全文":"复制";
+          var copy=new Button{Content=caption,Background=SkinUI.Soft,Padding=new Thickness(10,3,10,3),FontSize=12};
           DockPanel.SetDock(copy,Dock.Right);heading.Children.Add(copy);
           copy.Click+=async(s,e)=>{
             try{Clipboard.SetText(text);copy.Content="已复制";buddy.Say("复制好啦","没沾上爪印！");}catch{copy.Content="请重试";}
-            await Task.Delay(1500);copy.Content="复制";
+            await Task.Delay(1500);copy.Content=caption;
           };
         }
         heading.Children.Add(label);stack.Children.Add(heading);
@@ -258,8 +511,32 @@ namespace EeveeIme {
       if(showFirst){
         OfferChoices(stack,last);body.Margin=new Thickness(0,10,0,0);
       }
-      stack.Children.Add(body);
+      if(longText){
+        // Keep only offsets plus the active page, not a second copy of the
+        // whole message in the WPF text document or the undo buffer.
+        var starts=ChatAttachment.PageStarts(text).ToArray();
+        int pageIndex=0;
+        var label=Caption("");label.Margin=new Thickness(12,0,12,0);
+        var prev=new Button{Content="上一页",Background=SkinUI.Soft};
+        var next=new Button{Content="下一页",Background=SkinUI.Soft};
+        var bar=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,7)};
+        bar.Children.Add(prev);bar.Children.Add(label);bar.Children.Add(next);stack.Children.Add(bar);
+        void DisplayPage(int index){
+          pageIndex=index;
+          label.Text=(index+1)+" / "+(starts.Length-1);
+          prev.IsEnabled=index>0;next.IsEnabled=index+2<starts.Length;
+          body.Text=text.Substring(starts[index],starts[index+1]-starts[index]);
+          body.ScrollToHome();
+        }
+        prev.Click+=(s,e)=>DisplayPage(pageIndex-1);
+        next.Click+=(s,e)=>DisplayPage(pageIndex+1);
+        body.IsUndoEnabled=false;
+        body.MaxHeight=Math.Max(130,View.Height*0.42);body.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        DisplayPage(0);
+      }else body.Text=text;
+      if(text.Length>0)stack.Children.Add(body);
       if(!mine&&!showFirst)OfferChoices(stack,last);
+      if(!mine)OfferPage(stack,last);
       var card=new Border{Background=mine?SkinUI.Selected:Brushes.White,BorderThickness=new Thickness(1),
         BorderBrush=SkinUI.Border,Padding=new Thickness(12,10,12,11),Child=stack,
         CornerRadius=mine?new CornerRadius(14,4,14,14):new CornerRadius(4,14,14,14),
@@ -269,31 +546,75 @@ namespace EeveeIme {
       return card;
     }
     async Task Send(){
+      if(closed||pending!=null||!CanContinue||reading||editor.Visibility==Visibility.Visible)return;
       string draft=input.Text;
-      string question=draft.Trim().Replace("\r\n","\n").Replace('\r','\n').Replace('\t',' ');
-      if(closed||pending!=null||!CanContinue||question.Length==0)return;
+      if(string.IsNullOrWhiteSpace(draft)&&files.Count==0)return;
+      if(draft.Length+files.Sum(f=>f.Text.Length)>LongText.MaxChars){notice.Text=ChatAttachment.TooLarge;return;}
+      bool standalone=draft.Length==0&&files.Count==1&&files[0].FromPaste;
+      string question=standalone?files[0].Text:draft;
+      var docs=standalone||files.Count==0?null:files.ToArray();
+      var previous=last;
       if(last.Answer==null)turns.Children.Clear();
-      var bubble=Message(question,true,null);
+      var bubble=Message(question,true,docs==null?null:"附件 · "+string.Join("、",docs.Select(f=>f.Name)));
       using(var request=new CancellationTokenSource()){
         pending=request;if(activeOptions!=null)activeOptions.IsEnabled=false;
         input.Clear();input.IsReadOnly=true;MarkInput();Update();
+        Find<ScrollViewer>("Attachments").Visibility=Visibility.Collapsed;
         buddy.Say("我帮你守着","等我抖抖耳朵","让我想想呀");
-        notice.Text=OwnerMemory.IsQuery(question)?"正在查看本机偏好…":"Codex 正在思考…";history.ScrollToEnd();
+        notice.Text=docs==null&&question.Length<=LongText.InlineChars&&OwnerMemory.IsQuery(question)?"正在查看本机偏好…":"Codex 正在思考…";
+        context.Visibility=Visibility.Collapsed;
+        history.ScrollToEnd();
+
+        // Model callbacks may run outside the dispatcher. Keep one pending
+        // cumulative snapshot and let the UI consume it at a bounded rate.
+        string update=null,usageUpdate=null;
+        previous.Documents=docs;
+        previous.StreamText=text=>Interlocked.Exchange(ref update,text);
+        previous.ContextStatus=text=>Interlocked.Exchange(ref usageUpdate,text);
+        var live=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=15,LineHeight=24,Foreground=SkinUI.Ink,Margin=new Thickness(12,0,12,12)};
+        void Meter(){
+          string status=Interlocked.Exchange(ref usageUpdate,null);
+          if(string.IsNullOrEmpty(status))return;
+          context.Text=status;context.Visibility=Visibility.Visible;
+        }
+        var timer=new DispatcherTimer(DispatcherPriority.Background,View.Dispatcher){Interval=TimeSpan.FromMilliseconds(120)};
+        timer.Tick+=(s,e)=>{
+          if(closed||request.IsCancellationRequested){timer.Stop();return;}
+          Meter();
+          var text=Interlocked.Exchange(ref update,null);
+          if(string.IsNullOrEmpty(text))return;
+          bool follow=history.ScrollableHeight-history.VerticalOffset<28;
+          if(live.Parent==null)turns.Children.Add(live);
+          int start=Math.Max(0,text.Length-2400);
+          if(start>0&&char.IsLowSurrogate(text[start]))start--;
+          live.Text=start==0?text:"…"+text.Substring(start);
+          notice.Text="正在回答 · "+text.Length.ToString("N0")+" 字符";
+          if(follow)history.ScrollToEnd();
+        };
+        timer.Start();
         try{
-          var next=await submit(last,question,request.Token);
+          var next=await submit(previous,question,request.Token);
           request.Token.ThrowIfCancellationRequested();
+          if(closed)return;
+          if(string.IsNullOrEmpty(next?.Answer))throw new InvalidOperationException("未收到回答，请重试。");
+          timer.Stop();turns.Children.Remove(live);Meter();
           last=next;
           buddy.Say("有回音啦！","一起看看？","等到啦！");
           var answer=Message(next.Answer,false,next.Status);
           while(turns.Children.Count>80)turns.Children.RemoveAt(0);
-          Ready();history.UpdateLayout();
+          files.Clear();fileList.Children.Clear();Ready();history.UpdateLayout();
           history.ScrollToVerticalOffset(answer.TranslatePoint(new Point(),turns).Y);
         }catch(Exception e){
           if(closed)return;
+          turns.Children.Remove(live);
           turns.Children.Remove(bubble);
+          context.Visibility=Visibility.Collapsed;
+          if(files.Count>0)Find<ScrollViewer>("Attachments").Visibility=Visibility.Visible;
           input.Text=draft;input.CaretIndex=input.Text.Length;
           notice.Text=request.IsCancellationRequested?"已停止，消息已放回输入框":e is InvalidOperationException?e.Message:"发送失败，请重试";
         }finally{
+          timer.Stop();
+          previous.Documents=null;previous.StreamText=null;previous.ContextStatus=null;
           pending=null;
           if(!closed){if(activeOptions!=null)activeOptions.IsEnabled=true;input.IsReadOnly=false;MarkInput();Update();if(View.IsActive)input.Focus();}
         }

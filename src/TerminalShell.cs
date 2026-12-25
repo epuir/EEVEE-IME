@@ -9,11 +9,64 @@ namespace EeveeIme {
   // or Add-Type call. A shell we cannot identify is not a syntax error.
   internal static class TerminalShell {
     static bool Is(string a,string b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
-    static readonly Regex scriptStart=new Regex(@"\A(?:\$[\w:]+\s*=|[A-Za-z]+-[A-Za-z]+\b|(?:foreach|for|while|if)\s*\()",RegexOptions.IgnoreCase);
+    static readonly Regex scriptStart=new Regex(@"\A(?:\$[\w:]+\s*=|(?:foreach|for|while|if|switch|param)\s*\(|(?:try|do)\s*\{)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    static readonly Regex cmdlet=new Regex(@"\A(?:[\w.]+\\)?[A-Za-z]+-[A-Za-z][A-Za-z0-9]*\z");
+    static readonly Regex cmdName=new Regex(@"(?:\A|[\\/])cmd(?:\.exe)?\z",RegexOptions.IgnoreCase);
     static readonly Regex shellName=new Regex(@"(?:\A|[\\/])(powershell|pwsh)(?:\.exe)?\z",RegexOptions.IgnoreCase);
     static readonly Regex commandFlag=new Regex(@"\A[-/](?:c|command)\z",RegexOptions.IgnoreCase);
     // Some directives can trigger module or DSC resource discovery during parsing.
     static readonly Regex directive=new Regex(@"#\s*requires\b|\busing\s+(?:module|assembly)\b|\b(?:configuration\s+[\w$]|Import-DscResource\b)",RegexOptions.IgnoreCase);
+
+    internal static bool LooksPowerShell(string command){
+      if(string.IsNullOrWhiteSpace(command)||command.Length>TerminalCommand.Limit)return false;
+      var line=command.Trim();
+      if(Is(line,"NONE")||directive.IsMatch(line))return false;
+      return LooksPowerShell(line,Parser.ParseInput(line,out _,out _));
+    }
+
+    // In an explicit script context, also allow common aliases, .NET
+    // expressions and literal file paths. An arbitrary bare command name
+    // could just as easily be the start of a prose response.
+    internal static bool ExplicitScript(string command){
+      if(!TerminalPayload.ValidScript(command)||directive.IsMatch(command))return false;
+      var root=Parser.ParseInput(command,out _,out _);
+      var lines=root.EndBlock?.Statements;
+      if(lines==null||lines.Count==0||!(lines[0] is PipelineAst pipe)||pipe.PipelineElements.Count==0)return false;
+      if(pipe.PipelineElements[0] is CommandExpressionAst expression)
+        return !(expression.Expression is StringConstantExpressionAst);
+      if(!(pipe.PipelineElements[0] is CommandAst call))return false;
+      var name=call.GetCommandName()??"";
+      return name.StartsWith(@".\",StringComparison.Ordinal)||name.StartsWith(@"..\",StringComparison.Ordinal)||
+        System.IO.Path.IsPathRooted(name)||Regex.IsMatch(name,@"\A(?:cls|echo|ls|dir|cd|pwd|gci|gc|cat|iex|mkdir|sleep|start|sal|set|sc|gps|ps|sort|select|where|foreach)\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    }
+
+    // Ordinary prose also parses as a native command. Look only at the first
+    // statement and its pipeline, never at examples inside arguments or strings.
+    // Keep recognizable but broken scripts eligible for preflight repair.
+    static bool LooksPowerShell(string line,ScriptBlockAst root){
+      if(scriptStart.IsMatch(line)||root.ParamBlock!=null||root.BeginBlock!=null||root.ProcessBlock!=null)return true;
+      var statements=root.EndBlock?.Statements;
+      if(statements==null||statements.Count==0)return false;
+      var first=statements[0];
+      if(first is AssignmentStatementAst||first is FunctionDefinitionAst||first is TypeDefinitionAst||
+         first is IfStatementAst||first is LoopStatementAst||first is SwitchStatementAst||first is TryStatementAst)return true;
+      if(!(first is PipelineAst pipe))return false;
+      while(pipe.PipelineElements.Count==1&&pipe.PipelineElements[0] is CommandExpressionAst grouped&&
+            grouped.Expression is ParenExpressionAst paren&&paren.Pipeline is PipelineAst inner)pipe=inner;
+      foreach(var stage in pipe.PipelineElements){
+        if(stage is CommandAst call){
+          var name=call.GetCommandName()??"";
+          if(shellName.IsMatch(name)||cmdName.IsMatch(name))return false;
+          if(cmdlet.IsMatch(name)||call.InvocationOperator==TokenKind.Ampersand||call.InvocationOperator==TokenKind.Dot||
+             (name=="%"||name=="?")&&call.CommandElements.Count>1&&call.CommandElements[1] is ScriptBlockExpressionAst)return true;
+        }else if(stage is CommandExpressionAst value){
+          var expr=value.Expression;
+          if(expr.Extent.Text.StartsWith("$",StringComparison.Ordinal)||expr is MemberExpressionAst||expr is ConvertExpressionAst||
+             expr is HashtableAst||expr is ArrayExpressionAst||expr is BinaryExpressionAst range&&range.Operator==TokenKind.DotDot)return true;
+        }
+      }
+      return false;
+    }
 
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern IntPtr CommandLineToArgvW(string line,out int count);
@@ -49,6 +102,27 @@ namespace EeveeIme {
       }finally{LocalFree(argv);}
     }
 
+    // Unlike diagnostic extraction, saving a script must account for every
+    // argument and every CMD operator. Require a single literal argument whose
+    // contents survive Windows decoding unchanged. Leave complex quoting,
+    // percent/delayed expansion, extra switches and pwsh to conversion.
+    static readonly Regex literalWrapper=new Regex(
+      @"\A(?:powershell(?:\.exe)?|""powershell(?:\.exe)?"") +(?:-NoProfile +)?-(?:Command|c) +"+
+      @"(?:""(?<body>[^""%!^]*)""|(?<body>\w[\w.-]*))\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    internal static bool TryScriptBody(string command,out string body){
+      body=null;
+      if(!TerminalCommand.SingleLine(command))return false;
+      var line=command.Trim(' ');
+      var match=literalWrapper.Match(line);
+      if(!match.Success)return false;
+      var script=Wrapped(line,out _);
+      if(string.IsNullOrWhiteSpace(script)||script!=match.Groups["body"].Value)return false;
+      var trimmed=script.Trim();
+      if(trimmed.StartsWith("-",StringComparison.Ordinal)||Is(trimmed,"NONE"))return false;
+      body=script;
+      return true;
+    }
+
     internal static string Check(string host,string command,Action<string> addCSharp)=>Check(host,command,addCSharp,out _);
     internal static string Check(string host,string command,Action<string> addCSharp,out string scope){
       scope=null;
@@ -59,7 +133,7 @@ namespace EeveeIme {
       if(host!="CMD"&&host!="终端")return null;
       string wrapped=Wrapped(line,out bool modern);
       if(wrapped!=null)return PowerShell(wrapped,modern,addCSharp,out scope);
-      if(host=="终端"&&scriptStart.IsMatch(line))return PowerShell(line,true,addCSharp,out scope);
+      if(host=="终端")return PowerShell(line,true,addCSharp,out scope,identify:true);
       if(host=="CMD"&&!line.Contains("^")&&!line.Contains("\"")){
         scope="CMD 运算符";
         if(line.EndsWith("|")||line.EndsWith("&&")||line.EndsWith(">")||line.EndsWith("<"))
@@ -98,11 +172,12 @@ namespace EeveeIme {
       return SourceLiteral(command,source);
     }
 
-    static string PowerShell(string script,bool modern,Action<string> addCSharp,out string scope,bool nested=false){
+    static string PowerShell(string script,bool modern,Action<string> addCSharp,out string scope,bool nested=false,bool identify=false){
       scope=null;
       if(string.IsNullOrWhiteSpace(script)){scope="PowerShell 语法";return "PowerShell 的 -Command 缺少脚本";}
       if(script=="-"||directive.IsMatch(script))return null;
       var root=Parser.ParseInput(script,out _,out var errors);
+      if(identify&&!LooksPowerShell(script,root))return null;
       if(errors.Length!=0){
         var error=errors[0];
         // The inbox parser targets Windows PowerShell 5.1. New operators,

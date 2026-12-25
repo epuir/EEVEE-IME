@@ -41,20 +41,27 @@ namespace EeveeIme {
       if(!Clean(text)||DialogueBook.IsSensitive(text))return null;
       return new FieldEdit(text,snapshot[0]=='S');
     }
-    static bool Clean(string text,int limit=TerminalCommand.Limit)=>TerminalCommand.SingleLine(text,limit)&&!text.Contains("[[EEVEE_")&&
+    static bool Clean(string text,int limit=TerminalCommand.LegacyLimit)=>TerminalCommand.SingleLine(text,limit)&&!text.Contains("[[EEVEE_")&&
       !text.Contains("\uFFFC")&&!text.Contains("\uFFFD");
     internal static bool Proposed(string answer)=>answer!=null&&
       (answer.Contains("[[EEVEE_DELETE")||answer.Contains("[[EEVEE_REPLACE"));
-    internal string Verify(string answer,out string replacement,int limit=TerminalCommand.Limit){
-      var lines=answer.Replace("\r\n","\n").Trim('\n').Split('\n');
-      bool replace=lines[0]==Replace;
-      if((!replace&&lines[0]!=Delete)||lines.Length!=(replace?3:2))
+    static readonly System.Text.RegularExpressions.Regex lineBreak=new System.Text.RegularExpressions.Regex(@"\r?\n");
+    internal string Verify(string answer,out string replacement,int limit=TerminalCommand.LegacyLimit,Func<string,string> scriptBody=null){
+      // Only a terminal can parse a script in the third field. Keep its
+      // internal CRLFs verbatim and verify the original range independently.
+      var lines=scriptBody==null?answer.Replace("\r\n","\n").Trim('\n').Split('\n'):
+        lineBreak.Split(answer.Trim('\r','\n'),3);
+      string tag=lines[0];
+      bool replace=tag==Replace;
+      if((!replace&&tag!=Delete)||lines.Length!=(replace?3:2))
         throw new InvalidOperationException("修改建议格式不完整，原文未改");
       var old=lines[1];
-      replacement=replace?lines[2]:null;
       if(!Clean(old)||!original.EndsWith(old,StringComparison.Ordinal)||selection&&old!=original||
-         !StringInfo.ParseCombiningCharacters(original).Contains(original.Length-old.Length)||
-         replace&&(!Clean(replacement,limit)||replacement==old||DialogueBook.IsSensitive(replacement)))
+         !StringInfo.ParseCombiningCharacters(original).Contains(original.Length-old.Length))
+        throw new InvalidOperationException("修改建议与输入框原文不符，原文未改");
+      replacement=replace?(scriptBody==null?lines[2]:scriptBody(lines[2])):null;
+      if(replace&&(!(scriptBody==null?Clean(replacement,limit):TerminalPayload.ValidScript(replacement,limit))||
+         replacement.Contains("\uFFFC")||replacement.Contains("\uFFFD")||replacement==old||DialogueBook.IsSensitive(replacement)))
         throw new InvalidOperationException("修改建议与输入框原文不符，原文未改");
       return old;
     }

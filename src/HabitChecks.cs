@@ -109,7 +109,7 @@ namespace EeveeIme {
       live.Record("xm",false,"小明",chatApp);
       Assert((await panel.TestIme('q',"xm",app:codeApp)).Split('\t')[2]=="项目"&&
         (await panel.TestIme('q',"xm",app:chatApp)).Split('\t')[2]=="小明","TSF ranks the same initials separately per app");
-      Click("Clear");Click("ModelMenu");Click("ManageHabits");
+      Click("Clear");Click("NavMemory");Click("ManageHabits");
       var rowsView=panel.Get<ListBox>("HabitRows");
       await WaitFor(()=>rowsView.Items.Count==5);
       Snap("habits");
@@ -124,7 +124,7 @@ namespace EeveeIme {
       toggle.IsChecked=false;toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       Assert((await panel.TestIme('q',"wx")).Split('\t')[2]=="微信"&&!live.Record("wx",false,"我先"),"Settings switch stops ranking and writes");
       toggle.IsChecked=true;toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-      Click("SettingsBack");
+      Click("QuickCompose");
       Assert(rowsView.ItemsSource==null&&Box("HabitSearch").Text==""&&live.Find("wx",false).Single()=="我想","Close discards visible history only");
       live.Clear();
     }

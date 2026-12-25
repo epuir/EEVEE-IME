@@ -24,7 +24,8 @@ namespace EeveeIme {
         input.Text="32000";
         Assert(panel.CommandLimit==8000,"Command length: a draft does not change the active cap");
         Enter();
-        Assert(panel.CommandLimit==32000&&hint.Text.Contains("8000"),"Command length: Cocos upper bound, separate terminal cap");
+        Assert(panel.CommandLimit==32000&&hint.Text.Contains("终端")&&hint.Text.Contains("32000")&&hint.Text.Contains("CMD"),
+          "Command length: terminal and Cocos share the upper bound, CMD offers a script");
         Snap("command-length");
         foreach(var invalid in new[]{"","-1","512.0","511","32001","160000","xx"}){
           input.Text=invalid;

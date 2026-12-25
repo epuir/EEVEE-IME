@@ -164,6 +164,51 @@ namespace EeveeIme {
             live.Options.Select(c=>c.Value).SequenceEqual(new[]{fresh,old,extra})&&live.Options[0].Intro=="用途"&&
             !live.Open&&live.Refill==null,"Address: append to one turn without replacing, reordering or duplicating options");
 
+          // Simulate the native 0-key flow, starting with two nonadjacent
+          // choices from the streamed list, in the user's click order.
+          {
+            string id=done.Split('\t')[1],refs=id+"2"+id+"0";
+            var malformed=id+"#0:"+id+"5";
+            var replace=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true};
+            var parent=id+"#0:"+refs;
+            Assert(!Discussion.ReadParent(ref malformed,replace)&&Discussion.ReadParent(ref parent,replace)&&
+              parent==id&&replace.PageSelection==refs&&replace.ParentChoice<0,"Address: 0-key carries exact checked row handles");
+            const string next="https://example.com/next",last="https://example.com/last";
+            var batches=new List<string>();
+            replace.Progress=(packet,rows)=>batches.Add(packet);
+            client.TestCodex=(role,body,image,token,update)=>{
+              var web=client.TestSearch;
+              web.NavigationSources(null,new[]{Page(old),Page(extra),Page(next),Page(last)});
+              Assert(role.Contains(PublicSearch.NextBatch)&&image==null&&web.VerifiedLink(old)==null&&
+                web.VerifiedLink(extra)==null,"Address: previous checked and unchecked URLs excluded from new evidence");
+              update(CommandChoice.Tag+"\n重复 | "+old+"\n新网页 | "+next+"\n");
+              return Task.FromResult(CommandChoice.Tag+"\n重复 | "+extra+"\n新网页 | "+next+"\n补充 | "+last);
+            };
+            string changed=await panel.TestAddress("找网站",null,replace,parent:id);
+            var second=changed.Split('\t')[1];
+            Assert(batches.Count==2&&batches[0].Contains(next)&&!batches[0].Contains(last)&&
+              batches[1]==changed&&replace.Options.Select(o=>o.Value).SequenceEqual(new[]{extra,fresh,next,last})&&
+              replace.Options[1].Intro=="用途"&&!replace.Open,"Address: checked pages stay first as new matches stream in");
+            var log=book.Dialogues;
+            Assert(log.ChosenPages(second,"msedge.exe","test-address",second+"1"+second+"2")
+              .Select(o=>o.Url).SequenceEqual(new[]{fresh,next})&&log.PageQuestion(second,"msedge.exe","test-address")=="找网站",
+              "Address: a pinned original and a fresh streamed item can be joined from the new list");
+            int attempts=0;
+            client.TestCodex=(role,body,image,token,update)=>{
+              attempts++;
+              client.TestSearch.NavigationSources(null,new[]{Page(old),Page(last)});
+              return Task.FromResult(old);
+            };
+            var empty=new Discussion{CanChoose=true,StreamChoices=true};
+            parent=second+"#0:";
+            Assert(Discussion.ReadParent(ref parent,empty)&&empty.PageSelection==""&&
+              (await panel.TestAddress("找网站",null,empty,parent:parent)).StartsWith("!\t暂无其他网址")&&attempts==2&&!empty.Open,
+              "Address: 0 without checks excludes all earlier batches on retry and restores the card on exhaustion");
+            empty.PageSelection=second+"4";
+            Assert((await panel.TestAddress("找网站",null,empty,parent:second)).StartsWith("!\t")&&attempts==2,
+              "Address: no search if a page handle was never offered");
+          }
+
           frames.Clear();calls=0;
           client.TestCodex=(role,body,image,token,update)=>{
             calls++;

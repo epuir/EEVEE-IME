@@ -72,7 +72,7 @@ namespace EeveeIme {
           client.TestCodex=(role,input,image,ct,progress)=>{sent=input;return Task.FromResult("可以先用轻便的变焦镜头。");};
           await panel.TestFollow("weixin.exe","旅拍带什么镜头好");
           Assert(sent.Contains("喜欢轻便的微单")&&sent.Contains("计划去云南")&&!sent.Contains(new string('景',101))&&!sent.Contains("图鉴"),"Topics: command uses selected task plus only a short related summary");
-          Click("TaskButton");panel.Get<System.Windows.Controls.ScrollViewer>("TasksPage").ScrollToTop();
+          Click("TaskButton");Click("WorkspaceTopics");panel.Get<System.Windows.Controls.ScrollViewer>("WorkspaceBody").ScrollToTop();
           await Task.Delay(90);Snap("topics");
           Click("TopicCorrect");Box("TopicSummary").Text="专注风景摄影。";Click("TopicSave");
           Click("TopicKeep");Click("TopicArchive");

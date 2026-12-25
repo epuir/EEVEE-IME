@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.67.0.0")]
+[assembly: AssemblyVersion("2.76.0.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -131,7 +131,7 @@ namespace EeveeIme{
       InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();InitSkins();
       if(system)RecentPages.UseCodex(profile.Codex());
       InitRecentPageSettings();InitSiteMemorySettings();
-      InitOwnerPanel();
+      InitOwnerPanel();InitWorkingPanel();
       Window.Deactivated+=(s,e)=>commandTarget=null;
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
@@ -145,12 +145,14 @@ namespace EeveeIme{
       clearNote.Tick+=(s,e)=>{clearNote.Stop();Footer();};
       Window.Loaded+=(s,e)=>{FocusKeys();if(memory.Problem!=null)Note(memory.Problem);};
       Window.PreviewKeyDown+=KeyPress;
-      On("Quit",Window.Close);On("Hide",Dismiss);On("Help",()=>Page(currentPage=="HelpPage"?"Compose":"HelpPage"));
+      On("Quit",Window.Close);On("Hide",Dismiss);On("Help",ToggleHelp);
       On("Book",()=>{if(currentPage=="DictionaryPage")Page("Compose");else OpenBook(false);});
-      On("Back",()=>Page("Compose"));On("HelpBack",()=>Page("Compose"));
+      On("Back",()=>GoHub(dictOrigin));On("HelpBack",ToggleHelp);
       On("Initials",()=>Mode(false));On("Pinyin",()=>Mode(true));
       On("PreviousPage",()=>TurnPage(-1));On("NextPage",()=>TurnPage(1));
       On("ContextButton",()=>ContextVisible(!Visible("ContextPanel")));
+      On("BuildPage",()=>RunPanelPage(panelPages?.Build));
+      On("StitchPages",()=>RunPanelPage(panelPages?.Stitch));
       On("Follow",()=>ContinuePanel());
       On("RejectOptions",()=>ContinuePanel(true));
       On("UseContext",FocusKeys);On("Clear",()=>{keys.Clear();FocusKeys();});
@@ -183,7 +185,7 @@ namespace EeveeIme{
         var p=(KeyValuePair<string,string>)entries.SelectedItem;
         newKey.Text=p.Key;newText.Text=p.Value;B("Delete").IsEnabled=true;
       };
-      Mode(full);RefreshShortcutHints();Window.Dispatcher.BeginInvoke(new Action(InitModel));
+      Mode(full);RefreshShortcutHints();InitCenter();Window.Dispatcher.BeginInvoke(new Action(InitModel));
     }
     async void InitModel(){
       try{
@@ -214,15 +216,16 @@ namespace EeveeIme{
       });
       RegisterStartupShortcuts();
       var menu=new Forms.ContextMenuStrip();
-      menu.Items.Add("打开EEVEE输入法",null,(s,e)=>Reveal());
+      menu.Items.Add("打开伊布小屋",null,(s,e)=>OpenCenter("HomePage"));
+      menu.Items.Add("输入面板",null,(s,e)=>{if(!Window.IsVisible)target=commandTarget=null;compactInput=true;Display();});
       menu.Items.Add("新建 Codex 聊天",null,(s,e)=>NewDiscussion());
       menu.Items.Add("继续最近的任务问答",null,(s,e)=>ResumeLatest());
       taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
-      menu.Items.Add("系统输入法帮助",null,(s,e)=>{Reveal();Page("HelpPage");});
-      menu.Items.Add("大模型设置",null,(s,e)=>OpenSettings());
-      menu.Items.Add("切换皮肤",null,(s,e)=>{OpenSettings();OpenSkins();});
-      menu.Items.Add("主人记忆",null,(s,e)=>{OpenSettings();ShowOwnerDetails();});
-      menu.Items.Add("个人词库",null,(s,e)=>{Reveal();OpenBook(false);});
+      menu.Items.Add("伊布记忆",null,(s,e)=>OpenCenter("MemoryPage"));
+      menu.Items.Add("AI 能力",null,(s,e)=>OpenSettings());
+      menu.Items.Add("外观",null,(s,e)=>OpenCenter("SkinPage"));
+      menu.Items.Add("个人词库",null,(s,e)=>OpenCenter("DictionaryPage"));
+      menu.Items.Add("使用帮助",null,(s,e)=>OpenCenter("HelpPage"));
       menu.Items.Add("退出",null,(s,e)=>Window.Close());
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
@@ -237,19 +240,16 @@ namespace EeveeIme{
         if(original.Field==FieldKind.Protected)original=null;
       }
       commandTarget=target=original;
+      compactInput=true;
       context.Clear();Show("ContextPanel",false);B("ContextButton").Content="＋ 添加上文";
       keys.Clear();
       Display();
       if(target==null)Note("未检测到可用的目标窗口，可以复制所选文字。");
     }
-    public void Reveal(){target=null;Display();}
+    public void Reveal(){OpenCenter(LandingPage);}
     internal bool Transferring=>transferring;
     internal void OpenSettings(){
-      if(closing)return;
-      target=null;
-      if(currentPage!="SettingsPage")Settings();
-      Window.Show();Window.WindowState=WindowState.Normal;
-      Window.Activate();Native.SetForegroundWindow(hwnd);
+      OpenCenter("SettingsPage");
     }
     void Display(){
       if(closing)return;
@@ -259,7 +259,7 @@ namespace EeveeIme{
     void Dismiss(){
       if(!system||!registered&&tray==null)return;
       var t=target;target=null;Window.Hide();
-      keys.Clear();context.Clear();ContextVisible(false);Page("Compose");
+      keys.Clear();context.Clear();ContextVisible(false);compactInput=false;Page("HomePage");
       if(t!=null&&Native.IsWindow(t.Window))Native.SetForegroundWindow(t.Window);
     }
     void FocusKeys(){
@@ -279,19 +279,32 @@ namespace EeveeIme{
     }
     void Page(string name){
       if(currentPage!=name&&buddy!=null){
+        buddy.Hush();
         switch(name){
+        case "ChatPage":buddy.Say("来聊聊吧","我在听呀");break;
+        case "MemoryPage":buddy.Say("来翻翻笔记","一起看看吧");break;
         case "SettingsPage":buddy.Say("调成你喜欢的","轻轻拧一拧");break;
         case "DictionaryPage":buddy.Say("来收集新词","我的小词库");break;
         case "TasksPage":buddy.Say("今天忙什么？","一起理一理");break;
+        case "WorkingPage":buddy.Say("来看看我的笔记","我记对了吗？");break;
         case "HelpPage":buddy.Say("一起翻翻看","迷路了吗？");break;
         case "Compose":buddy.Say("回来啦！","开工啦！");break;
         }
       }
       if(name!="Compose"){pending?.Cancel();CancelExpand();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
-      if(name!="SettingsPage"&&name!="ShortcutPage"&&name!="SkinPage"){testRequest?.Cancel();Get<PasswordBox>("ApiKey").Clear();CloseHabits();}
-      currentPage=name;
-      foreach(var id in new[]{"Compose","DictionaryPage","HelpPage","SettingsPage","TasksPage","ShortcutPage","SkinPage"})Show(id,id==name);
+      if(currentPage=="SettingsPage"&&name!=currentPage){
+        testRequest?.Cancel();editingSettings=true;
+        try{Get<PasswordBox>("ApiKey").Clear();}finally{editingSettings=false;}
+        if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
+      }
+      if(currentPage=="MemoryPage"&&name!=currentPage)CloseHabits();
+      if(currentPage=="TasksPage"&&name!=currentPage){
+        CloseGitNames();
+        if(name!="WorkingPage")taskOverlay=false;
+      }
+      var old=currentPage;currentPage=name;
+      UpdateCenter(old,name);
       if(name=="Compose"){TaskBadge();Examples();Refresh();FocusKeys();}
       if(name=="HelpPage")Label("HelpText").Text=ShortcutHelp();
     }
@@ -345,8 +358,7 @@ namespace EeveeIme{
         choices.Items.Count==0?"正在补全…":ctx.Length>0?"结合上文的候选":"候选";
       B("Edit").IsEnabled=!empty;
       B("Confirm").Content=target!=null?"填入原窗口":"复制所选";
-      Show("RejectOptions",false);
-      if(panelTurn.Length>0){panelTurn="";panelAsking=false;Show("Follow",false);}
+      if(panelTurn.Length>0)SetPanelTurn();
       UpdateShortcutGuide();
       if(WritingMode){await RefreshWriting(raw,token,submitted);return;}
       panelParent=panelQuestion="";panelParentChoice=0;
@@ -435,7 +447,7 @@ namespace EeveeIme{
     void OpenBook(bool edit){
       fromEdit=edit;
       Page("DictionaryPage");
-      Label("DictTitle").Text=edit?"修改并记住":"个人词库";
+      Label("DictTitle").Text=edit?"修改并记住":"自定义词条";
       Label("BookHint").Text=memory.Problem??"只在本机保存你主动添加的内容。相同缩写会更新已有记录。";
       entries.ItemsSource=memory.Snapshot().OrderBy(p=>p.Key).ToList();
       ClearEntry();

@@ -8,6 +8,7 @@
 #include "Reply.h"
 #include "FieldEdit.h"
 #include <cstdio>
+#include <initializer_list>
 #include <stdexcept>
 #define METHOD(name) HRESULT STDMETHODCALLTYPE name
 #define VERIFY(x) do{HRESULT hr_=(x);if(FAILED(hr_)){printf("FAILED %s : 0x%08lx\n",#x,hr_);return 2;}}while(0)
@@ -59,6 +60,11 @@ struct Store final:ITextStoreACP{
   ComPtr<ITextStoreACPSink> sink;
   LONG a=0,b=0;
   bool ro=false;
+  // A mouse-only return must not enter the submission preflight. Reject
+  // that read in the fixture so even a regression cannot start generation.
+  bool guardDraft=false;
+  bool literalOnly=false;
+  unsigned draftReads=0;
   HWND hwnd=nullptr;
   void replace(const wstring& value,LONG start,LONG end){
     TS_TEXTCHANGE update={0,LONG(text.size()),LONG(value.size())};
@@ -73,10 +79,17 @@ struct Store final:ITextStoreACP{
   ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
   METHOD(AdviseSink)(REFIID id,IUnknown* obj,DWORD) override{return obj->QueryInterface(IID_PPV_ARGS(sink.ReleaseAndGetAddressOf()));}
   METHOD(UnadviseSink)(IUnknown*) override{sink.Reset();return S_OK;}
-  METHOD(RequestLock)(DWORD flags,HRESULT* hr) override{if(!sink)return E_FAIL;*hr=sink->OnLockGranted(flags);return S_OK;}
+  METHOD(RequestLock)(DWORD flags,HRESULT* hr) override{
+    if(!sink)return E_FAIL;
+    // Ctrl+Enter needs a write lock. A command submission would first
+    // request a separate read-only session, which this test must refuse.
+    if(literalOnly&&(flags&TS_LF_READWRITE)==TS_LF_READ){++draftReads;*hr=E_ACCESSDENIED;return S_OK;}
+    *hr=sink->OnLockGranted(flags);return S_OK;
+  }
   METHOD(GetStatus)(TS_STATUS* s) override{s->dwDynamicFlags=ro?TS_SD_READONLY:0;s->dwStaticFlags=0;return S_OK;}
   METHOD(QueryInsert)(LONG start,LONG,ULONG n,LONG* x,LONG* y) override{*x=start;*y=start+n;return S_OK;}
   METHOD(GetSelection)(ULONG,ULONG n,TS_SELECTION_ACP* s,ULONG* got) override{
+    if(guardDraft){++draftReads;*got=0;return E_ACCESSDENIED;}
     if(!n)return E_INVALIDARG;*got=1;*s={a,b,{TS_AE_END,FALSE}};return S_OK;
   }
   METHOD(SetSelection)(ULONG n,const TS_SELECTION_ACP* s) override{if(!n)return E_INVALIDARG;a=s->acpStart;b=s->acpEnd;return S_OK;}
@@ -229,6 +242,21 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   draft.floating=false;draft.editFailed=true;paint(L"原文已变化，请重新生成");
   check(labels.find(L"原文已变化")!=wstring::npos&&labels.find(L"确认替换")==wstring::npos&&
         IsRectEmpty(&draft.action)&&hit(draft.back)==2,"failed verification removes the confirmation target");
+
+  const auto command=L"echo "+wstring(31992,L'x')+L"🌟尾";
+  const auto proposal=L"!E\tR\told\t"+command;
+  store->replace(L"old",0,3);
+  check(session->request(id)&&!session->propose(proposal),"ordinary edit cannot use the terminal budget");
+  session->edit.terminalCommand=true;
+  check(!session->propose(proposal+L"x")&&session->propose(proposal)&&store->text==L"old"&&
+        session->request(id,true)&&store->text==command,"only the confirmed 32000-unit terminal edit reaches the private store");
+  store->replace(L"",0,0);
+  draft={};draft.active=draft.codex=draft.terminalPreview=draft.floating=true;
+  draft.answer=command;
+  paint();draft.scroll(1000000);paint();
+  check(draft.maxOffset>0&&draft.offset==draft.maxOffset&&!draft.previewEnds.empty()&&
+        draft.previewEnds.back()==32000&&draft.answer==command&&labels.find(L"回原窗口")!=wstring::npos,
+        "floating terminal preview reaches the last character without adding line breaks or writing to the editor");
 }
 
 // The local test pipe never connects to a real broker. Allocate one full
@@ -244,7 +272,7 @@ static bool consolePipeTest(const wstring& payload,bool streaming,bool advertise
   bool ok=reader!=INVALID_HANDLE_VALUE&&(!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
     WriteFile(server,payload.data(),size,&sent,nullptr)&&sent==size;
   if(ok){
-    int status=readReply(reader,streaming,out,advertised);
+    int status=readReply(reader,streaming,out,advertised?ReplyKind::Console:ReplyKind::Ordinary);
     ok=accept?status==1&&out==payload:status==-1&&out.empty();
   }
   if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
@@ -604,10 +632,196 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
+// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2]. The source is a
+// synthetic card, never a capture of the desktop or an actual browser.
+static bool saveCard(const wchar_t* path,HDC dc,int height){
+  BITMAP bits={};GdiFlush();
+  if(!GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(bits),&bits)||!bits.bmBits||
+     bits.bmBitsPixel!=32||height<=0||height>bits.bmHeight)return false;
+  BITMAPINFOHEADER info={};
+  info.biSize=sizeof(info);info.biWidth=bits.bmWidth;info.biHeight=-height;
+  info.biPlanes=1;info.biBitCount=32;info.biSizeImage=height*bits.bmWidthBytes;
+  BITMAPFILEHEADER header={};
+  header.bfType=0x4D42;header.bfOffBits=sizeof(header)+sizeof(info);
+  header.bfSize=header.bfOffBits+info.biSizeImage;
+  auto file=CreateFileW(path,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(file==INVALID_HANDLE_VALUE)return false;
+  auto write=[&](const void* data,DWORD bytes){
+    DWORD sent=0;return WriteFile(file,data,bytes,&sent,nullptr)&&sent==bytes;
+  };
+  bool ok=write(&header,sizeof(header))&&write(&info,sizeof(info))&&write(bits.bmBits,info.biSizeImage);
+  CloseHandle(file);return ok;
+}
+template<class Check>
+void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int previewCount){
+  const int dpi=skin.id()?144:96,width=skin.id()?375:480;
+  auto px=[&](int v){return MulDiv(v,dpi,96);};
+  SkinBuffer canvas(nullptr,px(width),px(520),skin);
+  if(!canvas.dc){check(false,"create address card surface");return;}
+  WritingDraft draft;draft.active=draft.codex=draft.navigation=true;
+  const wstring id=L"0123456789abcdef0123456789abcdef";
+  draft.body=L"找个能自定义专注时间的番茄钟";
+  draft.turn=id;draft.dialogue=L"网址 · 官网记忆";draft.answer=L"https://example.org/";
+  BuddySpeech voice;voice.say(BuddySpeech::Options,1000);
+  ShortcutMap keys;RECT art={};wstring labels,notice;
+  auto font=[&](int size,int weight,LPCWSTR face=L"Microsoft YaHei UI"){
+    return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,face);
+  };
+  auto text=[&](const wstring& s,int left,int top,int right,int h,int size,COLORREF color,int weight=400,
+                bool center=false,LPCWSTR face=L"Microsoft YaHei UI"){
+    labels+=s+L"\n";
+    if(!preview||right<=left)return;
+    auto f=font(size,weight,face);auto old=SelectObject(canvas.dc,f);SetTextColor(canvas.dc,color);
+    RECT box={px(left),px(top),px(right),px(top+h)};
+    DrawTextW(canvas.dc,s.c_str(),-1,&box,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|(center?DT_CENTER:0));
+    SelectObject(canvas.dc,old);DeleteObject(f);
+  };
+  auto paint=[&](int maxHeight=520){
+    labels.clear();
+    int h=min(maxHeight,draft.height(nullptr,px(width),dpi,voice.enabled));
+    draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,false,notice,voice,art,keys);
+    return px(h);
+  };
+  auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+  auto both=[&](){
+    return hit(draft.joinBox)==WritingDraft::joinButton&&hit(draft.generateBox)==WritingDraft::generateButton&&
+      draft.joinBox.right<draft.generateBox.left&&draft.joinBox.top==draft.generateBox.top;
+  };
+  auto generationOnly=[&](){
+    return IsRectEmpty(&draft.joinBox)&&labels.find(L"拼接原网页")==wstring::npos&&
+      hit(draft.generateBox)==WritingDraft::generateButton&&draft.generateBox.left==px(12)&&
+      draft.generateBox.right==px(width-12)&&!draft.beginPage(WritingDraft::joinButton,true);
+  };
+  auto toggle=[&](int index){
+    int button=hit(draft.siteBoxes[index]);
+    return button==20+index&&draft.toggleSite(button-WritingDraft::siteButton);
+  };
+  auto blocked=[&](){return !draft.beginPage(WritingDraft::joinButton,true)&&!draft.beginPage(WritingDraft::generateButton,true);};
+  auto hidden=[&](){return IsRectEmpty(&draft.joinBox)&&IsRectEmpty(&draft.generateBox)&&
+    IsRectEmpty(&draft.siteBoxes[0])&&IsRectEmpty(&draft.clearSitesBox)&&blocked()&&!draft.toggleSite(0);};
+  auto scalarHeight=paint();
+  auto ink=skin.accent(0x9D471F),fill=skin.selected(0xFCE4BA);
+  check(labels.find(L"勾选 2 个网址可拼接")!=wstring::npos&&labels.find(L"换一批")!=wstring::npos&&
+    labels.find(L"AI 生成网页")!=wstring::npos&&generationOnly()&&draft.selectionFrame().empty()&&
+    hit(draft.siteBoxes[0])==20&&IsRectEmpty(&draft.siteBoxes[1])&&IsRectEmpty(&draft.clearSitesBox)&&
+    draft.rejectBox.bottom<draft.generateBox.top&&draft.generateBox.bottom<draft.action.top&&hit(draft.rejectBox)==8&&
+    hit(draft.action)==1&&hit(draft.back)==2&&hit(draft.copyBox)==5&&hit(draft.follow)==6&&
+    GetPixel(canvas.dc,draft.generateBox.left+px(8),draft.generateBox.top+px(15))==RGB(fill>>16,fill>>8,fill),
+    "a cached URL starts unchecked with full-width generation and normal actions");
+  check(draft.beginPage(hit(draft.generateBox),true)&&draft.pageRequest==L"iw\t"+id&&draft.samePageRequest()&&blocked(),
+    "no checked URL keeps the original generation request");
+  draft.pageRequest.clear();
+  check(!draft.toggleSite(1)&&toggle(0)&&draft.selectionFrame()==id+L"0"&&draft.selection[0].value==draft.answer&&
+    draft.addressReceipt(draft.answer)==L"ic\t"+id+L"\t0","one cached URL can be checked without changing its receipt");
+  check(paint()==scalarHeight&&generationOnly()&&hit(draft.clearSitesBox)==25&&labels.find(L"已选 1")!=wstring::npos&&
+    draft.beginPage(hit(draft.generateBox),true)&&draft.pageRequest==L"iw\t"+id+L"\t"+id+L"0"&&draft.samePageRequest()&&
+    !draft.toggleSite(0),"one checkbox prefills generation and cannot be changed during acknowledgement");
+  draft.pageRequest.clear();
+  check(toggle(0)&&draft.selection.empty(),"uncheck the cached URL");
+  const wstring head=L"iZ\t"+id+L"\t",pair=id+L"0"+id+L"1";
+  check(draft.pageFrame(L"iZ\t"+id)&&draft.pageFrame(L"iw\t"+id)&&!draft.pageFrame(L"iZ\t"+id+L"x")&&
+    !draft.pageFrame(L"iZ\t"+id.substr(0,31)+L"!")&&!draft.pageFrame(L"iz\t"+id)&&
+    draft.pageFrame(head+pair)&&!draft.pageFrame(head)&&!draft.pageFrame(head+id+L"0")&&
+    !draft.pageFrame(head+pair+id+L"1")&&!draft.pageFrame(head+pair+id+L"5")&&
+    !draft.pageFrame(head+pair+id)&&!draft.pageFrame(head+pair+L"\thttps://example.org")&&
+    !draft.pageFrame(head+pair+wstring(32,L'A')+L"2")&&
+    !draft.pageFrame(head+pair+id+L"2"+id+L"3"+id+L"4"+wstring(32,L'a')+L"1")&&
+    replyKind(L"iZ\t"+id)==ReplyKind::Ordinary&&replyKind(L"iz\t"+id)==ReplyKind::Console,
+    "support legacy and bounded selection frames without accepting URLs, duplicates or Cocos frames");
+  draft.navigation=false;
+  check(draft.canMakePage()&&draft.addressReceipt(draft.answer).empty(),"explicit byte-mode URL status never enables a receipt");
+  draft.dialogue=L"正文 · 仅本框";paint();
+  check(hidden()&&hit(draft.chatBox)==7&&labels.find(L"都不是我想要的")!=wstring::npos,"ordinary links retain transfer to chat and rejection");
+  draft.navigation=true;
+  for(auto label:{L"网址 · 已联网 · 仅本框 · 不保存",L"网页链接 · 已联网"}){
+    draft.dialogue=label;paint();
+    check(hidden()&&hit(draft.action)==1,"private or inferred links cannot start a local page");
+  }
+  draft.dialogue=L"网址 · 官网直达";
+  for(auto bad:{L"file:///a",L"javascript:void(0)",L"https://",L"https:///x",L"http://a b",L"https://a\nb"}){
+    draft.answer=bad;check(blocked(),"no page for non-URL answers");
+  }
+  draft.answer=L"https://example.org/";
+  draft.turn[0]=L'G';check(blocked(),"bad turn refused");draft.turn=id;
+  draft.depth=2;check(blocked(),"no page from a nested command");draft.depth=1;
+  draft.asking=true;check(blocked(),"no page for a clarification");draft.asking=false;
+  draft.codex=false;check(blocked(),"local mode cannot start a page");draft.codex=true;
+  const auto first=L"~#\t"+id+L"\t网址 · 官网直达\t专注计时\thttps://example.org/\t设置专注时间和休息间隔。";
+  const auto more=first+L"\t番茄钟\thttps://example.org/timer\t自定义每轮时长，记录今天完成的专注轮次。";
+  const auto three=more+L"\t专注记录\thttps://example.org/stats\t查看每周专注时长。";
+  if(!draft.picks.read(first,draft.turn,draft.dialogue)||!draft.picks.choose(0,draft.answer)){
+    check(false,"parse first streamed URL");return;
+  }
+  paint();
+  check(generationOnly()&&hit(draft.picks.rows[0].hit)==10&&hit(draft.siteBoxes[0])==20&&!draft.beginPage(10,true)&&
+    !draft.beginPage(WritingDraft::joinButton,false)&&!draft.beginPage(WritingDraft::generateButton,false)&&
+    draft.pageRequest.empty(),"first URL is usable and keyboard input never starts either operation");
+  if(!draft.picks.extend(three,id,draft.answer)||!draft.picks.choose(1,draft.answer)){
+    check(false,"extend address stream");return;
+  }
+  for(int n=0;n<=2;n++){
+    if(n)check(toggle(n-1),"toggle through the checkbox hit target");
+    int height=paint();
+    check((n<2?generationOnly():both())&&draft.selection.size()==size_t(n)&&
+      draft.picks.current==1&&draft.answer==L"https://example.org/timer"&&hit(draft.picks.rows[1].hit)==11&&
+      draft.siteBoxes[1].right<=draft.picks.rows[1].hit.left&&hit(draft.rejectBox)==8&&
+      (n==0?IsRectEmpty(&draft.clearSitesBox):hit(draft.clearSitesBox)==25&&draft.rejectBox.right<draft.clearSitesBox.left),
+      "changing the checked set never changes the numbered answer or overlaps another action");
+    if(preview&&n==previewCount){
+      ThemeIcon ball;BuddyLayers buddy;
+      ball.draw(canvas.dc,102,px(13),px(11),px(20));
+      buddy.draw(canvas.dc,{},art.left,art.top,art.right-art.left,skin);
+      check(saveCard(preview,canvas.dc,height),"save synthetic URL card preview");
+    }
+  }
+  check(draft.selectionFrame()==pair&&labels.find(L"拼接原网页")!=wstring::npos&&
+    GetPixel(canvas.dc,draft.joinBox.left+px(8),draft.joinBox.top+px(15))==RGB(ink>>16,ink>>8,ink)&&
+    !draft.beginPage(WritingDraft::joinButton,false),"two checks reveal a mouse-only themed join button");
+  paint(226);
+  check(both()&&draft.rejectBox.bottom<draft.joinBox.top&&draft.picks.rows.back().hit.bottom<draft.rejectBox.top&&
+    draft.generateBox.bottom<draft.action.top&&hit(draft.rejectBox)==8&&hit(draft.copyBox)==5&&hit(draft.clearSitesBox)==25,
+    "compact layout clears the candidate rows, batch, clear, copy and insertion buttons");
+  draft.floating=true;paint();
+  check(both()&&hit(draft.action)==1&&draft.beginPage(hit(draft.joinBox),true)&&
+    draft.pageRequest==head+pair&&draft.samePageRequest()&&blocked(),"a floating join click sends only ordered turn and row references");
+  const auto five=three+L"\t四\thttps://example.org/4\t说明\t五\thttps://example.org/5\t说明";
+  paint();
+  check(hidden()&&draft.picks.extend(five,id,draft.answer)&&draft.samePageRequest()&&
+    draft.picks.current==1&&draft.answer==L"https://example.org/timer","page acknowledgement does not block streaming or reset selection");
+  draft.pageRequest.clear();draft.floating=false;
+  check(!draft.pageAccepted(1,L"!\t本轮已过期",notice)&&notice==L"本轮已过期","show a broker refusal");
+  paint();
+  check(both()&&draft.answer==L"https://example.org/timer"&&
+    draft.addressReceipt(draft.answer)==L"ic\t"+id+L"\t1"&&!draft.pageAccepted(-1,L"ok",notice)&&
+    !draft.pageAccepted(1,L"+\tok",notice)&&draft.pageAccepted(1,L"ok",notice),"failure keeps the exact selection, only an exact acknowledgement succeeds");
+  check(draft.picks.choose(4,draft.answer)&&toggle(4)&&toggle(2)&&toggle(3)&&draft.selection.size()==5,
+    "up to five sites can be checked in any order");
+  paint(260);
+  check(both()&&hit(draft.picks.rows.back().hit)==14&&hit(draft.siteBoxes[4])==24&&hit(draft.rejectBox)==8&&
+    draft.picks.rows.back().hit.bottom<draft.rejectBox.top&&!draft.beginPage(14,true)&&
+    draft.selectionFrame()==pair+id+L"4"+id+L"2"+id+L"3","short screen keeps all five checkboxes, numbers and batch action separate");
+  const wstring next(32,L'b');
+  auto batch=L"~@\t"+next+L"\t网址 · 已联网\t保留\thttps://example.org/timer\t新网址\thttps://example.org/new";
+  if(!draft.picks.read(batch,draft.turn,draft.dialogue)||!draft.picks.choose(1,draft.answer)){
+    check(false,"load another batch");return;
+  }
+  paint();
+  check(labels.find(L"已选 5")!=wstring::npos&&draft.siteChecked(draft.picks.rows[0].value)&&
+    !toggle(1)&&toggle(0)&&!draft.siteChecked(draft.picks.rows[0].value)&&toggle(1)&&draft.selection.size()==5,
+    "a later batch reflects checked URLs, counts offscreen rows and rejects a sixth URL");
+  const auto refs=id+L"0"+id+L"4"+id+L"2"+id+L"3"+next+L"1";
+  check(draft.beginPage(hit(draft.generateBox),true)&&draft.pageRequest==L"iw\t"+next+L"\t"+refs&&
+    draft.samePageRequest(),"preserve the original index and order across batches");
+  draft.selection.clear();
+  check(!draft.samePageRequest(),"clearing a previous selection invalidates its pending request");
+  draft.pageRequest.clear();paint();
+  check(generationOnly()&&draft.selectionFrame().empty()&&IsRectEmpty(&draft.clearSitesBox)&&
+    draft.answer==L"https://example.org/new","clear returns to generation only without changing the active URL");
+}
 // Read the versioned core as a resource file only. All skin writes target
 // the private volatile hive and all painting is off-screen.
 HINSTANCE instance=nullptr;
-int skinChecks(const wchar_t* core){
+int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount){
   TestShortcutHive hive;
   if(!hive.start())return 2;
   instance=LoadLibraryExW(core,nullptr,LOAD_LIBRARY_AS_DATAFILE);
@@ -658,6 +872,7 @@ int skinChecks(const wchar_t* core){
     check(GetPixel(canvas.dc,30,60)==rgb(skin.accent(0xA64B20))&&
           GetPixel(canvas.dc,80,60)==rgb(skin.selected(0xFFDF9F))&&
           draft.hit(MAKELPARAM(80,60))==10&&draft.answer==L"one","command badge, selection and hit target");
+    pageCardChecks(skin,check,id?nullptr:preview,previewCount);
   }
   check(choose(0)&&!skin.id()&&portrait({})==rendered[0],"return to original");
   check(choose(1)&&choose(MAXDWORD)&&!skin.id(),"out-of-range fallback");
@@ -669,9 +884,111 @@ int skinChecks(const wchar_t* core){
   printf("%s %lu skin palettes and portraits\n",errors?"FAIL":"OK",PopupSkin::count);
   return errors?1:0;
 }
+template<class Check>
+void draftCaretChecks(Check check){
+  WritingDraft draft;draft.active=true;
+  draft.append(L"甲\U0001F603\r\n乙");
+  draft.setCaret(1);draft.moveCaret(true);
+  check(draft.caret()==3,"Right crosses a complete surrogate pair");
+  draft.moveCaret(true);
+  check(draft.caret()==5,"Right crosses CRLF as one line break");
+  draft.moveCaret(false);draft.erase();draft.eraseForward();
+  check(draft.caret()==1&&draft.body==L"甲乙","Left, Backspace and Delete preserve both neighbours");
+  draft.spelling=L"na";
+  check(draft.draftText()==L"甲na乙"&&draft.commandBody()==L"甲\f乙"&&draft.completionContext()==L"甲",
+        "pending pinyin stays at the caret, autocomplete sees only the prefix");
+  draft.spelling.clear();
+  check(draft.append(L"\t中文")&&draft.caret()==4&&draft.body==L"甲\t中文乙"&&draft.completionContext()==L"甲 中文",
+        "insertion advances the caret and preserves the suffix");
+  draft.setCaret(0);draft.moveCaret(false);draft.erase();
+  draft.setCaret(draft.body.size());draft.moveCaret(true);draft.eraseForward();
+  check(draft.caret()==5&&draft.body==L"甲\t中文乙","deletion at either outer edge is a no-op");
+  draft.selectAll();
+  check(draft.rangeStart()==0&&draft.rangeEnd()==5&&draft.append(L"11\r\n22\r\n")&&
+        draft.body==L"11\r\n22\r\n"&&draft.caret()==8&&draft.rangeStart()==draft.rangeEnd(),
+        "typing over a selection collapses it after the replacement");
+
+  // Use the card's actual layout for line movement and hit testing, without
+  // displaying a window, depending on the desktop DPI or touching the clipboard.
+  SkinBuffer canvas(nullptr,480,216);
+  if(!canvas.dc){check(false,"create draft surface");return;}
+  BuddySpeech voice;voice.enabled=false;
+  ShortcutMap shortcuts;RECT art={};
+  auto text=[](const wstring&,auto...){};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  auto paint=[&](){draft.draw(canvas,{0,0,480,216},text,font,[](int v){return v;},480,216,false,L"",voice,art,shortcuts);};
+  paint();
+  check(draft.moveLine(VK_UP)&&draft.caret()==4&&draft.moveLine(VK_END)&&draft.caret()==6&&
+        draft.moveLine(VK_HOME)&&draft.caret()==4&&draft.moveLine(VK_DOWN)&&draft.caret()==8,
+        "line navigation skips CRLF and reaches the empty final line");
+  check(draft.placeCaret(MAKELPARAM(25,86))&&draft.caret()==4,"mouse targets the second line");
+  draft.selectAll();draft.append(L"为什么我我我我啊");paint();
+  auto boundary=[&](int index){
+    return MAKELPARAM(draft.draftView.left+draft.lineX(0,index+1),draft.draftView.top+10);
+  };
+  bool placed=draft.placeCaret(boundary(7));
+  size_t base=draft.anchor();
+  draft.dragSelect=true;
+  placed=placed&&draft.placeCaret(boundary(4));
+  draft.dragSelect=false;draft.mark=base;
+  paint();
+  draft.erase();
+  check(placed&&draft.body==L"为什么我啊"&&draft.caret()==4,"backward selection removes only the three repeated Chinese characters");
+  draft.selectAll();draft.append(wstring(32000,L'8'));paint();
+  check(draft.body.size()==32000&&draft.caret()==32000&&draft.offset>0,
+        "full-length replacement fits and its caret scrolls into view");
+  draft.scroll(-draft.maxOffset);paint();
+  check(draft.offset==0&&draft.placeCaret(MAKELPARAM(25,64))&&draft.caret()==0,
+        "manual scrolling survives repaint and clicking targets the visible line");
+  check(draft.moveLine(VK_END)&&draft.caret()>0&&draft.caret()<draft.body.size()&&
+        draft.moveLine(VK_HOME)&&draft.caret()==0,"End then Home stays on the first wrapped line");
+}
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
-  if(argc==3&&!wcscmp(argv[1],L"--skins"))return skinChecks(argv[2]);
+  if(argc==2&&!wcscmp(argv[1],L"--long-draft")){
+    int errors=0;
+    auto check=[&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);};
+    WritingDraft draft;
+    wstring error;
+    auto pasted=[&](const wstring& s){return WritingDraft::pastedText(s.c_str(),s.size()+1,error);};
+    wstring markup=L"<html>\r\n\t<p>甲</p>\n</html>";
+    check(draft.append(pasted(markup))&&draft.body==markup&&draft.commandBody()==L"<html>\r\n\v<p>甲</p>\n</html>"&&
+          draft.completionContext().find_first_of(L"\t\r\n\v")==wstring::npos,
+          "tabs and line breaks preserved without widening the draft protocol");
+    check(pasted(L"abc\vdef").empty()&&pasted(L"abc\fdef").empty()&&pasted(wstring(1,wchar_t(0xd800))).empty(),
+          "reject reserved tab and pinyin markers and malformed characters");
+    draft.append(wstring(720-draft.body.size(),L'a'));
+    check(draft.completionContext().size()==720&&draft.append(L"x")&&draft.completionContext().empty(),
+          "oversized draft is never transmitted to autocomplete");
+    draft.setCaret(2);
+    check(draft.completionContext().empty(),"short prefix of an oversized draft stays private");
+    draft.setCaret(draft.body.size());
+    draft.append(wstring(31998-draft.body.size(),L'b'));
+    check(draft.append(L"\r\n")&&!draft.append(L"x")&&draft.commandBody().size()==32000&&draft.heading().size()<70,
+          "32000-unit limit and bounded paint header");
+    const auto original=draft.body;
+    draft.setCaret(2);
+    check(!draft.append(L"xyz")&&draft.body==original&&draft.caret()==2,
+          "oversized middle insertion preserves text and caret");
+    draft.setCaret(draft.body.size());
+    check(pasted(draft.body)==draft.body&&pasted(draft.body+L"z").empty()&&error==WritingDraft::tooLong&&
+          draft.body.size()==32000,"oversized paste is rejected as a whole without changing the draft");
+    draft.erase();
+    check(draft.body.size()==31998&&draft.append(L"\U0001F603")&&!draft.append(L"x"),"CRLF and supplementary text boundaries");
+    draft.erase();
+    check(draft.body.size()==31998,"erase does not split a surrogate pair");
+    HDC dc=CreateCompatibleDC(nullptr);
+    check(dc&&draft.editLines(dc,L"\r\n\r\na\nb\rc",256,true)==vector<int>{2,4,6,8,9},"multiline display offsets");
+    auto lines=draft.editLines(dc,draft.body,420,true);
+    check(!lines.empty()&&lines.back()==31998,"long preview reaches the last character");
+    if(dc)DeleteDC(dc);
+    draftCaretChecks(check);
+    return errors?1:0;
+  }
+  if(argc>=3&&argc<=5&&!wcscmp(argv[1],L"--skins")){
+    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'2'))return 1;
+    return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc==5?argv[4][0]-L'0':2);
+  }
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
   if(!wcscmp(argv[1],L"--live-mode"))return installed(true,true);
   if(!wcscmp(argv[1],L"--installed")||!wcscmp(argv[1],L"--live"))return installed(!wcscmp(argv[1],L"--live"));
@@ -723,16 +1040,269 @@ int run(int argc,wchar_t** argv){
     bool result=key(vk,flags);SetKeyboardState(original);return result;
   };
   auto less=[&](){return modified(VK_OEM_COMMA);};
+  const bool caretCheck=argc==3&&!wcscmp(argv[2],L"caret");
+  const bool nestedCheck=argc==3&&!wcscmp(argv[2],L"nested");
+  if(caretCheck||nestedCheck||(argc==3&&!wcscmp(argv[2],L"return-focus"))){
+    // Real HWND focus and TSF document focus can change independently.
+    // Dispatch mouse messages only to this thread's command card. Numeric
+    // drafts need no candidate service. Only the private Store receives text.
+    LASTINPUTINFO initial={sizeof(initial)};
+    HWND testForeground=nullptr;
+    auto idle=[&](){
+      if(nestedCheck)return GetForegroundWindow()==testForeground;
+      LASTINPUTINFO now={sizeof(now)};
+      return GetLastInputInfo(&now)&&initial.dwTime==now.dwTime;
+    };
+    auto app=GetModuleHandleW(nullptr);
+    HWND host=nullptr,away=nullptr;
+    ComPtr<ITfDocumentMgr> second;ComPtr<ITfContext> alt;
+    ComPtr<Store> other;other.Attach(new Store);
+    auto exercise=[&]()->int{
+      if(!nestedCheck&&(!GetLastInputInfo(&initial)||DWORD(GetTickCount()-initial.dwTime)<1000))return 11;
+      // Nested tests only move focus between private child controls. Keep
+      // their host hidden, with no foreground request or physical input.
+      host=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 焦点测试",WS_POPUP|WS_CAPTION|(nestedCheck?0:WS_VISIBLE),
+                           50,80,254,104,nullptr,nullptr,app,nullptr);
+      if(!host)return 9;
+      auto editor=[&](int y){return CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_BORDER,
+                                                   8,y,224,24,host,nullptr,app,nullptr);};
+      auto first=editor(6),next=editor(38);
+      if(!first||!next)return 9;
+      if(!nestedCheck){
+        if(!IsWindowVisible(host))ShowWindow(host,SW_SHOWNORMAL);
+        SetForegroundWindow(host);SetActiveWindow(host);
+      }
+      SetFocus(first);pump(60);
+      testForeground=nestedCheck?GetForegroundWindow():host;
+      if(!idle()||GetForegroundWindow()!=testForeground||GetFocus()!=first){
+        printf("Fixture: idle=%d foreground=%d active=%d focused=%d visible=%d\n",
+          idle(),GetForegroundWindow()==host,GetActiveWindow()==host,GetFocus()==first,IsWindowVisible(host));
+        return 11;
+      }
+      store->hwnd=first;other->hwnd=next;
+      VERIFY(mgr->CreateDocumentMgr(&second));
+      VERIFY(second->CreateContext(id,0,other.Get(),&alt,&cookie));VERIFY(second->Push(alt.Get()));
+      auto literal=[&](){return modified(VK_RETURN,VK_CONTROL);};
+      if(caretCheck||nestedCheck){
+        // Only this process sees factory shortcuts. A user binding for a
+        // navigation key must never turn a test stroke into Generate or Paste.
+        TestShortcutHive hive;
+        if(!hive.start()||!hive.setting(L"ShortcutsV1",REG_SZ,nullptr,0))return 2;
+        auto focused=[&](HWND w){return idle()&&GetForegroundWindow()==testForeground&&GetFocus()==w;};
+        auto unchanged=[&](){
+          return !store->draftReads&&!other->draftReads&&store->text==L"AB"&&store->a==1&&store->b==1&&
+                 other->text==L"CD"&&other->a==1&&other->b==1;
+        };
+        HWND card=nullptr;
+        auto begin=[&](){
+          if(!focused(first)||FAILED(mgr->SetFocus(doc.Get())))return false;
+          store->literalOnly=false;
+          store->replace(L"AB",1,1);
+          keys->OnSetFocus(TRUE);
+          if(!focused(first)||!less())return false;
+          store->literalOnly=true;
+          card=candidateWindow();
+          return card&&GetPropW(card,WritingWindows::card)&&unchanged();
+        };
+        auto press=[&](int vk,int mod=0){
+          return focused(first)&&card&&candidateWindow()==card&&(mod?modified(vk,mod):key(vk))&&unchanged();
+        };
+        auto sequence=[&](initializer_list<int> strokes){
+          for(int vk:strokes)if(!press(vk))return false;
+          return true;
+        };
+        auto finish=[&](const wchar_t* expected){
+          return focused(first)&&candidateWindow()==card&&unchanged()&&literal()&&!candidateWindow()&&
+                 !store->draftReads&&store->text==expected&&other->text==L"CD"&&other->a==1&&other->b==1;
+        };
+        other->replace(L"CD",1,1);
+        if(nestedCheck){
+          // Keep the read-only preflight blocked throughout each draft. Only
+          // the last literal shortcut may write to the private test store.
+          auto child=[&](){return press(VK_OEM_COMMA,VK_SHIFT)&&candidateWindow()==card;};
+          auto accept=[&](){return press(VK_RETURN,VK_CONTROL)&&candidateWindow()==card;};
+          check(begin()&&finish(L"A<B"),"empty root Ctrl+Enter still types a single less-than");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&child()&&press('2')&&accept()&&press('3')&&finish(L"A<23>B"),
+                "double less-than opens an editable child without sending brackets to the host");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&sequence({'1','4',VK_LEFT})&&child()&&press('2')&&accept()&&
+                press('3')&&finish(L"A<1234>B"),"child fills the middle and leaves the caret before the suffix");
+          if(errors||!idle())return idle()?1:11;
+          auto selected=[&](){
+            return begin()&&sequence({'1','8','9','4',VK_LEFT})&&press(VK_LEFT,VK_SHIFT)&&press(VK_LEFT,VK_SHIFT);
+          };
+          check(selected()&&child()&&sequence({'2','3'})&&accept()&&finish(L"A<1234>B"),
+                "accepting a child replaces only the selected parent text");
+          if(errors||!idle())return idle()?1:11;
+          check(selected()&&child()&&sequence({'5',VK_ESCAPE})&&finish(L"A<1894>B"),
+                "Escape discards only the child and restores the original parent text");
+          if(errors||!idle())return idle()?1:11;
+          check(selected()&&child()&&sequence({'5',VK_ESCAPE,'2'})&&finish(L"A<124>B"),
+                "after cancellation the same two parent digits are still selected");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1')&&child()&&press('2')&&child()&&press('3')&&child()&&
+                press('4')&&child()&&press('5')&&child()&&press('6')&&
+                accept()&&accept()&&accept()&&accept()&&finish(L"A<123456>B"),
+                "five levels fill one at a time; a sixth opener adds neither a level nor a literal");
+          if(errors||!idle())return idle()?1:11;
+
+          check(begin()&&sequence({'1','3',VK_LEFT})&&child(),"open a blank child before changing focus");
+          if(errors||!focused(first))return idle()?1:11;
+          keys->OnSetFocus(FALSE);SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));pump(25);
+          check(focused(next)&&candidateWindow()==card&&unchanged(),"blank child with a nonempty parent stays parked");
+          if(errors||!focused(next))return idle()?1:11;
+          SetFocus(first);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);
+          check(press('2')&&accept()&&finish(L"A<123>B"),"return restores both the child and the parent insertion point");
+          check(hive.restore(),"restore process settings after nested checks");
+          return !idle()?11:errors?1:0;
+        }
+        check(begin()&&sequence({'1','2','5','6',VK_LEFT,VK_LEFT,'3',VK_DELETE,VK_RIGHT,VK_BACK,
+                                VK_HOME,'0',VK_END,'4',VK_LEFT}),
+              "draft consumes arrows, Home, End, Delete and Backspace without changing the host");
+        if(errors||!focused(first))return idle()?1:11;
+        // Leave the caret between 3 and 4, then change both kinds of focus.
+        keys->OnSetFocus(FALSE);SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));pump(25);
+        check(focused(next)&&candidateWindow()==card&&unchanged(),"switching editors preserves both documents");
+        if(errors||!focused(next))return idle()?1:11;
+        SetFocus(first);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);
+        check(press('8')&&finish(L"A<012384>B"),"return restores the insertion point, Ctrl+Enter writes only the literal");
+        if(errors||!idle())return idle()?1:11;
+
+        check(begin()&&sequence({'5','6'}),"open a second draft for mouse positioning");
+        if(errors||!focused(first))return idle()?1:11;
+        UpdateWindow(card);
+        int dpi=GetDpiForWindow(card);
+        auto pt=MAKELPARAM(MulDiv(25,dpi,96),MulDiv(64,dpi,96));
+        if(!dpi||!focused(first)||candidateWindow()!=card)return 11;
+        SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,pt);SendMessageW(card,WM_LBUTTONUP,0,pt);
+        check(unchanged()&&press('4')&&finish(L"A<456>B"),"click at the start of the draft inserts before its first digit");
+        if(errors||!idle())return idle()?1:11;
+
+        if(!begin()||!sequence({'1','2','3'}))return 1;
+        UpdateWindow(card);
+        auto farRight=MAKELPARAM(MulDiv(310,dpi,96),MulDiv(64,dpi,96));
+        SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,farRight);
+        SendMessageW(card,WM_MOUSEMOVE,MK_LBUTTON,pt);
+        SendMessageW(card,WM_LBUTTONUP,0,pt);
+        check(GetCapture()!=card&&unchanged()&&press('8')&&finish(L"A<8>B"),"drag-select across the draft and replace without touching the host");
+        if(errors||!idle())return idle()?1:11;
+
+        check(begin()&&sequence({'9','9'})&&press('A',VK_CONTROL)&&sequence({'1','3'})&&
+              press(VK_LEFT,VK_SHIFT)&&sequence({'2','3',VK_HOME})&&press(VK_RIGHT,VK_SHIFT)&&
+              press('4')&&finish(L"A<423>B"),"Ctrl+A and Shift+Left/Right replace only selected draft text");
+        if(errors||!idle())return idle()?1:11;
+        check(begin()&&sequence({'1','2','3','4','5',VK_LEFT,VK_LEFT})&&press(VK_HOME,VK_SHIFT)&&
+              sequence({'6',VK_RIGHT})&&press(VK_END,VK_SHIFT)&&press('7')&&finish(L"A<647>B"),
+              "Shift+Home/End select to each line edge");
+        check(hive.restore(),"restore process settings after caret checks");
+        return !idle()?11:errors?1:0;
+      }
+      auto parked=[&]()->HWND{
+        if(!idle()||GetForegroundWindow()!=host||GetFocus()!=first||FAILED(mgr->SetFocus(doc.Get())))return nullptr;
+        store->replace(L"",0,0);
+        keys->OnSetFocus(TRUE);
+        if(!less()||!key('8'))return nullptr;
+        auto card=candidateWindow();
+        // Park the first draft behind a sibling, then close the sibling.
+        // Otherwise route() could restore it on the next key even if the
+        // return button did nothing.
+        keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);
+        if(!card||!less()||!key('9'))return nullptr;
+        auto sibling=candidateWindow(card);if(!sibling)return nullptr;
+        SendMessageW(sibling,WM_CLOSE,0,0);pump(35);
+        return !literal()&&candidateWindow()==card&&store->text.empty()?card:nullptr;
+      };
+      auto click=[&](HWND card){
+        if(!idle()||!card||candidateWindow()!=card||!GetPropW(card,WritingWindows::card))return false;
+        UpdateWindow(card);
+        RECT r={};GetClientRect(card,&r);int dpi=GetDpiForWindow(card);
+        auto pt=MAKELPARAM(r.right-MulDiv(64,dpi,96),r.bottom-MulDiv(26,dpi,96));
+        store->guardDraft=other->guardDraft=true;
+        SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,pt);SendMessageW(card,WM_LBUTTONUP,0,pt);
+        store->guardDraft=other->guardDraft=false;
+        return !store->draftReads&&!other->draftReads&&store->text.empty()&&other->text.empty()&&IsWindowVisible(card);
+      };
+      auto card=parked();if(!card)return 12;
+      SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));
+      check(GetFocus()==next&&click(card),"return click leaves both stores untouched");
+      pump(15);
+      check(GetFocus()==first&&GetForegroundWindow()==host,"one click returns to the original EDIT");
+      VERIFY(mgr->SetFocus(doc.Get()));pump(60);
+      check(click(card),"rapid second click cannot generate or commit");
+      check(literal()&&store->text==L"<8>"&&!candidateWindow(),"explicit literal shortcut alone commits the restored draft");
+      if(errors||!idle())return errors?1:11;
+
+      card=parked();if(!card)return 12;
+      away=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 切换测试",WS_POPUP|WS_CAPTION|WS_VISIBLE,
+                           320,80,190,68,nullptr,nullptr,app,nullptr);
+      if(!away)return 9;
+      SetForegroundWindow(away);ShowWindow(host,SW_SHOWMINNOACTIVE);pump(40);
+      check(IsIconic(host)&&GetForegroundWindow()==away&&click(card),"click while the original window is minimized");
+      pump(90);
+      check(!IsIconic(host)&&GetForegroundWindow()==host&&GetFocus()==first,
+            "restore the window and focus its original editor");
+      VERIFY(mgr->SetFocus(doc.Get()));pump(120);
+      check(literal()&&store->text==L"<8>"&&!candidateWindow(),"restored window owns its original draft");
+      if(errors||!idle())return errors?1:11;
+
+      card=parked();if(!card)return 12;
+      // A shared HWND may still have another field's TSF document when the
+      // button is released. The host, not the IME, supplies the later change.
+      other->hwnd=first;VERIFY(mgr->SetFocus(second.Get()));
+      check(click(card),"same HWND with a different TSF document never submits");
+      pump(40);
+      ComPtr<ITfDocumentMgr> current;VERIFY(mgr->GetFocus(&current));
+      ctx.Swap(alt);
+      check(current==second&&!literal()&&other->text.empty()&&store->text.empty(),
+            "the other document keeps TSF focus and cannot claim the draft");
+      ctx.Swap(alt);
+      VERIFY(mgr->SetFocus(doc.Get()));pump(120);
+      check(literal()&&store->text==L"<8>"&&!candidateWindow(),"delayed TSF focus resumes the parked card without another click");
+      if(errors||!idle())return errors?1:11;
+
+      card=parked();if(!card)return 12;
+      VERIFY(mgr->SetFocus(second.Get()));
+      check(click(card),"unrelated document shares the original EDIT");
+      pump(1050);
+      VERIFY(mgr->SetFocus(doc.Get()));pump(60);
+      check(!literal()&&store->text.empty()&&other->text.empty()&&IsWindowVisible(card),
+            "an expired return cannot reclaim the draft when the old document reappears");
+      if(candidateWindow()==card)SendMessageW(card,WM_CLOSE,0,0);
+      if(errors||!idle())return errors?1:11;
+
+      card=parked();if(!card)return 12;
+      other->hwnd=next;SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));
+      DestroyWindow(first);store->hwnd=nullptr;
+      check(click(card),"destroyed editor cannot submit the retained draft");
+      pump(120);ctx.Swap(alt);
+      check(GetFocus()==next&&!literal()&&store->text.empty()&&other->text.empty()&&IsWindowVisible(card),
+            "a surviving editor never substitutes for the destroyed one");
+      ctx.Swap(alt);
+      return errors?1:0;
+    };
+    int result=exercise();
+    if(result==11)printf("Desktop busy or focus unavailable, aborting %s check\n",nestedCheck?"nested":caretCheck?"caret":"return-focus");
+    if(result==12)printf("FAIL could not park a numeric draft\n");
+    tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    mgr->SetFocus(nullptr);
+    if(second)second->Pop(TF_POPF_ALL);
+    alt.Reset();second.Reset();doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();
+    if(away)DestroyWindow(away);
+    if(host)DestroyWindow(host);
+    mgr->Deactivate();
+    return result;
+  }
   if(argc==3&&!wcscmp(argv[2],L"command-smoke")){
     // Use the loaded text service and a private text store, without requesting
     // desktop focus, submitting an instruction, or sending keys to other apps.
     // Exercise the actual reader on a local disposable pipe. Nothing is
     // submitted to the broker, the desktop or a real shell.
     const wstring wire=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\techo "+wstring(7994,L'x')+L"尾";
-    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false){
+    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false,ReplyKind kind=ReplyKind::Ordinary,bool reject=false){
       auto name=L"\\\\.\\pipe\\Eevee.Check.Reply."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
       HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,65536,4096,0,nullptr);
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,UINT((payload.size()+128)*sizeof(wchar_t)),4096,0,nullptr);
       if(server==INVALID_HANDLE_VALUE)return false;
       HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
       DWORD mode=PIPE_READMODE_MESSAGE;
@@ -741,14 +1311,15 @@ int run(int argc,wchar_t** argv){
         return WriteFile(server,text.data(),size,&sent,nullptr)&&sent==size;
       };
       wstring out;
-      bool ok=reader!=INVALID_HANDLE_VALUE&&readReply(reader,streaming,out)==0&&
+      bool ok=reader!=INVALID_HANDLE_VALUE&&readReply(reader,streaming,out,kind)==0&&
         (!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
         (!streaming||odd||send(L"~\taddress"))&&
-        send(payload,odd)&&(!streaming||odd||(readReply(reader,true,out)==2&&out==L"~\taddress"));
+        send(payload,odd)&&(!streaming||odd||(readReply(reader,true,out,kind)==2&&out==L"~\taddress"));
       if(ok){
         out.clear();
-        int status=readReply(reader,streaming,out);
-        ok=(odd||payload.size()>8192)?status==-1:status==1&&out==payload;
+        int status=readReply(reader,streaming,out,kind);
+        ok=(odd||reject||(kind==ReplyKind::Ordinary&&payload.size()>8192))?
+          status==-1&&out.empty():status==1&&out==payload;
       }
       if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
       CloseHandle(server);
@@ -758,6 +1329,26 @@ int run(int argc,wchar_t** argv){
     check(replyTest(false,wire),"8000-unit command intact in byte mode");
     check(replyTest(true,wstring(8193,L'x'))&&replyTest(false,wstring(8193,L'x')),"reject oversized command frames");
     check(replyTest(true,wire,true)&&replyTest(false,wire,true),"reject odd byte counts without a partial preview");
+    check(TerminalWire::caller(L"C:\\Windows\\CMD.EXE")&&TerminalWire::caller(L"pwsh.exe")&&
+          TerminalWire::caller(L"WindowsTerminal.exe")&&TerminalWire::caller(L"conhost.exe")&&
+          !TerminalWire::caller(L"notcmd.exe")&&!TerminalWire::caller(L"powershell.exe.old")&&
+          !TerminalWire::caller(L"CocosCreator.exe"),"only exact terminal hosts opt in to long commands");
+    const auto command=L"echo "+wstring(31992,L'x')+L"🌟尾";
+    const auto linked=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\t"+command;
+    const auto replacement=L"!E\tR\t"+wstring(512,L'o')+L"\t"+command;
+    for(bool stream:{false,true}){
+      auto simple=replyKind(stream?L"i~p\t":L"ip\t"),editing=replyKind(stream?L"i~u\t":L"iu\t");
+      check(simple==ReplyKind::Terminal&&editing==ReplyKind::TerminalEdit&&
+            replyTest(stream,L"+\t"+command,false,simple)&&replyTest(stream,linked,false,simple)&&
+            replyTest(stream,replacement,false,editing)&&replyTest(stream,L"!\t已取消",false,editing),
+            "complete terminal replies and cancellation in both pipe modes");
+      check(replyTest(stream,linked+L"x",false,simple,true)&&replyTest(stream,replacement,false,simple,true)&&
+            replyTest(stream,replacement+L"x",false,editing,true)&&replyTest(stream,linked,true,simple)&&
+            replyTest(stream,L"+\ta\rb",false,simple,true)&&replyTest(stream,L"~J\tJS",false,simple,true)&&
+            replyTest(stream,wstring(8193,L'!'),false,simple,true)&&replyTest(stream,linked)&&
+            replyTest(stream,linked,false,ReplyKind::Console,true),
+            "no oversized, incomplete, multiline or cross-protocol terminal replies");
+    }
     fieldEditChecks(ctx.Get(),id,store.Get(),check);
     WritingDraft nav;
     nav.active=nav.codex=nav.navigation=true;
@@ -971,8 +1562,10 @@ int run(int argc,wchar_t** argv){
       store->replace(L"",0,0);
       check(less()&&type(L"nh")&&key(VK_NEXT)&&key(VK_ESCAPE)&&!key('A')&&store->text.empty(),
             "English draft supports candidate paging and cancellation");
-      check(less()&&less()&&store->text==L"<"&&!candidateWindow()&&!key('A'),
-            "English double '<' inserts one literal less-than");
+      check(less()&&less()&&key(VK_ESCAPE)&&candidateWindow()&&key(VK_ESCAPE)&&
+            !candidateWindow()&&!key('A')&&store->text.empty(),"English double '<' opens a child and Escape unwinds one level");
+      check(less()&&modified(VK_RETURN,VK_CONTROL)&&store->text==L"<"&&!candidateWindow()&&!key('A'),
+            "English empty draft literal shortcut inserts one less-than");
     }else check(!less(),"elevated English host rejects commands");
     check(shows(L"英"),"English command retains its host mode icon");
     check(modified(VK_SPACE,VK_CONTROL)&&key('N')&&key(VK_ESCAPE)&&shows(L"中"),"Ctrl+Space restores Chinese after an English command");
@@ -988,6 +1581,8 @@ int run(int argc,wchar_t** argv){
         if(!privileged()){
           check(!less()&&!candidateWindow(),"old command opener is inactive");
           check(key(VK_F8)&&candidateWindow(),"live F8 opens a prompt in English");
+          check(key(VK_F8)&&key(VK_F9)&&candidateWindow()&&store->text.empty(),
+                "custom open and cancel keys also enter and leave one nested level");
           check(!key(VK_ESCAPE)&&candidateWindow(),"old cancel key leaves the prompt open");
           check(key(VK_F9)&&!candidateWindow()&&shows(L"英")&&store->text.empty(),
                 "live F9 cancels without committing or changing host language");
@@ -1145,7 +1740,9 @@ int run(int argc,wchar_t** argv){
     auto closePrompt=[&](){return shifted(VK_OEM_PERIOD);};
     reset();
     check(!closePrompt(),"standalone greater-than stays literal");
-    check(open()&&open()&&store->text==L"<","double less-than escapes a literal");
+    check(open()&&open()&&key(VK_ESCAPE)&&candidateWindow()&&key(VK_ESCAPE)&&
+          !candidateWindow()&&store->text.empty(),"double less-than opens a child without committing");
+    check(open()&&shifted(VK_RETURN,VK_CONTROL)&&store->text==L"<","empty root literal shortcut types a less-than");
     reset();
     check(open()&&closePrompt()&&store->text.empty()&&candidateWindow(),"empty command remains editable");
     check(key(VK_ESCAPE)&&!candidateWindow(),"escape clears empty command");

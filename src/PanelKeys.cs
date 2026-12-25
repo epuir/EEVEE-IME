@@ -82,7 +82,7 @@ namespace EeveeIme {
       bool Hit(string id)=>Shortcuts.Match(id,e);
       if(currentPage=="SkinPage"&&Hit("PanelCancel")){e.Handled=true;CloseSkins();return;}
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
-      if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)Page(currentPage=="HelpPage"?"Compose":"HelpPage");return;}
+      if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)ToggleHelp();return;}
       if(currentPage=="Compose"&&WritingMode&&!context.IsKeyboardFocusWithin){
         if(Hit("Reject")&&B("RejectOptions").IsVisible&&!busy){
           e.Handled=true;if(!e.IsRepeat)ContinuePanel(true);return;
@@ -123,7 +123,10 @@ namespace EeveeIme {
         e.Handled=true;
         if(currentPage=="SettingsPage"){SettingsBack();return;}
         if(currentPage=="TasksPage"){TasksBack();return;}
-        if(currentPage!="Compose")Page("Compose");
+        if(currentPage=="HelpPage"){ToggleHelp();return;}
+        if(currentPage=="DictionaryPage"){GoHub(dictOrigin);return;}
+        if(currentPage=="HomePage"){Dismiss();return;}
+        if(currentPage!="Compose")GoHub("HomePage");
         else if(context.IsKeyboardFocusWithin)FocusKeys();else Dismiss();return;
       }
       if(currentPage=="Compose"&&Hit("PanelComplete")){e.Handled=true;if(!e.IsRepeat)Expand(false);return;}
@@ -176,7 +179,7 @@ namespace EeveeIme {
     string GlobalHint(string id)=>!system||hwnd==IntPtr.Zero||HotRegistered(id)?KeyHint(id):"快捷键被占用";
     void RefreshShortcutHints(){
       shortcut=GlobalHint("Panel");
-      if(taskMenuItem!=null)taskMenuItem.Text="对话任务    "+GlobalHint("Tasks");
+      if(taskMenuItem!=null)taskMenuItem.Text="工作空间    "+GlobalHint("Tasks");
       if(tray!=null)tray.Text="EEVEE输入法   "+shortcut;
       B("Help").ToolTip="使用帮助  "+KeyHint("Help");
       B("Hide").ToolTip="隐藏到托盘  "+KeyHint("PanelCancel");
@@ -206,11 +209,11 @@ namespace EeveeIme {
         "按 "+K("Confirm")+" 或 "+ChoiceKeys.Labels("Pick",7)+" 上屏（6、7 为模型原句），"+K("Raw")+" 保留字母，"+K("Cancel")+" 取消。\n"+
         "单击伊布旁的「中 / 英」或按 "+K("Language")+" 切换。两种模式都能按 "+K("Command")+" 打开 AI 指令。\n"+
         "选字后按 "+K("Generate")+" 开始创作。"+K("DraftEnter")+" 确认结果，"+K("Cancel")+" 取消。\n"+
-        GlobalHint("Tasks")+" 选择对话任务，也可从设置或托盘进入。固定任务可绑定项目文件或文件夹。\n"+
+        GlobalHint("Tasks")+" 打开工作空间，选择固定任务后可以绑定项目文件或文件夹。\n"+
         "需要翻译时，在 AI 指令中写明目标语言和原文，例如「把明天见翻译成英文」。提交前请检查截图开关。\n"+
         K("PreviousPage")+" / "+K("NextPage")+" 翻页，系统候选框也可用 "+K("PreviousAlt")+" 和 "+K("NextAlt")+"。\n"+
-        "点候选框右上角「设置」或按 "+K("Settings")+" 打开大模型设置，可自定义快捷键。\n"+
-        "在设置的「长期记忆」中可按软件查找、删除选词或暂停学习。\n"+
+        "点候选框右上角「设置」或按 "+K("Settings")+" 打开「AI 能力」。快捷键在「输入设置」调整。\n"+
+        "在「伊布记忆」的「长期记忆」中可按软件查找、删除选词或暂停学习。\n"+
         K("Complete")+" 使用所选服务及前文，"+K("Shot")+" 预览截图。\n\n"+
         "面板  ·  先点要输入的文本框，再按 "+shortcut+" 唤出 EEVEE 输入法。直接打开时，确认会复制所选文字。\n"+
         K("PanelComplete")+"   智能补全整句\n"+

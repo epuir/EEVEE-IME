@@ -43,7 +43,7 @@ namespace EeveeIme{
             "Skins: saved skin restored on startup");
         }finally{reopened.Window.Close();}
       }finally{PanelApp.TestOptions=null;SkinUI.Apply(0);}
-      Click("ModelMenu");Click("SkinSettings");
+      Click("NavSkin");
       panel.Window.UpdateLayout();
       Assert(panel.Get<ScrollViewer>("SkinPage").IsVisible&&
         panel.Get<System.Windows.Controls.Primitives.UniformGrid>("SkinCards").Children.Count==9,
@@ -63,11 +63,11 @@ namespace EeveeIme{
           "Skins: illustration, palette and selection "+skin.Name);
       }
       Snap("skins");
-      Click("SkinBack");Click("SettingsBack");
+      Click("NavHome");Click("QuickCompose");
       Box("Keys").Text="wo";
       Assert(logo.Source==SkinCatalog.Get(8).Buddy,"Skins: typing keeps selected still illustration");
-      Click("Clear");Click("ModelMenu");Click("SkinSettings");Click("Skin0");
-      Click("SkinBack");Click("SettingsBack");
+      Click("Clear");Click("NavSkin");Click("Skin0");
+      Click("QuickCompose");
       Assert(SkinUI.Current.Id==0&&PanelMotion.Talk==originalSpeech&&
         originalBuddy!=null&&panel.Get<Image>("ExampleBuddy").Source==originalBuddy,
         "Skins: back to original without changing speech settings");
@@ -92,10 +92,12 @@ namespace EeveeIme{
           w.Show();
           first.Get<Button>("ModelMenu").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           w.UpdateLayout();
-          Assert(first.Get<Border>("SiteMemoryCard").IsVisible,"Fresh profile: site settings card loaded");
           Assert(first.Get<ComboBox>("Provider").SelectedIndex==4&&
             first.Get<CheckBox>("Automatic").IsChecked==true&&first.Get<CheckBox>("Remember").IsChecked==true,
             "Fresh profile: Codex is selected with panel completion and context");
+          first.Get<Button>("NavMemory").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+          w.UpdateLayout();
+          Assert(first.Get<Border>("SiteMemoryCard").IsVisible,"Fresh profile: site settings card loaded");
           foreach(var name in new[]{"BuddySpeech","ImeHints","ImeContext","WritingShot","ImeAuto",
             "OwnerEnabled","OwnerLearn","LearnHabits","RememberSites"})
             Assert(first.Get<CheckBox>(name).IsChecked==true,"Fresh profile: "+name+" on");
@@ -121,7 +123,7 @@ namespace EeveeIme{
       var defs=Shortcuts.Defaults();
       Assert(Shortcuts.Validate(defs)==null,"Shortcuts: factory bindings have no conflicts "+Shortcuts.Validate(defs));
       Assert(Shortcuts.Code("Language")==0x220&&Shortcuts.Label("Language")=="Ctrl+空格"&&Shortcuts.Label("Command")=="<","Shortcuts: Ctrl+Space, literal opener");
-      Click("ModelMenu");Click("ShortcutSettings");
+      Click("NavInput");Click("ShortcutSettings");
       Assert(panel.Get<Grid>("ShortcutPage").IsVisible&&panel.Get<TextBlock>("ShortcutCount").Text==defs.Count+" 项",
         "Shortcuts: settings list every action ("+defs.Count+")");
       Snap("shortcuts");
@@ -165,7 +167,7 @@ namespace EeveeIme{
       Assert(Shortcuts.Code("Language")==0x24c,"Shortcuts: reset requires save");
       Click("ShortcutSave");
       Assert(Shortcuts.Encode(Shortcuts.Current)==""&&Shortcuts.Code("Language")==0x220,"Shortcuts: restore factory bindings");
-      Click("ShortcutBack");Click("SettingsBack");
+      Click("ShortcutBack");Click("QuickCompose");
     }
     static async Task<string> Result(){
       for(int i=0;i<200&&(!panel.Get<Button>("Confirm").IsEnabled||List.SelectedItem==null);i++)await Task.Delay(20);
@@ -182,6 +184,9 @@ namespace EeveeIme{
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-repair")return TerminalRepairProbe().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="cocos-console")return CocosConsoleDemo(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="edit-preview")return EditPreviewProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="stitch")return StitchProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-script")return TerminalScriptWindowProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-live")return TerminalLiveProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="draft-demo")return DraftDemo().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="refill-demo")return RefillDemo(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="combined-demo")return CombinedDemo(app);
@@ -298,8 +303,13 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          await CheckHub();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="hub"){w.Close();app.Shutdown(0);return;}
           CheckFirstUse();
           CheckSkins();
+          CheckLongHistory();
+          CheckLongCodex();
+          await CheckLongUi();
           CheckCommandLength();
           CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&

@@ -48,7 +48,7 @@ namespace EeveeIme {
       Get<ListBox>("HabitRows").ItemsSource=null;
       Get<TextBox>("HabitSearch").Clear();
       Show("HabitDetails",false);B("ManageHabits").Content="管理记录";
-      Get<ScrollViewer>("SettingsPage").ScrollToTop();
+      Get<ScrollViewer>("MemoryPage").ScrollToTop();
     }
     async void LoadHabits(){
       int request=++habitView;

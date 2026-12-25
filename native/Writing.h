@@ -97,10 +97,52 @@ struct Placement {
 // Temporary composition only. All commits of individual words go here until
 // the user explicitly accepts an answer or requests the literal brackets.
 struct WritingDraft {
-  static constexpr size_t limit=720;
+  // One broker request is at most 32,768 UTF-16 units. Keep room for
+  // the optional field snapshot (512), context handles and geometry.
+  static constexpr size_t limit=32000,packetLimit=32768,draftLimit=720;
+  static constexpr int maxDepth=5;
+  int depth=1;
+  bool replacing=false,hasParentText=false;
+  bool nested()const{return depth>1;}
+  static constexpr auto tooLong=L"指令超过 32,000 字，请用独立聊天";
   bool active=false,codex=false,canAttach=false,attach=false;
   wchar_t field=L'd'; // TSF purpose only, never the field value or URL
   wstring body,spelling,answer;
+  // These are offsets in the draft only. The opening '<', pending pinyin
+  // and the host application's insertion point are not part of this range.
+  size_t cursor=wstring::npos,mark=wstring::npos;
+  bool revealCaret=true,dragSelect=false;
+  static size_t snap(const wstring& s,size_t i){
+    if(i>=s.size())return s.size();
+    if(i&&((IS_HIGH_SURROGATE(s[i-1])&&IS_LOW_SURROGATE(s[i]))||
+           (s[i-1]==L'\r'&&s[i]==L'\n')))return i-1;
+    return i;
+  }
+  size_t caret()const{return snap(body,cursor);}
+  size_t anchor()const{return snap(body,mark);}
+  size_t rangeStart()const{return min(anchor(),caret());}
+  size_t rangeEnd()const{return max(anchor(),caret());}
+  bool hasSelection()const{return caret()!=anchor();}
+  void setCaret(size_t i){
+    cursor=mark=snap(body,i);revealCaret=true;resetCaretColumn();
+  }
+  void selectAll(){setCaret(body.size());mark=0;}
+  size_t adjacent(size_t i,bool right)const{
+    if(!right)return i?snap(body,i-1):0;
+    if(i>=body.size())return body.size();
+    return snap(body,i+1)==i?i+2:i+1;
+  }
+  void moveCaret(bool right,bool extend=false){
+    auto base=anchor();
+    setCaret(!extend&&hasSelection()?(right?rangeEnd():rangeStart()):adjacent(caret(),right));
+    if(extend)mark=base;
+  }
+  size_t retainedSize()const{return body.size()-(rangeEnd()-rangeStart());}
+  wstring withSpelling(const wstring& value)const{
+    if(value.empty())return body;
+    return body.substr(0,rangeStart())+value+body.substr(rangeEnd());
+  }
+  wstring draftText()const{return withSpelling(spelling);}
   // Opaque broker handles. Keep a single preview locally so an unfinished
   // follow-up can be abandoned without destroying the result on screen.
   wstring parent,turn,dialogue;
@@ -109,19 +151,104 @@ struct WritingDraft {
   // values separate from the ordinary composition and its shortcuts.
   bool editContext=false,editPending=false,editSelection=false,editFailed=false;
   wstring editOriginal,editReplacement;
-  bool canReject()const{return !editPending&&codex&&!asking&&!turn.empty()&&!answer.empty();}
+  bool canReject()const{return !nested()&&!editPending&&codex&&!asking&&!turn.empty()&&!answer.empty();}
   CommandChoices picks;
   // The broker owns the offered URLs. A receipt only identifies the turn
   // and the exact selected row, even if more rows arrive later.
+  static bool addressValue(const wstring& value){
+    size_t host=value.rfind(L"https://",0)==0?8:value.rfind(L"http://",0)==0?7:0;
+    return host&&value.size()>host&&value.find_first_of(L"/?#:@",host)!=host&&
+      value.find_first_of(L" \\")==wstring::npos&&FieldEdit::plain(value);
+  }
+  static bool turnAt(const wstring& wire,size_t pos){
+    return wire.size()>=pos+32&&wire.find_first_not_of(L"0123456789abcdef",pos)>=pos+32;
+  }
+  int addressRow()const{
+    if(!active||!canReject()||chatOnly||picks.scripts||terminalPreview||
+       turn.size()!=32||!turnAt(turn,0)||!addressValue(answer))return -1;
+    if(picks.rows.empty())return 0;
+    int i=picks.current;
+    return i>=0&&i<5&&i<int(picks.rows.size())&&picks.rows[i].value==answer?i:-1;
+  }
   wstring addressReceipt(const wstring& value)const{
-    if(editPending||!active||!codex||!navigation||chatOnly||asking||answer!=value||
-       (value.rfind(L"https://",0)!=0&&value.rfind(L"http://",0)!=0)||
-       turn.size()!=32||turn.find_first_not_of(L"0123456789abcdef")!=wstring::npos)return {};
-    int index=picks.rows.empty()?0:picks.current;
-    if(index<0||index>=5||(!picks.rows.empty()&&(index>=int(picks.rows.size())||picks.rows[index].value!=value)))return {};
+    int index=navigation&&value==answer?addressRow():-1;
+    if(index<0)return {};
     return L"ic\t"+turn+L"\t"+to_wstring(index);
   }
-  struct Previous {wstring body,spelling,answer,parent,dialogue;bool attach=false,asking=false;CommandChoices picks;bool rejected=false;} previous;
+  // The byte-mode fallback has the broker's URL status but no separate
+  // address frame. This shortcut never grants permission to edit the host.
+  // Both actions are mouse only. Candidate hits occupy 10 through 14.
+  static constexpr int generateButton=9,joinButton=15,pageRow=38;
+  static constexpr int maxSites=5,siteButton=20,clearSitesButton=25;
+  struct Site {wstring turn,value;int index;};
+  vector<Site> selection;
+  RECT generateBox={},joinBox={},siteBoxes[maxSites]={},clearSitesBox={};
+  wstring pageRequest;
+  static bool pageAction(int button){return button==generateButton||button==joinButton;}
+  static bool pageFrame(const wstring& wire){
+    if((wire.rfind(L"iZ\t",0)!=0&&wire.rfind(L"iw\t",0)!=0)||!turnAt(wire,3))return false;
+    if(wire.size()==35)return true; // older clients selected in the helper
+    if(wire[35]!=L'\t'||wire.size()<(wire[1]==L'Z'?102u:69u)||
+       wire.size()>36+33*maxSites||(wire.size()-36)%33)return false;
+    for(size_t i=36;i<wire.size();i+=33){
+      if(!turnAt(wire,i)||wire[i+32]<L'0'||wire[i+32]>L'4')return false;
+      for(size_t j=36;j<i;j+=33)if(!wire.compare(i,33,wire,j,33))return false;
+    }
+    return true;
+  }
+  bool canMakePage()const{
+    return (navigation||dialogue.rfind(L"网址 · ",0)==0)&&
+      dialogue.find(L" · 不保存")==wstring::npos&&dialogue.rfind(L"网页链接",0)!=0&&addressRow()>=0;
+  }
+  // Store the original offer even if a later batch repeats the same URL
+  // at a different index. Checking a URL never changes the active row.
+  bool siteChecked(const wstring& url)const{
+    return any_of(selection.begin(),selection.end(),[&](const Site& site){return site.value==url;});
+  }
+  bool toggleSite(int index){
+    if(!pageRequest.empty()||!canMakePage()||index<0||index>=maxSites||
+       index>=(picks.rows.empty()?1:int(picks.rows.size())))return false;
+    const auto& url=picks.rows.empty()?answer:picks.rows[index].value;
+    if(!addressValue(url))return false;
+    auto it=find_if(selection.begin(),selection.end(),[&](const Site& site){return site.value==url;});
+    if(it!=selection.end())selection.erase(it);
+    else if(selection.size()<maxSites)selection.push_back({turn,url,index});
+    else return false;
+    return true;
+  }
+  wstring selectionFrame()const{
+    if(selection.size()>maxSites)return {};
+    wstring refs;
+    for(const auto& site:selection){
+      if(site.turn.size()!=32||!turnAt(site.turn,0)||site.index<0||site.index>=maxSites)return {};
+      refs+=site.turn;refs+=wchar_t(L'0'+site.index);
+    }
+    return refs;
+  }
+  wstring pageWire(int button)const{
+    if(!pageAction(button)||!canMakePage()||(button==joinButton&&selection.size()<2))return {};
+    wstring wire=(button==joinButton?L"iZ\t":L"iw\t")+turn;
+    if(!selection.empty())wire+=L"\t"+selectionFrame();
+    return pageFrame(wire)?wire:wstring{};
+  }
+  bool samePageRequest()const{
+    return !pageRequest.empty()&&pageRequest==pageWire(pageRequest.rfind(L"iZ\t",0)==0?joinButton:generateButton);
+  }
+  bool beginPage(int button,bool mouse){
+    if(!mouse||!pageRequest.empty())return false;
+    pageRequest=pageWire(button);
+    return !pageRequest.empty();
+  }
+  static bool pageAccepted(int status,const wstring& reply,wstring& notice){
+    if(status==1&&reply==L"ok")return true;
+    notice=status==1&&reply.rfind(L"!\t",0)==0&&reply.size()>2?reply.substr(2):L"未能打开网页工具，请重试";
+    return false;
+  }
+  struct Previous {
+    wstring body,spelling,answer,parent,dialogue;bool attach=false,asking=false;CommandChoices picks;bool rejected=false;
+    size_t cursor=wstring::npos,mark=wstring::npos;
+    bool changingSites=false;
+  } previous;
   RECT follow={},chatBox={},rejectBox={};
   bool chatOnly=false;
   bool following()const{return !previous.answer.empty();}
@@ -129,13 +256,16 @@ struct WritingDraft {
   RECT action={},back={},attachment={},closeBox={},copyBox={};
   bool floating=false,parked=false,moving=false,positioned=false,dragged=false;
   POINT position={},grab={};
-  bool copy(HWND owner)const{
-    // Only an explicit click on Copy may write to the clipboard.
-    if(editPending)return false;
-    wstring value=answer.empty()?body+spelling:answer;
+  bool copy(HWND owner,bool selectionOnly=false)const{
+    // Only an explicit copy or cut may write to the clipboard.
+    if(editPending||(selectionOnly&&!hasSelection()))return false;
+    wstring value=selectionOnly?body.substr(rangeStart(),rangeEnd()-rangeStart()):answer.empty()?draftText():answer;
     if(value.empty())return false;
     wstring normalized;
-    for(auto c:value){if(c==L'\n')normalized+=L'\r';normalized+=c;}
+    for(auto c:value){
+      if(c==L'\n'&&(normalized.empty()||normalized.back()!=L'\r'))normalized+=L'\r';
+      normalized+=c;
+    }
     size_t bytes=(normalized.size()+1)*sizeof(wchar_t);
     auto block=GlobalAlloc(GMEM_MOVEABLE,bytes);if(!block)return false;
     auto buffer=GlobalLock(block);
@@ -147,19 +277,70 @@ struct WritingDraft {
     return copied;
   }
   bool append(const wstring& s){
-    if(body.size()+s.size()>limit)return false;
-    body+=s;offset=-1;return true;
+    if(retainedSize()+s.size()>limit)return false;
+    size_t at=rangeStart();
+    body.replace(at,rangeEnd()-at,s);
+    setCaret(at+s.size());return true;
   }
-  void erase(){
-    if(body.empty())return;
-    bool pair=IS_LOW_SURROGATE(body.back());
-    body.pop_back();
-    if(pair&&!body.empty()&&IS_HIGH_SURROGATE(body.back()))body.pop_back();
-    offset=-1;
+  // Only an explicitly submitted command may send the full body. Never
+  // send even a prefix or suffix of an oversized draft to autocomplete.
+  wstring completionContext()const{
+    if(body.size()>draftLimit)return {};
+    auto value=body.substr(0,rangeStart());
+    for(auto& c:value)if(c==L'\t'||c==L'\r'||c==L'\n')c=L' ';
+    return value;
   }
+  wstring commandBody()const{
+    // A pending syllable is resolved by the broker. The reserved form feed
+    // marks the insertion slot only when there is a suffix to preserve.
+    auto value=spelling.empty()?body:body.substr(0,rangeStart());
+    if(!spelling.empty()&&rangeEnd()<body.size()){
+      value+=L'\f';value.append(body,rangeEnd(),wstring::npos);
+    }
+    replace(value.begin(),value.end(),L'\t',L'\v');
+    return value;
+  }
+  // Send the selection OR the bounded neighbours of the insertion point.
+  // Never walk earlier layers or read the host application's field here.
+  wstring childContext(bool address)const{
+    wstring value;
+    if(hasSelection())value=L"S"+body.substr(rangeStart(),rangeEnd()-rangeStart());
+    else if(address)value=L"C\f";
+    else{
+      size_t at=caret(),start=at>240?at-240:0;
+      if(snap(body,start)!=start)++start;
+      value=L"C"+body.substr(start,at-start)+L"\f"+body.substr(at,snap(body,at+240)-at);
+    }
+    replace(value.begin(),value.end(),L'\t',L'\v');
+    return value;
+  }
+  wstring heading()const{
+    // The candidate strip only displays the tail. Measuring every suffix
+    // of a large paste in the paint loop would freeze the host application.
+    size_t end=rangeStart(),start=end>64?end-64:0;
+    if(start&&IS_LOW_SURROGATE(body[start]))++start;
+    auto value=body.substr(start,end-start);
+    for(auto& c:value)if(c==L'\t'||c==L'\r'||c==L'\n')c=L' ';
+    return (start?L"…":L"<")+value+L" ";
+  }
+  void erase(bool forward=false){
+    size_t a=rangeStart(),b=rangeEnd();
+    if(a==b){
+      if(forward)b=adjacent(b,true);
+      else a=adjacent(a,false);
+    }
+    body.erase(a,b-a);setCaret(a);
+  }
+  void eraseForward(){erase(true);}
   int hit(LPARAM coords)const{
     POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
     if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:0;
+    if(pageRequest.empty()){
+      for(int i=0;i<maxSites;i++)if(PtInRect(&siteBoxes[i],pt)&&canMakePage())return siteButton+i;
+      if(!selection.empty()&&PtInRect(&clearSitesBox,pt)&&canMakePage())return clearSitesButton;
+      if(selection.size()>=2&&PtInRect(&joinBox,pt)&&canMakePage())return joinButton;
+      if(PtInRect(&generateBox,pt)&&canMakePage())return generateButton;
+    }
     if(canReject()&&PtInRect(&rejectBox,pt))return 8;
     int row=picks.rowAt(pt);
     if(row>=0)return 10+row;
@@ -169,21 +350,29 @@ struct WritingDraft {
     offset=max(0,min(maxOffset,offset+amount));
   }
   // Only invoked by an explicit Ctrl+V while the prompt editor is open.
-  static wstring paste(HWND owner){
+  static wstring pastedText(const wchar_t* text,size_t size,wstring& error){
+    size_t n=0;while(n<size&&n<=limit&&text[n])n++;
+    if(n>limit){error=tooLong;return {};}
+    if(!n||n>=size)return {};
+    for(size_t i=0;i<n;++i){
+      auto c=text[i];
+      if(IS_HIGH_SURROGATE(c)&&i+1<n&&IS_LOW_SURROGATE(text[i+1])){++i;continue;}
+      if(IS_HIGH_SURROGATE(c)||IS_LOW_SURROGATE(c)||(c<32&&c!=L'\t'&&c!=L'\n'&&c!=L'\r')||(c>=0x7f&&c<=0x9f)){
+        error=L"含不支持的控制符或无效文字，未粘贴";return {};
+      }
+    }
+    return wstring(text,n);
+  }
+  static wstring paste(HWND owner,wstring& error){
     if(!OpenClipboard(owner))return {};
     struct Close { ~Close(){CloseClipboard();} } close;
     auto handle=GetClipboardData(CF_UNICODETEXT);
     if(!handle)return {};
-    size_t size=min(size_t(GlobalSize(handle)/sizeof(wchar_t)),limit+3);
+    size_t size=size_t(GlobalSize(handle)/sizeof(wchar_t));
     auto text=static_cast<const wchar_t*>(GlobalLock(handle));
     if(!text)return {};
     struct Unlock { HANDLE h;~Unlock(){GlobalUnlock(h);} } lock{handle};
-    size_t n=0;while(n<size&&text[n])n++;
-    if(!n||n>=size)return {};
-    wstring s(text,n);
-    for(auto& c:s)if(c<32)c=L' ';
-    if(s.size()>=2&&s.front()==L'<'&&s.back()==L'>')s=s.substr(1,s.size()-2);
-    return s;
+    return pastedText(text,size,error);
   }
   static wchar_t symbol(WPARAM k,bool shift){
     if(k>='0'&&k<='9')return shift?L")!@#$%^&*("[k-'0']:wchar_t(k);
@@ -211,24 +400,123 @@ struct WritingDraft {
   static constexpr UINT layout=DT_NOPREFIX|DT_WORDBREAK|DT_EDITCONTROL|DT_EXPANDTABS;
   // Hard-wrap long paths, URLs and unbroken identifiers too. The lines are
   // slices into the original text; leading/trailing spaces are never trimmed.
-  static vector<int> editLines(HDC dc,const wstring& value,int width){
+  // Long pasted scripts can be a single line or have thousands of lines.
+  // Cache display-only offsets so animation frames only paint visible rows.
+  wstring longPreview;
+  vector<int> longEnds,advances;
+  bool terminalPreview=false;
+  wstring previewText;
+  vector<int> previewEnds;
+  int previewWidth=0,previewHeight=0;
+  int longWidth=0,longHeight=0,preferredX=-1;
+  RECT draftView={};
+  bool atWrapEnd=false;
+  static vector<int> editLines(HDC dc,const wstring& value,int width,bool multiline=false,vector<int>* widths=nullptr){
     vector<int> ends;
+    if(widths)widths->assign(value.size(),0);
     for(int pos=0,posEnd=int(value.size());pos<posEnd;){
       int fit=0;SIZE extent={};
       int count=min(posEnd-pos,128);
-      if(!GetTextExtentExPointW(dc,value.data()+pos,count,max(1,width),&fit,nullptr,&extent))return {};
-      int end=pos+max(1,fit);
-      if(end<posEnd&&IS_HIGH_SURROGATE(value[end-1])&&IS_LOW_SURROGATE(value[end]))
+      if(pos+count<posEnd&&IS_HIGH_SURROGATE(value[pos+count-1]))--count;
+      if(multiline)for(int i=0;i<count;++i)
+        if(value[pos+i]==L'\r'||value[pos+i]==L'\n'){count=i;break;}
+      // GDI supplies row-relative cumulative advances in the same call
+      // that fits the line. Do not measure individual glyphs on click.
+      if(count&&!GetTextExtentExPointW(dc,value.data()+pos,count,max(1,width),&fit,
+                                        widths?widths->data()+pos:nullptr,&extent))return {};
+      int end=pos+(count?max(1,fit):0);
+      if(end>pos&&end<posEnd&&IS_HIGH_SURROGATE(value[end-1])&&IS_LOW_SURROGATE(value[end]))
         end+=end==pos+1?1:-1;
+      if(widths&&end>pos+fit){
+        if(!GetTextExtentPoint32W(dc,value.data()+pos,end-pos,&extent))return {};
+        (*widths)[end-1]=extent.cx;
+      }
+      if(multiline){
+        if(end<posEnd&&value[end]==L'\r')++end;
+        if(end<posEnd&&value[end]==L'\n')++end;
+      }
       ends.push_back(end);pos=end;
     }
+    // A terminal newline leaves a real, editable blank line.
+    if(multiline&&!value.empty()&&(value.back()==L'\r'||value.back()==L'\n'))ends.push_back(int(value.size()));
     return ends;
+  }
+  // Long replacements and scalar terminal commands are read-only. Cache
+  // their display offsets independently of the editable draft's caret.
+  const vector<int>& previewLines(HDC dc,const wstring& value,int width,int line){
+    if(previewWidth!=width||previewHeight!=line||previewText!=value||previewEnds.empty()){
+      previewEnds=editLines(dc,value,width);
+      previewText=value;previewWidth=width;previewHeight=line;
+    }
+    return previewEnds;
+  }
+  // Display offsets include the leading '<'. A soft wrap shares one text
+  // position between two rows. End and a click at the right edge belong to
+  // the preceding row, whereas Home on the next row stays on that row.
+  void resetCaretColumn(){preferredX=-1;atWrapEnd=false;}
+  int lineStart(int row)const{return row?longEnds[row-1]:0;}
+  int lineEnd(int row)const{
+    int end=longEnds[row],start=lineStart(row);
+    while(end>start&&(longPreview[end-1]==L'\r'||longPreview[end-1]==L'\n'))--end;
+    return end;
+  }
+  int caretRow()const{
+    int pos=1+int(caret());
+    auto it=atWrapEnd?lower_bound(longEnds.begin(),longEnds.end(),pos):upper_bound(longEnds.begin(),longEnds.end(),pos);
+    return min(int(it-longEnds.begin()),int(longEnds.size())-1);
+  }
+  int lineX(int row,int pos)const{return pos<=lineStart(row)?0:advances[pos-1];}
+  int nearestPosition(int row,int x)const{
+    int pos=max(1,lineStart(row)),end=lineEnd(row);
+    for(int next=pos+1;next<=end;++next){
+      if(snap(longPreview,next)!=size_t(next))continue;
+      if(x*2<lineX(row,pos)+lineX(row,next))break;
+      pos=next;
+    }
+    return pos;
+  }
+  void setRowPosition(int row,int pos){
+    setCaret(size_t(pos-1));
+    atWrapEnd=row+1<int(longEnds.size())&&pos==longEnds[row]&&pos==lineEnd(row);
+  }
+  bool draftVisible()const{
+    return active&&!editPending&&answer.empty()&&spelling.empty()&&picks.rows.empty()&&
+      !IsRectEmpty(&draftView)&&(body.empty()||(!longEnds.empty()&&longPreview.size()==body.size()+1));
+  }
+  bool inDraft(LPARAM coords)const{
+    POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
+    return draftVisible()&&PtInRect(&draftView,pt);
+  }
+  bool placeCaret(LPARAM coords){
+    // Only a drag that started in this draft can extend past its edges.
+    if(dragSelect?(floating||!draftVisible()):!inDraft(coords))return false;
+    if(body.empty()){setCaret(0);return true;}
+    int y=short(HIWORD(coords))-draftView.top+offset;
+    int row=y/longHeight;
+    if(y<0)setCaret(0);
+    else if(row>=int(longEnds.size()))setCaret(body.size());
+    else setRowPosition(row,nearestPosition(row,short(LOWORD(coords))-draftView.left));
+    return true;
+  }
+  bool moveLine(WPARAM key){
+    if((key!=VK_UP&&key!=VK_DOWN&&key!=VK_HOME&&key!=VK_END)||floating||!draftVisible())return false;
+    if(body.empty()){setCaret(0);return true;}
+    int row=caretRow();
+    if(key==VK_HOME||key==VK_END)setRowPosition(row,key==VK_HOME?max(1,lineStart(row)):lineEnd(row));
+    else{
+      int x=preferredX>=0?preferredX:lineX(row,1+int(caret()));
+      row=clamp(row+(key==VK_UP?-1:1),0,int(longEnds.size())-1);
+      setRowPosition(row,nearestPosition(row,x));
+      preferredX=x;
+    }
+    return true;
   }
   // Reserve the same area for every selection. No focusable second
   // window, no resize under the pointer, and no extra hit target.
   static constexpr int introHeight=86, companionHeight=56;
   int height(HWND window,int width,int dpi,bool talk)const{
     if(editPending){
+      if(editReplacement.size()>512)return 362;
       auto dc=GetDC(window);if(!dc)return 362;
       auto face=CreateFontW(-MulDiv(16,dpi,96),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
       auto old=SelectObject(dc,face);
@@ -237,14 +525,17 @@ struct WritingDraft {
       SelectObject(dc,old);DeleteObject(face);ReleaseDC(window,dc);
       return clamp(122+lines*25+(editReplacement.empty()?0:24),164,362);
     }
-    int extra=(canReject()?36:0)+(talk&&!picks.described()?companionHeight:0);
+    const bool pages=canMakePage();
+    int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
     if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
     if(answer.empty())return extra+(body.size()>38?216:154);
+    if(terminalPreview&&answer.size()>512)return extra+362;
     auto dc=GetDC(window);if(!dc)return 362+extra;
     auto font=CreateFontW(-MulDiv(16,dpi,96),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
     auto old=SelectObject(dc,font);
-    RECT area={0,0,max(1,width-MulDiv(53,dpi,96)),0};
-    DrawTextW(dc,answer.c_str(),-1,&area,layout|DT_CALCRECT);
+    RECT area={0,0,max(1,width-MulDiv(pages?76:53,dpi,96)),0};
+    if(terminalPreview)area.bottom=LONG(editLines(dc,answer,area.right).size())*MulDiv(22,dpi,96);
+    else DrawTextW(dc,answer.c_str(),-1,&area,layout|DT_CALCRECT);
     SelectObject(dc,old);DeleteObject(font);ReleaseDC(window,dc);
     return extra+min(362,max(164,120+MulDiv(area.bottom,96,dpi)));
   }
@@ -269,7 +560,7 @@ struct WritingDraft {
     RECT view={px(22),px(54),px(width-29),px(height-60)};
     const int left=px(83),line=px(25),gap=px(24),span=max(1,int(view.bottom-view.top));
     const auto before=editLines(dc,editOriginal,view.right-left);
-    const auto after=editLines(dc,editReplacement,view.right-left);
+    const auto& after=previewLines(dc,editReplacement,view.right-left,line);
     int content=int(before.size()+after.size())*line+(removing?0:gap);
     maxOffset=max(0,content-span);offset=clamp(offset,0,maxOffset);step=max(line,span-line);
     int saved=SaveDC(dc);
@@ -283,13 +574,14 @@ struct WritingDraft {
         SetTextColor(dc,replacement?green:red);
         DrawTextW(dc,replacement?L"改为":removing?L"删除":L"原文",-1,&tag,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
         SetTextColor(dc,ink);
-        int start=0;
-        for(int end:ends){
+        int top=y;
+        for(int i=max(0,(int(view.top)-top)/line);i<int(ends.size())&&top+i*line<view.bottom;++i){
+          int start=i?ends[i-1]:0,end=ends[i];
+          y=top+i*line;
           RECT area={left,y,view.right,y+line};
-          if(y<view.bottom&&y+line>view.top)
-            DrawTextW(dc,value.data()+start,end-start,&area,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
-          start=end;y+=line;
+          DrawTextW(dc,value.data()+start,end-start,&area,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
         }
+        y=top+int(ends.size())*line;
       };
       block(editOriginal,before,false);
       if(!removing){
@@ -328,6 +620,9 @@ struct WritingDraft {
             const wstring& notice,const BuddySpeech& voice,RECT& art,const ShortcutMap& shortcuts){
     HDC dc=canvas.dc;
     const bool ready=!answer.empty();
+    const bool enteringDraft=IsRectEmpty(&draftView);
+    draftView=generateBox=joinBox=clearSitesBox={};
+    for(auto& box:siteBoxes)box={};
     const auto& skin=canvas.skin;
     const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),accent=skin.label(RGB(142,65,28)),green=RGB(64,98,49);
     canvas.panel(rect,0,skin.border());
@@ -335,11 +630,21 @@ struct WritingDraft {
     canvas.panel(inner,px(12),skin.paper(),skin.wash());
     SetBkMode(dc,TRANSPARENT);
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
-    text(picks.scripts?L"JS 命令":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,width-(canAttach?265:132),42,16,ink,700);
+    int titleEnd=width-(canAttach?265:132);
+    if(nested()){
+      // Keep the destination visible in draft, preview and candidate states.
+      auto level=L"第 "+to_wstring(depth)+L" 层";
+      if(titleEnd>=202){
+        text(L"子指令",40,0,95,42,16,ink,700);
+        int right=min(215,titleEnd);
+        canvas.panel({px(99),px(8),px(right),px(34)},px(9),skin.soft(0xF6E9D6));
+        text(level+(replacing?L" · 替换选区":L" · 插入文字"),99,8,right,26,12,accent,600,true);
+      }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
+    }else text(picks.scripts?L"JS 命令":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
-    const bool offer=codex&&!navigation&&field!=L'u'&&!waiting&&width>=(canAttach?480:355)&&
+    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&width>=(canAttach?480:355)&&
                      (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
-    if(ready&&!waiting&&!asking&&!turn.empty()&&width>=(canAttach?464:340)){
+    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&width>=(canAttach?464:340)){
       int x=offer?109:119,r=offer?153:191;
       follow={px(x),px(8),px(r),px(34)};
       canvas.panel(follow,px(9),skin.selected(0xFCE4BA));
@@ -370,41 +675,100 @@ struct WritingDraft {
     canvas.panel({px(width-123),px(8),px(width-41),px(33)},px(9),0xEAF0DF);
     text(codex?L"Codex 云端":L"本机千问",width-123,8,width-41,25,12,green,600,true);
     int top=44,base=height-50;
+    const bool pages=canMakePage();
     rejectBox={};
-    if(canReject()){
-      base-=36;
-      if(!waiting&&!floating){
-        int y=base+4;
-        rejectBox={px(12),px(y),px(width-12),px(y+30)};
-        canvas.panel(rejectBox,px(9),skin.soft(0xF7EDDF));
-        canvas.panel({px(19),px(y+5),px(41),px(y+25)},px(6),skin.paper(0xFFF9F1));
-        auto reject=shortcuts.label(Shortcut::Reject);
-        text(reject.size()==1?reject:L"…",19,y+4,41,22,13,muted,600,true);
-        text(L"都不是我想要的",51,y,width-122,30,14,ink,500);
-        text(L"补充要求  ›",width-119,y,width-15,30,13,accent,600,true);
+    // Keep the two toolbar rows in place while checking URLs. The join
+    // action takes half of the generation row only once there are two.
+    bool compact=pages&&base-36-pageRow<top+(picks.rows.empty()?42:18*int(picks.rows.size()));
+    int barHeight=compact?24:30;
+    if(pages){
+      base-=compact?30:pageRow;
+      if(!waiting){
+        const int y=base+4,middle=width/2,h=compact?24:32;
+        const bool pending=!pageRequest.empty(),joining=pageRequest.rfind(L"iZ\t",0)==0;
+        int left=12;
+        if(selection.size()>=2){
+          RECT join={px(left),px(y),px(middle-4),px(y+h)};
+          if(!pending)joinBox=join;
+          canvas.panel(join,px(9),pending?skin.soft(0xF6E9D6):skin.accent(0x9D471F));
+          text(joining?L"正在打开…":L"拼接原网页",left,y,middle-4,h,14,pending?muted:RGB(255,255,255),600,true);
+          left=middle+4;
+        }
+        RECT generate={px(left),px(y),px(width-12),px(y+h)};
+        if(!pending)generateBox=generate;
+        canvas.panel(generate,px(9),pending?skin.soft(0xF6E9D6):skin.selected(0xFCE4BA));
+        text(pending&&!joining?L"正在打开…":L"AI 生成网页",left,y,width-12,h,14,pending?muted:accent,600,true);
       }
     }
+    if(canReject()){
+      base-=barHeight+6;
+      int y=base+4,right=width-12;
+      if(!waiting&&pages){
+        const bool any=!selection.empty();
+        int x=right-(any?105:69);
+        RECT counter={px(x),px(y),px(right),px(y+barHeight)};
+        if(any&&pageRequest.empty())clearSitesBox=counter;
+        canvas.panel(counter,px(9),any?skin.soft(0xF6E9D6):skin.wash(0xFFF6E7));
+        text(L"已选 "+to_wstring(selection.size())+(any?L" · 清空":L""),x,y,right,barHeight,13,any?accent:muted,600,true);
+        right=x-8;
+      }
+      if(!waiting&&!floating){
+        rejectBox={px(12),px(y),px(right),px(y+barHeight)};
+        canvas.panel(rejectBox,px(9),skin.soft(0xF7EDDF));
+        int keyTop=y+(barHeight-20)/2;
+        canvas.panel({px(19),px(keyTop),px(41),px(keyTop+20)},px(6),skin.paper(0xFFF9F1));
+        auto reject=shortcuts.label(Shortcut::Reject);
+        text(reject.size()==1?reject:L"…",19,keyTop-1,41,22,13,muted,600,true);
+        if(pages)text(L"换一批",51,y,102,barHeight,14,ink,600);
+        else{
+          text(L"都不是我想要的",51,y,right-(right>=270?110:6),30,14,ink,500);
+          if(right>=270)text(L"补充要求  ›",right-107,y,right-3,30,13,accent,600,true);
+        }
+      }
+      if(!waiting&&pages){
+        auto tip=selection.size()>=2?L"保留已选网址":right<232&&!floating?L"选 2 个可拼接":L"勾选 2 个网址可拼接";
+        text(tip,floating?12:max(103,right-145),y,right-6,barHeight,12,muted,400,true);
+      }
+    }
+    // On short monitors, reserve all five number targets before the preview.
+    const int rowStep=pages&&!picks.rows.empty()?clamp((base-top)/int(picks.rows.size()),14,36):36;
+    const int rowHeight=rowStep-(rowStep<18?1:2),badge=min(22,rowHeight),badgeTop=(rowHeight-badge)/2;
+    auto checkbox=[&](int index,const wstring& url,int y,int h){
+      if(index>=maxSites||!addressValue(url))return;
+      bool checked=siteChecked(url);
+      int side=min(18,h-2),x=28-side/2,t=y+(h-side)/2;
+      if(pageRequest.empty())siteBoxes[index]={px(12),px(y),px(44),px(y+h)};
+      canvas.panel({px(x),px(t),px(x+side),px(t+side)},px(5),
+        checked?skin.accent(0x9D471F):skin.border(0xC88F59));
+      if(checked)text(L"✓",x,t-1,x+side,side+1,side-2,RGB(255,255,255),700,true,L"Segoe UI Symbol");
+      else canvas.panel({px(x+1),px(t+1),px(x+side-1),px(t+side-1)},px(4),skin.paper(0xFFFEFB));
+    };
+    int num=pages?48:19;
     for(int i=0;i<int(picks.rows.size());i++){
       auto& row=picks.rows[i];
       const bool chosen=picks.current==i;
-      int y=top+i*36;
-      row.hit={px(12),px(y),px(width-12),px(y+34)};
+      int y=top+i*rowStep;
+      row.hit={px(12),px(y),px(width-12),px(y+rowHeight)};
       canvas.panel(row.hit,px(9),chosen?skin.selected(0xFFDF9F):skin.wash(0xFFF6E7));
-      canvas.panel({px(19),px(y+6),px(41),px(y+28)},px(7),chosen?skin.accent(0xA64B20):skin.soft(0xF5E5D2));
-      text(to_wstring(i+1),19,y+6,41,22,13,chosen?RGB(255,255,255):accent,600,true);
+      if(pages){
+        checkbox(i,row.value,y,rowHeight);
+        row.hit.left=px(44);
+      }
+      canvas.panel({px(num),px(y+badgeTop),px(num+22),px(y+badgeTop+badge)},px(7),chosen?skin.accent(0xA64B20):skin.soft(0xF5E5D2));
+      text(to_wstring(i+1),num,y+badgeTop,num+22,badge,13,chosen?RGB(255,255,255):accent,600,true);
       if(picks.scripts){
         text(row.label.empty()?L"命令 "+to_wstring(i+1):row.label,51,y,width-123,34,15,ink,chosen?600:400);
         text(L"JS · "+to_wstring(row.value.size())+L" 字符",width-118,y,width-18,34,12,muted,500,true);
         continue;
       }
-      int x=51;
+      int x=num+32;
       if(!row.label.empty()){
-        x=min(204,width/2);
-        text(row.label,51,y,x-8,34,14,ink,600);
+        x=min(num+185,width/2);
+        text(row.label,num+32,y,x-8,rowHeight,14,ink,600);
       }
-      text(row.value,x,y,width-22,34,row.label.empty()?15:13,chosen?ink:muted,chosen?600:400);
+      text(row.value,x,y,width-22,rowHeight,row.label.empty()?15:13,chosen?ink:muted,chosen?600:400);
     }
-    if(!picks.rows.empty())top+=36*int(picks.rows.size())+4;
+    if(!picks.rows.empty())top+=rowStep*int(picks.rows.size())+4;
     // A fixed-height speech row leaves the number keys, hit boxes and
     // answer viewport independent of the length of the current reaction.
     art={};
@@ -432,7 +796,7 @@ struct WritingDraft {
       if(voice.enabled)text(voice.line,164,y+5,width-22,24,13,muted,400);
       auto face=font(14,400);auto old=SelectObject(dc,face);
       SetTextColor(dc,ink);
-      const auto& description=!row.intro.empty()?row.intro:!row.label.empty()?row.label:picks.scripts?wstring(L"仅填入 Console，不会自动执行。"):row.value;
+      const auto& description=!row.intro.empty()?row.intro:!row.label.empty()?row.label:picks.scripts&&!nested()?wstring(L"仅填入 Console，不会自动执行。"):row.value;
       RECT area={px(95),px(y+29),px(width-23),px(y+h-4)},measured=area;
       constexpr UINT flags=DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL;
       DrawTextW(dc,description.c_str(),-1,&measured,flags|DT_CALCRECT);
@@ -448,38 +812,100 @@ struct WritingDraft {
       text(voice.line,84,base+12,right-9,34,14,ink,400);
     }
     bool empty=body.empty()&&spelling.empty();
-    if(picks.rows.empty()||picks.preview()){
+    if(picks.rows.empty()||(picks.preview()&&(!pages||base-top>=42))){
       canvas.panel({px(12),px(top),px(width-12),px(base)},px(9),skin.border(0xF2E1CA));
       canvas.panel({px(13),px(top+1),px(width-13),px(base-1)},px(8),skin.paper(0xFFFEFB));
       RECT viewport={px(24),px(top+10),px(width-29),px(base-10)};
+      if(pages&&picks.rows.empty()){
+        checkbox(0,answer,top+4,34);
+        viewport.left=px(47);
+      }
       int span=max(1,int(viewport.bottom-viewport.top));
       int saved=SaveDC(dc);
       IntersectClipRect(dc,viewport.left,viewport.top,viewport.right,viewport.bottom);
-      if(picks.scripts){
-        auto& row=picks.rows[picks.current];
-        auto face=CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas");
+      const bool draft=!ready&&picks.rows.empty();
+      if(draft&&active&&!waiting&&spelling.empty()&&(!floating||!empty))draftView=viewport;
+      const bool editable=!floating&&!IsRectEmpty(&draftView);
+      const int stroke=max(1,px(2));
+      // The TSF host keeps focus and owns the system caret. Paint the draft
+      // caret in the clipped back buffer, without inserting a glyph into it.
+      auto paintCaret=[&](int x,int y){
+        x=min(x,int(viewport.right)-stroke);
+        RECT bar={x,y+px(2),x+stroke,y+px(20)};
+        SetDCBrushColor(dc,accent);
+        FillRect(dc,&bar,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+      };
+      const bool terminal=terminalPreview&&ready&&picks.rows.empty();
+      if(terminal||picks.scripts||(draft&&!empty)){
+        auto face=picks.scripts?CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas"):font(16,400);
         auto old=SelectObject(dc,face);SetTextColor(dc,RGB(57,56,65));
-        int line=px(20),wrap=viewport.right-viewport.left;
-        if(row.ends.empty()||row.wrapWidth!=wrap||row.lineHeight!=line){
-          row.ends=editLines(dc,row.value,wrap);
-          row.wrapWidth=wrap;row.lineHeight=line;
+        int line=max(1,px(picks.scripts?20:22)),wrap=viewport.right-viewport.left-(draft?stroke:0);
+        if(draft){
+          auto value=L"<"+draftText()+(waiting?L">":L"");
+          replace(value.begin(),value.end(),L'\t',L'　');
+          if(longWidth!=wrap||longHeight!=line||longPreview!=value||longEnds.empty()){
+            longPreview=move(value);longWidth=wrap;longHeight=line;
+            longEnds=editLines(dc,longPreview,wrap,true,&advances);
+            if(editable)revealCaret=true;
+          }
+          SetTextColor(dc,ink);
+        }else if(terminal){
+          SetTextColor(dc,ink);
+        }else{
+          auto& row=picks.rows[picks.current];
+          if(row.ends.empty()||row.wrapWidth!=wrap||row.lineHeight!=line){
+            row.ends=editLines(dc,row.value,wrap);
+            row.wrapWidth=wrap;row.lineHeight=line;
+          }
         }
+        const auto& ends=draft?longEnds:terminal?previewLines(dc,answer,wrap,line):picks.rows[picks.current].ends;
+        const auto& value=draft?longPreview:terminal?answer:picks.rows[picks.current].value;
         // Code may be one unbroken token. Draw only visible hard-wrapped
         // slices. The inserted value has no display-only line separators.
-        maxOffset=max(0,int(row.ends.size())*line-span);
+        maxOffset=max(0,int(ends.size())*line-span);
+        if(draft&&offset<0)offset=maxOffset;
         offset=clamp(offset,0,maxOffset);step=max(line,span-line);
+        const int current=editable&&!ends.empty()?caretRow():-1;
+        // Only an edit or a caret move should undo manual scrolling.
+        if(current>=0&&(enteringDraft||revealCaret)){
+          int topY=current*line;
+          offset=clamp(offset,max(0,topY+min(line,span)-span),min(topY,maxOffset));
+          revealCaret=false;
+        }
+        const int from=1+int(rangeStart()),to=1+int(rangeEnd());
+        const auto fill=skin.selected(0xFFDF9F);
         int y=viewport.top-offset%line;
-        for(int i=offset/line;i<int(row.ends.size())&&y<viewport.bottom;++i,y+=line){
-          int start=i?row.ends[i-1]:0;
+        for(int i=offset/line;i<int(ends.size())&&y<viewport.bottom;++i,y+=line){
+          int start=i?ends[i-1]:0,end=draft?lineEnd(i):ends[i];
           RECT slice={viewport.left,y,viewport.right,y+line};
-          DrawTextW(dc,row.value.data()+start,row.ends[i]-start,&slice,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+          if(editable&&from<to&&from<ends[i]&&to>start){
+            int left=viewport.left+lineX(i,max(from,start));
+            int right=viewport.left+lineX(i,min(to,end));
+            if(to>end&&ends[i]>end)right+=px(6); // selected line break
+            RECT highlight={left,y,right,y+line};
+            SetDCBrushColor(dc,RGB(fill>>16,fill>>8,fill));
+            FillRect(dc,&highlight,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+          }
+          if(end>start)DrawTextW(dc,value.data()+start,end-start,&slice,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+          if(i==current)paintCaret(viewport.left+lineX(i,1+int(caret())),y);
         }
         SelectObject(dc,old);DeleteObject(face);
       }else{
-        wstring value=ready?answer:empty?(rejected?L"你更想要什么样的？补充一句，我换个方向找。":previous.asking?previous.answer:following()?L"接着上一条问，例如“再简短一点”":L"输入要求，例如“生成一首诗歌”"):L"<"+body+spelling+(waiting?L">":floating?L"":L"│");
+        wstring value;
+        if(ready)value=answer;
+        else if(nested())value=replacing?L"说明怎样修改选中的文字，例如“再简短一点”":L"输入子指令，选好结果后填回上层";
+        else if(rejected)value=L"你更想要什么样的？补充一句，我换个方向找。";
+        else if(previous.asking)value=previous.answer;
+        else if(following())value=L"接着上一条问，例如“再简短一点”";
+        else value=L"输入要求，或按 "+shortcuts.label(Shortcut::Command)+L" 插入子指令";
         auto face=font(16,400);auto old=SelectObject(dc,face);
         SetTextColor(dc,empty?skin.label(RGB(155,124,96)):ink);
         RECT content=viewport;
+        if(editable){
+          content.left+=px(4);
+          if(revealCaret||enteringDraft)offset=0;
+          revealCaret=false;
+        }
         DrawTextW(dc,value.c_str(),-1,&content,layout|DT_CALCRECT);
         maxOffset=max(0,int(content.bottom-content.top)-span);
         if(offset<0)offset=maxOffset;
@@ -487,12 +913,13 @@ struct WritingDraft {
         step=max(px(22),span-px(26));
         content.right=viewport.right;OffsetRect(&content,0,-offset);
         DrawTextW(dc,value.c_str(),-1,&content,layout);
+        if(editable)paintCaret(viewport.left,content.top);
         SelectObject(dc,old);DeleteObject(face);
       }
       RestoreDC(dc,saved);
       if(maxOffset){
-        int thumb=max(px(14),int(span*span/(maxOffset+span)));
-        int y=int(viewport.top)+(span-thumb)*offset/maxOffset;
+        int thumb=max(px(14),MulDiv(span,span,maxOffset+span));
+        int y=int(viewport.top)+MulDiv(span-thumb,offset,maxOffset);
         canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),skin.border(0xCD9B6B));
       }
     }else offset=maxOffset=step=0;
@@ -503,12 +930,23 @@ struct WritingDraft {
     if(ready){
       hint=esc+L" 取消";
       if(maxOffset)hint=key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 滚动   "+hint;
-      if(!turn.empty())hint=dialogue;
+      if(nested())hint=esc+L" 取消并返回上层";
+      else if(!turn.empty())hint=dialogue;
       if(!picks.rows.empty()){
         auto slots=shortcuts.picks(unsigned(picks.rows.size()));
         if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.current));
-        hint=picks.scripts?slots+L" 选择 · 仅填入，不执行":slots+L" 选择   "+key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 切换";
+        if(nested())hint=slots+L" 选择   "+esc+L" 返回上层";
+        else hint=picks.scripts?slots+L" 选择 · 仅填入，不执行":slots+L" 选择   "+key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 切换";
       }
+    }else if(nested()){
+      if(waiting)hint=L"正在生成子指令结果…";
+      else{
+        if(replacing)hint=L"附上层选区";
+        else if(hasParentText&&!navigation&&field!=L'u')hint=L"附上层光标附近文字";
+        else hint=attach?L"本层文字":L"仅本层文字";
+        if(attach)hint+=L"和整窗截图";
+      }
+      hint+=L"   "+esc+L" 取消并返回上层";
     }else if(waiting){
       hint=field==L'u'?L"正在查找并核对网址…":attach?L"Codex 正在结合窗口截图处理…":codex?L"Codex 正在处理指令…":L"千问正在处理指令…";
     }else{
@@ -517,19 +955,21 @@ struct WritingDraft {
       if(field==L'u')hint=L"仅文字 · 查找网页，确认后填入";
       if(following())hint=(previous.asking?L"回答后按 "+generate:wstring(L"继续追问"))+(attach?L" · 附新截图   ":L" · 仅文字   ")+esc+L" 返回";
       if(following()&&rejected)hint=generate+(attach?L" 附新截图继续   ":L" 继续   ")+esc+L" 返回原选项";
+      if(chatOnly)hint=attach?L"附整窗截图 · 仅聊天，不上屏":L"仅文字 · 仅聊天，不上屏";
+      if(codex&&editContext&&!chatOnly&&!navigation)
+        hint=attach?L"可附选区或光标前文字及整窗截图":L"可附选区或光标前文字";
     }
-    if(!ready&&chatOnly&&!waiting)hint=attach?L"附整窗截图 · 仅聊天，不上屏":L"仅文字 · 仅聊天，不上屏";
-    if(!ready&&!waiting&&codex&&editContext&&!chatOnly&&!navigation)
-      hint=attach?L"可附选区或光标前文字及整窗截图":L"可附选区或光标前文字";
     int y=height-42;
-    if(floating&&(!ready||dialogue.empty()))hint=waiting?L"后台生成中 · 可切换软件":ready?L"可拖动标题栏 · 回原窗口上屏":L"草稿已保留 · 回原窗口继续";
-    if(navigation&&!ready&&waiting)hint=L"地址栏 · 仅文字 · 正在查找并核对网址…";
+    if(floating&&(!ready||dialogue.empty()||nested()))
+      hint=waiting?L"后台生成中 · 可切换软件":!ready?L"草稿已保留 · 回原窗口继续":nested()?L"回原窗口后可填回上层":L"可拖动标题栏 · 回原窗口上屏";
+    if(!nested()&&navigation&&!ready&&waiting)
+      hint=previous.changingSites?L"正在换一批 · 已选 "+to_wstring(selection.size())+L" 个网址":L"地址栏 · 仅文字 · 正在查找并核对网址…";
     if(!waiting){
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
-      auto verb=asking?L"回答":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
-      text(floating?L"回原窗口":(binding.size()>5?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
+      auto verb=nested()&&ready?L"填回上层":asking?L"回答":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
+      text(floating?L"回原窗口":(binding.size()>(nested()&&ready?3u:5u)?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
     }
     if((ready&&!floating)||waiting){
       int x=width-(waiting?94:212);

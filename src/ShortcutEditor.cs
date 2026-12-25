@@ -48,8 +48,8 @@ namespace EeveeIme{
     }
     void CloseShortcutPage(){
       StopRecording();
-      Page("SettingsPage");
-      B("ShortcutSettings").Focus();
+      GoHub(keysOrigin);
+      if(currentPage=="InputPage")B("ShortcutSettings").Focus();
     }
 
     void RenderBindings(){

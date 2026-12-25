@@ -9,7 +9,7 @@ struct FieldEdit {
   static constexpr LONG limit=512;
   static constexpr size_t replacementLimit=8000;
   wstring text;
-  bool selection=false,consoleScript=false,completeLine=false,requireLine=false;
+  bool selection=false,consoleScript=false,terminalCommand=false,completeLine=false,requireLine=false;
   LONG position=-1;
   ComPtr<ITfContext> document;
 
@@ -102,7 +102,7 @@ struct FieldEdit {
   }
   bool matches(const wstring& oldText,const wstring& replacement)const{
     if(oldText.empty()||oldText.size()>text.size()||oldText==replacement||
-       replacement.size()>(consoleScript?ConsoleWire::commandLimit:replacementLimit)||!plain(replacement))return false;
+       replacement.size()>(consoleScript?ConsoleWire::commandLimit:terminalCommand?TerminalWire::commandLimit:replacementLimit)||!plain(replacement))return false;
     if(requireLine&&(!completeLine||oldText!=text))return false;
     const size_t first=text.size()-oldText.size();
     return (!selection||!first)&&text.compare(first,oldText.size(),oldText)==0&&

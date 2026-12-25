@@ -85,7 +85,8 @@ namespace EeveeIme{
       if(string.IsNullOrWhiteSpace(text))return false;
       if(consoleCode)return t!=null&&CocosFocus.IsApp(t.App)&&t.Field==FieldKind.Text&&
         t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.MaxCommandLimit);
-      if(t!=null&&TerminalCommand.Host(t.App,t.Field)!=null)return TerminalCommand.SingleLine(text);
+      var terminal=t==null?null:TerminalCommand.Host(t.App,t.Field);
+      if(terminal!=null)return TerminalCommand.SingleLine(text,terminal=="CMD"?TerminalCommand.CmdLine:TerminalCommand.Limit);
       if(text.Length>300)return false;
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
       return true;

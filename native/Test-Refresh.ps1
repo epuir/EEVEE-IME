@@ -33,7 +33,9 @@ try{
     $bridge="EeveeBridge-$arch.dll"
     Copy-Item -LiteralPath (Join-Path $Current $bridge) -Destination $dir.FullName
     Write-Output "Checking $arch in a single TSF document"
-    & "$root\tmp\tsf\$arch\Check.exe" "$dir\$bridge" reload $files[0] $files[1]
+    # TSF can also have the installed engine loaded. Match the test copies
+    # by absolute path so the installed copy cannot satisfy a reload check.
+    & "$root\tmp\tsf\$arch\Check.exe" "$dir\$bridge" reload (Join-Path $dir.FullName $files[0]) (Join-Path $dir.FullName $files[1])
     if($LASTEXITCODE){throw "Hot update check failed for $arch"}
   }
 }finally{Pop-Location}

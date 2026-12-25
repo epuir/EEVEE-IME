@@ -114,6 +114,8 @@ namespace EeveeIme {
 #if CHECK
     internal Func<string,string,byte[],CancellationToken,Action<string>,Task<string>> TestCodex;
     internal ProjectContext.Agent TestAgent;
+    internal LongText TestDocuments;
+    internal Action<string> TestStream;
     internal PublicSearch TestSearch,TestNavigation;
     internal Task WarmTestNavigation(){
       if(navigationWorker==null)navigationWorker=new CodexText();
@@ -121,13 +123,13 @@ namespace EeveeIme {
     }
     internal Func<bool> TestSendGuard;
 #endif
-    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false){
+    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false){
       cancellation.ThrowIfCancellationRequested();
       profile.Validate();
       if(canSend!=null&&!canSend())throw new InvalidOperationException(CodexText.Changed);
       if(profile.Codex()){
 #if CHECK
-        TestAgent=agent;TestSearch=search;TestSendGuard=canSend;
+        TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestStream=streamText;
         if(search?.LinkOnly==true)TestNavigation=search;
         if(TestCodex!=null)return await TestCodex(instruction,content,preview,cancellation,onLines).ConfigureAwait(false);
 #endif
@@ -137,15 +139,15 @@ namespace EeveeIme {
           if((useNavigationWorker||search?.LinkOnly==true)&&codex!=null){
             if(navigationWorker==null)navigationWorker=new CodexText();
             worker=navigationWorker;
-          }else if((agent!=null||search!=null)&&codex!=null){
+          }else if((agent!=null||search!=null||documents!=null||streamText!=null)&&codex!=null){
             if(projectWorker==null)projectWorker=new CodexText();
             worker=projectWorker;
           }else worker=codex;
         }
-        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail).ConfigureAwait(false);
+        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand).ConfigureAwait(false);
         // Only a connection test for a provider that has not been saved yet.
         using(var test=new CodexText())
-          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail).ConfigureAwait(false);
+          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand).ConfigureAwait(false);
       }
       if(effort!=Thinking.Off&&(profile.Provider!=1||profile.Model!="deepseek-v4-pro"||preview!=null))
         throw new InvalidOperationException("深度推理仅使用 DeepSeek Pro 文字接口");
