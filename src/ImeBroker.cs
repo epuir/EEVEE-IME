@@ -171,7 +171,10 @@ namespace EeveeIme {
           var message=Encoding.Unicode.GetString(bytes,0,n);
           if(message.Length>Writing.PacketLimit&&!message.StartsWith(LongReply.Prefix,StringComparison.Ordinal)&&
              !(message.StartsWith("i~E",StringComparison.Ordinal)&&message.IndexOf(LongReply.Prefix,StringComparison.Ordinal)==5))return;
-          if(message.StartsWith("it\t",StringComparison.Ordinal)){
+          // A chat transfer has an exact turn ID, while --task includes a verb.
+          if(message.StartsWith("it\t",StringComparison.Ordinal)&&
+             !(message.Length>=35&&Guid.TryParseExact(message.Substring(3,32),"N",out _)&&
+               (message.Length==35||message.IndexOf("\t@pics:",StringComparison.Ordinal)==35))){
             timeout.CancelAfter(8000);
             await AnswerTask(channel,message.Substring(3),timeout.Token).ConfigureAwait(false);
             return;
@@ -209,8 +212,18 @@ namespace EeveeIme {
             var pid=AppScope.CallerId(channel);
             if(pid==0)return;
             var originApp=AppScope.FromProcess(pid);
-            var previous=taskBook.Dialogues.Transfer(taskBook.ForTurn(originApp,message.Substring(3)),pid.ToString(),originApp,message.Substring(3));
-            var ack=Encoding.Unicode.GetBytes(await OpenChat(previous,timeout.Token).ConfigureAwait(false));
+            timeout.CancelAfter(15000);
+            var id=message.Substring(3,32);
+            var previous=taskBook.Dialogues.Transfer(taskBook.ForTurn(originApp,id),pid.ToString(),originApp,id);
+            string opened;
+            try{
+              if(previous!=null&&message.Length>35){
+                if(previous.Navigation||!profile.Codex())throw new InvalidOperationException("当前聊天不支持附件");
+                previous.Pictures=DraftPictures.Read(pid,message.Substring(36),timeout.Token);
+              }
+              opened=await OpenChat(previous,timeout.Token).ConfigureAwait(false);
+            }catch(InvalidOperationException e){opened="!\t"+e.Message;}
+            var ack=Encoding.Unicode.GetBytes(opened);
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
@@ -253,7 +266,10 @@ namespace EeveeIme {
             WindowShot origin=null;
             var fields=message.Split('\t');
             int at=scoped?6:dialogue?5:4;
-            if(fields.Length!=at+(illustrated||scoped?2:0)+(positioned?1:0))return;
+            int expected=at+(illustrated||scoped?2:0)+(positioned?1:0);
+            bool interactive=scoped&&supportsChat&&requestedEffort.HasValue&&nested==null;
+            if(!TerminalContext.Parse(fields,expected,out var terminalMode,out var manual)||
+               !interactive&&(manual||terminalMode.HasValue))return;
             string parent=dialogue?fields[4]:"";
             if(!Discussion.ReadParent(ref parent,chat))return;
             var caller=AppScope.CallerId(channel);
@@ -265,6 +281,17 @@ namespace EeveeIme {
               else{
                 if(positioned)origin.SetSelection(fields[at+2]);
                 kind=await origin.Field(kind,timeout.Token).ConfigureAwait(false);
+              }
+            }
+            if(manual){
+              try{
+                if(!profile.Codex()||kind==FieldKind.Address||kind==FieldKind.Protected)
+                  throw new InvalidOperationException("地址栏、受保护输入框或当前模型不支持图片，未发送");
+                chat.Pictures=DraftPictures.Read(caller,fields[expected],timeout.Token);
+              }catch(InvalidOperationException e){
+                var failure=Encoding.Unicode.GetBytes("!\t"+e.Message);
+                await channel.WriteAsync(failure,0,failure.Length,timeout.Token).ConfigureAwait(false);
+                return;
               }
             }
             if((fieldStatus||nested!=null)&&kind==FieldKind.Address){
@@ -279,11 +306,18 @@ namespace EeveeIme {
               };
             }
             var appName=AppScope.FromProcess(caller);
-            terminalClient=terminalClient&&nested==null&&scoped&&TerminalCommand.Host(appName,kind)!=null;
+            bool terminalHost=TerminalCommand.Host(appName,kind)!=null;
+            terminalClient=terminalClient&&nested==null&&scoped&&terminalHost;
             var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview}:null;
             Action endProgress=null;
-            if(terminalClient&&teamClient&&profile.Codex()){
-              timeout.CancelAfter(900000);
+            bool reports=terminalClient&&teamClient&&profile.Codex();
+            if(terminalClient){
+              int pipeMs=reports?900000:300000;
+              var clock=Stopwatch.StartNew();
+              timeout.CancelAfter(pipeMs);
+              submission.RemainingMs=()=>pipeMs-(int)clock.ElapsedMilliseconds-5000;
+            }
+            if(reports){
               var gate=new object();
               long next=0;
               string phase=null;
@@ -305,7 +339,7 @@ namespace EeveeIme {
                   catch(IOException){timeout.Cancel();throw new OperationCanceledException(token);}
                 }
               };
-            }else if(terminalClient)timeout.CancelAfter(300000);
+            }
             jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
@@ -315,6 +349,9 @@ namespace EeveeIme {
                 await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
                   parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
                   jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,submission:submission,longText:longText,
+                  terminalOrigin:interactive&&terminalHost?origin:null,terminalMode:terminalMode,
+                  sheetOrigin:interactive&&SheetCommand.Host(appName)?origin:null,
+                  editorOrigin:interactive?origin:null,
                   allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
                   edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
             }finally{endProgress?.Invoke();}

@@ -93,7 +93,7 @@
        <WrapPanel Name="Files"/>
       </ScrollViewer>
       <Grid>
-       <TextBlock Name="Hint" Text="输入消息，或拖入文本、代码文件…" Foreground="{DynamicResource Muted}" Margin="2,2" IsHitTestVisible="False"/>
+       <TextBlock Name="Hint" Text="输入消息，粘贴图片或拖入图片、文本和代码…" Foreground="{DynamicResource Muted}" Margin="2,2" IsHitTestVisible="False"/>
        <TextBox Name="Input" MinHeight="50" MaxHeight="160" TextWrapping="Wrap" AcceptsReturn="True" AcceptsTab="True"
          VerticalScrollBarVisibility="Auto" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}"
          FontSize="15" Padding="0" CaretBrush="{DynamicResource Accent}" SelectionBrush="{DynamicResource Highlight}" FocusVisualStyle="{x:Null}"/>
@@ -102,7 +102,7 @@
        <Button DockPanel.Dock="Right" Name="Send" Content="发送" Background="{DynamicResource Accent}" Foreground="White"
          FontWeight="SemiBold" FontSize="14" Padding="14,6" MinWidth="80"/>
        <Button Name="Attach" Style="{StaticResource Icon}" Content="&#xE723;" Background="{DynamicResource Soft}" Margin="0,0,7,0"
-         ToolTip="添加文本或代码文件，可多选。文件内容只在发送时提供给 Codex。"/>
+         AutomationProperties.Name="添加附件" ToolTip="添加图片、文本或代码文件，可多选。仅在发送时提供给 Codex。"/>
        <StackPanel VerticalAlignment="Center" Margin="0,0,4,0">
         <TextBlock Name="Usage" FontSize="12" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis"
           ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
@@ -112,6 +112,16 @@
      </StackPanel>
     </Border>
    </StackPanel>
+   <Border Name="PictureViewer" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" Padding="16,10,16,14" Background="{DynamicResource Paper}">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+      <Button Name="ClosePicture" DockPanel.Dock="Right" Content="返回聊天" ToolTip="Esc 返回聊天"
+        Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}"/>
+      <TextBlock Name="PictureTitle" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     </DockPanel>
+     <Image Name="FullPicture" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+    </DockPanel>
+   </Border>
    <Border Name="DocumentEditor" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" Padding="16,10,16,14" Background="{DynamicResource Paper}">
     <DockPanel>
      <TextBlock Name="FileTitle" DockPanel.Dock="Top" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,8"/>

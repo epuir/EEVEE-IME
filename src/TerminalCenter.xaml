@@ -58,7 +58,7 @@
     <StackPanel>
      <DockPanel>
       <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Margin="4,0,0,0" Style="{StaticResource Hint}" FontSize="11"/>
-      <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" ToolTip="{Binding Title}"/>
+      <TextBlock Name="RowTitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" ToolTip="{Binding Title}"/>
      </DockPanel>
      <TextBlock Text="{Binding Id}" Margin="0,4,0,0" FontFamily="Consolas" FontSize="13" Style="{StaticResource Hint}"/>
     </StackPanel>
@@ -79,13 +79,14 @@
       </StackPanel>
      </Button>
      <TextBlock DockPanel.Dock="Right" Text="★" Visibility="{Binding Mark}" Foreground="{DynamicResource Accent}" Margin="4,0,0,0" VerticalAlignment="Center"/>
-     <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center" ToolTip="{Binding Title}"/>
+     <TextBlock Name="RowTitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center" ToolTip="{Binding Title}"/>
     </DockPanel>
     <TextBlock Text="{Binding Summary}" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,5,0,2"/>
     <TextBlock Text="{Binding Time}" Style="{StaticResource Hint}"/>
    </StackPanel>
   </DataTemplate>
  </Grid.Resources>
+ <Grid Name="CenterBody">
  <Grid.RowDefinitions>
   <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
  </Grid.RowDefinitions>
@@ -133,6 +134,8 @@
       <Border CornerRadius="8" Background="{DynamicResource Wash}" Padding="11,4,5,4" Margin="0,12,0,8">
        <DockPanel>
         <Button Name="Star" DockPanel.Dock="Right" FontSize="13" Padding="8,3" Foreground="{DynamicResource Accent}"/>
+        <Button Name="RenameCurrent" DockPanel.Dock="Right" Content="改名" FontSize="13" Padding="9,3" Margin="0,0,5,0"
+          Visibility="Collapsed" Background="White" Foreground="{DynamicResource Accent}" ToolTip="修改收藏名称  F2"/>
         <Ellipse Name="Dot" Width="7" Height="7" Fill="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBlock Name="Status" FontSize="13" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" VerticalAlignment="Center"/>
        </DockPanel>
@@ -180,12 +183,26 @@
        <TextBlock Name="Links" Margin="0,7,0,12" LineHeight="22" TextWrapping="Wrap"/>
        <TextBlock Text="在特效的「联动音源」中选择这项音乐，画面会跟随播放响度变化。" Style="{StaticResource Hint}" LineHeight="20" TextWrapping="Wrap"/>
       </StackPanel>
+      <StackPanel Name="ScriptTuning" Visibility="Collapsed" Margin="0,0,0,10">
+       <DockPanel Margin="0,0,0,3">
+        <Button Name="ResetParameters" DockPanel.Dock="Right" FontSize="12" Content="恢复默认" Padding="9,4"
+          Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" ToolTip="将当前任务的所有参数恢复到脚本初始值"/>
+        <TextBlock Text="实时调节" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14"/>
+       </DockPanel>
+       <Grid Name="ScriptRows" TextElement.FontSize="13">
+        <Grid.ColumnDefinitions>
+         <ColumnDefinition Width="100"/><ColumnDefinition/><ColumnDefinition Width="Auto" MinWidth="55"/>
+        </Grid.ColumnDefinitions>
+       </Grid>
+      </StackPanel>
       <StackPanel Name="CurrentScript" Visibility="Collapsed">
        <TextBlock Name="CurrentDirectory" Style="{StaticResource Hint}" Margin="0,1,0,8"/>
        <Border Background="{DynamicResource Wash}" CornerRadius="10" Padding="11,7,7,9">
         <StackPanel>
          <DockPanel>
           <Button Name="CopyCurrent" Content="复制全文" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Background="White" Foreground="{DynamicResource Accent}"/>
+          <Button Name="ToggleCommand" Visibility="Collapsed" Content="展开" DockPanel.Dock="Right" FontSize="12" Padding="8,3"
+            Margin="0,0,5,0" Background="White" Foreground="{DynamicResource Accent}" AutomationProperties.Name="展开或收起原命令"/>
           <TextBlock Name="CurrentCaption" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>
          </DockPanel>
          <TextBox Name="CurrentCommand" Style="{StaticResource CommandPreview}" Height="161"/>
@@ -208,6 +225,8 @@
      <StackPanel Margin="20,18">
       <DockPanel>
        <Button Name="RecordStar" DockPanel.Dock="Right" FontSize="13" Padding="9,5" Margin="8,0,0,0" Foreground="{DynamicResource Accent}" VerticalAlignment="Top"/>
+       <Button Name="RenameRecord" DockPanel.Dock="Right" Content="改名" FontSize="13" Padding="9,5" Margin="6,0,0,0"
+         Visibility="Collapsed" BorderBrush="{DynamicResource HubRule}" Foreground="{DynamicResource Accent}" ToolTip="修改收藏名称  F2"/>
        <TextBlock Name="RecordTitle" FontWeight="SemiBold" FontSize="18" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>
       <WrapPanel Margin="0,7,0,0">
@@ -266,10 +285,38 @@
        <TextBlock Text="&lt;让雪跟随音乐&gt;" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
       </StackPanel>
      </Border>
-     <TextBlock Text="在「当前」页点「关闭任务」或「关闭全部任务」。关闭任务中心不会中断任务。脚本在独立终端执行，运行前请检查命令和工作目录。" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,14,0,0"/>
+     <TextBlock Text="实时调节" FontWeight="SemiBold" Margin="0,14,0,4"/>
+     <TextBlock Text="试试 &lt;做一个实时桌面描边效果&gt;。运行后，在「当前」页选中带参数的脚本，就能调节强度、颜色等设置。想要独立设置窗口时，在指令里说明即可。" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
+     <TextBlock Text="在「当前」页点「关闭任务」或「关闭全部任务」。关闭任务中心不会中断任务。运行前请检查命令和工作目录。" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,12,0,0"/>
     </StackPanel>
    </ScrollViewer>
   </Grid>
  </Border>
  <TextBlock Grid.Row="2" Name="Notice" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="20,9,20,11"/>
+ </Grid>
+ <Grid Name="RenameLayer" Background="#5424140B" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+  <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource HubRule}" BorderThickness="1"
+    CornerRadius="15" MaxWidth="432" Padding="20,17" VerticalAlignment="Center" Margin="12">
+   <StackPanel>
+    <DockPanel Margin="0,0,0,13">
+     <Image Source="{DynamicResource SkinBuddy}" Width="37" Height="37" Margin="0,0,10,0"/>
+     <TextBlock Name="NameLength" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
+     <TextBlock Text="修改收藏名称" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </DockPanel>
+    <Border CornerRadius="8" Padding="9,7" Background="White" BorderThickness="1" BorderBrush="{DynamicResource Line}">
+     <TextBox Name="FavoriteName" MaxLength="32" AcceptsReturn="False" AutomationProperties.Name="收藏名称"
+       InputMethod.IsInputMethodEnabled="True" BorderThickness="0" Background="Transparent" FontSize="16"
+       VerticalContentAlignment="Center" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Accent}"/>
+    </Border>
+    <TextBlock Name="RenameHint" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}"
+      LineHeight="18" MinHeight="36" Margin="1,9,1,10"/>
+    <DockPanel>
+     <Button Name="SuggestName" DockPanel.Dock="Left" Content="✦ AI 命名" Foreground="{DynamicResource Accent}"
+       Background="{DynamicResource Soft}" Padding="12,7"/>
+     <Button Name="SaveName" DockPanel.Dock="Right" Content="保存" Style="{DynamicResource primary}" Padding="20,7"/>
+     <Button Name="CancelName" Content="取消" HorizontalAlignment="Right" Padding="12,7" Margin="4,0,8,0"/>
+    </DockPanel>
+   </StackPanel>
+  </Border>
+ </Grid>
 </Grid>

@@ -17,6 +17,9 @@ namespace EeveeIme {
   internal sealed class TerminalSubmission {
     internal const int MaxPacket=TerminalCommand.Limit+4096;
     internal bool LargePreview=true;
+    // The panel has no pipe deadline. A native caller needs time to receive
+    // the failure notice even if a repair runs up against the pipe timeout.
+    internal Func<int> RemainingMs;
     internal Action<string> TeamProgress;
     internal string[] Launchers;
     internal const string ShellRules="\n终端任务中心会在独立进程中运行用户选中的命令，关闭由任务中心负责。请保留自定义逻辑，不添加快捷键或失焦退出。"+

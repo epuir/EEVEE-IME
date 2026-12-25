@@ -348,15 +348,30 @@
      <TextBlock x:Name="ContextHint" Margin="12,0" VerticalAlignment="Center" Text="仅本次使用，例如「这只股票的」" Foreground="{DynamicResource Muted}" IsHitTestVisible="False"/>
      <Button Grid.Column="1" x:Name="UseContext" Content="完成" Foreground="{DynamicResource Accent}"/>
     </Grid>
-    <Border Grid.Row="2" x:Name="InputBox" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5" Background="{DynamicResource Paper}" Padding="40,4,8,4" CornerRadius="11">
+    <StackPanel Grid.Row="2">
+    <Border x:Name="InputBox" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5" Background="{DynamicResource Paper}" Padding="40,4,8,4" CornerRadius="11">
      <Grid Height="45">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <Image x:Name="InputBall" HorizontalAlignment="Left" Width="21" Height="21" IsHitTestVisible="False" Margin="-29,0,0,0"/>
       <TextBox x:Name="Keys" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="22" AcceptsReturn="True" MaxLines="1" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="输入拼音、首字母或尖括号指令" SpellCheck.IsEnabled="False"/>
       <TextBlock x:Name="Placeholder" IsHitTestVisible="False" VerticalAlignment="Center" FontSize="16" Foreground="{DynamicResource Muted}" Text="全拼、简拼混着打，例如 nihaosj"/>
-      <Button x:Name="Clear" Grid.Column="1" Style="{StaticResource icon}" FontSize="12" Content="&#xE711;" Visibility="Collapsed" ToolTip="清空输入" AutomationProperties.Name="清空输入"/>
+      <Button x:Name="PanelAddPicture" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Center" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" FontSize="13" Padding="9,5" Margin="6,0,3,0" ToolTip="选择图片，也可直接拖入或按 Ctrl + V 粘贴" AutomationProperties.Name="添加图片">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEB9F;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+        <TextBlock x:Name="PanelPictureCount" Text="图片"/>
+       </StackPanel>
+      </Button>
+      <Button x:Name="Clear" Grid.Column="2" Style="{StaticResource icon}" FontSize="12" Content="&#xE711;" Visibility="Collapsed" ToolTip="清空输入" AutomationProperties.Name="清空输入"/>
      </Grid>
     </Border>
+    <Border x:Name="PanelPictureBar" Visibility="Collapsed" Background="{DynamicResource Wash}" CornerRadius="9" Padding="8,5" Margin="0,6,0,0">
+     <DockPanel>
+      <Button DockPanel.Dock="Right" x:Name="PanelPictureSend" Padding="12,5" Style="{StaticResource primary}" VerticalAlignment="Center" FontSize="13" Content="生成" ToolTip="把指令和附图发送给 Codex"/>
+      <CheckBox DockPanel.Dock="Right" x:Name="PanelPictureShot" Margin="6,0,14,0" VerticalAlignment="Center" FontSize="13" Content="附整窗截图" Visibility="Collapsed" ToolTip="同时发送原窗口的完整截图，仅本次有效"/>
+      <StackPanel x:Name="PanelPictures" Orientation="Horizontal"/>
+     </DockPanel>
+    </Border>
+    </StackPanel>
     <Grid Grid.Row="3" Margin="2,12,0,5" Height="28">
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBlock x:Name="Caption" Style="{StaticResource label}" Text="点一个例子试试" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" Margin="0,0,5,0"/>
@@ -539,8 +554,12 @@
         <TextBlock Grid.Column="2" x:Name="CommandLengthHint" VerticalAlignment="Center" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
         <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 8000 个字符"/>
        </Grid>
+       <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed" Margin="0,12,0,0">
+        <CheckBox x:Name="TerminalContext" VerticalContentAlignment="Center" Content="终端上下文 · 问报错或输出时，将当前终端文本发给 Codex"/>
+        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="仅在提交终端指令时提取最近 100 行内的相关片段。读不到文本时，按本次截图开关处理。终端记录可能包含敏感信息。"/>
+       </StackPanel>
        <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂终端任务自动分给 2～3 个 Codex 智能体" ToolTip="智能体会交换接口约定并复核合并结果。只生成一份脚本供你确认，不自动运行。"/>
-       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="协作会额外消耗额度。简单命令仍由单个智能体处理。"/>
+       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="默认由单个智能体生成。手动开启后，复杂任务可协作完成，会额外消耗额度。"/>
        <Border Style="{StaticResource HubLine}"/>
        <DockPanel>
         <Button DockPanel.Dock="Right" x:Name="ShowTerminalCenter" Content="终端任务中心" Padding="12,6" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>

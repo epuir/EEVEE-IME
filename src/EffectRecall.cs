@@ -9,6 +9,10 @@ namespace EeveeIme {
     internal event Action LibraryChanged {add=>library.Changed+=value;remove=>library.Changed-=value;}
     internal EffectRecord[] Recent()=>library.Rows(false);
     internal EffectRecord[] Favorites()=>library.Rows(true);
+    internal EffectRecord FavoriteFor(EffectState state)=>state==null?null:library.Favorite(Capture(state));
+    internal EffectRecord FavoriteFor(EffectRecord row)=>library.Favorite(library.Current(row));
+    internal string RenameFavorite(EffectRecord target,string name)=>closed?Missing:library.Rename(target,name);
+    internal Func<FavoriteNaming> CreateNamer;
     internal string Forget(EffectRecord row)=>row==null||row.IsFavorite?"请选择最近记录":library.Forget(row.Id);
     internal string ClearRecent()=>library.Forget(null);
     string PlayerFile(EffectState state){

@@ -50,6 +50,13 @@ namespace EeveeIme {
     // still runs at most once, after the primary generation has finished.
     internal Action<string,CommandChoice[]> Progress;
     internal ChatAttachment[] Documents;
+    internal AttachedPicture[] Pictures;
+    internal Discussion ForSubmit(){
+      var copy=(Discussion)MemberwiseClone();
+      copy.FormulaChoices=null;
+      copy.RejectedFormula=false;
+      return copy;
+    }
     internal Action<string> StreamText,ContextStatus;
     internal int? EffortChoice;
     internal Action<int> EffortStatus;
@@ -75,6 +82,9 @@ namespace EeveeIme {
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
     internal bool LocalProfile;
     internal CommandChoice[] Options;
+    // Deliberately excluded from Next(), the draft and dialogue records.
+    internal CommandChoice[] FormulaChoices;
+    internal bool RejectedFormula;
     internal PageActions Pages;
     // Positive numbers identify a selected value. A rejection refers to the
     // whole turn, never to the visually highlighted default.
@@ -227,6 +237,9 @@ namespace EeveeIme {
     // The companion window never owns the candidate array or the original
     // editor. A failed presentation must not consume a usable preview.
     internal async Task<string> DeliverChat(Discussion request,string result,CancellationToken ct,bool supported=true){
+      // The grid owns its own confirmation UI. Dismiss the input card
+      // through the existing non-inserting acknowledgement.
+      if(result==SheetCommand.Previewed||result==BlenderCommand.Previewed)return Discussion.Opened;
       if(result==Discussion.Opened)return Discussion.Acknowledge(await OpenChat(request,ct).ConfigureAwait(false),supported);
       if(request?.Explanation!=null&&(result.StartsWith("+",StringComparison.Ordinal)||result.StartsWith("~@",StringComparison.Ordinal)||result.StartsWith("~#",StringComparison.Ordinal)||result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal))){
         ct.ThrowIfCancellationRequested();
@@ -242,6 +255,7 @@ namespace EeveeIme {
       if(!profile.Codex()||closing)throw new InvalidOperationException("当前模型已切换，请重新打开聊天");
       var next=previous.Next();
       next.Documents=previous.Documents;
+      next.Pictures=previous.Pictures;
       next.StreamText=previous.StreamText;
       next.ContextStatus=previous.ContextStatus;
       next.EffortChoice=previous.EffortChoice;

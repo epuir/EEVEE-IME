@@ -14,7 +14,7 @@ using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 namespace EeveeIme {
-  internal sealed class TerminalCenter : Window, Forms.IWin32Window {
+  internal sealed partial class TerminalCenter : Window, Forms.IWin32Window {
     enum Page { Current, Recent, Favorites }
     readonly EffectHub hub;
     readonly ListBox tasks,records;
@@ -58,6 +58,7 @@ namespace EeveeIme {
       tasks=Get<ListBox>("Tasks");audio=Get<ComboBox>("Audio");pile=Get<CheckBox>("Pile");
       tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
       records=Get<ListBox>("Records");
+      InitRename();
       records.SelectionChanged+=(s,e)=>{if(!loadingRecords)ShowRecord();};
       records.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
         if(page==Page.Favorites&&e.OriginalSource is Button button&&button.Name=="QuickReplay"&&
@@ -78,6 +79,8 @@ namespace EeveeIme {
       Get<Button>("Replay").Click+=(s,e)=>Replay(record);
       Get<Button>("CopyRecord").Click+=(s,e)=>CopyCommand(record?.Command);
       Get<Button>("CopyCurrent").Click+=(s,e)=>CopyCommand(selected?.Command);
+      Get<Button>("ResetParameters").Click+=(s,e)=>ResetParameters();
+      Get<Button>("ToggleCommand").Click+=(s,e)=>ExpandCommand(!Get<TextBox>("CurrentCommand").IsVisible);
       Get<Button>("Forget").Click+=(s,e)=>{
         if(page==Page.Recent&&record!=null)LibraryAction(()=>hub.Forget(record));
       };
@@ -93,6 +96,13 @@ namespace EeveeIme {
       clear.LostKeyboardFocus+=(s,e)=>CancelClear();
       // A second click must not launch another copy or operate on the next row.
       PreviewMouseLeftButtonDown+=(s,e)=>{
+        if(renaming!=null)return;
+        if(e.ClickCount==2&&e.OriginalSource is TextBlock title&&
+           (title.Name=="RowTitle"||title.Name=="TaskTitle"||title.Name=="RecordTitle")){
+          e.Handled=true;
+          BeginRename();
+          return;
+        }
         if(e.ClickCount>1&&!Get<TextBox>("CurrentCommand").IsMouseOver&&!Get<TextBox>("RecordCommand").IsMouseOver)
           e.Handled=true;
       };
@@ -114,14 +124,16 @@ namespace EeveeIme {
         Run(selected,id==""?"unlink":"link "+id);
       };
       // Scrolling past a focused picker should not enable audio capture.
-      audio.PreviewMouseWheel+=(s,e)=>{
-        if(audio.IsDropDownOpen)return;
-        e.Handled=true;
-        var scroll=Get<ScrollViewer>("Detail");
-        scroll.ScrollToVerticalOffset(scroll.VerticalOffset-e.Delta*.4);
-      };
+      audio.PreviewMouseWheel+=ScrollPastChoice;
       foreach(string key in new[]{"Speed","Density","Wind","Sensitivity"})WireSlider(key);
       KeyDown+=(s,e)=>{
+        if(renaming!=null){
+          if(e.Key==Key.Escape){e.Handled=true;EndRename();}
+          return;
+        }
+        if(e.Key==Key.F2&&Keyboard.Modifiers==ModifierKeys.None&&!examples){
+          e.Handled=true;BeginRename();return;
+        }
         if(e.Key!=Key.Escape||Keyboard.Modifiers!=ModifierKeys.None||audio.IsDropDownOpen)return;
         e.Handled=true;
         if(confirmClear)CancelClear();
@@ -130,7 +142,7 @@ namespace EeveeIme {
       meter.Tick+=(s,e)=>UpdateStatus();
       IsVisibleChanged+=(s,e)=>UpdateMeter();
       StateChanged+=(s,e)=>UpdateMeter();
-      Closed+=(s,e)=>{closed=true;hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
+      Closed+=(s,e)=>{closed=true;EndRename();hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
       RefreshTasks();
       SwitchTo(Page.Current);
       hub.Changed+=RefreshTasks;
@@ -184,15 +196,16 @@ namespace EeveeIme {
       slider.Value=value;
       Describe(slider);
     }
+    string ChooseColor(string initial){
+      using(var picker=new Forms.ColorDialog{FullOpen=true,AnyColor=true}){
+        picker.Color=initial=="auto"?System.Drawing.Color.White:System.Drawing.ColorTranslator.FromHtml(initial);
+        return picker.ShowDialog(this)==Forms.DialogResult.OK?"#"+(picker.Color.ToArgb()&0xFFFFFF).ToString("X6"):null;
+      }
+    }
     void PickColor(EffectState target){
       if(target==null||target.Music||target.Script)return;
-      using(var picker=new Forms.ColorDialog{FullOpen=true,AnyColor=true}){
-        if(target.Color!="auto")picker.Color=System.Drawing.ColorTranslator.FromHtml(target.Color);
-        else picker.Color=System.Drawing.Color.White;
-        if(picker.ShowDialog(this)!=Forms.DialogResult.OK)return;
-        string color="#"+(picker.Color.ToArgb()&0xFFFFFF).ToString("X6");
-        if(color!=target.Color)Run(target,"set color="+color);
-      }
+      string color=ChooseColor(target.Color);
+      if(color!=null&&color!=target.Color)Run(target,"set color="+color);
     }
 
     static string Glyph(string kind){
@@ -224,12 +237,12 @@ namespace EeveeIme {
             item=new ListBoxItem{ContentTemplate=row,Tag=state};
             tasks.Items.Add(item);
           }
-          var old=(EffectState)item.Tag;
-          if(item.Content==null||old.Paused!=state.Paused||old.PlaybackStatus!=state.PlaybackStatus){
-            string status=!string.IsNullOrEmpty(state.PlaybackStatus)?state.PlaybackStatus:state.Paused?"已暂停":"运行中";
-            item.Content=new{state.Title,state.Id,Glyph=Glyph(state.Kind),
-              State=state.Script&&status.Length>5?"已结束":status};
-            System.Windows.Automation.AutomationProperties.SetName(item,state.Title+" "+state.Id+" "+status);
+          string status=!string.IsNullOrEmpty(state.PlaybackStatus)?state.PlaybackStatus:state.Paused?"已暂停":"运行中";
+          var content=new{Title=DisplayTitle(state),state.Id,Glyph=Glyph(state.Kind),
+            State=state.Script&&status.Length>5?"已结束":status};
+          if(!content.Equals(item.Content)){
+            item.Content=content;
+            System.Windows.Automation.AutomationProperties.SetName(item,content.Title+" "+state.Id+" "+status);
           }
           item.Tag=state;
         }
@@ -250,12 +263,13 @@ namespace EeveeIme {
           (scripts>0?" 项（含 "+scripts+" 个脚本）":" 项");
         if(selected!=null)ShowDetails(selected,live);
         else ShowScript("Current",null,null);
+        ShowParameters(hub.PanelFor(selected));
         if(page==Page.Current)ShowPage();
       }finally{updating=false;}
     }
     void ShowDetails(EffectState state,EffectState[] live){
-      Label("TaskTitle").Text=state.Title;
-      Label("TaskTitle").ToolTip=state.Title;
+      Label("TaskTitle").Text=DisplayTitle(state);
+      Label("TaskTitle").ToolTip=Label("TaskTitle").Text;
       Label("Origin").Text=state.Origin+"  ·  "+state.Started.ToString("HH:mm:ss")+" 启动";
       Get<Button>("Pause").Visibility=state.Script?Visibility.Collapsed:Visibility.Visible;
       Get<Button>("Pause").Content=state.PlaybackStatus=="已播完"?"重播":
@@ -266,7 +280,7 @@ namespace EeveeIme {
       ShowScript("Current",state.Script?state.Command:null,state.DirectoryPath);
       if(state.Script)return;
       if(state.Music){
-        var links=live.Where(t=>t.Source==state.Id).Select(t=>t.Title+"  ·  "+t.Id);
+        var links=live.Where(t=>t.Source==state.Id).Select(t=>DisplayTitle(t)+"  ·  "+t.Id);
         Label("Links").Text=string.Join("\n",links.DefaultIfEmpty("还没有特效跟随这项音乐。"));
         return;
       }
@@ -280,7 +294,7 @@ namespace EeveeIme {
       if(auto)swatch.SetResourceReference(Shape.FillProperty,"SkinHeader");
       else swatch.Fill=new SolidColorBrush((Color)ColorConverter.ConvertFromString(state.Color));
       var choices=new[]{new{Id="",Label="不联动"},new{Id="output",Label="系统播放的声音"}}
-        .Concat(live.Where(t=>t.Music).Select(t=>new{t.Id,Label=t.Title+"  ·  "+t.Id})).ToArray();
+        .Concat(live.Where(t=>t.Music).Select(t=>new{t.Id,Label=DisplayTitle(t)+"  ·  "+t.Id})).ToArray();
       if(!audio.Items.Cast<object>().SequenceEqual(choices))audio.ItemsSource=choices;
       audio.SelectedValue=state.Source;
       Get<Slider>("Sensitivity").IsEnabled=state.Source!="";
@@ -314,6 +328,7 @@ namespace EeveeIme {
       if(selected!=null)ShowStar("Star",hub.Starred(selected),selected.Music||selected.Source!=""&&selected.Source!="output",selected.Script);
     }
     void ShowStar(string key,bool starred,bool music,bool script){
+      Get<Button>(key=="Star"?"RenameCurrent":"RenameRecord").Visibility=starred?Visibility.Visible:Visibility.Collapsed;
       var button=Get<Button>(key);
       button.Content=!starred?"☆ 收藏":key=="RecordStar"?"★ 取消收藏":"★ 已收藏";
       button.Background=starred ? SkinUI.Soft : Brushes.Transparent;
@@ -355,7 +370,7 @@ namespace EeveeIme {
       finally{libraryBusy=false;}
     }
     void Replay(EffectRecord item){
-      if(item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
+      if(renaming!=null||item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
          item.IsFavorite!=(page==Page.Favorites)||!records.IsVisible)return;
       LibraryAction(()=>{
         var before=hub.Snapshot();
@@ -373,11 +388,8 @@ namespace EeveeIme {
     void RefreshLibrary(){
       if(closed)return;
       CancelClear();
-      if(page==Page.Current){
-        ShowCurrentStar();
-        Notice();
-        return;
-      }
+      RefreshTasks();
+      if(page==Page.Current)return;
       bool favorites=page==Page.Favorites;
       var rows=favorites?hub.Favorites():hub.Recent();
       // Library updates are independent of live tasks. Keep the same selected
@@ -462,6 +474,7 @@ namespace EeveeIme {
         page!=Page.Current&&record?.Script==true?"原命令和工作目录在本机加密保存。收藏后可直接运行。":
         page==Page.Favorites?"收藏的任务可以一键运行。收藏音乐会在本机加密记住选曲。":
         page==Page.Recent?"选择任务查看详情。切换选项不会执行命令。":
+        currentPanel!=null?"参数只影响当前运行的脚本。关闭任务中心不影响运行。":
         selected?.Script==true?"关闭窗口不影响脚本。关闭任务会结束它和受管理的子进程。":
         selected==null?"任务启动后，列表会自动更新。":"任务只在这里手动关闭。关窗、切换应用或使用快捷键都不影响任务。";
     }

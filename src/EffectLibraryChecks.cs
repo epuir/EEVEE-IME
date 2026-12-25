@@ -2,11 +2,96 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace EeveeIme {
   internal static partial class Checks {
+    static async Task CheckFavoriteNames(){
+      var home=Path.Combine(folder,"names");
+      const string script="Write-Output 'MagicSnow'";
+      const string alias="桌面魔法飘雪";
+      int calls=0;
+      string sent=null;
+      var namer=new FavoriteNaming("Codex",(rules,input,ct)=>{
+        ++calls;sent=input;return Task.FromResult("「"+alias+"」");
+      });
+      using(var hub=new EffectHub(true,home)){
+        hub.CreateNamer=()=>namer;
+        var snow=EffectPlan.Parse("start snow","CMD",hub.Snapshot());
+        hub.RecordGenerated(snow);
+        Assert(hub.Apply(snow)==null,"Names: create isolated preview");
+        var state=hub.Snapshot().Single();
+        var win=OffscreenTasks(hub);
+        try{
+          win.Show();win.UpdateLayout();
+          var box=(TextBox)win.FindName("FavoriteName");
+          var title=(TextBlock)win.FindName("TaskTitle");
+          Assert(!((Button)win.FindName("RenameCurrent")).IsVisible,"Names: unstarred item has no rename action");
+          TapTaskButton(win,"Star");
+          TapTaskButton(win,"RenameCurrent");
+          Assert(box.IsVisible&&InputMethod.GetIsInputMethodEnabled(box)&&box.Text==state.Title&&
+            !((Button)win.FindName("StopAll")).IsEnabled,"Names: editable Chinese name and disabled task actions");
+          box.Text="  ";
+          Assert(!((Button)win.FindName("SaveName")).IsEnabled,"Names: reject blank title");
+          box.Text="  冬日飘雪  ";
+          TapTaskButton(win,"SaveName");
+          Assert(title.Text=="冬日飘雪"&&hub.Recent().Single().Title==title.Text&&hub.Snapshot().Single()==state&&
+            state.Title=="桌面飘雪"&&calls==0,"Names: live and recent labels update without modifying the effect or using AI");
+          var row=EffectRecord.Program("Windows PowerShell",script,"可以的");
+          row.DirectoryPath=@"C:\Example\OnlyLocal";
+          hub.RecordPrograms(new[]{row});
+          hub.ToggleStar(hub.Recent().First());
+          TapTaskButton(win,"FavoritesTab");
+          var stale=hub.Favorites().First();
+          var active=(TextBlock)win.FindName("RecordTitle");
+          Assert(active.Text=="可以的"&&TaskKey(win,Key.F2)&&box.IsVisible,"Names: F2 opens favorite editor");
+          box.Text="应当取消";
+          Assert(TaskKey(win,Key.Escape)&&!box.IsVisible&&active.Text=="可以的","Names: Esc retains previous title");
+          TapTaskButton(win,"RenameRecord");
+          DrawTaskCenter(win,"name-editor");
+          TapTaskButton(win,"SuggestName");
+          await WaitFor(()=>box.Text==alias);
+          Assert(calls==1&&sent.Contains(script)&&!sent.Contains("OnlyLocal")&&!sent.Contains("可以的")&&
+            active.Text=="可以的","Names: explicit AI click, no directory, suggestion waits for confirmation");
+          TapTaskButton(win,"SaveName");
+          DrawTaskCenter(win,"name-saved");
+          var item=hub.Favorites().First();
+          Assert(item.Id==stale.Id&&item.Title==alias&&active.Text==alias&&item.Same(stale)&&
+            item.ScriptName=="可以的"&&item.Command==script&&item.DirectoryPath==row.DirectoryPath&&
+            item.ValidProgram()&&hub.Snapshot().Single()==state,"Names: command, directory, original title and active job intact");
+          Assert(hub.RenameFavorite(stale,"迟到的结果")!=null&&hub.RenameFavorite(item,"非法\n名称")!=null&&
+            hub.RenameFavorite(item,new string('长',33))!=null,"Names: reject stale and invalid edits");
+          var pending=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+          CancellationToken request=default;
+          hub.CreateNamer=()=>new FavoriteNaming("Codex",(r,i,c)=>{request=c;return pending.Task;});
+          TapTaskButton(win,"RecentTab");
+          TapTaskButton(win,"RenameRecord");
+          TapTaskButton(win,"SuggestName");
+          await WaitFor(()=>request.CanBeCanceled);
+          box.Text="手动输入";
+          pending.SetResult("迟到的结果");await Task.Delay(40);
+          Assert(request.IsCancellationRequested&&box.Text=="手动输入","Names: late AI request cannot overwrite typing");
+          TapTaskButton(win,"CancelName");
+          var sensitive=EffectRecord.Program("CMD","echo password=example","示例");
+          bool rejected=false;
+          try{await namer.Suggest(sensitive,CancellationToken.None);}catch(InvalidOperationException){rejected=true;}
+          Assert(rejected&&calls==1,"Names: sensitive scripts never reach the provider");
+          Assert(hub.ClearRecent()==null,"Names: clear temporary recent records");
+        }finally{win.Close();}
+      }
+      using(var reopened=new EffectHub(true,home)){
+        var saved=reopened.Favorites().First();
+        Assert(reopened.LibraryError==null&&saved.Title==alias&&saved.Command==script&&saved.OriginalTitle=="可以的"&&
+          reopened.Favorites().Last().Title=="冬日飘雪"&&!reopened.HasTasks,"Names: encrypted names survive restart and clearing recent");
+        Assert(reopened.ToggleStar(saved)==null&&reopened.RenameFavorite(saved,"过期")!=null&&reopened.Favorites().Length==1,
+          "Names: removed favorite cannot be recreated by a stale editor");
+      }
+    }
+
     static void CheckEffectLibrary(){
       var home=Path.Combine(folder,"effect-library");
       Directory.CreateDirectory(home);

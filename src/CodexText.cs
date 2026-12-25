@@ -123,8 +123,13 @@ namespace EeveeIme {
       worker?.Dispose();web?.Dispose();
     }
     internal Task<string> Generate(string instruction,string content,byte[] preview,CancellationToken token,Action<string> onLines=null,Func<bool> canSend=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,
-                                   LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
+                                   LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null){
       if(documents!=null&&search!=null)throw new CodexFailure(Unsupported);
+      if(pictures?.Length>0){
+        if(pictures.Length>AttachedPicture.MaxCount||pictures.Any(p=>p?.Jpeg==null||p.Jpeg.Length==0||p.Jpeg.Length>AttachedPicture.MaxBytes))
+          throw new CodexFailure("图片附件过大或已失效，请重新添加");
+        if(search?.PageTopic!=null||search?.LinkOnly==true||search?.NavigationQuery!=null)throw new CodexFailure(Unsupported);
+      }
       if(teamProgress!=null&&(onLines!=null||streamText!=null||search?.PageTopic!=null||search?.LinkOnly==true))
         throw new CodexFailure(Unsupported);
       if(preview!=null&&(preview.Length==0||preview.Length>2*1024*1024)||
@@ -142,7 +147,7 @@ namespace EeveeIme {
           if(destination!=null)return Server.Lookup(()=>EnsureReady(true),destination,token,canSend,search,true,onLines,codexEffort);
           Server worker=EnsureReady();
           token.ThrowIfCancellationRequested();
-          try{return worker.Generate(instruction,content,preview,token,onLines,canSend,agent,search,()=>EnsureReady(true),detail,documents,streamText,longCommand,codexEffort,teamProgress);}
+          try{return worker.Generate(instruction,content,preview,token,onLines,canSend,agent,search,()=>EnsureReady(true),detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures);}
           catch(OperationCanceledException)when(token.IsCancellationRequested){throw;}
           catch(CodexFailure ex)when(ex.Message==Changed||ex.Message==OutputCut){throw;}
           catch{worker.Dispose();throw;}
@@ -476,11 +481,14 @@ namespace EeveeIme {
           try{Directory.Delete(dir);}catch{}
         }
       }
+      // Outgoing turns allow four manual JPEGs plus the 2 MiB window pair.
+      // Keep the existing response limit for incoming model and tool messages.
+      readonly JavaScriptSerializer outgoing=new JavaScriptSerializer{MaxJsonLength=12*1024*1024};
       void Send(object message){
 #if CHECK
-        if(transport!=null){transport(json.Serialize(message),line=>lines.Add(line));return;}
+        if(transport!=null){transport(outgoing.Serialize(message),line=>lines.Add(line));return;}
 #endif
-        byte[] bytes=Utf8.GetBytes(json.Serialize(message)+"\n");
+        byte[] bytes=Utf8.GetBytes(outgoing.Serialize(message)+"\n");
         var input=child.StandardInput.BaseStream;
         input.Write(bytes,0,bytes.Length);input.Flush();
       }
@@ -558,7 +566,7 @@ namespace EeveeIme {
         }
       }
       internal const string SearchFailed="本次未能完成联网查询，无法核实实时信息，请稍后重试";
-      public string Generate(string role,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,ProjectContext.Agent agent,PublicSearch search,Func<Server> getWeb,byte[] detail,LongText documents,Action<string> streamText,bool longCommand,int codexEffort,Action<int> teamProgress){
+      public string Generate(string role,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,ProjectContext.Agent agent,PublicSearch search,Func<Server> getWeb,byte[] detail,LongText documents,Action<string> streamText,bool longCommand,int codexEffort,Action<int> teamProgress,AttachedPicture[] pictures){
         var tools=agent?.Tools??Array.Empty<object>();
         if(documents!=null){
           tools=tools.Concat(documents.Tools).ToArray();
@@ -573,11 +581,11 @@ namespace EeveeIme {
           developerInstructions=search==null?role:role+search.PlannerRules+" 本机日期 "+DateTime.Today.ToString("yyyy-MM-dd")+"。"
         });
         if(!Isolated(ready))throw new CodexFailure(Unsupported);
-        return Run(ready.thread.id,text,preview,ct,onLines,canSend,agent,search,null,getWeb:getWeb,detail:detail,documents:documents,streamText:streamText,longCommand:longCommand,codexEffort:codexEffort,teamProgress:teamProgress);
+        return Run(ready.thread.id,text,preview,ct,onLines,canSend,agent,search,null,getWeb:getWeb,detail:detail,documents:documents,streamText:streamText,longCommand:longCommand,codexEffort:codexEffort,teamProgress:teamProgress,pictures:pictures);
       }
       string Run(string threadId,string text,byte[] preview,CancellationToken ct,Action<string> onLines,Func<bool> canSend,
                  ProjectContext.Agent agent,PublicSearch search,PublicSearch publicRequest,bool navigate=false,Func<Server> getWeb=null,byte[] detail=null,
-                 LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
+                 LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null){
         bool requireSearch=publicRequest!=null;
         var chat=streamText==null?null:new ChatReply(value=>{
           ct.ThrowIfCancellationRequested();
@@ -603,6 +611,8 @@ namespace EeveeIme {
           var input=new List<object>{body};
           foreach(var picture in new[]{preview,detail})
             if(picture!=null)input.Add(new{type="image",url="data:image/jpeg;base64,"+Convert.ToBase64String(picture)});
+          if(pictures!=null)foreach(var attachment in pictures)
+            input.Add(new{type="image",url="data:image/jpeg;base64,"+Convert.ToBase64String(attachment.Jpeg)});
           // Team work has a sliding inactivity timer and an independent hard
           // limit. Neither can extend a caller's deadline or revive a cancelled job.
           using(var cap=teamProgress==null?null:new CancellationTokenSource(teamCapMs))

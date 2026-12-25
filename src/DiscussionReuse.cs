@@ -24,7 +24,7 @@ namespace EeveeIme {
 
     Discussion draftParent;
     Border pendingQuestion;
-    bool HasDraft=>input.Text.Length>0||files.Count>0||reading||editing!=null;
+    bool HasDraft=>input.Text.Length>0||HasFiles||reading||editing!=null;
     void SetOrigin(Discussion turn){
       var origin=Find<TextBlock>("Origin");
       origin.Text=AppScope.Name(turn.App)+"  ·  "+(turn.Title??"独立对话");
@@ -68,7 +68,7 @@ namespace EeveeIme {
       // Keep an in-flight chat question paired with its live answer at the
       // bottom. Its cancellation can then remove only its own two elements.
       string source=AppScope.Name(turn.App)+(turn.Image?"  ·  已附原窗口截图":"");
-      Message(turn.Question,true,source,pendingQuestion);
+      Message(turn.Question,true,source,pendingQuestion,turn.Pictures);
       var answer=Message(turn.Answer,false,turn.Status,pendingQuestion);
       TrimHistory();
       if(pending==null){

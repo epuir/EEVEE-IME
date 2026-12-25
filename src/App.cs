@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.83.5.0")]
+[assembly: AssemblyVersion("2.83.14.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -126,6 +126,11 @@ namespace EeveeIme{
         preview:true,
 #endif
         folder:folder);
+      effects.CreateNamer=()=>{
+        var writer=profile;
+        return new FavoriteNaming(writer.Name(),(rules,input,ct)=>service.Chat(writer,rules,input,64,ct,
+          canSend:()=>!closing&&writer==profile));
+      };
       memory=new MemoryBook(folder);
       owner=new OwnerMemory(folder,enable);
       sites=new SiteMemory(folder);
@@ -161,6 +166,7 @@ namespace EeveeIme{
       };
       clearNote.Tick+=(s,e)=>{clearNote.Stop();Footer();};
       Window.Loaded+=(s,e)=>{FocusKeys();if(memory.Problem!=null)Note(memory.Problem);};
+      InitPanelPictures();
       Window.PreviewKeyDown+=KeyPress;
       On("Quit",Window.Close);On("Hide",Dismiss);On("Help",ToggleHelp);
       On("Book",()=>{if(currentPage=="DictionaryPage")Page("Compose");else OpenBook(false);});
@@ -184,7 +190,8 @@ namespace EeveeIme{
         else if(e.Changes.Any(change=>change.Offset==0&&change.AddedLength>1))panelCommand=true;
         if(!WritingMode&&keys.Text.Length>80){keys.Text=keys.Text.Substring(0,80);keys.CaretIndex=80;return;}
         int end=keys.Text.TrimEnd().Length-1;
-        bool submitted=WritingMode&&(panelSubmitting||Shortcuts.Code("Generate")==0x4be)&&end>0&&keys.Text[end]=='>'&&
+        // Never submit pictures merely because pasted text ends in '>'.
+        bool submitted=WritingMode&&(panelSubmitting||Shortcuts.Code("Generate")==0x4be&&panelPictures.Count==0)&&end>0&&keys.Text[end]=='>'&&
           e.Changes.Any(change=>change.Offset<=end&&change.Offset+change.AddedLength>end);
         Refresh(true,submitted);
       };
@@ -324,7 +331,7 @@ namespace EeveeIme{
         case "Compose":buddy.Say("回来啦！","开工啦！");break;
         }
       }
-      if(name!="Compose"){pending?.Cancel();CancelExpand();}
+      if(name!="Compose"){pending?.Cancel();CancelExpand();ClearPanelPictures();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
       if(currentPage=="SettingsPage"&&name!=currentPage){
         testRequest?.Cancel();editingSettings=true;
@@ -395,6 +402,7 @@ namespace EeveeIme{
       if(panelTurn.Length>0)SetPanelTurn();
       UpdateShortcutGuide();
       if(WritingMode){await RefreshWriting(raw,token,submitted);return;}
+      ClearPanelPictures();
       panelParent=panelQuestion="";panelParentChoice=0;
       if(empty||!ready)return;
       var snapshot=memory.Snapshot();

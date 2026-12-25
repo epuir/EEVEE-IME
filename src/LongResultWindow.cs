@@ -120,7 +120,9 @@ namespace EeveeIme {
       return window;
     }
     internal static void Show(string text,string reason){
-      var window=Create(text,reason);
+      Show(Create(text,reason));
+    }
+    internal static void Show(Window window){
       window.Show();
       ++opened;
       window.Closed+=(s,e)=>{if(--opened==0)LastClosed?.Invoke();};

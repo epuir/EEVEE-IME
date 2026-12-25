@@ -177,6 +177,12 @@ static bool writingShotEnabled(){
   return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"CodexWritingShot",RRF_RT_REG_DWORD,
                      nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
 }
+static bool terminalContextEnabled(){
+  DWORD enabled=0,size=sizeof(enabled);
+  auto result=RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"TerminalContext",RRF_RT_REG_DWORD,
+                           nullptr,&enabled,&size);
+  return result==ERROR_FILE_NOT_FOUND||result==ERROR_PATH_NOT_FOUND||(result==ERROR_SUCCESS&&enabled==1);
+}
 static bool reserveModelSlots(bool cloud){
   DWORD enabled=1,size=sizeof(enabled);
   if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"AutoLocal",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&!enabled)return false;
@@ -459,7 +465,7 @@ class Tip final:public EeveeCoreV1{
   bool writingBusy()const{return writing.active&&querying(L'i')&&!streamed;}
   bool refilling()const{return writing.active&&querying(L'i')&&streamed;}
   bool emptyWriting()const{
-    return writingCard()&&!writing.nested()&&!writingBusy()&&writing.answer.empty()&&writing.spelling.empty()&&
+    return writingCard()&&!writing.nested()&&!writingBusy()&&!writing.choosingPictures&&writing.pictures.empty()&&writing.answer.empty()&&writing.spelling.empty()&&
       writing.body.find_first_not_of(L" \t\r\n　")==wstring::npos;
   }
   wstring prefix,recent,source;
@@ -769,6 +775,12 @@ class Tip final:public EeveeCoreV1{
       if(msg==WM_TIMER&&a==returnTimer){obj->finishReturn();return 0;}
       if(msg==WM_TIMER&&a==pageTimer){obj->pollPage();return 0;}
       if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+      if(msg==WM_DROPFILES){
+        auto drop=reinterpret_cast<HDROP>(a);
+        struct ReleaseDrop{HDROP handle;~ReleaseDrop(){DragFinish(handle);}} release{drop};
+        if(drop)obj->addPictures(false,drop);
+        return 0;
+      }
       if(obj->writingCard()&&obj->writingWindow(w,msg,a,b))return 0;
       if(msg==WM_RBUTTONDOWN){obj->mousePin(w,b,true);return 0;}
       if(msg==WM_MOUSEMOVE){
@@ -1036,7 +1048,7 @@ class Tip final:public EeveeCoreV1{
     if(writing.active){
       footer=confirm+L"选字";
       if(cloud)footer=source.rfind(L"Codex",0)==0?L"Codex · 仅文字   "+footer:footer+L"   "+complete+L" 文字补全";
-      footer+=L"   "+keyLabel(Shortcut::Generate)+(writing.attach?L" 附整窗截图生成":L" 仅文字生成");
+      footer+=L"   "+keyLabel(Shortcut::Generate)+(writing.attach?L" 附整窗截图生成":writing.pictures.empty()?L" 仅文字生成":L" 附图片生成");
     }
     if(!pins.empty())footer=L"已锁定   "+keyLabel(Shortcut::LockWord)+L" 调整   "+keyLabel(Shortcut::Unlock)+L" 全部解锁";
     if(selecting)footer=keyLabel(Shortcut::Left)+L" "+keyLabel(Shortcut::Right)+L" 移动   "+
@@ -1069,6 +1081,8 @@ class Tip final:public EeveeCoreV1{
   void show(){
     if(!popup||!composing())return;
     rowsPresented=false;
+    bool drops=writingCard()&&writing.acceptsPictures()&&!writingBusy()&&!writing.choosingPictures;
+    if(drops!=bool(GetWindowLongPtrW(popup,GWL_EXSTYLE)&WS_EX_ACCEPTFILES))DragAcceptFiles(popup,drops);
     bool visible=IsWindowVisible(popup)!=0;
     MONITORINFO info={sizeof(info)};
     auto monitor=writing.positioned?MonitorFromPoint(writing.position,MONITOR_DEFAULTTONEAREST):MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST);
@@ -1131,6 +1145,8 @@ class Tip final:public EeveeCoreV1{
     writing.codex=cloud=codexEnabled();
     writing.editContext=writing.active&&cloud&&learnableField&&epoch&&FieldEdit::eligible(writing.field);
     writing.canAttach=writing.attach=writing.active&&cloud&&learnableField&&writingShotEnabled();
+    writing.terminalContext=writing.active&&cloud&&learnableField&&writing.field==L'd'&&
+      TerminalWire::caller(modulePath(nullptr))&&terminalContextEnabled();
     modelSlots=allowHelper&&(!cloud||learnableField||writing.active)&&reserveModelSlots(cloud);
     prefix=move(s->prefix);
     if(s->hasRect)anchor=s->caret;
@@ -1232,7 +1248,8 @@ class Tip final:public EeveeCoreV1{
   void floatWriting(){
     if(!writing.active)return;
     if(refilling()&&!writing.navigation)stop();
-    if(emptyWriting()){
+    // A drag out of Explorer can temporarily move focus off an empty card.
+    if(emptyWriting()&&!(writing.acceptsPictures()&&(GetAsyncKeyState(VK_LBUTTON)&0x8000))){
       if(!writing.following()){clear();return;}
       restorePreview();
     }
@@ -1446,6 +1463,10 @@ class Tip final:public EeveeCoreV1{
     stopPage();
     priorEdit=move(edit);priorEditEpoch=editEpoch;edit={};editEpoch=0;
     writing.previous={move(writing.body),move(writing.spelling),move(writing.answer),move(writing.parent),move(writing.dialogue),writing.attach,writing.asking,move(writing.picks),writing.rejected,writing.cursor,writing.mark};
+    writing.previous.pictures=writing.pictures;
+    writing.previous.terminalMode=writing.terminalMode;
+    writing.terminalMode=0;
+    if(!writing.pictures.empty())writing.attach=false;
     writing.rejected=reject;
     writing.picks={};
     writing.asking=false;
@@ -1461,6 +1482,8 @@ class Tip final:public EeveeCoreV1{
     writing.setCaret(old.cursor);writing.mark=old.mark;
     writing.answer=move(old.answer);writing.turn=move(writing.parent);
     writing.parent=move(old.parent);writing.attach=old.attach;
+    writing.pictures=move(old.pictures);
+    writing.terminalMode=old.terminalMode;
     writing.rejected=old.rejected;
     writing.dialogue=move(old.dialogue);writing.asking=old.asking;writing.picks=move(old.picks);
     old={};writing.offset=0;react(writing.picks.rows.empty()?BuddySpeech::Result:BuddySpeech::Options);refreshWriting();
@@ -1477,31 +1500,66 @@ class Tip final:public EeveeCoreV1{
     if(writing.floating){writing.spelling=move(code);code.clear();refreshWriting();}
     else if(!code.empty())request(L'q');else refreshWriting();
   }
+  void addPictures(bool paste,HDROP drop=nullptr){
+    if(!writingCard()||writingBusy()||writing.choosingPictures||!writing.acceptsPictures()||
+       !writing.spelling.empty()||!learnableField||!codexEnabled())return;
+    if(writing.pictures.items.size()>=DraftPictures::limit){note=DraftPictures::tooMany;refreshWriting();return;}
+    auto original=context;
+    writing.choosingPictures=true;
+    WritingWindows::observe(popup,false);
+    wstring error;
+    auto batch=writing.pictures;
+    bool success=false;
+    try{
+      vector<wstring> paths;
+      if(paste||drop||DraftPictures::pick(popup,paths))success=batch.add(move(paths),drop,paste,error);
+    }catch(...){error=L"无法添加图片，请缩小尺寸后再试";}
+    // The modal picker or delayed clipboard rendering can pump host messages.
+    if(!writing.choosingPictures||context!=original||!writing.active)return;
+    writing.choosingPictures=false;
+    if(!writing.acceptsPictures()||writingBusy())return;
+    if(success){
+      writing.attach=false;
+      writing.pictures=move(batch);note.clear();
+    }else note=move(error);
+    if(writing.floating&&originalDocument())resumeWriting();
+    else refreshWriting();
+  }
   void submitWriting(){
-    if(writingBusy()||!writing.answer.empty())return;
+    if(writingBusy()||!writing.answer.empty()||writing.choosingPictures)return;
     if(!sameFocus()||disabled(context.Get())){floatWriting();return;}
     if(!code.empty()&&writing.retainedSize()+code.size()>WritingDraft::limit){
       note=WritingDraft::tooLong;refreshWriting();return;
     }
     if(code.empty()&&writing.spelling.empty()&&writing.body.find_first_not_of(L" \t\r\n　")==wstring::npos){
-      note=L"请先输入指令   "+keyLabel(Shortcut::Literal)+L" 可输入原文";refreshWriting();return;
+      if(writing.pictures.empty()){
+        note=L"请先输入指令   "+keyLabel(Shortcut::Literal)+L" 可输入原文";refreshWriting();return;
+      }
+      writing.body=L"请描述所附图片的内容。";writing.setCaret(writing.body.size());
     }
     // Recheck for every command, including text-only submissions. A URL
     // permits an explicit request without enabling learning or screenshots.
     auto original=context;
     ComPtr<Session> check;check.Attach(new Session(original.Get(),L""));
-    const auto caller=!writing.nested()&&!writing.chatOnly&&writing.field==L'd'&&
+    const auto caller=!writing.nested()&&writing.field==L'd'&&
       !writing.navigation?modulePath(nullptr):wstring{};
-    const bool console=writing.codex&&ConsoleWire::caller(caller),terminal=TerminalWire::caller(caller);
+    const bool terminalHost=TerminalWire::caller(caller);
+    const bool console=!writing.chatOnly&&writing.codex&&ConsoleWire::caller(caller),terminal=!writing.chatOnly&&terminalHost;
     check->consoleLine=console;
     check->captureEdit=!writing.nested()&&writing.editContext&&!writing.chatOnly&&!writing.navigation&&
-      writing.codex&&epoch&&epoch==contextEpoch()&&codexEnabled()&&originalDocument();
+      !(writing.terminalControls()&&writing.terminalMode)&&writing.codex&&epoch&&epoch==contextEpoch()&&codexEnabled()&&originalDocument();
     check->expectedField=writing.field;check->editEpoch=epoch;
     HRESULT result=E_FAIL;
     auto hr=original->RequestEditSession(client,check.Get(),TF_ES_READ|TF_ES_SYNC,&result);
     if(context!=original||!sameFocus()||!writing.active||disabled(original.Get())){floatWriting();return;}
     if(FAILED(hr)||FAILED(result)||!check->canCommand()||check->field!=writing.field||!focusWindow){
       note=L"输入框已变化或受保护，请重新打开";refreshWriting();return;
+    }
+    if(!writing.pictures.empty()&&(!writing.acceptsPictures()||!check->canLearn||!codexEnabled())){
+      note=L"请在普通 Codex 指令中添加图片";refreshWriting();return;
+    }
+    if(writing.codex&&terminalHost&&(!check->canLearn||!codexEnabled()||writing.terminalContext!=terminalContextEnabled())){
+      note=L"终端或设置已变化，请重新打开指令";refreshWriting();return;
     }
     if(writing.attach&&(!check->canLearn||!codexEnabled()||!writingShotEnabled())){
       note=L"当前窗口无法附图，请切换为仅文字";refreshWriting();return;
@@ -1533,6 +1591,8 @@ class Tip final:public EeveeCoreV1{
     query+=L"\t"+wstring(1,writing.field)+L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(foreground))+
            L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(focusWindow));
     if(!mark.empty())query+=L"\t"+mark;
+    query+=writing.pictures.suffix();
+    query+=writing.terminalSuffix();
     edit={};editEpoch=0;writing.dialogue.clear();
     if(writing.nested()){
       query=L"i~n\t"+parents.back().draft.childContext(writing.navigation)+L"\t"+query;
@@ -1665,7 +1725,20 @@ class Tip final:public EeveeCoreV1{
     InvalidateRect(popup,nullptr,FALSE);
   }
   void writingAction(int button,bool mouse=false){
-    if(!writing.active)return;
+    if(!writing.active||writing.choosingPictures)return;
+    if(mouse&&!writingBusy()&&!writing.floating&&writing.terminalControls()&&
+       button>=WritingDraft::terminalButton&&button<WritingDraft::terminalButton+3){
+      writing.terminalMode=button-WritingDraft::terminalButton;
+      note.clear();refreshWriting();return;
+    }
+    if(mouse&&!writingBusy()&&writing.acceptsPictures()){
+      if(button==DraftPictures::addButton){addPictures(false);return;}
+      int i=button-DraftPictures::removeButton;
+      if(i>=0&&i<int(writing.pictures.items.size())){
+        writing.pictures.items.erase(writing.pictures.items.begin()+i);
+        note.clear();refreshWriting();return;
+      }
+    }
     if(mouse&&writing.codex&&!writing.floating&&!writingBusy()&&!writing.editPending&&writing.answer.empty()&&
        writing.effort.select(button)){
       refreshWriting();return;
@@ -1714,7 +1787,7 @@ class Tip final:public EeveeCoreV1{
     }
     if(button==7&&!writingBusy()&&writing.codex){
       if(!writing.turn.empty()&&!writing.answer.empty()){
-        stop();query=L"it\t"+writing.turn;since=GetTickCount64();lastTry=0;
+        stop();query=L"it\t"+writing.turn+writing.pictures.suffix();since=GetTickCount64();lastTry=0;
         note=L"正在打开聊天…";refreshWriting();tick();return;
       }
       if(!writing.floating&&writing.answer.empty()){
@@ -1948,6 +2021,9 @@ class Tip final:public EeveeCoreV1{
       }
       else if(!repeat&&k=='V'){
         if(!code.empty()){note=L"请先选字再粘贴";show();return true;}
+        if(writing.acceptsPictures()&&DraftPictures::clipboardImage()){
+          addPictures(true);return true;
+        }
         wstring error=L"请粘贴有效文本";
         auto text=WritingDraft::paste(popup,error);
         if(!writing.active||!sameFocus()){floatWriting();return true;}

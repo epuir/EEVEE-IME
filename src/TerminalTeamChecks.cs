@@ -251,6 +251,11 @@ namespace EeveeIme {
         try{
           PanelApp.TestOptions=(name,fallback)=>name=="UseCodex"?1:name=="CommandLimit"?200000:fallback;
           panel=new PanelApp(folder,false);
+          var teams=panel.Get<CheckBox>("TerminalTeams");
+          Assert(teams.IsChecked==false,"Terminal: collaboration is opt-in on a fresh profile");
+          if(!live)await CheckTerminalRecovery();
+          teams.IsChecked=true;
+          teams.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
           if(!live){
             await CheckTeamTransport();
             CheckTeamCSharp();

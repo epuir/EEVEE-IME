@@ -41,6 +41,13 @@ namespace EeveeIme {
             case "turn/start":
               turns++;
               efforts.Add((string)args["effort"]);
+              if((string)((Dictionary<string,object>)((System.Collections.ArrayList)args["input"])[0])["text"]=="附件顺序"){
+                var items=(System.Collections.ArrayList)args["input"];
+                var last=(Dictionary<string,object>)items[items.Count-1];
+                Assert(items.Count==7&&message.IndexOf("base64,AQI=",StringComparison.Ordinal)<
+                  message.IndexOf("base64,AwQ=",StringComparison.Ordinal)&&((string)last["url"]).StartsWith("data:image/jpeg;base64,/9j/"),
+                  "Pictures: text, whole window, detail and four manually attached images in order");
+              }
               if(turns==3)Assert(message.IndexOf("base64,AQI=",StringComparison.Ordinal)>0&&
                 message.IndexOf("base64,AwQ=",StringComparison.Ordinal)>message.IndexOf("base64,AQI=",StringComparison.Ordinal),
                 "Focus: entire window followed by the matching detail on one turn");
@@ -81,6 +88,14 @@ namespace EeveeIme {
           Assert(efforts.Skip(3).SequenceEqual(new[]{"low","medium","high","ultra","low"})&&processes==1,
             "Effort: exact per-turn wire levels, no Ultra leak into typing on a reused server");
         }finally{CodexEffort.Default=previous;}
+        var sample=AttachedPicture.FromBitmap(System.Windows.Media.Imaging.BitmapSource.Create(1,1,96,96,
+          System.Windows.Media.PixelFormats.Bgr32,null,new byte[]{25,120,230,255},4));
+        await worker.Generate("测试","附件顺序",new byte[]{1,2},CancellationToken.None,detail:new byte[]{3,4},
+          pictures:Enumerable.Repeat(sample,4).ToArray());
+        int count=turns;
+        try{await worker.Generate("测试","拒绝超量",null,CancellationToken.None,pictures:Enumerable.Repeat(sample,5).ToArray());}
+        catch(InvalidOperationException){}
+        Assert(turns==count,"Pictures: excessive manual attachments do not start a turn");
       }
     }
     static async Task CheckCodex(ModelService client){
@@ -257,6 +272,8 @@ namespace EeveeIme {
       await CheckDiscussion(client);
       await CheckDiscussionReuse(client);
       await CheckPanelEffort(client);
+      await CheckPanelPictures(client);
+      await CheckTerminalContext(client);
       await CheckLongText(client);
       await CheckCombined(client);
       await CheckRefill(client);

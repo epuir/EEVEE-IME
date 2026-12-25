@@ -184,7 +184,7 @@ namespace EeveeIme{
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="team"||Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live")
         return TeamProbe(app,Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live");
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="effect-library")return EffectTrackProbe(app);
-      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="script-tasks")return ProgramProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="script-tasks"||Environment.GetEnvironmentVariable("EEVEE_UI")=="script-panel")return ProgramProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-tasks")
         return EffectProbe(app,Environment.GetEnvironmentVariable("EEVEE_REAL")=="1");
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="effort-live"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")
@@ -312,6 +312,41 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="favorite-names"){
+            await CheckFavoriteNames();w.Close();app.Shutdown(0);return;
+          }
+          CheckAttachedPictures();
+          CheckDraftPictures();
+          await CheckDiscussionImages();
+          CheckTerminalExcerpt();
+          CheckScriptPanel();
+          CheckSheetGrid();
+          CheckSheetArt();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="blender"){
+            await CheckBlenderPython();
+            await CheckBlenderInsert();
+            await CheckBlenderPreview();
+            await CheckEditorRouting(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="sheets"){
+            await CheckSheetRouting(panel.TestPictureService());
+            await CheckSheetChatChoices(panel.TestPictureService());
+            await CheckSheetPreview();
+            await CheckSheetTarget();
+            w.Close();app.Shutdown(0);return;
+          }
+          await CheckTerminalReader();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-context"){
+            await CheckTerminalContext(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="pictures"){
+            await CheckResident();
+            Click("NavHome");Click("QuickCompose");
+            await CheckPanelPictures(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
           await CheckHub();
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="hub"){w.Close();app.Shutdown(0);return;}
           CheckFirstUse();
@@ -325,6 +360,7 @@ namespace EeveeIme{
           CheckCommandLength();
           CheckEffects();
           CheckEffectLibrary();
+          await CheckFavoriteNames();
           CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&
             panel.Get<TextBlock>("Placeholder").Text.Contains("全拼"),"Panel starts in mixed pinyin");

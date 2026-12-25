@@ -755,7 +755,7 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
-// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2]. The source is a
+// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2|3|4]. The source is a
 // synthetic card, never a capture of the desktop or an actual browser.
 static bool saveCard(const wchar_t* path,HDC dc,int height){
   BITMAP bits={};GdiFlush();
@@ -940,6 +940,81 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   draft.pageRequest.clear();paint();
   check(generationOnly()&&draft.selectionFrame().empty()&&IsRectEmpty(&draft.clearSitesBox)&&
     draft.answer==L"https://example.org/new","clear returns to generation only without changing the active URL");
+  check(!draft.acceptsPictures()&&IsRectEmpty(&draft.addPicture),"address card has no image button");
+  draft={};notice.clear();draft.active=draft.codex=draft.canAttach=true;
+  draft.append(L"帮我比较这两张图片的配色");
+  auto original=paint();
+  check(hit(draft.addPicture)==DraftPictures::addButton&&draft.addPicture.right<draft.action.left,
+        "image picker independent of generate");
+  ComPtr<IWICImagingFactory> factory;
+  if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))){
+    check(false,"image factory");return;
+  }
+  // A tiny uncompressed BGR file, without touching a user's clipboard.
+  BYTE bitmap[58]={'B','M',58};bitmap[10]=54;bitmap[14]=40;
+  bitmap[18]=bitmap[22]=bitmap[26]=1;bitmap[28]=24;bitmap[54]=0xa4;bitmap[55]=0xb3;bitmap[56]=0x35;
+  DraftPicture decoded;
+  check(decoded.decode(factory.Get(),bitmap,sizeof(bitmap))&&decoded.data[0]==1&&decoded.data[1]==1&&
+    (decoded.data[2]&0xffffff)==0x35b3a4,"decode a BMP into the submitted RGB snapshot");
+  check(!DraftPicture::dimensions(16000,16000)&&!DraftPicture::dimensions(0,100)&&
+    !DraftPicture().decode(factory.Get(),bitmap,7),"reject oversized and incomplete pictures");
+  for(int k=0;k<2;k++){
+    vector<DWORD> pixels(80*54,k?0xfff7dfad:0xffb0dfee);
+    for(int y=7;y<47;y++)for(int x=8;x<72;x++)
+      if((x-40)*(x-40)+(y-29)*(y-29)<169)pixels[80*y+x]=k?0xffab5234:0xff146678;
+    ComPtr<IWICBitmap> bmp;
+    auto picture=make_shared<DraftPicture>();
+    if(FAILED(factory->CreateBitmapFromMemory(80,54,GUID_WICPixelFormat32bppBGRA,320,
+      UINT(pixels.size()*4),reinterpret_cast<BYTE*>(pixels.data()),&bmp))||!picture->snapshot(factory.Get(),bmp.Get())){
+      check(false,"snapshot image");return;
+    }
+    draft.pictures.items.push_back(move(picture));
+  }
+  auto suffix=draft.pictures.suffix();
+  check(suffix.size()==71&&suffix.substr(0,7)==L"\t@pics:"&&suffix.substr(7,32)!=suffix.substr(39)&&
+    draft.commandBody().find(suffix)==wstring::npos,"image references are distinct and kept out of text");
+  auto pictureHeight=paint();
+  check(pictureHeight>original&&hit(draft.removePicture[0])==DraftPictures::removeButton&&
+    hit(draft.removePicture[1])==DraftPictures::removeButton+1&&draft.removePicture[1].bottom<draft.draftView.top&&
+    hit(draft.attachment)==3&&labels.find(L"不截窗口")!=wstring::npos,"manual pictures with separate remove and capture controls");
+  if(preview&&previewCount==3)check(saveCard(preview,canvas.dc,pictureHeight),"save synthetic picture card");
+  draft.attach=true;paint();
+  check(labels.find(L"2 张图片和整窗截图")!=wstring::npos&&draft.pictures.suffix()==suffix,"manual and automatic images can coexist");
+  draft.previous.pictures=draft.pictures;
+  draft.pictures.items.clear();
+  check(draft.pictures.suffix().empty()&&draft.previous.pictures.suffix()==suffix,"follow-up can remove images without changing original preview");
+  draft.depth=2;paint();
+  check(!draft.acceptsPictures()&&IsRectEmpty(&draft.addPicture),"subcommand cannot inherit manual images");
+  auto images=move(draft.previous.pictures);
+  draft={};draft.active=draft.codex=draft.canAttach=draft.attach=true;
+  draft.append(L"报错了，帮我修一下");
+  int withoutTerminal=paint();
+  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"terminal feature disabled");
+  draft.terminalContext=true;
+  int terminalHeight=paint();
+  check(terminalHeight==withoutTerminal+px(WritingDraft::terminalRow)&&draft.terminalSuffix().empty()&&
+    hit(draft.terminalButtons[0])==WritingDraft::terminalButton&&hit(draft.terminalButtons[1])==WritingDraft::terminalButton+1&&
+    hit(draft.terminalButtons[2])==WritingDraft::terminalButton+2&&draft.terminalButtons[2].bottom<draft.draftView.top&&
+    hit(draft.attachment)==3&&labels.find(L"发给 Codex")!=wstring::npos,"terminal choice separate from screenshot");
+  if(preview&&previewCount==4)check(saveCard(preview,canvas.dc,terminalHeight),"save synthetic terminal card");
+  draft.chatOnly=true;draft.attach=false;draft.effort.expanded=true;draft.pictures=move(images);paint();
+  check(labels.find(L"不读终端文本")!=wstring::npos&&draft.effort.options[0].bottom<draft.terminalButtons[0].top&&
+    draft.terminalButtons[0].bottom<draft.removePicture[0].top&&hit(draft.terminalButtons[1])==WritingDraft::terminalButton+1,
+    "automatic terminal mode with pictures and effort selector in chat");
+  draft.terminalMode=1;paint();
+  check(draft.terminalSuffix()==L"\t@term:1"&&draft.pictures.suffix()==suffix&&labels.find(L"最多 100 行")!=wstring::npos,
+    "explicit terminal read with pictures without screenshot");
+  draft.terminalMode=2;draft.attach=true;paint();
+  check(draft.terminalSuffix()==L"\t@term:0"&&labels.find(L"仍附整窗截图")!=wstring::npos,"terminal opt out keeps screenshot independent");
+  draft.depth=2;paint();
+  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"nested draft has no terminal mode");
+  draft.depth=1;draft.field=L'u';paint();
+  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"address has no terminal mode");
+  draft.field=L'd';draft.chatOnly=false;draft.effort.expanded=false;draft.dialogue=L"终端文本 · 已脱敏";
+  draft.answer=L"Get-ChildItem";draft.turn=id;paint();
+  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty()&&
+    labels.find(L"已读终端文本")!=wstring::npos&&labels.find(L"已附整窗截图")==wstring::npos,
+    "text result does not claim a screenshot");
 }
 // Read the versioned core as a resource file only. All skin writes target
 // the private volatile hive and all painting is off-screen.
@@ -1197,7 +1272,7 @@ int run(int argc,wchar_t** argv){
     return errors?1:0;
   }
   if(argc>=3&&argc<=5&&!wcscmp(argv[1],L"--skins")){
-    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'2'))return 1;
+    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'4'))return 1;
     return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc==5?argv[4][0]-L'0':2);
   }
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();

@@ -71,7 +71,7 @@ namespace EeveeIme {
 #if CHECK
     internal Action<string,string> TestLongResult=(text,reason)=>{};
 #endif
-    async Task<string> KeepLongResult(string text,string reason,CancellationToken ct,Func<bool> valid=null){
+    async Task<string> KeepLongResult(string text,string reason,CancellationToken ct,Func<bool> valid=null,bool unverifiedCommand=false){
       ct.ThrowIfCancellationRequested();
       return await Window.Dispatcher.InvokeAsync(()=>{
         ct.ThrowIfCancellationRequested();
@@ -81,7 +81,7 @@ namespace EeveeIme {
         else
 #endif
         LongResultWindow.Show(text,reason);
-        return "!\t已保留在「长结果预览」，可复制";
+        return unverifiedCommand?"!\t原代码已保留在「长结果预览」，仅供复制":"!\t已保留在「长结果预览」，可复制";
       },System.Windows.Threading.DispatcherPriority.Normal,ct);
     }
   }

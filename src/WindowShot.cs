@@ -38,14 +38,28 @@ namespace EeveeIme {
     internal string ConversationWindow=>target.Process+"/"+target.Window.ToInt64();
     internal Task<FieldKind> Field(FieldKind scope,CancellationToken ct)=>CommandField.Detect(target,scope,ct);
     public string ApplicationName=>string.IsNullOrEmpty(target.App)?"当前应用":AppScope.Name(target.App);
-    internal static WindowShot ForPanel(Native.Target origin,IntPtr owner){
+    internal Native.Target EditorTarget=>target;
+    bool sheetPanel,blenderPanel;
+    internal static WindowShot ForPanel(Native.Target origin,IntPtr owner,bool sheet=false,bool blender=false){
       if(origin==null||owner==IntPtr.Zero||origin.Window==owner||origin.Process==0||origin.Focus==IntPtr.Zero)return null;
-      var shot=new WindowShot(origin,owner);
+      var shot=new WindowShot(origin,owner){sheetPanel=sheet,blenderPanel=blender};
       return shot.Current()?shot:null;
     }
     internal static WindowShot BindWriting(uint client,string handle,string focus){
       if(!long.TryParse(focus,out var field)||field<=0)return null;
       var shot=Bind(client,handle);
+      // WPS can put its spreadsheet editor and outer frame in separate
+      // processes. A same-name process alone is not a valid caller.
+      if(shot==null&&client!=0&&long.TryParse(handle,out var id)&&id>0){
+        var t=Native.Capture(IntPtr.Zero);
+        if(t!=null&&t.Window.ToInt64()==id&&t.Focus.ToInt64()==field&&
+            t.Process!=client&&SheetCommand.Wps(t.App)&&
+            Native.GetWindowThreadProcessId(t.Focus,out var owner)!=0&&owner==client&&
+            SheetCommand.Wps(AppScope.FromProcess(client))&&AppScope.SameOfficeFolder(t.Process,client)&&SheetTarget.IsSheetHost(t)){
+          var exact=new WindowShot(t);
+          if(exact.Current())shot=exact;
+        }
+      }
       return shot!=null&&shot.target.Focus.ToInt64()==field?shot:null;
     }
     internal static WindowShot Bind(uint client,string handle){
@@ -79,7 +93,8 @@ namespace EeveeIme {
       if(panel!=IntPtr.Zero){
         // The hotkey panel owns the foreground. Keep the original application
         // and input field, never pick another window behind the panel.
-        return Native.GetForegroundWindow()==panel&&Native.SameTarget(target);
+        return Native.GetForegroundWindow()==panel&&
+          (Native.SameTarget(target)||sheetPanel&&Native.InactiveSheet(target)||blenderPanel&&Native.InactiveBlender(target));
       }
       var t=Native.Capture(IntPtr.Zero);
       return t!=null&&t.Window==target.Window&&t.Process==target.Process&&t.Focus==target.Focus;

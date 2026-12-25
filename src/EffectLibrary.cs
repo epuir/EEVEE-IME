@@ -12,6 +12,8 @@ namespace EeveeIme {
   // Commands are immutable snapshots, never launcher receipts or process IDs.
   internal sealed partial class EffectRecord {
     public string Id,Kind,Origin,Color,Source,Track,FavoriteId;
+    // Optional on older encrypted records. Only the favorite owns the alias.
+    public string FavoriteName;
     public long UtcTicks;
     public double Speed,Wind,Density,Sensitivity;
     public bool Pile,Executed;
@@ -22,7 +24,8 @@ namespace EeveeIme {
     internal bool HasPlayer=>Music||Source=="player";
     internal bool NeedsFile=>HasPlayer&&string.IsNullOrEmpty(SessionFile);
     internal string TrackName=>Path.GetFileName(SessionFile??"");
-    internal string Title=>Script?ScriptName:new EffectState{Kind=Kind}.Title;
+    internal string OriginalTitle=>Script?ScriptName:new EffectState{Kind=Kind}.Title;
+    internal string Title=>FavoriteName??OriginalTitle;
     internal DateTime Created=>new DateTime(UtcTicks,DateTimeKind.Utc).ToLocalTime();
     internal string Status=>IsFavorite?"已收藏":Executed?"已运行":"已生成";
     internal string ListSummary {
@@ -103,7 +106,8 @@ namespace EeveeIme {
         foreach(var item in loaded.Stars.Concat(loaded.Recent)){
           if(!Guid.TryParseExact(item.Id,"N",out _)||!ids.Add(item.Id)||item.Created.Year<2000||
              item.Source!=""&&item.Source!="output"&&item.Source!="player"||
-             item.Music&&item.Source!=""||string.IsNullOrEmpty(item.Title))throw new InvalidDataException();
+             item.Music&&item.Source!=""||string.IsNullOrEmpty(item.OriginalTitle))throw new InvalidDataException();
+          if(!FavoriteNaming.Valid(item.FavoriteName))item.FavoriteName=null;
           if(item.Script){
             if(!item.ValidProgram())throw new InvalidDataException();
             continue;
@@ -116,6 +120,7 @@ namespace EeveeIme {
           fav.SessionFile=fav.Track;
         }
         foreach(var r in loaded.Recent){
+          r.FavoriteName=null;
           if(r.Track!=null)throw new InvalidDataException();
           if(r.HasPlayer)r.SessionFile=loaded.Stars.Find(f=>f.Id==r.FavoriteId)?.Track;
         }
@@ -151,9 +156,36 @@ namespace EeveeIme {
       Changed?.Invoke();
       return null;
     }
-    internal bool Starred(EffectRecord item)=>data.Stars.Any(item.Same);
+    EffectRecord Match(EffectRecord item){
+      // A replay of a favorite with no working directory acquires the
+      // default directory on launch. Its original favorite ID still matches.
+      if(item.Script){
+        var exact=data.Stars.Find(r=>r.Id==item.Id);
+        if(exact!=null)return exact;
+      }
+      return data.Stars.Find(item.Same);
+    }
+    internal bool Starred(EffectRecord item)=>Match(item)!=null;
+    internal EffectRecord Favorite(EffectRecord item){
+      var copy=item==null?null:Match(item)?.Copy();
+      if(copy!=null)copy.IsFavorite=copy.Starred=true;
+      return copy;
+    }
+    internal string Rename(EffectRecord expected,string name){
+      var saved=expected?.IsFavorite==true?data.Stars.Find(r=>r.Id==expected.Id):null;
+      if(saved==null||saved.FavoriteName!=expected.FavoriteName||!saved.Same(expected))
+        return "这条收藏已更新或移除，请重新选择。";
+      name=name?.Trim();
+      if(!FavoriteNaming.Valid(name))return "请输入 1 到 32 个字符的单行名称。";
+      string alias=name==saved.OriginalTitle?null:name;
+      if(alias==saved.FavoriteName)return null;
+      return Save(next=>next.Stars.Find(r=>r.Id==saved.Id).FavoriteName=alias);
+    }
     internal EffectRecord[] Rows(bool favorites)=>(favorites?data.Stars:data.Recent).Select(r=>{
-      var row=r.Copy();row.Starred=favorites||Starred(r);row.IsFavorite=favorites;return row;
+      var row=r.Copy();
+      var favorite=favorites?r:Match(r);
+      row.Starred=favorite!=null;row.IsFavorite=favorites;row.FavoriteName=favorite?.FavoriteName;
+      return row;
     }).ToArray();
     internal EffectRecord Current(EffectRecord row){
       if(row==null)return null;
@@ -178,7 +210,7 @@ namespace EeveeIme {
       });
     }
     internal string Toggle(EffectRecord item,bool remove){
-      var prior=data.Stars.Find(item.Same);
+      var prior=Match(item);
       if(remove&&prior==null)return "这条收藏已移除";
       return Save(next=>{
         if(prior!=null&&remove)next.Stars.RemoveAll(r=>r.Id==prior.Id);
@@ -187,7 +219,7 @@ namespace EeveeIme {
             var fav=item.Copy();
             fav.Id=Guid.NewGuid().ToString("N");
             fav.UtcTicks=DateTime.UtcNow.Ticks;
-            fav.Track=item.SessionFile;fav.FavoriteId=null;
+            fav.Track=item.SessionFile;fav.FavoriteId=null;fav.FavoriteName=null;
             next.Stars.Insert(0,fav);
           }
           var recent=next.Recent.Find(r=>r.Id==item.Id);

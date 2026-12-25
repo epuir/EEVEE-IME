@@ -21,6 +21,7 @@ $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = (Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $opts = @('/nologo','/langversion:latest','/codepage:65001','/optimize+','/platform:x64','/deterministic+')
 if(!$Bench){
+ $opts+="/r:$fx\Microsoft.CSharp.dll"
  $metadata=Join-Path (Split-Path $PSScriptRoot -Parent) 'tmp\sdk\c\UnionMetadata\10.0.26100.0\Windows.winmd'
  if(!(Test-Path -LiteralPath $metadata)){
   & python "$PSScriptRoot\..\native\prepare_sdk.py" --metadata

@@ -57,6 +57,14 @@ namespace EeveeIme {
           PanelApp.TestOptions=(name,fallback)=>name=="UseCodex"?1:name=="CommandLimit"?32000:fallback;
           panel=new PanelApp(folder,false);
           panel.TestTaskListener();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="script-panel"){
+            CheckScriptPanel();
+            await CheckPanelJob();
+            CheckScriptPanelView();
+            await CheckPanelRouting();
+            code=0;
+            return;
+          }
           await CheckTerminalJobs();
           await CheckProgramCenter();
           await panel.WithTestCommandLimit(200000,CheckExtendedPrograms);

@@ -2,6 +2,7 @@
 #include "CommandChoices.h"
 #include "BuddySpeech.h"
 #include "CommandEffort.h"
+#include "DraftPictures.h"
 
 namespace WritingWindows {
 constexpr wchar_t card[]=L"EEVEE.Command.Window.v1";
@@ -107,6 +108,25 @@ struct WritingDraft {
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
   bool active=false,codex=false,canAttach=false,attach=false;
+  DraftPictures pictures;
+  bool choosingPictures=false;
+  bool acceptsPictures()const{
+    return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&answer.empty();
+  }
+  RECT addPicture={},removePicture[DraftPictures::limit]={};
+  // The choice belongs to one submitted draft, independent of the screenshot
+  // switch. Only the broker reads the terminal and resolves automatic intent.
+  static constexpr int terminalButton=220,terminalRow=35;
+  bool terminalContext=false;
+  int terminalMode=0;
+  RECT terminalButtons[3]={};
+  bool terminalControls()const{
+    return terminalContext&&active&&codex&&!nested()&&field==L'd'&&!navigation&&!editPending&&answer.empty();
+  }
+  wstring terminalSuffix()const{
+    if(!terminalControls()||!terminalMode)return {};
+    return terminalMode==1?L"\t@term:1":L"\t@term:0";
+  }
   CommandEffort effort;
   wchar_t field=L'd'; // TSF purpose only, never the field value or URL
   wstring body,spelling,answer;
@@ -250,6 +270,8 @@ struct WritingDraft {
     wstring body,spelling,answer,parent,dialogue;bool attach=false,asking=false;CommandChoices picks;bool rejected=false;
     size_t cursor=wstring::npos,mark=wstring::npos;
     bool changingSites=false;
+    DraftPictures pictures;
+    int terminalMode=0;
   } previous;
   RECT follow={},chatBox={},rejectBox={};
   bool chatOnly=false;
@@ -338,6 +360,13 @@ struct WritingDraft {
     POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
     if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:
       !editLaunch.empty()&&PtInRect(&copyBox,pt)?5:0;
+    if(acceptsPictures()){
+      if(PtInRect(&addPicture,pt))return DraftPictures::addButton;
+      for(int i=0;i<int(pictures.items.size());++i)
+        if(PtInRect(&removePicture[i],pt))return DraftPictures::removeButton+i;
+    }
+    if(terminalControls()&&!floating)
+      for(int i=0;i<3;++i)if(PtInRect(&terminalButtons[i],pt))return terminalButton+i;
     if(codex&&answer.empty()&&!floating)if(int choice=effort.hit(pt))return choice;
     if(pageRequest.empty()){
       for(int i=0;i<maxSites;i++)if(PtInRect(&siteBoxes[i],pt)&&canMakePage())return siteButton+i;
@@ -567,7 +596,8 @@ struct WritingDraft {
     const bool pages=canMakePage();
     int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
     if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
-    if(answer.empty())return extra+(body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
+    if(answer.empty())return extra+(terminalControls()?terminalRow:0)+(!pictures.empty()&&acceptsPictures()?58:0)+
+      (body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
     if(answer.size()>512)return extra+362;
     auto dc=GetDC(window);if(!dc)return 362+extra;
     auto font=CreateFontW(-MulDiv(16,dpi,96),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
@@ -667,7 +697,9 @@ struct WritingDraft {
     HDC dc=canvas.dc;
     const bool ready=!answer.empty();
     const bool enteringDraft=IsRectEmpty(&draftView);
-    draftView=generateBox=joinBox=clearSitesBox={};
+    draftView=generateBox=joinBox=clearSitesBox=addPicture={};
+    for(auto& box:removePicture)box={};
+    for(auto& box:terminalButtons)box={};
     for(auto& box:siteBoxes)box={};
     const auto& skin=canvas.skin;
     const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),accent=skin.label(RGB(142,65,28)),green=RGB(64,98,49);
@@ -677,8 +709,12 @@ struct WritingDraft {
     SetBkMode(dc,TRANSPARENT);
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
     const bool chooseEffort=codex&&!waiting&&!ready&&!floating;
+    const auto source=ready&&dialogue.rfind(L"终端文本",0)==0?L"已读终端文本":
+      ready&&dialogue.rfind(L"终端截图",0)==0?L"已附终端截图":
+      ready&&dialogue.rfind(L"未读到终端",0)==0?L"未读到终端":nullptr;
+    const bool showCapture=canAttach||source;
     const int shift=chooseEffort?23:0;
-    int titleEnd=width-(canAttach?265:132)-shift;
+    int titleEnd=width-(showCapture?265:132)-shift;
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
       auto level=L"第 "+to_wstring(depth)+L" 层";
@@ -690,9 +726,9 @@ struct WritingDraft {
       }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
     }else text(picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
-    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&width>=(canAttach?480:355)&&
+    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&width>=(showCapture?480:355)&&
                      (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
-    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&width>=(canAttach?464:340)){
+    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&width>=(showCapture?464:340)){
       int x=offer?109:119,r=offer?153:191;
       follow={px(x),px(8),px(r),px(34)};
       canvas.panel(follow,px(9),skin.selected(0xFCE4BA));
@@ -707,7 +743,7 @@ struct WritingDraft {
     closeBox={px(width-38),px(5),px(width-6),px(36)};
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
     attachment={};
-    if(canAttach){
+    if(showCapture){
       const int end=width-shift;
       RECT area={px(end-257),px(8),px(end-131),px(33)};
       bool editable=!navigation&&!waiting&&!ready&&!floating;
@@ -718,7 +754,7 @@ struct WritingDraft {
         int pos=end-(attach?236:247);
         canvas.panel({px(pos),px(15),px(pos+11),px(26)},px(6),0xFFFFFF);
       }
-      text(attach?(ready?L"已附整窗截图":L"附整窗截图"):L"仅文字",
+      text(source?source:attach?(ready?L"已附整窗截图":L"附整窗截图"):pictures.empty()&&!terminalControls()?L"仅文字":L"不截窗口",
            end-(editable?219:257),8,end-131,25,12,attach?accent:muted,600,true);
     }
     RECT model={px(width-123-shift),px(8),px(width-41),px(33)};
@@ -745,6 +781,34 @@ struct WritingDraft {
              selected?RGB(255,255,255):ink,selected?700:500,true);
       }
       top+=CommandEffort::rowHeight;
+    }
+    if(terminalControls()){
+      text(L"终端文本",17,top,83,28,13,muted,600);
+      const wchar_t* choices[]={L"自动判断",L"本次读取",L"本次不读"};
+      int span=width-99;
+      for(int i=0;i<3;++i){
+        int left=87+i*span/3,right=87+(i+1)*span/3-3;
+        RECT area={px(left),px(top),px(right),px(top+28)};
+        if(!waiting&&!floating)terminalButtons[i]=area;
+        bool selected=i==terminalMode;
+        canvas.panel(area,px(8),selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
+        text(choices[i],left,top,right,28,width>=355?13:11,selected?RGB(255,255,255):ink,selected?700:500,true);
+      }
+      top+=terminalRow;
+    }
+    if(!pictures.empty()&&acceptsPictures()){
+      int cell=min(86,(width-24)/int(pictures.items.size()));
+      for(int i=0;i<int(pictures.items.size());++i){
+        int x=12+cell*i,right=x+cell-5;
+        canvas.panel({px(x),px(top),px(right),px(top+52)},px(8),skin.soft(0xF9EAD4));
+        pictures.items[i]->draw(dc,{px(x+4),px(top+4),px(right-21),px(top+48)});
+        if(!waiting){
+          removePicture[i]={px(right-22),px(top),px(right),px(top+24)};
+          text(L"×",right-22,top,right,23,16,accent,600,true);
+        }
+        text(to_wstring(i+1),right-22,top+27,right,21,12,muted,600,true);
+      }
+      top+=58;
     }
     const bool pages=canMakePage();
     rejectBox={};
@@ -962,6 +1026,7 @@ struct WritingDraft {
         else if(nested())value=replacing?L"说明怎样修改选中的文字，例如“再简短一点”":L"输入子指令，选好结果后填回上层";
         else if(rejected)value=L"你更想要什么样的？补充一句，我换个方向找。";
         else if(previous.asking)value=previous.answer;
+        else if(!pictures.empty())value=L"说说要看什么，或直接生成图片描述";
         else if(following())value=L"接着上一条问，例如“再简短一点”";
         else value=L"输入要求，或按 "+shortcuts.label(Shortcut::Command)+L" 插入子指令";
         auto face=font(16,400);auto old=SelectObject(dc,face);
@@ -1016,7 +1081,8 @@ struct WritingDraft {
       }
       hint+=L"   "+esc+L" 取消并返回上层";
     }else if(waiting){
-      hint=field==L'u'?L"正在查找并核对网址…":attach?L"Codex 正在结合窗口截图处理…":codex?L"Codex 正在处理指令…":L"千问正在处理指令…";
+      hint=field==L'u'?L"正在查找并核对网址…":terminalControls()?L"Codex 正在处理终端指令…":
+        attach?L"Codex 正在结合窗口截图处理…":codex?L"Codex 正在处理指令…":L"千问正在处理指令…";
     }else{
       if(attach)hint=L"生成时发送完整窗口截图和应用名   "+esc+L" 取消";
       if(codex&&!body.empty())hint=attach?L"发送整窗截图 · 固定任务可查项目和 Git":L"仅文字 · 固定任务可查项目和 Git   "+esc+L" 取消";
@@ -1061,6 +1127,27 @@ struct WritingDraft {
       if(waiting)timing+=L"    "+(notice.empty()?hint:notice);
       else timing+=L" · 补充中";
       text(timing,15,y,left,33,12,accent,600);
-    }else text(notice.empty()?hint:notice,15,y,left,33,12,notice.empty()?muted:accent);
+    }else{
+      int start=15;
+      if(acceptsPictures()&&!waiting){
+        if(pictures.items.size()<DraftPictures::limit){
+          addPicture={px(12),px(y),px(82),px(y+33)};
+          canvas.panel(addPicture,px(9),skin.soft(0xF6E9D6));
+          text(L"＋ 图片",12,y,82,33,13,accent,600,true);
+          start=90;
+        }
+        if(!pictures.empty()&&!floating)
+          hint=to_wstring(pictures.items.size())+(attach?L" 张图片和整窗截图 · 生成时发送":L" 张图片 · 不截窗口 · 生成时发送");
+        else if(empty&&!following()&&!floating&&!chatOnly)
+          hint=key(Shortcut::Paste)+(attach?L" 粘图或拖入 · 当前附整窗截图":L" 粘图或拖入 · 当前不截图");
+      }
+      if(terminalControls()&&!waiting&&!floating){
+        if(terminalMode==2||(!terminalMode&&!pictures.empty()))
+          hint=attach?L"不读文本 · 仍附整窗截图":pictures.empty()?L"本次不读终端文本":L"已附图片 · 不读终端文本";
+        else if(terminalMode==1)hint=L"发给 Codex · 最多 100 行";
+        else hint=left-start>=228?L"问报错或输出时发给 Codex · 最多 100 行":L"按需发给 Codex · 最多 100 行";
+      }
+      text(notice.empty()?hint:notice,start,y,left,33,12,notice.empty()?muted:accent);
+    }
   }
 };

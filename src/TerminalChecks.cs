@@ -15,12 +15,71 @@ namespace EeveeIme {
       return WriteFromPrompt("i\t"+request+"\t\ts",CancellationToken.None,appName:app,field:FieldKind.Text,
         owner:"514",chat:new Discussion{CanChoose=true},edit:FieldEdit.For(snapshot,FieldKind.Text,true));
     }
-    internal Task<string> TerminalTurn(string host,string prompt,string parent,TerminalSubmission delivery,Discussion chat){
-      return WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,appName:host,owner:"639",fieldKey:"ask-test",
+    internal Task<string> TerminalTurn(string host,string prompt,string parent,TerminalSubmission delivery,Discussion chat,CancellationToken ct=default){
+      return WriteFromPrompt("i\t"+prompt+"\t\ts",ct,appName:host,owner:"639",fieldKey:"ask-test",
         field:FieldKind.Text,parent:parent,chat:chat,nativeText:true,terminalClient:true,submission:delivery);
     }
   }
   internal static partial class Checks {
+    static async Task CheckTerminalRecovery(){
+      var client=new ModelService();
+      panel.TestService(client);
+      var oldViewer=panel.TestLongResult;
+      string body=null,reason=null;
+      int previews=0,workers=0;
+      panel.TestLongResult=(text,why)=>{previews++;body=text;reason=why;};
+      panel.TestTeamAsk=(i,r,t,c,p)=>{workers++;return Task.FromResult("");};
+      const string original="Write-Output (1 + )";
+      try{
+        var delivery=new TerminalSubmission{TeamProgress=s=>{}};
+        var rejected=await panel.ScriptProbe("powershell.exe","生成统计脚本",TeamSample,delivery);
+        Assert(rejected.StartsWith("!\t")&&delivery.Launchers==null&&workers==0&&previews==0,
+          "Terminal: a stray plan cannot start a worker or become recovery code");
+        // Leave a short deadline only for the second repair. The first patch
+        // changes the command, so recovery must still retain the original.
+        foreach(string mode in new[]{"timeout","bad-patch","rewrite","cancel","expired"}){
+          body=reason=null;previews=0;
+          int attempts=0;
+          bool askedTeam=false;
+          string source=mode=="rewrite"?"Write-Output 1\r\nWrite-Output 2":original;
+          using(var stop=new CancellationTokenSource()){
+            var item=new TerminalSubmission{TeamProgress=s=>{},RemainingMs=()=>
+              mode=="expired"?0:mode=="timeout"&&attempts==1?150:5000};
+            client.TestCodex=async (role,input,image,token,progress)=>{
+              if(role==TerminalCommand.InlineRules)return "NONE";
+              if(role!=TerminalValidation.RepairRules){
+                askedTeam=role.Contains(TerminalTeamPlan.Tag);
+                return TerminalCommand.ScriptTag+source;
+              }
+              attempts++;
+              if(mode=="cancel"){stop.Cancel();token.ThrowIfCancellationRequested();}
+              if(mode=="bad-patch")return "NONE";
+              if(attempts==1)return TerminalValidation.Patch+"\n1 + )\n2 + )";
+              await Task.Delay(2000,token);
+              return "NONE";
+            };
+            string response="";
+            try{
+              response=await panel.TerminalTurn("powershell.exe","生成一个倒计时","",item,new Discussion{CanChoose=true},stop.Token);
+            }catch(OperationCanceledException)when(stop.IsCancellationRequested){response="cancelled";}
+            Assert(!askedTeam&&workers==0&&item.Launchers==null&&panel.TestHub.Recent().Length==0&&!panel.TestHub.HasTasks,
+              "Terminal: no team, history or runnable ticket on "+mode);
+            if(mode=="cancel")Assert(response=="cancelled"&&previews==0,"Terminal: cancellation silently drops recovery");
+            else Assert(previews==1&&body==source&&response.StartsWith("!\t")&&!response.Contains(source)&&
+              response.Contains("长结果预览")&&(mode!="timeout"||attempts==2&&reason.Contains("修复超时"))&&
+              (mode!="expired"||attempts==0&&reason.Contains("校验超时")),
+              "Terminal: read-only original survives "+mode);
+          }
+        }
+        int repairs=0;
+        var result=await TerminalValidation.Preview("CMD","echo a |",()=>true,async (role,input,token)=>{
+          await Task.Delay(200,token);
+          return TerminalValidation.Patch+(++repairs==1?"\na |\nb |":"\nb |\nb");
+        },s=>{},100,CancellationToken.None,repairBudget:1500);
+        Assert(repairs==2&&result=="echo b","Terminal: repairs can outlast the first check and still pass revalidation");
+      }finally{panel.TestTeamAsk=null;panel.TestLongResult=oldViewer;client.TestCodex=null;}
+    }
+
     static int EditPreviewProbe(System.Windows.Application app){
       ModelProfile.Preset(4).Save(folder);
       panel=new PanelApp(folder,false);

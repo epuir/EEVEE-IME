@@ -106,7 +106,7 @@ namespace EeveeIme {
       "旧查证不能证明当前状态，涉及最新代码、分支、是否提交等问题应重新查证。引用旧答案时不要声称刚做过检查。";
     // A parent is an opaque answer id, never a client-provided task or file path.
     // The selected task is always resolved by the broker from the caller.
-    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false){
+    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false){
       if(task==null&&parent.Length==0)return "";
       if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
       Turn[] rows;
@@ -132,7 +132,7 @@ namespace EeveeIme {
       // Keep recent turns, then retrieve relevant older ones; isolate private
       // unbound cards by following only their ancestry. Never include images.
       // A shared project or editor does not prove it is still the same person.
-      var history=rows.Reverse().Where(t=>task!=null&&!t.Asking&&!t.Contact||chain.Contains(t.Id))
+      var history=rows.Reverse().Where(t=>!chainOnly&&task!=null&&!t.Asking&&!t.Contact||chain.Contains(t.Id))
         .Select((t,i)=>new{Row=t,Index=i,Priority=t.Id==parent?4:chain.Contains(t.Id)?3:i<6?2:1,
           Score=i<Visible&&rows.Length<=Visible?0:Score(t.ShortQuestion+" "+t.ShortAnswer+" "+t.Evidence)})
         .OrderByDescending(x=>x.Priority).ThenByDescending(x=>x.Score).Take(Visible).ToArray();

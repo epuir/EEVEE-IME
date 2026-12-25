@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
@@ -14,8 +16,10 @@ namespace EeveeIme {
     readonly SafeFileHandle job,process;
     readonly object gate=new object();
     internal int ProcessId{get;}
-    TerminalJob(SafeFileHandle job,ProcessInfo info){
+    internal ScriptPanel Panel{get;}
+    TerminalJob(SafeFileHandle job,ProcessInfo info,ScriptPanel panel){
       this.job=job;
+      Panel=panel;
       process=new SafeFileHandle(info.Process,true);
       ProcessId=info.Id;
     }
@@ -42,6 +46,7 @@ namespace EeveeIme {
       lock(gate){
         job.Dispose(); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE covers only this launch.
         process.Dispose();
+        Panel?.Dispose();
       }
     }
 
@@ -90,7 +95,7 @@ namespace EeveeIme {
     }
     // The caller has checked the managed destination and reviewed contents.
     // Keep -File semantics and the machine's PowerShell execution policy.
-    internal static TerminalJob StartSaved(string fullPath,string directory){
+    internal static TerminalJob StartSaved(string fullPath,string directory,string verifiedBody=null){
       if(string.IsNullOrEmpty(fullPath)||fullPath.Length<4||fullPath[1]!=':'||fullPath[2]!='\\'||
          fullPath.IndexOf(':',2)>=0||!File.Exists(fullPath)||
          !string.Equals(Path.GetFullPath(fullPath),fullPath,StringComparison.OrdinalIgnoreCase)||
@@ -99,9 +104,9 @@ namespace EeveeIme {
          !fullPath.EndsWith(".ps1",StringComparison.OrdinalIgnoreCase)||
          ((File.GetAttributes(fullPath)|File.GetAttributes(Path.GetDirectoryName(fullPath)))&FileAttributes.ReparsePoint)!=0)
         throw new InvalidOperationException("已保存的脚本路径不可用，请重新生成");
-      return StartHost("Windows PowerShell"," -NoProfile -File "+Quote(fullPath),directory);
+      return StartHost("Windows PowerShell"," -NoProfile -File "+Quote(fullPath),directory,savedBody:verifiedBody);
     }
-    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null){
+    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null){
       if(string.IsNullOrWhiteSpace(directory)||!Directory.Exists(directory))
         throw new InvalidOperationException("任务工作目录不可用，请检查原文件夹");
       string exe=Executable(shell);
@@ -109,21 +114,23 @@ namespace EeveeIme {
       bool pipe=line.Length>=32767;
       if(pipe&&!TerminalCommand.SingleLine(powerShellBody))
         throw new InvalidOperationException("超长任务需要完整的单行 PowerShell 命令，多行脚本请明确要求保存为 .ps1");
+      var panel=ScriptPanel.Parse(powerShellBody??savedBody);
       var owner=CreateJobObjectW(IntPtr.Zero,null);
       try{
         if(owner.IsInvalid)throw new Win32Exception();
         var limits=new Limits{LimitFlags=KillOnClose};
         if(!SetInformationJobObject(owner,ExtendedLimit,ref limits,Marshal.SizeOf<Limits>()))throw new Win32Exception();
-        var info=pipe?LaunchPiped(owner,shell,exe,powerShellBody,directory):Launch(owner,shell,exe,line,directory);
+        var map=panel?.Open();
+        var info=pipe?LaunchPiped(owner,shell,exe,powerShellBody,directory,map):Launch(owner,shell,exe,line,directory,map);
         CloseHandle(info.Thread);
-        var result=new TerminalJob(owner,info);
-        owner=null;
+        var result=new TerminalJob(owner,info,panel);
+        owner=null;panel=null;
         return result;
       }catch(Win32Exception e){
         throw new InvalidOperationException("无法启动独立终端任务（Windows "+e.NativeErrorCode+"）",e);
-      }finally{owner?.Dispose();}
+      }finally{owner?.Dispose();panel?.Dispose();}
     }
-    static ProcessInfo LaunchPiped(SafeFileHandle owner,string shell,string exe,string command,string directory){
+    static ProcessInfo LaunchPiped(SafeFileHandle owner,string shell,string exe,string command,string directory,string map){
       // -Command - reads the console's code page at startup. Set it only on
       // the new console. CMD sees a fixed launcher and never the script text.
       string cmd=Executable("CMD"),cp=Path.Combine(Environment.SystemDirectory,"chcp.com");
@@ -144,21 +151,33 @@ namespace EeveeIme {
           if(output.IsInvalid||!SetNamedPipeHandleState(pipe.SafePipeHandle,ref mode,IntPtr.Zero,IntPtr.Zero)||
              !WriteFile(pipe.SafePipeHandle,bytes,bytes.Length,out int written,IntPtr.Zero))throw new Win32Exception();
           if(written!=bytes.Length)throw new InvalidOperationException("无法完整传递 PowerShell 命令，未启动");
-          return Launch(owner,shell,cmd,line,directory,pipe.ClientSafePipeHandle,output);
+          return Launch(owner,shell,cmd,line,directory,map,pipe.ClientSafePipeHandle,output);
         }finally{
           pipe.DisposeLocalCopyOfClientHandle();
           Array.Clear(bytes,0,bytes.Length);
         }
       }
     }
-    static ProcessInfo Launch(SafeFileHandle owner,string shell,string exe,StringBuilder line,string directory,
+    // A private environment block is inherited by the job tree (including
+    // the cmd wrapper for long scripts). Never modify the IME's environment.
+    static IntPtr PanelEnvironment(string map){
+      var entries=new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+      foreach(DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        entries[(string)entry.Key]=(string)entry.Value;
+      entries["EEVEE_PANEL"]=map;
+      var block=new StringBuilder();
+      foreach(var entry in entries)block.Append(entry.Key).Append('=').Append(entry.Value).Append('\0');
+      // StringToHGlobalUni adds the second NUL required by CreateProcess.
+      return Marshal.StringToHGlobalUni(block.ToString());
+    }
+    static ProcessInfo Launch(SafeFileHandle owner,string shell,string exe,StringBuilder line,string directory,string map,
                               SafeHandle input=null,SafeHandle output=null){
       bool inherit=input!=null;
       int count=inherit?2:1;
       var size=IntPtr.Zero;
       InitializeProcThreadAttributeList(IntPtr.Zero,count,0,ref size);
       if(size==IntPtr.Zero)throw new Win32Exception();
-      IntPtr list=Marshal.AllocHGlobal(size),slot=IntPtr.Zero,handles=IntPtr.Zero;
+      IntPtr list=Marshal.AllocHGlobal(size),slot=IntPtr.Zero,handles=IntPtr.Zero,environment=IntPtr.Zero;
       bool ready=false;
       try{
         if(!InitializeProcThreadAttributeList(list,count,0,ref size))throw new Win32Exception();
@@ -183,15 +202,24 @@ namespace EeveeIme {
             throw new Win32Exception();
         }
         uint flags=ExtendedStartup|NewConsole;
+        if(map!=null){
+          environment=PanelEnvironment(map);
+          // Only panel-driven visuals omit the extra console. The piped
+          // launcher still needs its own hidden console for chcp and CONOUT$.
+          flags=ExtendedStartup|UnicodeEnvironment|(inherit?NewConsole:NoWindow);
+          if(inherit)startup.Show=0;
+          else startup.Flags&=~UseShowWindow;
+        }
 #if CHECK
-        if(!inherit)flags=ExtendedStartup|NoWindow;
+        if(!inherit&&map==null)flags=ExtendedStartup|NoWindow;
         startup.Show=0;
 #endif
-        if(!CreateProcessW(exe,line,IntPtr.Zero,IntPtr.Zero,inherit,flags,IntPtr.Zero,directory,ref startup,out var info))
+        if(!CreateProcessW(exe,line,IntPtr.Zero,IntPtr.Zero,inherit,flags,environment,directory,ref startup,out var info))
           throw new Win32Exception();
         return info;
       }finally{
         if(ready)DeleteProcThreadAttributeList(list);
+        Marshal.FreeHGlobal(environment);
         Marshal.FreeHGlobal(handles);
         Marshal.FreeHGlobal(slot);
         Marshal.FreeHGlobal(list);
@@ -202,7 +230,7 @@ namespace EeveeIme {
     const int BasicAccounting=1,ExtendedLimit=9,JobList=0x2000D,KillOnClose=0x2000;
     const int UseShowWindow=1,ShowNoActivate=4,UseStdHandles=0x100,HandleList=0x20002;
     const uint PipeNowait=1,HandleInherit=1,GenericWrite=0x40000000,ShareReadWrite=3,OpenExisting=3;
-    const uint NewConsole=0x10,ExtendedStartup=0x80000,NoWindow=0x08000000;
+    const uint NewConsole=0x10,UnicodeEnvironment=0x400,ExtendedStartup=0x80000,NoWindow=0x08000000;
     [StructLayout(LayoutKind.Sequential)]struct Accounting {
       internal long User,Kernel,IntervalUser,IntervalKernel;
       internal uint Faults,TotalProcesses,ActiveProcesses,TerminatedProcesses;

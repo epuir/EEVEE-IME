@@ -79,6 +79,39 @@ namespace EeveeIme {
     }
     internal static bool Clean(string value,int max)=>value.Length>0&&value.Length<=max&&!value.Contains("[[EEVEE_")&&
       !Regex.IsMatch(value,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]")&&!DialogueBook.IsSensitive(value);
+    // Formula candidates are read-only chat content, never a native choice
+    // packet, an insertable command, or a suggested reply in the composer.
+    internal const string SheetReplies=
+      "\n仅当给出 Excel 或 WPS 的公式方案时，先在正文解释各方案，然后单独一行写 "+Tag+
+      "，每个方案一行，格式为 =完整公式"+InfoTag+"简短用途。单个公式也可使用此格式。"+
+      "每条最多 8192 字符，仅用当前工作表的 A1 引用和常用函数，不要外链或宏。不要只给推荐语而省略公式。";
+    static readonly Regex sheetFormula=new Regex(
+      @"\A(?:[1-5][.、)]\s*)?(?:(?<label>[^|｜=\[\]]{1,30})\s*[|｜]\s*)?(?<tick>\x60?)(?<value>=[^\x60]*)\k<tick>\z",
+      RegexOptions.CultureInvariant);
+    internal static CommandChoice[] SheetFormulas(ref string[] lines,out bool rejected){
+      rejected=false;
+      if(lines==null)return null;
+      var formulas=new List<CommandChoice>();
+      var rest=new List<string>();
+      var seen=new HashSet<string>(StringComparer.Ordinal);
+      foreach(string line in lines){
+        string body=TakeIntro(line,out string intro);
+        var match=sheetFormula.Match(body);
+        if(!match.Success){rest.Add(line);continue;}
+        var value=match.Groups["value"].Value;
+        if(!Clean(value,8192)||value.Contains("://")){rejected=true;continue;}
+        // Apply the same local-only formula subset as the grid clipboard.
+        try{SheetGrid.Parse(value,1,1,1,1,true,false);}
+        catch(InvalidOperationException){rejected=true;continue;}
+        if(formulas.Count==5||!seen.Add(value))continue;
+        string label=match.Groups["label"].Value.Trim();
+        if(!Clean(label,30)||label.Contains("://"))label="";
+        formulas.Add(new CommandChoice(value,label,intro));
+      }
+      if(formulas.Count==0&&!rejected)return null;
+      lines=rest.ToArray();
+      return formulas.ToArray();
+    }
     internal static CommandChoice[] Parse(string[] lines,FieldKind field,string prompt,PublicSearch search,bool replies=false,bool scalar=false){
       if(lines==null)return null;
       var list=new List<CommandChoice>();

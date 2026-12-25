@@ -91,17 +91,30 @@ namespace EeveeIme {
       });
       return await Task.WhenAny(check,Task.Delay(350)).ConfigureAwait(false)==check&&await check.ConfigureAwait(false);
     }
-    static FieldKind Read(Native.Target t,FieldKind scope,out FocusBox box,out int[] runtime,out bool? cocosConsole){
-      box=null;runtime=null;cocosConsole=null;
+    static FieldKind Read(Native.Target t,FieldKind scope,out FocusBox box,out int[] runtime,out bool? cocosConsole,out string hint){
+      box=null;runtime=null;cocosConsole=null;hint=null;
       try{
         if(!Current(t))return FieldKind.Protected;
         var el=AutomationElement.FocusedElement;
-        if(el==null||el.Current.ProcessId!=t.Process)return scope;
+        if(el==null)return scope;
+        if(el.Current.ProcessId!=t.Process){
+          if(SheetCommand.Wps(t.App)&&el.Current.IsPassword)return FieldKind.Protected;
+          // Classic consoles use a separate accessibility provider.
+          if(scope==FieldKind.Text&&TerminalCommand.Host(t.App,scope)!=null)
+            runtime=TerminalReader.Runtime(t,el);
+          return scope;
+        }
         if(el.Current.IsPassword)return FieldKind.Protected;
         var type=el.Current.ControlType;
+        // Bind the pane by metadata while the host still owns focus. No
+        // terminal text is retrieved until an explicit diagnostic request.
+        if(scope==FieldKind.Text&&TerminalCommand.Host(t.App,scope)!=null)
+          runtime=TerminalReader.Runtime(t,el);
         if(CocosFocus.IsApp(t.App)&&(type==ControlType.Spinner||type==ControlType.ComboBox))cocosConsole=false;
         if(type!=ControlType.Edit&&type!=ControlType.ComboBox&&type!=ControlType.Document)return scope;
         bool doc=type==ControlType.Document;
+        if(scope==FieldKind.Text&&el.Current.HasKeyboardFocus)
+          hint=InputPlan.EditorHint(el.Current.AutomationId,el.Current.ClassName,doc);
         if(doc){
           if(t.Selection==null&&scope!=FieldKind.Address)box=Locate(t,el,true);
           if(scope==FieldKind.Text&&CocosFocus.IsApp(t.App)&&el.Current.HasKeyboardFocus)
@@ -146,13 +159,13 @@ namespace EeveeIme {
       finally{probes.Release();}
     }
     internal static async Task<FieldKind> Detect(Native.Target t,FieldKind scope,CancellationToken ct){
-      if(t!=null)t.CocosConsole=null;
+      if(t!=null){t.CocosConsole=null;t.EditorHint=null;}
       if(!Current(t))return FieldKind.Protected;
       t.DialogueField=FieldKey(t,scope,null,Native.SingleEditor(t));
       if(!probes.Wait(0))return scope;
       var probe=Task.Run(()=>{
-        var kind=Read(t,scope,out var box,out var runtime,out var cocosConsole);
-        return new{kind,box,runtime,cocosConsole};
+        var kind=Read(t,scope,out var box,out var runtime,out var cocosConsole,out var hint);
+        return new{kind,box,runtime,cocosConsole,hint};
       });
       var done=await Task.WhenAny(probe,Task.Delay(320,ct)).ConfigureAwait(false);
       ct.ThrowIfCancellationRequested();
@@ -160,7 +173,7 @@ namespace EeveeIme {
       var result=done==probe?await probe.ConfigureAwait(false):null;
       var kind=result?.kind??scope;
       // A late UIA lookup must never update a request after the timeout.
-      if(kind==FieldKind.Text)t.CocosConsole=result?.cocosConsole;
+      if(kind==FieldKind.Text){t.CocosConsole=result?.cocosConsole;t.EditorHint=result?.hint;}
       t.DialogueField=FieldKey(t,kind,result?.runtime,Native.SingleEditor(t));
       if(kind==FieldKind.Protected||kind==FieldKind.Address)t.Selection=null;
       else if(t.Selection==null)t.Selection=result?.box??Native.CaretPosition(t);

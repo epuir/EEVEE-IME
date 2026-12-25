@@ -40,6 +40,7 @@ namespace EeveeIme{
       public string App;
       public FieldKind Field;
       internal bool? CocosConsole;
+      internal string EditorHint;
       internal FocusBox Selection;
       internal string DialogueField;
     }
@@ -74,6 +75,13 @@ namespace EeveeIme{
         GetWindowThreadProcessId(t.Window,out uint pid)!=0&&pid==t.Process&&
         FocusOf(t.Window)==t.Focus&&!IsPassword(t.Focus);
     }
+    // Excel can report no keyboard focus while the hotkey panel is active.
+    // Accept only the original verified spreadsheet, never a different focus.
+    internal static bool InactiveSheet(Target t)=>t!=null&&IsWindow(t.Focus)&&
+      FocusOf(t.Window)==IntPtr.Zero&&!IsPassword(t.Focus)&&SheetTarget.IsSheetHost(t);
+    internal static bool InactiveBlender(Target t)=>t!=null&&t.Window==t.Focus&&IsWindow(t.Window)&&
+      GetWindowThreadProcessId(t.Window,out var pid)!=0&&pid==t.Process&&BlenderCommand.Host(AppScope.FromProcess(pid))&&
+      FocusOf(t.Window)==IntPtr.Zero&&!IsPassword(t.Focus);
     public static Target Capture(IntPtr self){
       var hwnd=GetForegroundWindow();
       if(hwnd==IntPtr.Zero||hwnd==self)return null;

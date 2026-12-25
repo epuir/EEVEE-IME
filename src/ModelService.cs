@@ -115,6 +115,7 @@ namespace EeveeIme {
     internal Func<string,string,byte[],CancellationToken,Action<string>,Task<string>> TestCodex;
     internal ProjectContext.Agent TestAgent;
     internal LongText TestDocuments;
+    internal AttachedPicture[] TestPictures;
     internal Action<string> TestStream;
     internal PublicSearch TestSearch,TestNavigation;
     internal Task WarmTestNavigation(){
@@ -123,13 +124,13 @@ namespace EeveeIme {
     }
     internal Func<bool> TestSendGuard;
 #endif
-    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null){
+    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null){
       cancellation.ThrowIfCancellationRequested();
       profile.Validate();
       if(canSend!=null&&!canSend())throw new InvalidOperationException(CodexText.Changed);
       if(profile.Codex()){
 #if CHECK
-        TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestStream=streamText;
+        TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestPictures=pictures;TestStream=streamText;
         if(search?.LinkOnly==true)TestNavigation=search;
         if(TestCodex!=null)return await TestCodex(instruction,content,preview,cancellation,onLines).ConfigureAwait(false);
 #endif
@@ -144,11 +145,12 @@ namespace EeveeIme {
             worker=projectWorker;
           }else worker=codex;
         }
-        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress).ConfigureAwait(false);
+        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures).ConfigureAwait(false);
         // Only a connection test for a provider that has not been saved yet.
         using(var test=new CodexText())
-          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress).ConfigureAwait(false);
+          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures).ConfigureAwait(false);
       }
+      if(pictures?.Length>0)throw new InvalidOperationException("图片附件需要 Codex 模式");
       if(effort!=Thinking.Off&&(profile.Provider!=1||profile.Model!="deepseek-v4-pro"||preview!=null))
         throw new InvalidOperationException("深度推理仅使用 DeepSeek Pro 文字接口");
       var json=new JavaScriptSerializer();

@@ -43,12 +43,14 @@ namespace EeveeIme {
       using(var reader=new StreamReader(input,new UTF8Encoding(true,true))){
         if(input.Length>3L*TerminalCommand.Limit+3||reader.ReadToEnd()!=SavedBody)
           throw new InvalidOperationException("原脚本内容已变化，请重新检查后生成");
-        return TerminalJob.StartSaved(file,DirectoryPath);
+        return TerminalJob.StartSaved(file,DirectoryPath,SavedBody);
       }
     }
   }
 
   internal sealed partial class EffectHub {
+    internal ScriptPanel PanelFor(EffectState state)=>state?.Script==true?
+      tasks.FirstOrDefault(item=>item.State==state)?.Job?.Panel:null;
     readonly string programFolder;
     readonly DispatcherTimer jobs=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(450)};
     internal EffectState[] EffectSnapshot()=>tasks.Where(t=>!t.State.Script).Select(t=>t.State).ToArray();
@@ -63,6 +65,7 @@ namespace EeveeIme {
     string RunProgram(EffectRecord row,string directory){
       if(closed||!row.Script)return Missing;
       var spec=row.Copy();
+      spec.FavoriteName=null; // Resolve the latest title in the UI, not in the process snapshot.
       spec.DirectoryPath=directory??EffectRecord.DefaultDirectory;
       TerminalJob job;
       try{job=spec.Launch(programFolder);}

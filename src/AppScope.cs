@@ -27,6 +27,22 @@ namespace EeveeIme {
     }
     public static string Caller(NamedPipeServerStream pipe)=>FromProcess(CallerId(pipe));
     public static string FromProcess(uint pid)=>FromFile(ProcessPath(pid));
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern uint GetLongPathName(string path,StringBuilder result,int size);
+    internal static string OfficeFolder(string path){
+      var folder=Path.GetDirectoryName(path);
+      if(folder==null||folder.IndexOf('~')<0)return folder;
+      // The frame and the editor may report long and DOS spellings of
+      // the same installed directory. Never guess an 8.3 alias.
+      var name=new StringBuilder(32768);
+      uint length=GetLongPathName(folder,name,name.Capacity);
+      return length>0&&length<name.Capacity?name.ToString():folder;
+    }
+    internal static bool SameOfficeFolder(uint frame,uint editor){
+      var a=ProcessPath(frame);var b=ProcessPath(editor);
+      return !string.IsNullOrEmpty(a)&&!string.IsNullOrEmpty(b)&&
+        string.Equals(OfficeFolder(a),OfficeFolder(b),StringComparison.OrdinalIgnoreCase);
+    }
     internal static bool SameProgram(uint pid)=>string.Equals(ProcessPath(pid),typeof(AppScope).Assembly.Location,StringComparison.OrdinalIgnoreCase);
     static string ProcessPath(uint pid){
       if(pid==0)return null;
