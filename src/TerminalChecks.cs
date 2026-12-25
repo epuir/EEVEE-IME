@@ -15,6 +15,10 @@ namespace EeveeIme {
       return WriteFromPrompt("i\t"+request+"\t\ts",CancellationToken.None,appName:app,field:FieldKind.Text,
         owner:"514",chat:new Discussion{CanChoose=true},edit:FieldEdit.For(snapshot,FieldKind.Text,true));
     }
+    internal Task<string> TerminalTurn(string host,string prompt,string parent,TerminalSubmission delivery,Discussion chat){
+      return WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,appName:host,owner:"639",fieldKey:"ask-test",
+        field:FieldKind.Text,parent:parent,chat:chat,nativeText:true,terminalClient:true,submission:delivery);
+    }
   }
   internal static partial class Checks {
     static int EditPreviewProbe(System.Windows.Application app){
@@ -217,6 +221,50 @@ namespace EeveeIme {
       }finally{client.TestCodex=saved;}
     }
 
+    static async Task CheckTerminalQuestions(ModelService client){
+      const string ask=CommandField.AskTag, question="你想让屏幕显示哪种颜色？", hint="可填颜色名或十六进制色值。";
+      const string prompt="我想要电脑显示特定颜色", color="#3366FF", command="Write-Output '#3366FF'";
+      var original=client.TestCodex;
+      int count=panel.TestHub.Recent().Length;
+      string answer=ask+"\r\n"+question+"\r\n\t"+hint;
+      string input="",rules="";
+      int calls=0;
+      try{
+        client.TestCodex=(role,text,image,ct,update)=>{
+          calls++;input=text;rules=role;return Task.FromResult(answer);
+        };
+        var first=new TerminalSubmission();
+        var chat=new Discussion{CanChoose=true,CanDescribe=true};
+        var reply=await panel.TerminalTurn("powershell.exe",prompt,"",first,chat);
+        var parts=reply.Split('\t');
+        Assert(calls==1&&rules.Contains(TerminalCommand.QuestionRules)&&parts.Length==4&&parts[0]=="?@"&&
+          parts[3]==question+" "+hint&&!chat.Open&&chat.Options==null&&first.Frame(reply)==reply&&
+          first.Launchers==null&&panel.TestHub.Recent().Length==count,
+          "Terminal ask: multiline parameter question stays in the card, no chat or task");
+        answer=command;
+        var second=new TerminalSubmission();
+        var next=await panel.TerminalTurn("powershell.exe",color,parts[1],second,new Discussion{CanChoose=true});
+        Assert(calls==2&&input.Contains("等待补充")&&input.Contains(prompt)&&input.Contains(question)&&input.Contains(color)&&
+          next.StartsWith("+@\t")&&next.EndsWith("\t"+command)&&second.Launchers?.Length==1&&
+          panel.TestHub.Recent().Length==count+1&&!panel.TestHub.Recent()[0].Executed&&!panel.TestHub.HasTasks,
+          "Terminal ask: parameter reply carries original request and yields one preview without execution");
+        foreach(string raw in new[]{ask+question+"\n"+CommandChoice.Tag+"\nRed\nBlue",
+            "[[SHELL:ps]]\n"+ask+question+"\u2028"+hint,Discussion.Tag+ask+question,
+            ask+question+new string('x',301),ask,ask+ask+question,ask+"a\u202eb",ask+new string('a',301),
+            ask+question+"\n"+TerminalTeamPlan.Tag+"{}",ask+question+"\n"+EffectPlan.Tag+"{}",
+            ask+TerminalCommand.ScriptTag+command}){
+          answer=raw;
+          var delivery=new TerminalSubmission();
+          var card=new Discussion{CanChoose=true};
+          var result=await panel.TerminalTurn("WindowsTerminal.exe",prompt,"",delivery,card);
+          var row=result.Split('\t');
+          Assert(row.Length==4&&row[0]=="?@"&&TerminalCommand.SingleLine(row[3],300)&&!result.Contains("[[")&&
+            !result.Contains("Write-Output")&&delivery.Launchers==null&&delivery.Frame(result)==result&&!card.Open&&
+            panel.TestHub.Recent().Length==count+1&&!panel.TestHub.HasTasks,
+            "Terminal ask: option rows and malformed questions cannot become executable output");
+        }
+      }finally{client.TestCodex=original;}
+    }
     static async Task CheckTerminalCommands(ModelService client,Action<bool> toggle){
       var saved=client.TestCodex;
       byte[] frame={1,2,3};
@@ -273,6 +321,7 @@ namespace EeveeIme {
         }
         answer=CommandField.AskTag+"这是 CMD 还是 PowerShell？";
         Assert((await Probe("windowsterminal.exe")).StartsWith("?@\t"),"Terminal: ambiguous shell remains a question");
+        await CheckTerminalQuestions(client);
         answer=Discussion.Tag+"这条消息显示了剩余时间。";
         var chat=new Discussion{CanChoose=true};
         Assert(await Probe("cmd.exe",chat)==Discussion.Opened&&chat.Answer.Contains("剩余时间"),"Terminal: explanations remain in chat");

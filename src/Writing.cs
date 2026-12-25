@@ -493,6 +493,7 @@ namespace EeveeIme {
           var valid=beforeSend;
           beforeSend=()=>terminalTeams&&!closing&&valid();
         }
+        if(terminal!=null&&writer.Codex())instruction+=TerminalCommand.QuestionRules;
         bool localTerminal=terminalReader&&!writer.Codex();
         if(localTerminal){
           // Do not give a non-command text completion an executable button.
@@ -625,6 +626,10 @@ namespace EeveeIme {
             answer=answer.Substring(marker.Length).TrimStart();
           }
           string runShell=identifyShell?TerminalSubmission.ReadShell(ref answer):terminal;
+          if(terminal!=null&&writer.Codex()&&TerminalCommand.Question(answer) is string terminalQuestion){
+            if(!beforeSend())return "!\t"+CodexText.Changed;
+            return Finish(terminalQuestion,agent?.Evidence,true);
+          }
           Task<string> Repair(string role,string input,CancellationToken token)=>
             service.Chat(writer,role,input,700,token,canSend:beforeSend,codexEffort:level);
           async Task<string> ValidateCommand(string command,bool script=false){
@@ -834,8 +839,6 @@ namespace EeveeIme {
           if(!address&&answer.Contains("[[EEVEE_CHAT"))return "!\t未能识别回答类型，请重试";
           if(terminal!=null){
             if(!beforeSend())return "!\t"+CodexText.Changed;
-            var ask=CommandField.Clarification(field,answer);
-            if(ask!=null)return Finish(ask,agent?.Evidence,true);
             if(terminalChoices&&choiceLines?.Length>1&&string.IsNullOrWhiteSpace(answer)){
               var commands=await TerminalInline.Choices(runShell,choiceLines,shellLimit,ValidateCommand).ConfigureAwait(false);
               if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);

@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.83.4.0")]
+[assembly: AssemblyVersion("2.83.5.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){

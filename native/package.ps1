@@ -8,7 +8,7 @@ $work=Join-Path $root 'tmp\tsf'
 $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=(Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $zip=Join-Path $work 'Files.zip'
-$exe=Join-Path $root 'outputs\EEVEE-Setup-2.83.4.exe'
+$exe=Join-Path $root 'outputs\EEVEE-Setup-2.83.5.exe'
 $guide=-join ([char[]](0x4f7f,0x7528,0x8bf4,0x660e))
 $versions=[IO.File]::ReadAllText("$out\EeveeLive.v1")
 if($versions -cnotmatch '^[0-9A-F]{64}$'){throw 'Invalid engine manifest'}
