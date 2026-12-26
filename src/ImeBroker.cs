@@ -87,17 +87,21 @@ namespace EeveeIme {
     // launcher transmits an opaque ID and receives only a status, never text.
     internal static int ResumeSavedTurn(string id){
       if(!Guid.TryParseExact(id,"N",out _))return 2;
+      return PrimaryRequest("EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId,"ir\t"+id,Discussion.Opened,3000);
+    }
+    internal static int ForwardTerminalLogin()=>PrimaryRequest(TaskPipe(),TerminalLoginLink.Argument,"ok",15000);
+    static int PrimaryRequest(string name,string request,string expected,int connectMs){
       try{
-        using(var pipe=new NamedPipeClientStream(".","EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId,
+        using(var pipe=new NamedPipeClientStream(".",name,
           PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification)){
-          pipe.Connect(3000);
+          pipe.Connect(connectMs);
           if(!AppScope.GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var pid)||!AppScope.SameProgram(pid))return 3;
-          var data=Encoding.Unicode.GetBytes("ir\t"+id);
+          var data=Encoding.Unicode.GetBytes(request);
           pipe.Write(data,0,data.Length);
           var buffer=new byte[512];
           var read=pipe.ReadAsync(buffer,0,buffer.Length);
           if(!read.Wait(10000))return 4;
-          return Encoding.Unicode.GetString(buffer,0,read.Result)==Discussion.Opened?0:5;
+          return Encoding.Unicode.GetString(buffer,0,read.Result)==expected?0:5;
         }
       }catch{return 6;}
     }
@@ -177,6 +181,15 @@ namespace EeveeIme {
                (message.Length==35||message.IndexOf("\t@pics:",StringComparison.Ordinal)==35))){
             timeout.CancelAfter(8000);
             await AnswerTask(channel,message.Substring(3),timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          if(message==TerminalLoginLink.Argument){
+            // The IME may already own the desktop process before Explorer
+            // opens the Startup shortcut. No task ID or command is accepted.
+            if(!AppScope.SameProgram(AppScope.CallerId(channel)))return;
+            QueueTerminalLogin();
+            var ack=Encoding.Unicode.GetBytes("ok");
+            await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
           if(message=="settings"){

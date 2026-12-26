@@ -57,24 +57,23 @@ class Bridge final:public ITfTextInputProcessorEx,public ITfKeyEventSink,public 
   TfClientId client=TF_CLIENTID_NULL;
   DWORD flags=0,cookie=TF_INVALID_COOKIE;
   bool listening=false,updating=false;
-  bool languageRegistered=false,languageRequested=false;
+  bool languageRegistered=false;
   static constexpr TF_PRESERVEDKEY languageKey={VK_SPACE,TF_MOD_CONTROL};
   // Ask TSF for the default combination while this service is active. A
   // conflicting registration is left alone. Normal key dispatch still works.
   void languageShortcut(){
     if(!listening||!manager||(flags&(TF_TMAE_SECUREMODE|TF_TMAE_UIELEMENTENABLEDONLY)))return;
     ShortcutMap bindings;bindings.refresh();
-    bool wanted=bindings.codes[unsigned(Shortcut::Language)]==0x220;
-    if(languageRequested==wanted)return;
+    const bool wanted=bindings.defaultLanguage();
+    if(languageRegistered==wanted)return;
     ComPtr<ITfKeystrokeMgr> keys;
     if(FAILED(manager.As(&keys)))return;
-    languageRequested=wanted;
+    // Only cache successful registration. A conflict can clear on refocus.
     if(wanted){
       constexpr wchar_t desc[]=L"EEVEE 切换中英文";
       languageRegistered=keys->PreserveKey(client,EeveeLanguageKey,&languageKey,desc,_countof(desc)-1)==S_OK;
     }else if(languageRegistered){
-      keys->UnpreserveKey(EeveeLanguageKey,&languageKey);
-      languageRegistered=false;
+      if(SUCCEEDED(keys->UnpreserveKey(EeveeLanguageKey,&languageKey)))languageRegistered=false;
     }
   }
   WPARAM tested=0;
@@ -152,7 +151,7 @@ public:
         keys->UnadviseKeyEventSink(client);
       }
     }
-    languageRegistered=languageRequested=false;
+    languageRegistered=false;
     cookie=TF_INVALID_COOKIE;client=TF_CLIENTID_NULL;listening=false;
     return S_OK;
   }
@@ -174,6 +173,7 @@ public:
     return deliver(eat,[&](auto p){return p->OnKeyUp(c,k,l,eat);});
   }
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* c,REFGUID g,BOOL* eat) override{
+    if(g==EeveeLanguageKey)refresh();
     return deliver(eat,[&](auto p){return p->OnPreservedKey(c,g,eat);});
   }
   HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{return focus(active);}

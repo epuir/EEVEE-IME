@@ -107,7 +107,10 @@ namespace EeveeIme{
         Button button;if(!recordButtons.TryGetValue(a.Id,out button))continue;
         int key=shortcutDraft[a.Id];
         bool active=recording==a,custom=key!=a.Default;
-        button.Content=active?"请按快捷键…":Shortcuts.Display(key);
+        bool occupied=recording==null&&system&&hwnd!=IntPtr.Zero&&globalShortcuts.ContainsKey(a.Id)&&
+          key!=0&&key==Shortcuts.Code(a.Id)&&!HotRegistered(a.Id);
+        button.Content=active?"请按快捷键…":Shortcuts.Display(key)+(occupied?" · 占用":"");
+        button.ToolTip=occupied?"快捷键已被占用，点击更换组合":"点击录制，默认 "+Shortcuts.Display(a.Default);
         button.FontWeight=custom||active?FontWeights.SemiBold:FontWeights.Normal;
         button.Background=active?SkinUI.Highlight:custom?SkinUI.Selected:SkinUI.Wash;
         resetButtons[a.Id].Visibility=custom?Visibility.Visible:Visibility.Hidden;

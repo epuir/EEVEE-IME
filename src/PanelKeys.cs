@@ -24,21 +24,35 @@ namespace EeveeIme {
   internal partial class PanelApp {
     Forms.ToolStripItem taskMenuItem;
     bool panelCommand,panelSubmitting;
-    static readonly string[] globalIds={"Panel","Tasks"};
-    static int HotIdFor(string id)=>id=="Tasks"?TaskHot:HotId;
-    static string HotAction(string id)=>id=="Tasks"?"对话任务":"唤起面板";
-    bool HotRegistered(string id)=>id=="Tasks"?tasksHot:registered;
-    void SetRegistered(string id,bool ok){
-      if(id=="Tasks")tasksHot=ok;
-      else registered=ok;
-    }
+    const int HotId=0x493,TaskHot=0x495,TerminalHot=0x496;
+    static readonly Dictionary<string,(int HotId,string Title)> globalShortcuts=new Dictionary<string,(int,string)>{
+      {"Panel",(HotId,"唤起面板")},{"Tasks",(TaskHot,"工作空间")},{"Terminal",(TerminalHot,"终端任务中心")}
+    };
+    readonly HashSet<string> registeredHotkeys=new HashSet<string>();
+    bool HotRegistered(string id)=>registeredHotkeys.Contains(id);
     bool RegisterShortcut(string id,int code){
-      bool ok=code!=0&&Native.RegisterHotKey(hwnd,HotIdFor(id),0x4000u|(uint)(code>>8),(uint)(code&255));
-      SetRegistered(id,ok);
-      return ok;
+      if(code==0)return true; // Unassigned after migrating an existing binding.
+      if(!Native.RegisterHotKey(hwnd,globalShortcuts[id].HotId,0x4000u|(uint)(code>>8),(uint)(code&255)))return false;
+      registeredHotkeys.Add(id);
+      return true;
     }
+    bool DispatchHotkey(int id){
+      Action show;
+      switch(id){
+        case HotId:show=ActivateForInput;break;
+        case TaskHot:show=OpenTasks;break;
+        case TerminalHot:show=effects.Open;break;
+        default:return false;
+      }
+      if(!transferring&&!closing&&recording==null)
+        Window.Dispatcher.BeginInvoke(new Action(()=>{if(!closing&&!transferring&&recording==null)show();}));
+      return true;
+    }
+#if CHECK
+    internal bool TestHotkey(string action)=>DispatchHotkey(globalShortcuts[action].HotId);
+#endif
     void RegisterStartupShortcuts(){
-      foreach(string id in globalIds){
+      foreach(string id in globalShortcuts.Keys){
         int code=Shortcuts.Code(id);
         if(RegisterShortcut(id,code))continue;
         // Legacy backups apply only to the factory bindings. Never shadow a
@@ -50,14 +64,12 @@ namespace EeveeIme {
     }
     void PauseGlobalShortcuts(){
       if(!system||hwnd==IntPtr.Zero)return;
-      foreach(string id in globalIds)if(HotRegistered(id)){
-        Native.UnregisterHotKey(hwnd,HotIdFor(id));
-        SetRegistered(id,false);
-      }
+      foreach(string id in registeredHotkeys)Native.UnregisterHotKey(hwnd,globalShortcuts[id].HotId);
+      registeredHotkeys.Clear();
     }
     void ResumeGlobalShortcuts(){
       if(!system||hwnd==IntPtr.Zero||closing)return;
-      foreach(string id in globalIds)if(!HotRegistered(id))RegisterShortcut(id,Shortcuts.Code(id));
+      foreach(string id in globalShortcuts.Keys)if(!HotRegistered(id))RegisterShortcut(id,Shortcuts.Code(id));
       RefreshShortcutHints();
     }
     bool ApplyGlobalShortcuts(Dictionary<string,int> desired,out string error){
@@ -65,11 +77,11 @@ namespace EeveeIme {
       if(!system||hwnd==IntPtr.Zero)return true;
       // Release first so two keys can be exchanged in one save. Reapply even
       // when the desired map equals Current (rollback after a file error).
-      var unavailable=globalIds.Where(id=>!HotRegistered(id)&&desired[id]==Shortcuts.Code(id)).ToArray();
+      var unavailable=globalShortcuts.Keys.Where(id=>!HotRegistered(id)&&desired[id]==Shortcuts.Code(id)).ToArray();
       PauseGlobalShortcuts();
-      foreach(string id in globalIds){
+      foreach(string id in globalShortcuts.Keys){
         if(RegisterShortcut(id,desired[id])||unavailable.Contains(id))continue;
-        error="「"+HotAction(id)+"」的快捷键已被占用或由系统保留，请换一个。";
+        error="「"+globalShortcuts[id].Title+"」的快捷键已被占用或由系统保留，请换一个。";
         PauseGlobalShortcuts();
         ResumeGlobalShortcuts();
         return false;
@@ -178,9 +190,11 @@ namespace EeveeIme {
     }
 
     static string KeyHint(string id)=>Shortcuts.Label(id);
-    string GlobalHint(string id)=>!system||hwnd==IntPtr.Zero||HotRegistered(id)?KeyHint(id):"快捷键被占用";
+    string GlobalHint(string id)=>Shortcuts.Code(id)==0?"未设置":
+      !system||hwnd==IntPtr.Zero||HotRegistered(id)?KeyHint(id):"快捷键被占用";
     void RefreshShortcutHints(){
       shortcut=GlobalHint("Panel");
+      refreshTerminalHints?.Invoke();
       if(taskMenuItem!=null)taskMenuItem.Text="工作空间    "+GlobalHint("Tasks");
       if(tray!=null)tray.Text="EEVEE输入法   "+shortcut;
       B("Help").ToolTip="使用帮助  "+KeyHint("Help");
@@ -209,8 +223,9 @@ namespace EeveeIme {
       string K(string id)=>KeyHint(id);
       return "系统输入法  ·  Win + 空格切到 EEVEE，默认混拼，全拼和首字母可以混着打。按 "+K("Spelling")+" 可手动切换到简拼。\n"+
         "按 "+K("Confirm")+" 或 "+ChoiceKeys.Labels("Pick",7)+" 上屏（6、7 为模型原句），"+K("Raw")+" 保留字母，"+K("Cancel")+" 取消。\n"+
-        "单按 Shift、按 "+K("Language")+" 或点击「中 / 英」切换。Caps Lock 临时直输大写。按 "+K("Command")+" 打开 AI 指令。\n"+
+        "按 "+K("Language")+" 或点击「中 / 英」切换。Caps Lock 临时直输大写。按 "+K("Command")+" 打开 AI 指令。\n"+
         "选字后按 "+K("Generate")+" 开始创作。"+K("DraftEnter")+" 确认结果，"+K("Cancel")+" 取消。\n"+
+        "终端任务中心  ·  "+GlobalHint("Terminal")+" 打开或恢复已有窗口。\n"+
         GlobalHint("Tasks")+" 打开工作空间，选择固定任务后可以绑定项目文件或文件夹。\n"+
         "需要翻译时，在 AI 指令中写明目标语言和原文，例如「把明天见翻译成英文」。提交前请检查截图开关。\n"+
         K("PreviousPage")+" / "+K("NextPage")+" 翻页，系统候选框也可用 "+K("PreviousAlt")+" 和 "+K("NextAlt")+"。\n"+

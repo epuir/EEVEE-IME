@@ -123,19 +123,33 @@ namespace EeveeIme{
       var defs=Shortcuts.Defaults();
       Assert(Shortcuts.Validate(defs)==null,"Shortcuts: factory bindings have no conflicts "+Shortcuts.Validate(defs));
       Assert(Shortcuts.Code("Language")==0x220&&Shortcuts.Label("Language")=="Ctrl+空格"&&Shortcuts.Label("Command")=="<","Shortcuts: Ctrl+Space, literal opener");
+      var language=Shortcuts.All.Single(s=>s.Id=="Language");
+      Assert((language.Scope&0x81F)==0x81F&&(language.Scope&0x20)==0&&!language.Title.Contains("Shift"),
+        "Shortcuts: one language action for typing, spelling, drafts and chat, excluding answer preview");
+      var draftConflict=Shortcuts.Defaults();
+      draftConflict["Language"]=draftConflict["Paste"];
+      Assert(Shortcuts.Validate(draftConflict)?.Contains("冲突")==true,
+        "Shortcuts: a language binding cannot shadow paste in the command editor");
       Click("NavInput");Click("ShortcutSettings");
       Assert(panel.Get<Grid>("ShortcutPage").IsVisible&&panel.Get<TextBlock>("ShortcutCount").Text==defs.Count+" 项",
         "Shortcuts: settings list every action ("+defs.Count+")");
       Snap("shortcuts");
       Box("ShortcutSearch").Text="Ctrl+Space";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="1 项","Shortcuts: search English names for Space");
+      Box("ShortcutSearch").Text="终端任务中心";
+      Assert(panel.Get<TextBlock>("ShortcutCount").Text=="1 项"&&Shortcuts.Label("Terminal")=="Ctrl+Alt+T"&&
+        Shortcuts.All.Single(a=>a.Id=="Terminal").Scope==0x1fff,"Shortcuts: find the global terminal center binding by name");
       Box("ShortcutSearch").Text="翻译";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="0 项"&&
         panel.Window.FindName("Translate")==null&&panel.Window.FindName("TranslationPage")==null,
         "Shortcuts: no dedicated translation controls or bindings");
       var migrated=Shortcuts.Decode("Language=24C;Translate=25A;SelectionTranslate=354;TranslationRun=20D;PanelTranslate=254;");
-      Assert(Shortcuts.Encode(migrated)=="Language=24C;"&&!migrated.Values.Contains(0x354)&&!migrated.Values.Contains(0x254),
+      Assert(Shortcuts.Encode(migrated)=="Language=24C;"&&migrated["Terminal"]==0x354&&!migrated.ContainsKey("SelectionTranslate")&&!migrated.Values.Contains(0x254),
         "Shortcuts: drop old translation bindings and preserve unrelated custom keys");
+      var earlier=Shortcuts.Decode("Language=24C;Panel=354;");
+      Assert(earlier["Panel"]==0x354&&earlier["Language"]==0x24c&&earlier["Terminal"]==0&&
+        Shortcuts.Decode(Shortcuts.Encode(earlier))["Terminal"]==0,
+        "Shortcuts: migrate an occupied Ctrl+Alt+T without resetting user bindings");
       Box("ShortcutSearch").Text="AI 补全";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="2 项","Shortcuts: filter by action");
       Box("ShortcutSearch").Clear();
@@ -146,6 +160,10 @@ namespace EeveeIme{
       panel.TestBinding("Panel",0x24c);
       Assert(!panel.Get<Button>("ShortcutSave").IsEnabled,"Shortcuts: global conflict across scopes");
       panel.TestBinding("Panel",0x34c);
+      panel.TestBinding("Terminal",defs["Tasks"]);
+      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("终端任务中心"),
+        "Shortcuts: terminal center cannot shadow the project workspace");
+      panel.TestBinding("Terminal",0x754);
       panel.TestBinding("ChatSend",0x20d);
       // Drive a real routed WPF event on the offscreen window. No SendInput.
       panel.TestBinding("Command",0);
@@ -162,11 +180,14 @@ namespace EeveeIme{
       Assert(serialized.Contains("Language=24C;")&&restored["Command"]==0x77&&restored["ChatSend"]==0x20d&&
         restored["Pick1"]==0x32&&restored["Pick2"]==0x31&&Shortcuts.Label("Language")=="Ctrl+L",
         "Shortcuts: save/load via stable IDs across all surfaces");
+      Assert(restored["Terminal"]==0x754&&panel.TestHub.CenterShortcut=="Ctrl+Alt+Shift+T"&&
+        panel.Get<Button>("HomeTerminal").ToolTip.ToString().Contains("Ctrl+Alt+Shift+T"),
+        "Shortcuts: remapped terminal key round trips and refreshes home and center hints");
       Assert(Shortcuts.Decode("Language=247;")["Language"]==0x220,"Shortcuts: reject invalid saved conflicts");
       Click("ShortcutBack");Click("ShortcutSettings");Click("ShortcutReset");
       Assert(Shortcuts.Code("Language")==0x24c,"Shortcuts: reset requires save");
       Click("ShortcutSave");
-      Assert(Shortcuts.Encode(Shortcuts.Current)==""&&Shortcuts.Code("Language")==0x220,"Shortcuts: restore factory bindings");
+      Assert(Shortcuts.Encode(Shortcuts.Current)==""&&Shortcuts.Code("Language")==0x220&&panel.TestHub.CenterShortcut=="Ctrl+Alt+T","Shortcuts: restore factory bindings");
       Click("ShortcutBack");Click("QuickCompose");
     }
     static async Task<string> Result(){
@@ -312,6 +333,9 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-login"){
+            await CheckTerminalLogin();w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-samples"){
             await CheckTerminalSamples();await CheckTerminalPreviewWindow();w.Close();app.Shutdown(0);return;
           }
@@ -369,6 +393,7 @@ namespace EeveeIme{
           CheckCommandLength();
           CheckEffects();
           CheckEffectLibrary();
+          await CheckTerminalLogin();
           await CheckTerminalSamples();
           await CheckFavoriteNames();
           CheckCocosFocus();

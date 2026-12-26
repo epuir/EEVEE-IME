@@ -50,17 +50,18 @@ namespace EeveeIme {
       }
       return library.Toggle(item,row.Starred);
     }
-    // Explicit user gesture only. Reopen the immutable record, never accept
-    // an arbitrary command or a stale launcher from the UI.
-    internal string Replay(EffectRecord row){
+    // Reopen the immutable record, never accept a command from the caller.
+    internal string Replay(EffectRecord row,bool atLogin=false){
       var item=library.Current(row);
       if(closed||item==null)return Missing;
+      if(atLogin&&(!row.IsFavorite||library.Favorite(row)?.AtLogin!=true))return Missing;
       string track=item.SessionFile;
       try{
         if(item.Script)return RunProgram(item,item.DirectoryPath);
         if(!item.Music&&tasks.Count(t=>!t.State.Music&&!t.State.Script)>=EffectPlan.MaxVisuals)
           return "桌面效果已满，请先在任务中心关闭一个效果";
         if(item.HasPlayer&&(!LocalTrack(track)||!File.Exists(track))){
+          if(atLogin)return "找不到收藏的本地音乐文件。";
           track=PickTrack();
           if(track==null)return Canceled;
           if(closed||library.Current(row)==null)return Missing;

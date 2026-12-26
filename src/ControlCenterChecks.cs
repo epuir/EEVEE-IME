@@ -55,6 +55,13 @@ namespace EeveeIme {
             Assert(center.IsVisible&&Shown("HomePage")&&!Shown("HomeRunningBadge"),
               "Center: a window alone is not a running task");
             center.WindowState=WindowState.Minimized;
+            Assert(panel.TestHotkey("Terminal"),"Center: dedicated hotkey is recognized");
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Assert(Application.Current.Windows.OfType<TerminalCenter>().Single()==center&&
+              center.WindowState==WindowState.Normal&&Shown("HomePage")&&!hub.HasTasks&&
+              ((TextBlock)center.FindName("CenterShortcut")).Text==Shortcuts.Label("Terminal"),
+              "Center: hotkey restores one center without changing the page or launching a command");
+            center.WindowState=WindowState.Minimized;
             Go("NavAI","SettingsPage");
             Assert(center==OpenTerminal("NavTerminal")&&center.WindowState==WindowState.Normal&&Shown("SettingsPage"),
               "Center: sidebar restores the same task window without navigating away");

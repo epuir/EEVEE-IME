@@ -4,7 +4,7 @@
 // 800 chat editor, 1000 chat outside editor. Global hotkeys intersect all scopes.
 // Stable ID, active scopes, original dispatch code, factory binding, group, title
 
-EEVEE_KEY(Language, 0x807, 0x420, 0x220) // 中英文与指令|切换中英文（也可单按 Shift）
+EEVEE_KEY(Language, 0x81F, 0x420, 0x220) // 中英文与指令|切换中英文
 EEVEE_KEY(Command, 0x69, 0x4BC, 0x4BC) // 中英文与指令|打开指令或在草稿中打开子指令
 EEVEE_KEY(Generate, 0x98, 0x4BE, 0x4BE) // 中英文与指令|生成指令
 EEVEE_KEY(DraftEnter, 0xA8, 0x0D, 0x0D) // 中英文与指令|提交指令或确认答案
@@ -45,7 +45,8 @@ EEVEE_KEY(Pick6, 0x16, 0x36, 0x36) // 候选与编辑|选择第6项
 EEVEE_KEY(Pick7, 0x16, 0x37, 0x37) // 候选与编辑|选择第7项
 
 EEVEE_KEY(Panel, 0x1FFF, 0x34A, 0x34A) // 全局快捷键|显示或隐藏面板
-EEVEE_KEY(Tasks, 0x1FFF, 0x34D, 0x34D) // 全局快捷键|打开对话任务
+EEVEE_KEY(Tasks, 0x1FFF, 0x34D, 0x34D) // 全局快捷键|打开工作空间（对话任务）
+EEVEE_KEY(Terminal, 0x1FFF, 0x354, 0x354) // 全局快捷键|打开终端任务中心
 
 EEVEE_KEY(PanelCancel, 0x740, 0x1B, 0x1B) // 独立面板|返回或收起面板
 EEVEE_KEY(Help, 0x7C0, 0x70, 0x70) // 独立面板|查看帮助

@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.83.20/EEVEE-Setup-2.83.20.exe">↓ 下载 Windows 安装包 · 2.83.20</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.20">更新说明与校验值</a>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.83.25/EEVEE-Setup-2.83.25.exe">↓ 下载 Windows 安装包 · 2.83.25</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.25">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
   &nbsp; · &nbsp; <a href="#从源码构建">从源码构建</a>
 </p>
@@ -31,6 +31,18 @@
 
 > [!IMPORTANT]
 > 全新安装默认使用 Codex，开启停顿补全和指令附图，会消耗登录账号的额度。普通打字停顿时可能向 OpenAI 发送输入和相关前文，不自动截图。提交 AI 指令时可能附上当前应用的完整窗口截图，已识别的浏览器地址栏只发文字。可在「AI 能力 → 系统补全与指令」分别关闭，或在提交前切到「仅文字」。升级保留已有设置。
+
+## 2.83.25 · 一键打开终端任务中心
+
+EEVEE 运行时，按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> 打开或唤回「终端任务中心」。原窗口会保留当前页面，快捷键不会执行命令。可在「输入设置 → 快捷键 → 全局快捷键」修改组合。
+
+## 2.83.24 · 中英文切换遵循快捷键设置
+
+普通输入和 AI 指令草稿共用「输入设置 → 快捷键 → 切换中英文」，默认按 <kbd>Ctrl</kbd> + <kbd>空格</kbd>。保存新组合后，原组合不再切换。单按左右 Shift 均不会切换中英文。Windows 优先处理 Ctrl + 空格时，EEVEE 也能响应，无需改动系统热键。草稿内的切换不改变外面输入框的模式。
+
+## 2.83.21 · 让喜欢的终端任务随登录启动
+
+在 **终端任务中心 → 收藏** 选中「窗沿接雨」等任务，勾选「开机自启」，核对原命令后点「确认开启」。下次登录 Windows 就能看到效果。每项默认关闭，取消勾选或取消收藏就能停止自启。只关闭当前任务不会改动下次登录的设置。
 
 ## 2.83.20 · 试试视频里的六个桌面特效
 

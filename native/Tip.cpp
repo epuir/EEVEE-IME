@@ -309,7 +309,7 @@ public:
   }
 };
 
-class Tip final:public EeveeCoreV1{
+class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   LONG refs=1;
   TfClientId client=TF_CLIENTID_NULL;
   ComPtr<ITfContext> context;
@@ -318,6 +318,29 @@ class Tip final:public EeveeCoreV1{
   // composing pinyin independently of the host's direct-input mode.
   ComPtr<ITfLangBarItemMgr> modeItems;
   ComPtr<ModeButton> modeButton;
+  ComPtr<ITfSource> languageEvents;
+  DWORD languageCookie=TF_INVALID_COOKIE;
+  static ComPtr<ITfThreadMgr> threadManager(){
+    using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
+    auto mod=GetModuleHandleW(L"msctf.dll");
+    auto get=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
+    ComPtr<ITfThreadMgr> thread;
+    if(get)get(&thread);
+    return thread;
+  }
+  void observeLanguage(ITfThreadMgr* thread){
+    if(languageEvents||!thread||stopped||owner||bypass)return;
+    ComPtr<ITfCompartmentMgr> compartments;
+    ComPtr<ITfCompartment> open;
+    ComPtr<ITfSource> source;
+    DWORD cookie=TF_INVALID_COOKIE;
+    if(FAILED(thread->QueryInterface(IID_PPV_ARGS(&compartments)))||
+       FAILED(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,&open))||!open||
+       FAILED(open.As(&source))||FAILED(source->AdviseSink(__uuidof(ITfCompartmentEventSink),
+         static_cast<ITfCompartmentEventSink*>(this),&cookie)))return;
+    if(stopped){source->UnadviseSink(cookie);return;}
+    languageEvents=move(source);languageCookie=cookie;
+  }
   bool attaching=false,stopped=false;
   ULONGLONG retryMode=0;
   void switchLanguage(){
@@ -325,7 +348,8 @@ class Tip final:public EeveeCoreV1{
     if(writing.active){
       if(!editableLanguage()||!finishSpelling())return;
       writing.directInput=!writing.directInput;
-      note=writing.directInput?L"英文直输 · Shift 切换拼音":L"中文拼音 · Shift 切换英文";
+      note=writing.directInput?L"英文直输 · "+keyLabel(Shortcut::Language)+L" 切换拼音":
+        L"中文拼音 · "+keyLabel(Shortcut::Language)+L" 切换英文";
       refreshWriting();return;
     }
     if(owner||!finishSpelling())return;
@@ -339,6 +363,9 @@ class Tip final:public EeveeCoreV1{
     --self->callbacks;
   }
   void disconnectMode(){
+    auto events=move(languageEvents);
+    if(events)events->UnadviseSink(languageCookie);
+    languageCookie=TF_INVALID_COOKIE;
     auto button=move(modeButton);auto items=move(modeItems);
     if(!button)return;
     button->detach();
@@ -442,15 +469,15 @@ class Tip final:public EeveeCoreV1{
     WPARAM key;
     unsigned mods;
     bool unbound;
+    bool language=false;
     bool shift()const{return (mods&MOD_SHIFT)!=0;}
     bool ctrl()const{return (mods&MOD_CONTROL)!=0;}
-    bool command()const{return !unbound&&key==VK_OEM_COMMA&&mods==MOD_SHIFT;}
+    bool command()const{return !language&&!unbound&&key==VK_OEM_COMMA&&mods==MOD_SHIFT;}
   };
   static bool modifier(WPARAM k){
     return k==VK_SHIFT||k==VK_LSHIFT||k==VK_RSHIFT||k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL||
       k==VK_MENU||k==VK_LMENU||k==VK_RMENU||k==VK_LWIN||k==VK_RWIN;
   }
-  static bool shiftKey(WPARAM k){return k==VK_SHIFT||k==VK_LSHIFT||k==VK_RSHIFT;}
   static bool capsLock(){return (GetKeyState(VK_CAPITAL)&1)!=0;}
   bool editableLanguage()const{
     return !writing.active||(!writingBusy()&&writing.answer.empty()&&!writing.floating&&
@@ -462,46 +489,16 @@ class Tip final:public EeveeCoreV1{
     if(!writing.append(code)){note=WritingDraft::tooLong;show();return false;}
     finishWord();refreshWriting();return true;
   }
-  // Shift is always passed to the application. Some TSF hosts only call
-  // OnTestKey* for an unconsumed modifier. Others deliver both callbacks.
-  struct ShiftTap {
-    Tip* target=nullptr;
-    ITfContext* field=nullptr; // identity only, never dereferenced
-    HWND window=nullptr,focus=nullptr;
-    ULONGLONG start=0;
-    unsigned scan=0;
-  } tap;
-  static bool chord(){
-    return (modifiers()&~MOD_SHIFT)||held(VK_LBUTTON)||held(VK_RBUTTON)||held(VK_MBUTTON);
-  }
+  // Modifier keys are never language shortcuts by themselves. Caps Lock
+  // keeps its normal behaviour and commits pending letters before passthrough.
   void trackKey(Tip* target,ITfContext* c,WPARAM k,LPARAM flags){
-    if(!shiftKey(k)){
-      tap={};
-      if((k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL)&&!(flags&(1LL<<30)))eaten[VK_SPACE]=false;
-      if(k==VK_CAPITAL&&!bypass&&!(flags&(1LL<<30))){
-        if(modeButton)modeButton->sync(latin);
-        if(target->editableLanguage()&&!target->code.empty()&&target->context.Get()==c&&
-           target->sameFocus()&&!disabled(c))target->finishSpelling();
-      }
-      return;
+    if(flags&(1LL<<30))return;
+    if(k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL)eaten[VK_SPACE]=false;
+    if(k==VK_CAPITAL&&!bypass){
+      if(modeButton)modeButton->sync(latin);
+      if(target->editableLanguage()&&!target->code.empty()&&target->context.Get()==c&&
+         target->sameFocus()&&!disabled(c))target->finishSpelling();
     }
-    unsigned scan=(flags>>16)&255;
-    if(!c||stopped||bypass||capsLock()||chord()||(flags&(1LL<<30))||
-       (held(VK_LSHIFT)&&held(VK_RSHIFT))||!target->editableLanguage()||
-       !target->acceptsEditor()||disabled(c)){
-      tap={};return;
-    }
-    if(tap.target&&tap.field==c&&tap.scan==scan)return;
-    tap={target,c,GetForegroundWindow(),GetFocus(),GetTickCount64(),scan};
-  }
-  void finishShift(ITfContext* c,WPARAM k,LPARAM flags){
-    auto pending=tap;tap={};
-    if(!pending.target||!shiftKey(k)||c!=pending.field||GetTickCount64()-pending.start>500||
-       (pending.scan&&((flags>>16)&255)&&pending.scan!=unsigned((flags>>16)&255))||
-       pending.window!=GetForegroundWindow()||pending.focus!=GetFocus()||stopped||bypass||
-       capsLock()||chord()||!acceptsEditor()||disabled(c))return;
-    auto target=route(c,k,modifiers());
-    if(target==pending.target&&target->editableLanguage())target->switchLanguage();
   }
   static unsigned modifiers(){
     return (held(VK_MENU)?MOD_ALT:0)|(held(VK_CONTROL)?MOD_CONTROL:0)|(held(VK_SHIFT)?MOD_SHIFT:0)|
@@ -516,7 +513,12 @@ class Tip final:public EeveeCoreV1{
   }
   Stroke stroke(WPARAM raw,unsigned mods)const{
     if(raw>=256||modifier(raw))return {raw,mods,true};
-    auto mapped=shortcuts().translate(raw,mods,shortcutScope());
+    const auto scope=shortcutScope();
+    const auto mapped=shortcuts().translate(raw,mods,scope);
+    // A dispatch code only denotes Language where that action is in scope.
+    // A literal Shift+Space in a read-only preview must never toggle it.
+    const auto& language=ShortcutMap::entries[unsigned(Shortcut::Language)];
+    if((scope&language.scope)&&mapped==language.target)return {raw,mods,false,true};
     return mapped?Stroke{mapped&255u,(mapped>>8)&15u,false}:Stroke{raw,mods,true};
   }
   bool composing()const{return writing.active||!code.empty();}
@@ -2503,7 +2505,9 @@ class Tip final:public EeveeCoreV1{
     show();SetTimer(popup,1,18,nullptr);tick();
   }
   bool wants(ITfContext* c,const Stroke& key){
-    if(!c||bypass||!acceptsEditor()||key.key>=256||(key.mods&(MOD_ALT|MOD_WIN)))return false;
+    if(!c||bypass||!acceptsEditor()||key.key>=256)return false;
+    if(key.language)return editableLanguage();
+    if(key.mods&(MOD_ALT|MOD_WIN))return false;
     const auto k=key.key;
     const bool shift=key.shift(),ctrl=key.ctrl();
     // Freeze the draft while the prompt is visible. Consume typing and
@@ -2517,7 +2521,6 @@ class Tip final:public EeveeCoreV1{
     // must never send it down the command/submit path or leak it into the app.
     if(key.unbound)return writingCard()&&!ctrl&&!writingBusy()&&writing.answer.empty()&&WritingDraft::symbol(k,shift);
     if(writing.active){
-      if(editableLanguage()&&ctrl&&!shift&&k==VK_SPACE&&shortcuts().codes[unsigned(Shortcut::Language)]==0x220)return true;
       if(!ctrl&&k>='A'&&k<='Z'&&(shift||capsLock()||writing.directInput))return true;
       if(!writingBusy()&&writing.answer.empty()&&!writing.editPending&&
          (draftEditKey(k,ctrl,shift)||(!ctrl&&k==VK_BACK)))return true;
@@ -2530,7 +2533,7 @@ class Tip final:public EeveeCoreV1{
     // Opening the protected command editor is independent of the host language.
     if(!inHelper&&allowHelper&&!composing()&&key.command())return true;
     if(ctrl)return !code.empty()&&(k=='G'||(!shift&&allowHelper&&k==VK_OEM_COMMA));
-    if(shift)return (selecting&&(k==VK_LEFT||k==VK_RIGHT))||(!writing.active&&k==VK_SPACE);
+    if(shift)return selecting&&(k==VK_LEFT||k==VK_RIGHT);
     // Only the host editor passes letters through. The draft needs the full
     // pinyin key map, including selection and paging, without changing mode.
     if(!writing.active&&(latin||capsLock()))return false;
@@ -2557,9 +2560,7 @@ class Tip final:public EeveeCoreV1{
       addWriting(wstring(1,writing.literalSymbol(k,shift)));return true;
     }
     if(!writing.active&&mapped.command())return repeat||startWriting(c);
-    if(writing.active&&editableLanguage()&&ctrl&&!shift&&k==VK_SPACE){
-      if(!repeat)switchLanguage();return true;
-    }
+    if(mapped.language){if(!repeat)switchLanguage();return true;}
     if(writing.active&&editableLanguage()&&!ctrl&&k>='A'&&k<='Z'&&(shift||capsLock()||writing.directInput)){
       // A draft owns its text. Never pass a direct letter through to the
       // editor behind the card, even with a partially spelled word.
@@ -2567,7 +2568,6 @@ class Tip final:public EeveeCoreV1{
       addWriting(code+ch);return true;
     }
     if(writing.active&&writingKey(k,shift,ctrl,param))return true;
-    if(shift&&k==VK_SPACE){if(!repeat)switchLanguage();return true;}
     if(query!=L"settings"&&(k==VK_F2||k==VK_F3||(selecting&&(k==VK_ESCAPE||k==VK_LEFT||k==VK_RIGHT||
         k==VK_UP||k==VK_DOWN||k==VK_SPACE||k==VK_RETURN)))){
       if(!repeat||k==VK_LEFT||k==VK_RIGHT)pinKey(k,shift);
@@ -2663,6 +2663,7 @@ public:
     inHelper=!_wcsicmp(modulePath(nullptr).c_str(),helperPath().c_str());
     bypass=(flags&(TF_TMAE_SECUREMODE|TF_TMAE_UIELEMENTENABLEDONLY))!=0;
     allowHelper=!bypass&&!privileged();
+    InterlockedIncrement(&objects);
   }
   void connectMode(bool activation=false){
     if(owner||bypass||modeButton||stopped||attaching||(!activation&&GetTickCount64()<retryMode))return;
@@ -2671,12 +2672,11 @@ public:
     attaching=true;
     struct Done{bool& flag;~Done(){flag=false;}} done{attaching};
     retryMode=activation?0:GetTickCount64()+2000;
-    using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
-    auto mod=GetModuleHandleW(L"msctf.dll");
-    auto get=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
-    ComPtr<ITfThreadMgr> thread;
+    auto thread=threadManager();
+    if(!thread)return;
+    observeLanguage(thread.Get());
     ComPtr<ITfLangBarItemMgr> items;
-    if(!get||FAILED(get(&thread))||!thread||FAILED(thread.As(&items)))return;
+    if(FAILED(thread.As(&items)))return;
     ComPtr<ITfLangBarItem> previous;
     if(SUCCEEDED(items->GetItem(GUID_LBI_INPUTMODE,&previous))&&previous)return;
     ComPtr<ModeButton> button;
@@ -2686,17 +2686,18 @@ public:
     modeItems=move(items);modeButton=move(button);
     if(stopped)disconnectMode();
   }
-  ~Tip(){disconnectMode();}
+  ~Tip(){disconnectMode();InterlockedDecrement(&objects);}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** p) override{
     if(!p)return E_POINTER;*p=nullptr;
-    if(id!=IID_IUnknown&&id!=__uuidof(ITfKeyEventSink))return E_NOINTERFACE;
-    *p=static_cast<ITfKeyEventSink*>(this);AddRef();return S_OK;
+    if(id==IID_IUnknown||id==__uuidof(ITfKeyEventSink))*p=static_cast<ITfKeyEventSink*>(this);
+    else if(id==__uuidof(ITfCompartmentEventSink))*p=static_cast<ITfCompartmentEventSink*>(this);
+    else return E_NOINTERFACE;
+    AddRef();return S_OK;
   }
   ULONG STDMETHODCALLTYPE AddRef() override{return InterlockedIncrement(&refs);}
   ULONG STDMETHODCALLTYPE Release() override{LONG n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
   BOOL STDMETHODCALLTYPE Idle(EeveeModeV1* mode) override{
-    if(!mode||callbacks||!code.empty()||context||!query.empty()||!waitingChoices.empty()||
-        (tap.target&&GetTickCount64()-tap.start<=500))return FALSE;
+    if(!mode||callbacks||!code.empty()||context||!query.empty()||!waitingChoices.empty())return FALSE;
     for(auto& child:commands)if(child->writing.active||child->callbacks||!child->waitingChoices.empty())return FALSE;
     mode->latin=latin;mode->setPinyin(full);
     CopyMemory(mode->eaten,eaten,sizeof(eaten));
@@ -2724,7 +2725,7 @@ public:
       const auto mods=modifiers();
       auto t=route(c,k,mods);
       trackKey(t,c,k,l);
-      if(k==VK_SPACE&&mods==MOD_CONTROL&&eaten[k]&&bindings.codes[unsigned(Shortcut::Language)]==0x220){
+      if(k==VK_SPACE&&mods==MOD_CONTROL&&eaten[k]&&bindings.defaultLanguage()){
         *eat=TRUE;return S_OK;
       }
       if(t==this&&!composing()){
@@ -2741,21 +2742,53 @@ public:
   }
   HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
     if(!eat)return E_POINTER;
-    if(tap.target)try{finishShift(c,k,l);}catch(...){tap={};}
     *eat=k<256&&eaten[k];return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
     if(!eat)return E_POINTER;
-    if(tap.target)try{finishShift(c,k,l);}catch(...){tap={};}
     *eat=k<256&&eaten[k];if(k<256)eaten[k]=false;return S_OK;
+  }
+  // The Simplified Chinese IME hotkey can consume Space before TSF key
+  // dispatch. In that case Windows changes this thread's open/close flag.
+  // Observe only the actual chord, never mirror an app changing the flag
+  // on focus or write the flag back. The existing key path pairs releases
+  // and deduplicates hosts which also deliver a raw or preserved event.
+  HRESULT STDMETHODCALLTYPE OnChange(REFGUID id) override{
+    if(id!=GUID_COMPARTMENT_KEYBOARD_OPENCLOSE||stopped||bypass||owner||!languageEvents||
+       eaten[VK_SPACE]||modifiers()!=MOD_CONTROL||!held(VK_SPACE)||!acceptsEditor())return S_OK;
+    ComPtr<Tip> keep(this);
+    ++callbacks;
+    struct Done{int& count;~Done(){--count;}} done{callbacks};
+    try{
+      auto thread=threadManager();
+      ComPtr<ITfKeystrokeMgr> keys;
+      ComPtr<ITfDocumentMgr> doc;
+      ComPtr<ITfContext> field;
+      BOOL focused=FALSE;
+      CLSID keyboard={};
+      if(!thread)return S_OK;
+      // When returning to a window, the Win32 edit control can regain focus
+      // before TSF sets its thread-focus flag. Still require a foreground
+      // editor on this thread, the active EEVEE keyboard and a live document.
+      const auto editor=GetFocus();
+      const bool foregroundEditor=editor&&GetAncestor(editor,GA_ROOT)==GetForegroundWindow()&&
+        GetWindowThreadProcessId(editor,nullptr)==GetCurrentThreadId();
+      if(!foregroundEditor&&(FAILED(thread->IsThreadFocus(&focused))||!focused))return S_OK;
+      if(FAILED(thread.As(&keys))||FAILED(keys->GetForeground(&keyboard))||keyboard!=CLSID_Eevee||
+         FAILED(thread->GetFocus(&doc))||!doc||FAILED(doc->GetTop(&field))||!field)return S_OK;
+      BOOL used=FALSE;
+      return OnPreservedKey(field.Get(),EeveeLanguageKey,&used);
+    }catch(...){return S_OK;}
   }
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* c,REFGUID id,BOOL* eat) override{
     if(!eat)return E_POINTER;
-    *eat=FALSE;tap={};
+    *eat=FALSE;
     if(id!=EeveeLanguageKey||bypass||stopped||!acceptsEditor()||disabled(c))return S_OK;
     try{
+      bindings.nextRead=0;bindings.refresh();
+      if(!bindings.defaultLanguage())return S_OK;
       auto t=route(c,VK_SPACE,MOD_CONTROL);
-      if(bindings.codes[unsigned(Shortcut::Language)]!=0x220||!t->editableLanguage())return S_OK;
+      if(!t->editableLanguage())return S_OK;
       // Hosts may report auto-repeat, or both raw and preserved events.
       if(!eaten[VK_SPACE])eaten[VK_SPACE]=t->key(c,VK_SPACE,MOD_CONTROL,0);
       *eat=eaten[VK_SPACE]!=0;
@@ -2763,7 +2796,6 @@ public:
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{
-    tap={};
     eaten[VK_SPACE]=false;
     if(active){
       connectMode(true);
@@ -2784,6 +2816,5 @@ extern "C" HRESULT WINAPI EeveeCreateCoreV1(TfClientId id,DWORD flags,const Eeve
   try{ComPtr<Tip> t;t.Attach(new Tip(id,flags,*mode));t->connectMode(true);*out=t.Detach();return S_OK;}
   catch(...){return E_OUTOFMEMORY;}
 }
-// Each live core already has its own loader reference. Only host-held sessions
-// and window callbacks can continue executing after a core is detached.
+// Host-held TSF callbacks, edit sessions and mode buttons can outlive shutdown.
 extern "C" HRESULT WINAPI EeveeCanUnloadV1(){return objects==0?S_OK:S_FALSE;}

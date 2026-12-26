@@ -61,7 +61,7 @@ public:
     ShortcutMap keys;keys.refresh();
     if(GetKeyState(VK_CAPITAL)&1)
       return copy(text,latin?L"EEVEE 大写锁定 · 关闭后恢复英文直输":L"EEVEE 大写锁定 · 关闭后恢复中文输入");
-    auto tip=(latin?L"EEVEE 英文直输 · 单击切换为中文 (Shift 或 ":L"EEVEE 中文输入 · 单击切换为英文 (Shift 或 ")+keys.label(Shortcut::Language)+L")";
+    auto tip=(latin?L"EEVEE 英文直输 · 单击切换为中文 (":L"EEVEE 中文输入 · 单击切换为英文 (")+keys.label(Shortcut::Language)+L")";
     return copy(text,tip.c_str());
   }
   HRESULT STDMETHODCALLTYPE GetText(BSTR* text) override{return copy(text,latin?L"英":L"中");}

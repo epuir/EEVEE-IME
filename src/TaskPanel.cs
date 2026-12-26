@@ -8,12 +8,11 @@ using System.Windows.Threading;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    const int TaskHot=0x495;
     internal TaskBook taskBook;
     // A separate lazy worker keeps summary generation off the typing queue.
     readonly CodexText taskCodex=new CodexText();
     readonly DispatcherTimer workTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
-    bool tasksHot,drawingTasks,taskOverlay;
+    bool drawingTasks,taskOverlay;
     string deleteId,forgetId;
     readonly List<string> appChoices=new List<string>(TaskBook.WorkApps);
     void RecordConfirmed(string spelling,bool wasFull,string text,string app){
@@ -121,7 +120,7 @@ namespace EeveeIme {
     void TaskBadge(){
       var current=taskBook.Hint(CurrentApp);
       Label("WorkBadge").Text=current==null?"对话任务":current.Title;
-      B("TaskButton").ToolTip=(current==null?"选择对话任务":current.Title+"  "+current.Summary)+(tasksHot?"  "+KeyHint("Tasks"):"");
+      B("TaskButton").ToolTip=(current==null?"选择对话任务":current.Title+"  "+current.Summary)+(HotRegistered("Tasks")?"  "+KeyHint("Tasks"):"");
     }
     void OpenTasks(){
       if(closing||transferring)return;
@@ -180,7 +179,6 @@ namespace EeveeIme {
     void CloseTasks(){
       CloseGitNames();
       workTimer.Stop();
-      if(tasksHot)Native.UnregisterHotKey(hwnd,TaskHot);
       taskBook.Changed=null;taskBook.Dispose();taskCodex.Dispose();
     }
   }

@@ -26,6 +26,11 @@ namespace EeveeIme {
     TaskAudio output;
     TaskPlayer music;
     TerminalCenter center;
+    string centerShortcut=Shortcuts.Label("Terminal");
+    internal string CenterShortcut{
+      get=>centerShortcut;
+      set{centerShortcut=value;if(center!=null)center.SetShortcut(value);}
+    }
     bool choosing,closed;
     internal event Action Changed;
     internal event Action<string> Error;

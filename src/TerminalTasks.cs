@@ -59,6 +59,7 @@ namespace EeveeIme {
     // A launcher can redeem one exact plan or validated script. The pipe
     // never accepts executable text, file paths to run or a target PID.
     readonly List<TaskTicket> taskTickets=new List<TaskTicket>();
+    Action refreshTerminalHints;
     void WireTerminalCenter(){
       On("ShowTerminalCenter",effects.Open);
       On("QuickTerminal",effects.Open);
@@ -76,14 +77,18 @@ namespace EeveeIme {
         dot.Visibility=count>0?Visibility.Visible:Visibility.Collapsed;
         Show("HomeRunningBadge",count>0);
         Label("HomeRunningCount").Text=count.ToString();
+        string binding=GlobalHint("Terminal");
+        effects.CenterShortcut=binding;
         foreach(var entry in entries){
-          entry.ToolTip=(count>0?status+" · ":"")+"查看当前任务、最近记录和收藏";
+          entry.ToolTip=(count>0?status+" · ":"")+"查看当前任务、最近记录和收藏    "+binding;
+          AutomationProperties.SetAcceleratorKey(entry,HotRegistered("Terminal")?binding:"");
           AutomationProperties.SetItemStatus(entry,status);
         }
         string label=effects.HasTasks?"隐藏面板，终端任务继续运行":"退出 EEVEE 输入法";
         B("Quit").ToolTip=label;
         AutomationProperties.SetName(B("Quit"),label);
       }
+      refreshTerminalHints=RefreshTerminal;
       effects.Changed+=RefreshTerminal;
       RefreshTerminal();
     }

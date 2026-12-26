@@ -1356,7 +1356,7 @@ struct WritingDraft {
         }
         else hint=left-start>=228?L"问报错或输出时发给 Codex · 最多 100 行":L"按需发给 Codex · 最多 100 行";
       }
-      if(directInput&&!waiting&&!ready&&!floating&&!terminalControls())hint=L"英文直输 · Shift 切换拼音";
+      if(directInput&&!waiting&&!ready&&!floating&&!terminalControls())hint=L"英文直输 · "+key(Shortcut::Language)+L" 切换拼音";
       text(notice.empty()?hint:notice,start,y,left,33,12,notice.empty()?muted:accent);
     }
   }

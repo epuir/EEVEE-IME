@@ -19,7 +19,7 @@ namespace EeveeIme {
     public bool Pile,Executed;
 
     internal string SessionFile;
-    internal bool Starred,IsFavorite;
+    internal bool Starred,IsFavorite,AtLogin;
     internal bool Music=>Kind=="music";
     internal bool HasPlayer=>Music||Source=="player";
     internal bool NeedsFile=>HasPlayer&&string.IsNullOrEmpty(SessionFile);
@@ -27,7 +27,7 @@ namespace EeveeIme {
     internal string OriginalTitle=>Script?ScriptName:new EffectState{Kind=Kind}.Title;
     internal string Title=>FavoriteName??OriginalTitle;
     internal DateTime Created=>new DateTime(UtcTicks,DateTimeKind.Utc).ToLocalTime();
-    internal string Status=>IsFavorite?"已收藏":Executed?"已运行":"已生成";
+    internal string Status=>IsFavorite?(AtLogin?"开机自启":"已收藏"):Executed?"已运行":"已生成";
     internal string ListSummary {
       get{
         if(Script)return Origin+" · "+Command.Length+" 字符";
@@ -81,11 +81,15 @@ namespace EeveeIme {
     // JSON can expand non-ASCII and quoted source beyond its UTF-16 length.
     const int MaxBytes=64*1024*1024;
     readonly string path;
+    readonly TerminalLoginLink login;
     readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=MaxBytes};
     static readonly byte[] salt=Encoding.UTF8.GetBytes("EEVEE.Terminal.Effects.v1");
     internal sealed class Data {
       public List<EffectRecord> Recent=new List<EffectRecord>(),Stars=new List<EffectRecord>();
+      // IDs belong to this encrypted library. Copying a command never grants consent.
+      public List<string> Login=new List<string>();
       internal Data Clone()=>new Data{
+        Login=new List<string>(Login),
         Recent=Recent.Select(t=>t.Copy()).ToList(),Stars=Stars.Select(t=>t.Copy()).ToList()
       };
     }
@@ -96,6 +100,11 @@ namespace EeveeIme {
     internal EffectLibrary(string folder){
       if(folder==null)return;
       path=Path.Combine(folder,"terminal-effects-v1.dat");
+#if CHECK
+      login=new TerminalLoginLink(typeof(EffectLibrary).Assembly.Location,Path.Combine(folder,"test-startup"));
+#else
+      login=TerminalLoginLink.ForUser(typeof(EffectLibrary).Assembly.Location);
+#endif
       try{
         if(!File.Exists(path))return;
         if(new FileInfo(path).Length>MaxBytes)throw new InvalidDataException();
@@ -124,6 +133,10 @@ namespace EeveeIme {
           if(r.Track!=null)throw new InvalidDataException();
           if(r.HasPlayer)r.SessionFile=loaded.Stars.Find(f=>f.Id==r.FavoriteId)?.Track;
         }
+        // A removed shortcut, including uninstall, revokes the previous selection.
+        var stars=new HashSet<string>(loaded.Stars.Select(f=>f.Id));
+        loaded.Login=(loaded.Login??new List<string>()).Where(stars.Contains).Distinct().ToList();
+        if(loaded.Login.Count>0&&!login.Registered)loaded.Login.Clear();
         data=loaded;
       }catch{
         unreadable=true;
@@ -134,6 +147,7 @@ namespace EeveeIme {
       if(unreadable)return Error;
       var next=data.Clone();
       mutate(next);
+      bool removeLink=data.Login.Count!=0&&next.Login.Count==0;
       if(path!=null){
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -152,9 +166,27 @@ namespace EeveeIme {
         }finally{try{File.Delete(temp);}catch{}}
       }
       data=next;
-      Error=null;
+      Error=removeLink?login.Remove():null;
       Changed?.Invoke();
-      return null;
+      return Error;
+    }
+    internal bool HasLogin=>data.Login.Count>0&&login?.Registered==true;
+    internal string SetLogin(EffectRecord expected,bool enabled){
+      var saved=expected?.IsFavorite==true?data.Stars.Find(r=>r.Id==expected.Id):null;
+      if(saved==null||!saved.Same(expected)||saved.FavoriteName!=expected.FavoriteName||
+         data.Login.Contains(saved.Id)!=expected.AtLogin)return "这条收藏已更新或移除，请重新选择。";
+      if(enabled==expected.AtLogin)return null;
+      if(!enabled)return Save(next=>next.Login.Remove(saved.Id));
+      if(login==null)return "当前没有可用的本地收藏库。";
+      bool existed=login.Registered;
+      var error=login.Enable();
+      if(error!=null)return error;
+      error=Save(next=>{
+        if(!existed)next.Login.Clear();
+        next.Login.Add(saved.Id);
+      });
+      if(error!=null&&!existed)login.Remove();
+      return error;
     }
     EffectRecord Match(EffectRecord item){
       // A replay of a favorite with no working directory acquires the
@@ -168,7 +200,10 @@ namespace EeveeIme {
     internal bool Starred(EffectRecord item)=>Match(item)!=null;
     internal EffectRecord Favorite(EffectRecord item){
       var copy=item==null?null:Match(item)?.Copy();
-      if(copy!=null)copy.IsFavorite=copy.Starred=true;
+      if(copy!=null){
+        copy.IsFavorite=copy.Starred=true;
+        copy.AtLogin=data.Login.Contains(copy.Id);
+      }
       return copy;
     }
     internal string Rename(EffectRecord expected,string name){
@@ -185,6 +220,7 @@ namespace EeveeIme {
       var row=r.Copy();
       var favorite=favorites?r:Match(r);
       row.Starred=favorite!=null;row.IsFavorite=favorites;row.FavoriteName=favorite?.FavoriteName;
+      row.AtLogin=favorites&&data.Login.Contains(row.Id);
       return row;
     }).ToArray();
     internal EffectRecord Current(EffectRecord row){
@@ -213,7 +249,10 @@ namespace EeveeIme {
       var prior=Match(item);
       if(remove&&prior==null)return "这条收藏已移除";
       return Save(next=>{
-        if(prior!=null&&remove)next.Stars.RemoveAll(r=>r.Id==prior.Id);
+        if(prior!=null&&remove){
+          next.Stars.RemoveAll(r=>r.Id==prior.Id);
+          next.Login.Remove(prior.Id);
+        }
         else{
           if(prior==null){
             var fav=item.Copy();

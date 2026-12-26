@@ -45,11 +45,17 @@ namespace EeveeIme{
     }
     internal static Dictionary<string,int> Decode(string data){
       var map=Defaults();
+      bool terminalSaved=false;
       foreach(var pair in (data??"").Split(';')){
         var parts=pair.Split('=');int code;
-        if(parts.Length==2&&map.ContainsKey(parts[0])&&int.TryParse(parts[1],NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code))
+        if(parts.Length==2&&map.ContainsKey(parts[0])&&int.TryParse(parts[1],NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code)){
           map[parts[0]]=code;
+          if(parts[0]=="Terminal")terminalSaved=true;
+        }
       }
+      // Earlier versions let other actions use Ctrl+Alt+T. Keep that
+      // assignment and leave only the newly introduced action unassigned.
+      if(!terminalSaved&&map.Any(p=>p.Key!="Terminal"&&p.Value==map["Terminal"]))map["Terminal"]=0;
       return Validate(map)==null?map:Defaults();
     }
     internal static string Encode(Dictionary<string,int> map)=>string.Concat(All.Where(a=>map[a.Id]!=a.Default)
@@ -73,6 +79,7 @@ namespace EeveeIme{
     internal static bool Match(string id,KeyEventArgs e)=>ReadKey(e)==Code(id);
 
     internal static string Display(int code){
+      if(code==0)return "未设置";
       if(code==0x4bc)return "<";
       if(code==0x4be)return ">";
       string text=((code&0x200)!=0?"Ctrl+":"")+((code&0x100)!=0?"Alt+":"")+((code&0x400)!=0?"Shift+":"")+((code&0x800)!=0?"Win+":"");
@@ -110,6 +117,7 @@ namespace EeveeIme{
       var seen=new Dictionary<int,List<ShortcutSpec>>();
       foreach(var spec in All){
         int code=map[spec.Id];
+        if(code==0&&spec.Id=="Terminal")continue;
         var reason=Invalid(spec,code);
         if(reason!=null)return spec.Title+" · "+reason;
         List<ShortcutSpec> entries;

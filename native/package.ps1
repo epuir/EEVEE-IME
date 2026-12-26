@@ -8,7 +8,7 @@ $work=Join-Path $root 'tmp\tsf'
 $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=(Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $zip=Join-Path $work 'Files.zip'
-$exe=Join-Path $root 'outputs\EEVEE-Setup-2.83.20.exe'
+$exe=Join-Path $root 'outputs\EEVEE-Setup-2.83.25.exe'
 $guide=-join ([char[]](0x4f7f,0x7528,0x8bf4,0x660e))
 $versions=[IO.File]::ReadAllText("$out\EeveeLive.v1")
 if($versions -cnotmatch '^[0-9A-F]{64}$'){throw 'Invalid engine manifest'}
@@ -43,7 +43,7 @@ $opts=@('/target:winexe','/nologo','/codepage:65001','/platform:x64','/optimize+
 foreach($ref in 'System','System.Core','System.Windows.Forms','System.IO.Compression','System.IO.Compression.FileSystem','Microsoft.CSharp'){
  $opts+="/r:$fx\$ref.dll"
 }
-& $csc @opts "$PSScriptRoot\Setup.cs"
+& $csc @opts "$PSScriptRoot\Setup.cs" "$root\src\TerminalLoginLink.cs"
 if($LASTEXITCODE){throw "Setup compilation failed"}
 $check=Start-Process -FilePath $exe -ArgumentList '--verify' -PassThru -Wait -WindowStyle Hidden
 if($check.ExitCode){throw "Setup validation failed: $($check.ExitCode)"}

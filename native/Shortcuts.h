@@ -24,6 +24,10 @@ struct ShortcutMap {
   void reset(){
     for(unsigned i=0;i<unsigned(Shortcut::Count);++i)codes[i]=entries[i].factory;
   }
+  bool defaultLanguage()const{
+    constexpr auto i=unsigned(Shortcut::Language);
+    return codes[i]==entries[i].factory;
+  }
   void refresh(){
     auto now=GetTickCount64();
     if(now<nextRead)return;

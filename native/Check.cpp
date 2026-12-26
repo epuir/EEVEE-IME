@@ -21,6 +21,8 @@ class TestManager final: public ITfThreadMgr, public ITfKeystrokeMgr{
 public:
   ComPtr<ITfKeyEventSink> keys;
   bool languageKey=false;
+  bool failNextLanguageKey=false;
+  unsigned languageAttempts=0;
   METHOD(QueryInterface)(REFIID id,void** p) override{
     *p=nullptr;
     if(id==IID_IUnknown||id==__uuidof(ITfThreadMgr))*p=static_cast<ITfThreadMgr*>(this);
@@ -52,6 +54,8 @@ public:
   HRESULT STDMETHODCALLTYPE IsPreservedKey( REFGUID rguid, const TF_PRESERVEDKEY *pprekey, BOOL *pfRegistered) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE PreserveKey( TfClientId tid, REFGUID rguid, const TF_PRESERVEDKEY *prekey, const WCHAR *pchDesc, ULONG cchDesc) override{
     if(!prekey||rguid!=EeveeLanguageKey||prekey->uVKey!=VK_SPACE||prekey->uModifiers!=TF_MOD_CONTROL)return E_NOTIMPL;
+    ++languageAttempts;
+    if(failNextLanguageKey){failNextLanguageKey=false;return E_FAIL;}
     languageKey=true;return S_OK;
   }
   HRESULT STDMETHODCALLTYPE UnpreserveKey( REFGUID rguid, const TF_PRESERVEDKEY *pprekey) override{
@@ -604,43 +608,48 @@ int installed(bool live,bool checkMode=false){
     if(!uninterrupted())return 11;
     if(!current(L"英")||eaten)return 15;
     printf("OK installed indicator and click to English\n");
-    BYTE original[256]={},modified[256]={};
+    BYTE original[256]={};
     if(!GetKeyboardState(original))return 16;
-    memcpy(modified,original,sizeof(original));modified[VK_SHIFT]|=0x80;
-    if(!SetKeyboardState(modified))return 16;
-    int result=send(VK_OEM_COMMA);
-    SetKeyboardState(original);
-    if(result)return result;
+    ShortcutMap bindings;bindings.refresh();
+    auto sendBinding=[&](Shortcut action){
+      unsigned code=bindings.codes[unsigned(action)];
+      BYTE state[256]={};
+      if(code&0x100)state[VK_MENU]=state[VK_LMENU]=0x80;
+      if(code&0x200)state[VK_CONTROL]=state[VK_LCONTROL]=0x80;
+      if(code&0x400)state[VK_SHIFT]=state[VK_LSHIFT]=0x80;
+      if(!SetKeyboardState(state))return 16;
+      int result=send(code&255);
+      return SetKeyboardState(original)?result:16;
+    };
+    if(int error=sendBinding(Shortcut::Command))return error;
     if(!candidateWindow()||!store->text.empty())return 17;
-    if(int error=send(VK_ESCAPE))return error;
+    if(int error=sendBinding(Shortcut::Cancel))return error;
     if(candidateWindow()||!current(L"英")||!store->text.empty())return 18;
-    memcpy(modified,original,sizeof(original));modified[VK_CONTROL]|=0x80;
-    if(!SetKeyboardState(modified))return 16;
-    result=send(VK_SPACE);
-    SetKeyboardState(original);
-    if(result)return result;
+    if(int error=sendBinding(Shortcut::Language))return error;
     if(!current(L"中"))return 19;
-    printf("OK installed English draft opens, cancels, Ctrl+Space restores Chinese\n");
+    printf("OK installed English draft opens, cancels, configured language key %03X restores Chinese\n",
+           bindings.codes[unsigned(Shortcut::Language)]);
     // Test pass-through modifiers on the actual TSF manager in this private
     // document. Do not send input to the desktop or toggle physical LEDs.
-    for(auto expected:{L"英",L"中"}){
+    for(int side:{VK_LSHIFT,VK_RSHIFT}){
       if(!uninterrupted())return 11;
       BYTE shifted[256]={},neutral[256]={};
-      shifted[VK_SHIFT]=shifted[VK_LSHIFT]=0x80;
+      shifted[VK_SHIFT]=shifted[side]=0x80;
+      LPARAM bits=side==VK_LSHIFT?0x2a0001:0x360001;
       if(!SetKeyboardState(shifted))return 16;
       BOOL down=FALSE,up=FALSE;
-      auto a=keys->TestKeyDown(VK_SHIFT,0x2a0001,&down);
+      auto a=keys->TestKeyDown(VK_SHIFT,bits,&down);
       SetKeyboardState(neutral);
-      auto b=keys->TestKeyUp(VK_SHIFT,0xc02a0001,&up);
+      auto b=keys->TestKeyUp(VK_SHIFT,bits|0xc0000000u,&up);
       SetKeyboardState(original);
-      if(FAILED(a)||FAILED(b)||down||up||!current(expected))return 20;
+      if(FAILED(a)||FAILED(b)||down||up||!current(L"中"))return 20;
     }
     BYTE caps[256]={};caps[VK_CAPITAL]=1;
     if(!SetKeyboardState(caps))return 16;
     auto checked=keys->TestKeyDown('A',1,&eaten);
     SetKeyboardState(original);
     if(FAILED(checked)||eaten||!store->text.empty())return 21;
-    printf("OK installed Shift tap and Caps Lock passthrough\n");
+    printf("OK installed both Shift keys and Caps Lock pass through without toggling language\n");
     button.Reset();slot.Reset();items.Reset();
     DestroyWindow(host);manager->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();manager->Deactivate();
     return 0;
@@ -675,7 +684,8 @@ public:
   TestShortcutHive(const TestShortcutHive&)=delete;
   TestShortcutHive& operator=(const TestShortcutHive&)=delete;
   ~TestShortcutHive(){restore();}
-  bool start(){
+  static constexpr wchar_t profile[]=L"Language=24C;Command=77;Cancel=78;";
+  bool start(bool custom=true){
     GUID guid={};
     if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,name,_countof(name)))return false;
     if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_CREATE_SUB_KEY,&parent)!=ERROR_SUCCESS)return false;
@@ -692,8 +702,7 @@ public:
                             KEY_SET_VALUE,nullptr,&settings,nullptr);
     RegCloseKey(software);
     if(rc!=ERROR_SUCCESS)return false;
-    constexpr wchar_t profile[]=L"Language=24C;Command=77;Cancel=78;";
-    rc=RegSetValueExW(settings,L"ShortcutsV1",0,REG_SZ,reinterpret_cast<const BYTE*>(profile),sizeof(profile));
+    if(custom)rc=RegSetValueExW(settings,L"ShortcutsV1",0,REG_SZ,reinterpret_cast<const BYTE*>(profile),sizeof(profile));
     RegCloseKey(settings);
     if(rc!=ERROR_SUCCESS)return false;
     redirected=RegOverridePredefKey(HKEY_CURRENT_USER,root)==ERROR_SUCCESS;
@@ -1421,6 +1430,16 @@ int run(int argc,wchar_t** argv){
   VERIFY(ids->GetClientId(CLSID_Eevee,&serviceId));
   printf("TSF application %lu service %lu\n",id,serviceId);
   ComPtr<TestManager> test;test.Attach(new TestManager);
+  const bool reload=argc==5&&!wcscmp(argv[2],L"reload");
+  TestShortcutHive reloadProfile;
+  if(reload){
+    // The bridge reads settings during activation. Isolate even the factory
+    // phase so this fixture is independent of the user's current shortcuts.
+    if(GetFileAttributesW(L"EEVEE-IME.exe")!=INVALID_FILE_ATTRIBUTES||
+       GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
+    if(!reloadProfile.start(false))return 2;
+    test->failNextLanguageKey=true;
+  }
   VERIFY(tip->ActivateEx(test.Get(),id,0));
   if(test->keys.Get()!=keys.Get())return 9;
   int errors=0;
@@ -1914,11 +1933,11 @@ int run(int argc,wchar_t** argv){
     mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
     return errors?1:0;
   }
-  if(argc==5&&!wcscmp(argv[2],L"reload")){
-    // All files belong to Test-Refresh.ps1's disposable directory. Never switch
-    // the pointer in the installed directory or make real learning requests.
-    if(GetFileAttributesW(L"EEVEE-IME.exe")!=INVALID_FILE_ATTRIBUTES||
-       GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
+  if(reload){
+    check(test->languageAttempts==1&&!test->languageKey&&
+          SUCCEEDED(keys->OnSetFocus(TRUE))&&test->languageAttempts==2&&test->languageKey&&
+          SUCCEEDED(keys->OnSetFocus(TRUE))&&test->languageAttempts==2,
+          "failed Ctrl+Space registration retries on focus, successful registration stays unique");
     // Use a neutral state on this test input queue, regardless of physical
     // Caps Lock. No hardware toggle, SendInput or system-wide hook.
     struct RestoreKeys{
@@ -1936,17 +1955,18 @@ int run(int argc,wchar_t** argv){
     // Use an independent, in-memory map, never reading or writing the user's
     // shortcuts. Dispatch values are the original internal key combinations.
     ShortcutMap map;
-    check(map.translate(VK_SPACE,MOD_CONTROL,Host)==0x420&&
-          map.translate(VK_SPACE,MOD_SHIFT,Host)==0,"default language shortcut replaces Shift+Space");
+    for(auto context:{Host,Compose,Lock,Draft,DraftCode})
+      check(map.translate(VK_SPACE,MOD_CONTROL,context)==0x420&&
+            map.translate(VK_SPACE,MOD_SHIFT,context)==0,"default language shortcut replaces Shift+Space");
     map.codes[unsigned(Shortcut::Language)]=0x254;
     check(map.translate('T',MOD_CONTROL,Host)==0x420&&map.translate('T',MOD_CONTROL,Compose)==0x420,
           "the retired Ctrl+T binding is available for another shortcut");
     map.codes[unsigned(Shortcut::Language)]=0x24C;
-    check(map.translate('L',MOD_CONTROL,Host)==0x420&&
-          map.translate('L',MOD_CONTROL,Compose)==0x420&&
-          map.translate(VK_SPACE,MOD_CONTROL,Host)!=0x420&&map.label(Shortcut::Language)==L"Ctrl+L"&&
-          map.translate('L',MOD_CONTROL,Draft)!=0x420,
-          "custom Ctrl+L replaces Ctrl+Space without capturing the prompt editor");
+    for(auto context:{Host,Compose,Lock,Draft,DraftCode})
+      check(map.translate('L',MOD_CONTROL,context)==0x420&&
+            map.translate(VK_SPACE,MOD_CONTROL,context)==0&&map.label(Shortcut::Language)==L"Ctrl+L",
+            "custom Ctrl+L replaces Ctrl+Space in host and draft, including active spelling");
+    check(map.translate('L',MOD_CONTROL,Answer)!=0x420,"language shortcut excludes answer previews");
     map.codes[unsigned(Shortcut::Command)]=VK_F8;
     check(map.translate(VK_F8,0,Host)==0x4BC&&map.translate(VK_F8,0,Draft)==0x4BC&&
           map.translate(VK_OEM_COMMA,MOD_SHIFT,Host)==0,
@@ -2083,10 +2103,10 @@ int run(int argc,wchar_t** argv){
       BYTE state[256]={};state[VK_CAPITAL]=on?1:0;
       return SetKeyboardState(state)&&!key(VK_CAPITAL);
     };
-    check(shiftEvent(VK_SHIFT,true)&&shows(L"中")&&shiftEvent(VK_SHIFT,false)&&shows(L"英")&&!key('N'),
-          "test-only Shift switches on release and passes through");
-    check(tap(VK_LSHIFT,true)&&shows(L"中")&&tap(VK_RSHIFT,true)&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
-          "left and right Shift toggle once across test and delivery");
+    check(shiftEvent(VK_SHIFT,true)&&shows(L"中")&&shiftEvent(VK_SHIFT,false)&&shows(L"中"),
+          "test-only Shift passes through without switching on release");
+    check(tap(VK_LSHIFT,true)&&shows(L"中")&&tap(VK_RSHIFT,true)&&shows(L"中")&&key('N')&&key(VK_ESCAPE),
+          "left and right Shift keep pinyin across test and delivery");
     check(shiftEvent(VK_SHIFT,true)&&!key('A')&&shiftEvent(VK_SHIFT,false)&&shows(L"中")&&!candidateWindow(),
           "Shift+letter types uppercase without a language toggle");
     check(shiftEvent(VK_SHIFT,true)&&!key('1')&&shiftEvent(VK_SHIFT,false)&&shows(L"中")&&
@@ -2096,13 +2116,16 @@ int run(int argc,wchar_t** argv){
           shiftEvent(VK_SHIFT,true)&&!key(VK_CONTROL)&&shiftEvent(VK_SHIFT,false)&&shows(L"中"),
           "Ctrl+Shift in either order never counts as a solo tap");
     check(shiftEvent(VK_SHIFT,true)&&SUCCEEDED(keys->OnSetFocus(FALSE))&&SUCCEEDED(keys->OnSetFocus(TRUE))&&
-          shiftEvent(VK_SHIFT,false)&&shows(L"中"),"focus loss cancels an armed Shift");
+          shiftEvent(VK_SHIFT,false)&&shows(L"中"),"Shift across focus changes keeps the language");
     check(caps(true)&&!key('A')&&!modified('B')&&!candidateWindow()&&caps(false)&&shows(L"中")&&key('N')&&key(VK_ESCAPE),
           "Caps Lock and Shift+Caps pass letters to the host, then restore pinyin");
-    check(tap(VK_SHIFT)&&caps(true)&&!key('A')&&caps(false)&&!key('N')&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
-          "Caps Lock round trip preserves English direct input");
-    check(type(L"abc")&&tap(VK_SHIFT)&&store->text==L"abc"&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
-          "Shift keeps a pending spelling as literal text on mode change");
+    auto ctrlSpace=[&](){return modified(VK_SPACE,VK_CONTROL);};
+    check(ctrlSpace()&&tap(VK_LSHIFT)&&shows(L"英")&&tap(VK_RSHIFT,true)&&shows(L"英")&&
+          caps(true)&&!key('A')&&caps(false)&&!key('N')&&shows(L"英")&&ctrlSpace()&&shows(L"中"),
+          "Shift taps and Caps Lock round trip preserve English direct input");
+    check(type(L"abc")&&tap(VK_SHIFT)&&store->text.empty()&&shows(L"中")&&
+          ctrlSpace()&&store->text==L"abc"&&shows(L"英")&&ctrlSpace()&&shows(L"中"),
+          "only Ctrl+Space commits a pending spelling as literal text and switches mode");
     store->replace(L"",0,0);
     check(type(L"xyz")&&caps(true)&&store->text==L"xyz"&&!key('A')&&caps(false)&&shows(L"中"),
           "Caps Lock keeps the spelling without leaking a candidate");
@@ -2112,9 +2135,9 @@ int run(int argc,wchar_t** argv){
             caps(true)&&key('A')&&modified('B')&&caps(false)&&modified(VK_RETURN,VK_CONTROL)&&store->text==L"<Ab>"&&
             shows(L"中"),"command opener keeps mode and Caps Lock types literal draft letters");
       store->replace(L"",0,0);
-      check(less()&&tap(VK_SHIFT)&&key('X')&&tap(VK_SHIFT)&&type(L"nh")&&key('1')&&
+      check(less()&&tap(VK_SHIFT)&&ctrlSpace()&&key('X')&&tap(VK_RSHIFT,true)&&ctrlSpace()&&type(L"nh")&&key('1')&&
             modified(VK_RETURN,VK_CONTROL)&&store->text==L"<x你好>"&&shows(L"中"),
-            "Shift inside a command independently switches direct input and pinyin");
+            "Ctrl+Space switches a draft independently while Shift taps do nothing");
       store->replace(L"",0,0);
     }
     if(!SetKeyboardState(neutral))return 17;
@@ -2131,6 +2154,11 @@ int run(int argc,wchar_t** argv){
       SUCCEEDED(keys->OnKeyUp(ctx.Get(),VK_SPACE,0,&spaceUp)),"TSF preserved Ctrl+Space switches once per press");
     check(preserved()&&modified(VK_SPACE,VK_CONTROL)&&shows(L"英")&&modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),
           "a raw Ctrl+Space paired with a preserved key cannot toggle twice");
+    BYTE heldCtrl[256]={};heldCtrl[VK_CONTROL]=heldCtrl[VK_LCONTROL]=0x80;
+    if(!SetKeyboardState(heldCtrl))return 17;
+    check(!key(VK_CONTROL)&&key(VK_SPACE)&&shows(L"英")&&key(VK_SPACE)&&shows(L"中"),
+          "two distinct space presses while Ctrl stays down toggle twice");
+    if(!SetKeyboardState(neutral))return 17;
     check(modified(VK_SPACE,VK_CONTROL)&&!key('A')&&!key(VK_OEM_COMMA)&&!modified(VK_OEM_PERIOD),
           "Ctrl+Space switches to English and leaves letters and punctuation alone");
     check(shows(L"英"),"keyboard switch refreshes the mode indicator");
@@ -2165,13 +2193,17 @@ int run(int argc,wchar_t** argv){
     check(modified(VK_SPACE,VK_CONTROL)&&key('N')&&key(VK_ESCAPE)&&shows(L"中"),"Ctrl+Space restores Chinese after an English command");
     if(!errors){
       store->replace(L"",0,0);
-      TestShortcutHive profile;
-      bool started=profile.start();
-      check(started,"temporary shortcut profile is isolated to this test process");
+      bool started=reloadProfile.setting(L"ShortcutsV1",REG_SZ,TestShortcutHive::profile,sizeof(TestShortcutHive::profile));
+      check(started,"custom shortcuts are written only to this test process's temporary profile");
       if(started){
         pump(300);
         check(!key(VK_CONTROL)&&!test->languageKey&&!preserved()&&!modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),"old Ctrl+Space binding is inactive");
-        check(modified('L',VK_CONTROL)&&shows(L"英")&&!key('N'),"live Ctrl+L switches to English");
+        auto ctrlL=[&](){return modified('L',VK_CONTROL);};
+        check(type(L"abc")&&tap(VK_LSHIFT)&&store->text.empty()&&ctrlL()&&store->text==L"abc"&&shows(L"英")&&!key('N'),
+              "live Ctrl+L switches a pending host spelling to English without losing letters");
+        store->replace(L"",0,0);
+        check(modified('L',VK_CONTROL,1L<<30)&&shows(L"英")&&tap(VK_RSHIFT,true)&&shows(L"英"),
+              "repeated Ctrl+L and bare Shift cannot toggle English");
         if(!privileged()){
           check(!less()&&!candidateWindow(),"old command opener is inactive");
           check(key(VK_F8)&&candidateWindow(),"live F8 opens a prompt in English");
@@ -2180,10 +2212,15 @@ int run(int argc,wchar_t** argv){
           check(!key(VK_ESCAPE)&&candidateWindow(),"old cancel key leaves the prompt open");
           check(key(VK_F9)&&!candidateWindow()&&shows(L"英")&&store->text.empty(),
                 "live F9 cancels without committing or changing host language");
+          check(key(VK_F8)&&!ctrlSpace()&&!preserved()&&ctrlL()&&key('X')&&ctrlL()&&
+                type(L"ab")&&!ctrlSpace()&&ctrlL()&&key('Y')&&ctrlL()&&type(L"nh")&&key('1')&&
+                modified(VK_RETURN,VK_CONTROL)&&store->text==L"<xaby你好>"&&shows(L"英")&&!key('N'),
+                "only Ctrl+L toggles draft input, including pending spelling, preserving host language");
+          store->replace(L"",0,0);
         }else check(!key(VK_F8),"custom command key respects elevated host restrictions");
-        check(modified('L',VK_CONTROL)&&shows(L"中"),"live Ctrl+L switches back to Chinese");
+        check(ctrlL()&&shows(L"中"),"live Ctrl+L switches back to Chinese");
       }
-      check(profile.restore(),"original HKCU restored and only the temporary hive removed");
+      check(reloadProfile.setting(L"ShortcutsV1",REG_SZ,nullptr,0),"clear only the temporary shortcut value");
     }
     if(!errors){
       pump(300);
@@ -2197,6 +2234,7 @@ int run(int argc,wchar_t** argv){
     tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
     check(!indicator()&&!test->languageKey,"mode indicator and Ctrl+Space removed on detach");
     check(ready()==S_OK&&!loaded(3)&&!loaded(4),"clean detach");
+    check(reloadProfile.restore(),"original HKCU restored and only the temporary hive removed");
     mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
     return errors?1:0;
   }

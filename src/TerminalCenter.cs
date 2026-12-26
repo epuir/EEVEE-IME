@@ -32,6 +32,11 @@ namespace EeveeIme {
     T Get<T>(string name) where T:FrameworkElement=>(T)FindName(name);
     TextBlock Label(string name)=>Get<TextBlock>(name);
 
+    internal void SetShortcut(string binding){
+      var hint=Label("CenterShortcut");
+      hint.Text=binding;
+      hint.ToolTip="打开终端任务中心  ·  "+binding+"\n在「输入设置 → 快捷键 → 全局快捷键」中修改";
+    }
     internal TerminalCenter(EffectHub hub){
       this.hub=hub;
       Title="EEVEE · 终端任务中心";
@@ -55,10 +60,12 @@ namespace EeveeIme {
         recordRow=(DataTemplate)view.Resources["RecordRow"];
         Content=view;
       }
+      SetShortcut(hub.CenterShortcut);
       tasks=Get<ListBox>("Tasks");audio=Get<ComboBox>("Audio");pile=Get<CheckBox>("Pile");
       tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
       records=Get<ListBox>("Records");
       InitRename();
+      InitLogin();
       InitSamples();
       records.SelectionChanged+=(s,e)=>{if(!loadingRecords)ShowRecord();};
       records.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
@@ -97,7 +104,7 @@ namespace EeveeIme {
       clear.LostKeyboardFocus+=(s,e)=>CancelClear();
       // A second click must not launch another copy or operate on the next row.
       PreviewMouseLeftButtonDown+=(s,e)=>{
-        if(renaming!=null)return;
+        if(renaming!=null||loginTarget!=null)return;
         if(e.ClickCount==2&&e.OriginalSource is TextBlock title&&
            (title.Name=="RowTitle"||title.Name=="TaskTitle"||title.Name=="RecordTitle")){
           e.Handled=true;
@@ -128,6 +135,10 @@ namespace EeveeIme {
       audio.PreviewMouseWheel+=ScrollPastChoice;
       foreach(string key in new[]{"Speed","Density","Wind","Sensitivity"})WireSlider(key);
       KeyDown+=(s,e)=>{
+        if(loginTarget!=null){
+          if(e.Key==Key.Escape){e.Handled=true;EndLogin();}
+          return;
+        }
         if(renaming!=null){
           if(e.Key==Key.Escape){e.Handled=true;EndRename();}
           return;
@@ -143,7 +154,7 @@ namespace EeveeIme {
       meter.Tick+=(s,e)=>UpdateStatus();
       IsVisibleChanged+=(s,e)=>UpdateMeter();
       StateChanged+=(s,e)=>UpdateMeter();
-      Closed+=(s,e)=>{closed=true;EndRename();hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
+      Closed+=(s,e)=>{closed=true;EndLogin();EndRename();hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
       RefreshTasks();
       SwitchTo(Page.Current);
       hub.Changed+=RefreshTasks;
@@ -326,7 +337,9 @@ namespace EeveeIme {
       catch(System.Runtime.InteropServices.ExternalException){Notice("剪贴板正忙，请稍后重试。");}
     }
     void ShowCurrentStar(){
-      if(selected!=null)ShowStar("Star",hub.Starred(selected),selected.Music||selected.Source!=""&&selected.Source!="output",selected.Script);
+      var saved=hub.FavoriteFor(selected);
+      ShowLogin("LoginCurrent",saved,selected!=null);
+      if(selected!=null)ShowStar("Star",saved!=null,selected.Music||selected.Source!=""&&selected.Source!="output",selected.Script);
     }
     void ShowStar(string key,bool starred,bool music,bool script){
       Get<Button>(key=="Star"?"RenameCurrent":"RenameRecord").Visibility=starred?Visibility.Visible:Visibility.Collapsed;
@@ -371,7 +384,7 @@ namespace EeveeIme {
       finally{libraryBusy=false;}
     }
     void Replay(EffectRecord item){
-      if(renaming!=null||item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
+      if(renaming!=null||loginTarget!=null||item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
          item.IsFavorite!=(page==Page.Favorites)||!records.IsVisible)return;
       LibraryAction(()=>{
         var before=hub.Snapshot();
@@ -436,6 +449,7 @@ namespace EeveeIme {
       }
       record=next;
       bool favorites=page==Page.Favorites;
+      ShowLogin("LoginRecord",favorites?record:null,favorites&&record!=null);
       ShowScript("Record",record?.Script==true?record.Command:null,record?.DirectoryPath);
       if(record==null){
         Get<Path>("EmptyGlyph").Data=Geometry.Parse(favorites?
@@ -472,6 +486,7 @@ namespace EeveeIme {
       bool alert=!string.IsNullOrEmpty(message);
       Label("Notice").Foreground=alert?SkinUI.Accent:SkinUI.Muted;
       Label("Notice").Text=alert?message:
+        page==Page.Favorites&&record?.AtLogin==true?"下次登录 Windows 时自动运行。取消勾选或取消收藏即可关闭自启。":
         page!=Page.Current&&record?.Script==true?"原命令和工作目录在本机加密保存。收藏后可直接运行。":
         page==Page.Favorites?"收藏的任务可以一键运行。收藏音乐会在本机加密记住选曲。":
         page==Page.Recent?"选择任务查看详情。切换选项不会执行命令。":
@@ -483,7 +498,9 @@ namespace EeveeIme {
       if(selected==null)examples=false;
       bool current=page==Page.Current,guide=examples||selected==null;
       if(current)ShowCurrentStar();
-      Label("Count").Text=current?activeCount:page==Page.Favorites?"已收藏 "+records.Items.Count+" 项":"最近生成  "+records.Items.Count+" / 20";
+      int automatic=page==Page.Favorites?records.Items.Cast<ListBoxItem>().Count(i=>((EffectRecord)i.Tag).AtLogin):0;
+      Label("Count").Text=current?activeCount:page==Page.Favorites?"已收藏 "+records.Items.Count+" 项"+
+        (automatic>0?"  ·  "+automatic+" 项自启":""):"最近生成  "+records.Items.Count+" / 20";
       Get<Grid>("Workspace").Visibility=current&&!guide?Visibility.Visible:Visibility.Collapsed;
       Get<ScrollViewer>("Guide").Visibility=current&&guide?Visibility.Visible:Visibility.Collapsed;
       Get<Grid>("Library").Visibility=!current&&record!=null?Visibility.Visible:Visibility.Collapsed;

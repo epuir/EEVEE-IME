@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.83.20.0")]
+[assembly:AssemblyVersion("2.83.25.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -412,6 +412,8 @@ static class Setup {
             }
             Retire(previous);
             if(remove){
+                var loginError=EeveeIme.TerminalLoginLink.ForUser(app).Remove();
+                if(loginError!=null)Log(loginError);
                 Shortcut(true);Log("Removed");
                 MessageBox.Show("已取消注册。部分被占用的文件会在重启后移除。",name);return 0;
             }
