@@ -17,6 +17,9 @@ namespace EeveeIme {
   internal sealed class TerminalSubmission {
     internal const int MaxPacket=TerminalCommand.Limit+4096;
     internal bool LargePreview=true;
+    // A desktop client that can hand off to the local script chooser.
+    // Background and older callers keep their original single-result contract.
+    internal bool Interactive;
     // The panel has no pipe deadline. A native caller needs time to receive
     // the failure notice even if a repair runs up against the pipe timeout.
     internal Func<int> RemainingMs;

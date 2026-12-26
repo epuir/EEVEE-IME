@@ -97,7 +97,7 @@ namespace EeveeIme {
       return null;
     }
 
-    static string Apply(string command,string raw,int limit,bool script,Func<string,bool> sensitive){
+    internal static string Apply(string command,string raw,int limit,bool script,Func<string,bool> sensitive){
       var lines=(raw??"").Replace("\r\n","\n").Trim('\n').Split('\n');
       if(lines.Length!=3||lines[0]!=Patch||lines[1].Length==0||lines[1].Length>1200||
          lines[2].Length>1200||lines[1]==lines[2]||lines[2].Contains("[[EEVEE_"))return null;

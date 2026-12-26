@@ -60,7 +60,7 @@ namespace EeveeIme {
 #if CHECK
     internal TerminalTeam.Ask TestTeamAsk;
 #endif
-    async Task<string> WriteFromPrompt(string message,CancellationToken ct,WindowShot shot=null,Native.Target panelOrigin=null,string appName=AppScope.Panel,string parent="",string owner=null,FieldKind field=FieldKind.Text,string fieldKey=null,Discussion chat=null,bool allowSites=false,FieldEdit edit=null,bool jsClient=false,bool? consoleFocus=null,string directText=null,bool nativeText=false,NestedCommand nested=null,bool terminalClient=false,TerminalSubmission submission=null,bool longText=false,WindowShot terminalOrigin=null,bool? terminalMode=null,WindowShot sheetOrigin=null,WindowShot editorOrigin=null){
+    async Task<string> WriteFromPrompt(string message,CancellationToken ct,WindowShot shot=null,Native.Target panelOrigin=null,string appName=AppScope.Panel,string parent="",string owner=null,FieldKind field=FieldKind.Text,string fieldKey=null,Discussion chat=null,bool allowSites=false,FieldEdit edit=null,bool jsClient=false,bool? consoleFocus=null,string directText=null,bool nativeText=false,NestedCommand nested=null,bool terminalClient=false,TerminalSubmission submission=null,bool longText=false,WindowShot terminalOrigin=null,bool? terminalMode=null,WindowShot sheetOrigin=null,WindowShot editorOrigin=null,string terminalSnapshot=null){
       string prompt,spelling;bool isFull;int insertion=0;
       string terminalSource=null;
       var pictures=chat?.Pictures;
@@ -296,6 +296,7 @@ namespace EeveeIme {
         // model output. Even an explicit request still needs the save click.
         bool saveScript=terminalReader&&TerminalSaveIntent.Requested(material?.Original??prompt);
         bool terminalChoices=terminalReader&&!saveScript&&chat?.CanChoose==true;
+        bool reviewPrograms=largeProgram&&submission.Interactive&&writer.Codex()&&!saveScript;
         consoleFocus=consoleFocus??shot?.CocosConsole;
         bool js=jsClient&&writer.Codex()&&!discuss&&chat?.CanChoose==true&&
           CocosConsole.Eligible(appName,field,consoleFocus,shot!=null,prompt);
@@ -314,7 +315,10 @@ namespace EeveeIme {
         TerminalExcerpt excerpt=null;
         if(inspecting){
           bool Enabled()=>!closing&&terminalContext&&writer==profile&&(panelOrigin==null||commandTarget==panelOrigin);
-          excerpt=await terminalOrigin.TerminalText(appName,preferError,Enabled,ct).ConfigureAwait(false);
+          if(terminalSnapshot!=null){
+            excerpt=await terminalPreviews.Take(terminalSnapshot,terminalOrigin,writer,appName,ct).ConfigureAwait(false);
+            if(!Enabled()||excerpt==null)return "!\t终端预览已过期或分屏已切换，请重新读取";
+          }else excerpt=await terminalOrigin.TerminalText(appName,preferError,Enabled,ct).ConfigureAwait(false);
           // Sending the window or a field snapshot in addition to filtered text
           // could reveal a masked line or an unrelated pane.
           edit=null;
@@ -538,7 +542,8 @@ namespace EeveeIme {
         }
         bool allowBoth=terminal==null&&!knownConsole&&chat?.CanChoose==true&&!discuss&&!address;
         if(allowBoth)instruction+=Discussion.CombinedRules+CommandChoice.CountRules+CommandChoice.DirectFirst;
-        bool sheetReplies=chat?.CanChoose==true&&!address&&SheetCommand.Host(appName);
+        bool sheetHost=SheetCommand.Host(appName)&&(editorOrigin??sheetOrigin)?.SheetWindow()!=false;
+        bool sheetReplies=chat?.CanChoose==true&&!address&&sheetHost;
         if(sheetReplies&&discuss)instruction+=CommandChoice.SheetReplies;
         bool rejected=parent.Length>0&&!automatic&&chat?.ParentChoice<0;
         string changeRule=changingSites?PublicSearch.NextBatch:rejected?CommandChoice.Different:"";
@@ -655,6 +660,7 @@ namespace EeveeIme {
         // Only hold the parsed, pre-rewrite program while preparing a preview.
         // Never recover protocol frames, task tickets or intermediate patches.
         string unverified=null;
+        string runShell=terminal;
         try{
           var started=System.Diagnostics.Stopwatch.StartNew();
           string answer;
@@ -715,7 +721,7 @@ namespace EeveeIme {
               var body=inputPlan.Body;
               bool positioned=jpeg!=null||editorOrigin.EditorTarget.EditorHint==(inputPlan.Kind=="FORMULA"?"公式栏":"代码编辑器");
               if(inputPlan.NeedsPreview(plainLong,positioned)||
-                 !editorOrigin.Current()||edit!=null||SheetCommand.Host(appName))
+                 !editorOrigin.Current()||edit!=null||sheetHost)
                 return await KeepLongResult(body,inputPlan.Label+" · 已保留原始格式，请确认位置后复制。",ct,beforeSend).ConfigureAwait(false);
               purpose=inputPlan.Label;
               return Finish(body.Replace("\r\n","\n").Replace('\r','\n'),agent?.Evidence);
@@ -730,7 +736,7 @@ namespace EeveeIme {
             }
             answer=answer.Substring(marker.Length).TrimStart();
           }
-          string runShell=identifyShell?TerminalSubmission.ReadShell(ref answer):terminal;
+          if(identifyShell)runShell=TerminalSubmission.ReadShell(ref answer);
           if(runShell=="终端"&&excerpt?.Shell!=null)runShell=excerpt.Shell=="CMD"?"CMD":"Windows PowerShell";
           if(terminal!=null&&writer.Codex()&&TerminalCommand.Question(answer) is string terminalQuestion){
             if(!beforeSend())return "!\t"+CodexText.Changed;
@@ -745,7 +751,8 @@ namespace EeveeIme {
             if(standalone)unverified=command;
             var checkedText=await TerminalValidation.Preview(host,command,beforeSend,Repair,
               status=>purpose=label+" · "+status,TerminalValidation.CheckMs,ct,terminal==null?limit:shellLimit,
-              requireCheck:script,repairBudget:TerminalValidation.RepairMs,remainingMs:submission?.RemainingMs,
+              requireCheck:script||reviewPrograms&&command.Length>TerminalOption.InlineLimit,
+              repairBudget:TerminalValidation.RepairMs,remainingMs:submission?.RemainingMs,
               progress:submission?.TeamProgress).ConfigureAwait(false);
             if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);
             if(standalone)unverified=null;
@@ -991,6 +998,10 @@ namespace EeveeIme {
           if(terminal!=null){
             if(!beforeSend())return "!\t"+CodexText.Changed;
             if(terminalChoices&&choiceLines?.Length>1&&string.IsNullOrWhiteSpace(answer)){
+              if(reviewPrograms&&TerminalOption.NeedsWindow(choiceLines)){
+                var variants=await TerminalOption.ParseChoices(runShell,choiceLines,shellLimit,beforeSend,ct).ConfigureAwait(false);
+                return await ReviewPrograms(variants,writer,shellLimit,level,ct,beforeSend).ConfigureAwait(false);
+              }
               var commands=await TerminalInline.Choices(runShell,choiceLines,shellLimit,ValidateCommand).ConfigureAwait(false);
               if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);
               await RegisterCommands(commands).ConfigureAwait(false);
@@ -1005,6 +1016,10 @@ namespace EeveeIme {
             try{command=await PrepareTerminal(answer,choiceLines).ConfigureAwait(false);}
             catch(OversizedCommand ex)when(largeProgram&&unverified==null){
               return await KeepLongResult(ex.Body,"超过本次命令长度上限，未注册为任务，也未执行。",ct,beforeSend).ConfigureAwait(false);
+            }
+            if(reviewPrograms&&command.Length>TerminalOption.InlineLimit){
+              var option=TerminalOption.Validated(runShell,command,prompt);
+              return await ReviewPrograms(new[]{option},writer,shellLimit,level,ct,beforeSend).ConfigureAwait(false);
             }
             await RegisterCommands(new CommandChoice(command)).ConfigureAwait(false);
             if(localTerminal)return "+\t"+command;
@@ -1127,11 +1142,16 @@ namespace EeveeIme {
           if(!writer.Codex())return "+\t"+text;
           return await Offer(new[]{new CommandChoice(text)}).ConfigureAwait(false);
         }catch(Exception e)when(unverified!=null&&!ct.IsCancellationRequested&&e.Message!=CodexText.Changed){
-          // This returns only a failure notice. It skips Finish, task history,
-          // file creation, the launcher and the normal insert/execute path.
+          // Preserve the original without registering it or issuing a launcher.
           string reason=e.Message==TerminalValidation.CheckExpired||e.Message==TerminalValidation.RepairExpired
             ?e.Message:e is OperationCanceledException||e is TimeoutException||CodexText.SearchTimedOut(e)
             ?"命令处理超时":"命令未通过检查或转换失败";
+          if(reviewPrograms&&unverified.Length<=shellLimit){
+            if(e is InvalidOperationException&&e.Message.StartsWith("命令未通过校验，未填入。",StringComparison.Ordinal))
+              reason=e.Message;
+            var failed=TerminalOption.Failed(runShell,unverified,"原始脚本",reason);
+            return await ReviewPrograms(new[]{failed},writer,shellLimit,level,ct,beforeSend).ConfigureAwait(false);
+          }
           return await KeepLongResult(unverified,reason+"。以下是原始代码，仅供检查和复制，请勿直接运行。",ct,
             ()=>!closing&&beforeSend(),unverifiedCommand:true).ConfigureAwait(false);
         }finally{if(shared)smart.Release();}
@@ -1255,7 +1275,8 @@ namespace EeveeIme {
           if(command!=null)prompt=command.Text;
         }
         bool readTerminal=terminalAware&&TerminalContext.Requested(prompt,null,panelPictures.Count>0,out _);
-        bool tabular=profile.Codex()&&origin!=null&&SheetCommand.Intent(origin.App,origin.Field,prompt)!=null;
+        bool tabular=profile.Codex()&&origin!=null&&SheetCommand.Intent(origin.App,origin.Field,prompt)!=null&&
+          (!string.Equals(origin.App,"wps.exe",StringComparison.OrdinalIgnoreCase)||SheetTarget.IsSheetHost(origin));
         bool editor=profile.Codex()&&origin?.Field==FieldKind.Text;
         bool blender=editor&&BlenderCommand.Host(origin.App);
         var frame=(attach||readTerminal||tabular||editor)&&commandTarget==origin?WindowShot.ForPanel(origin,hwnd,tabular,blender):null;
@@ -1303,7 +1324,7 @@ namespace EeveeIme {
           var point=Window.PointToScreen(new Point(Window.ActualWidth/2,Window.ActualHeight/2));
           chat.Anchor=new System.Drawing.Point((int)point.X,(int)point.Y);
         }
-        var submission=new TerminalSubmission{TeamProgress=status=>Window.Dispatcher.BeginInvoke(new Action(()=>{
+        var submission=new TerminalSubmission{Interactive=true,TeamProgress=status=>Window.Dispatcher.BeginInvoke(new Action(()=>{
           if(receiving&&!ct.IsCancellationRequested&&!closing&&currentPage=="Compose"&&target==origin&&WritingMode)
             Label("Caption").Text=status;
         }))};

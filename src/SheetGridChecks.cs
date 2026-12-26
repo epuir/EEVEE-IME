@@ -5,6 +5,13 @@ using System.Linq;
 namespace EeveeIme {
   internal static partial class Checks {
     static void CheckSheetGrid(){
+      Assert(WpsWriter.DocumentClasses("OpusApp","_WwG")&&!WpsWriter.DocumentClasses("XLMAIN","EXCEL7")&&
+        !WpsWriter.DocumentClasses("OpusApp","Edit")&&!WpsWriter.DocumentClasses("OpusApp","Qt5QWindowIcon")&&
+        !WpsWriter.DocumentClasses("#32770","_WwG")&&!WpsWriter.DocumentClasses("XLMAIN","_WwG"),
+        "WPS Writer: only the document canvas in a Writer frame, never a sheet, toolbar or dialog");
+      var protectedWriter=new Native.Target{App="wps.exe",Window=new IntPtr(1),Focus=new IntPtr(2),Process=1,Field=FieldKind.Protected};
+      Assert(!WpsWriter.IsDocument(protectedWriter,2)&&!WpsWriter.IsDocument(null,2)&&
+        !WpsWriter.IsDocument(protectedWriter,0),"WPS Writer: protected targets and unknown callers stay blocked");
       SheetGrid Grid(string s,int rows=1,int cols=1,bool fill=false,bool edit=false)=>
         SheetGrid.Parse(s,1,1,rows,cols,fill,edit);
       bool Reject(string s,int rows=1,int cols=1,bool fill=false,bool edit=false){

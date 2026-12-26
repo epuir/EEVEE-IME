@@ -7,14 +7,21 @@ using System.Threading.Tasks;
 namespace EeveeIme {
   internal partial class PanelApp {
     internal async Task<string> ProbeDiagnostic(WindowShot origin,string prompt,string key,
-        Discussion chat,bool attach=false,bool? mode=null,bool enabled=true,string app="powershell.exe"){
+        Discussion chat,bool attach=false,bool? mode=null,bool enabled=true,string app="powershell.exe",string snapshot=null){
       bool setting=terminalContext,screen=writingShot;
       try{
         terminalContext=enabled;writingShot=attach;
         return await WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,attach?origin:null,
           appName:app,owner:"diagnostic-test",fieldKey:key,chat:chat,nativeText:true,
-          terminalClient:true,terminalOrigin:origin,terminalMode:mode);
+          terminalClient:true,terminalOrigin:origin,terminalMode:mode,terminalSnapshot:snapshot);
       }finally{terminalContext=setting;writingShot=screen;}
+    }
+    internal async Task<string> ProbeTerminalPreview(WindowShot origin){
+      bool setting=terminalContext;
+      try{
+        terminalContext=true;
+        return await PreviewTerminal(origin,origin.EditorTarget.App,CancellationToken.None);
+      }finally{terminalContext=setting;}
     }
   }
   internal static partial class Checks {
@@ -34,6 +41,11 @@ namespace EeveeIme {
       Assert(Parse("",null)&&Parse("\t@term:0",false)&&Parse("\t@pics:1\t@term:1",true,true)&&
         !Parse("\t@term:1\t@term:0",false)&&!Parse("\t@term:2",null)&&!Parse("\t@term:1\t@pics:1",true,true),
         "Terminal context: scoped wire flags are optional, ordered and unique");
+      var id=Guid.NewGuid().ToString("N");
+      Assert(TerminalContext.Parse(new[]{"p","@pics:1","@term:1:"+id},1,out var read,out var pictures,out var token)&&
+        read==true&&pictures&&token==id&&!Parse("\t@term:1:"+id+"x",true)&&
+        !Parse("\t@term:0:"+id,false)&&!Parse("\t@term:1:"+id+"\t@term:1",true)&&
+        !Parse("\t@term:1:"+id+"\t@pics:1",true,true),"Terminal preview: strict scoped snapshot and attachment framing");
       var mock=client.TestCodex;
       var previous=panel.taskBook;
       bool valid=true;
@@ -85,7 +97,38 @@ namespace EeveeIme {
         wire=await panel.ProbeDiagnostic(cmd,request,"wrong",new Discussion(),attach:true);
         Assert(wire.StartsWith("!\t")&&captures==0&&calls==prior,"Terminal context: a mismatched source application blocks both paths");
         answer="Write-Output 'fixed'";
+        var beforeReads=reads;
+        var preview=(await panel.ProbeTerminalPreview(source)).Split(new[]{'\t'},4);
+        Assert(preview.Length==4&&preview[0]=="+"&&preview[2]=="1"&&preview[3].Contains("Get-ChlidItem")&&
+          !preview[3].Contains("redaction_test_value")&&reads==beforeReads+1&&calls==prior&&captures==0,
+          "Terminal preview: click reads locally and redacts before display, no model or screenshot");
+        output="PS C:\\test> echo newer-output\nnewer-output";
+        wire=await panel.ProbeDiagnostic(source,"继续","preview",new Discussion(),attach:true,mode:true,snapshot:preview[1]);
+        Assert(reads==beforeReads+1&&calls==prior+1&&captures==0&&image==null&&input.Contains("Get-ChlidItem")&&
+          !input.Contains("newer-output")&&!input.Contains("redaction_test_value")&&wire.Contains("终端文本"),
+          "Terminal preview: submission uses the inspected snapshot even after terminal refresh: "+wire);
+        wire=await panel.ProbeDiagnostic(source,"继续","preview",new Discussion(),attach:true,mode:true,snapshot:preview[1]);
+        Assert(wire.StartsWith("!\t")&&calls==prior+1&&captures==0&&reads==beforeReads+1,
+          "Terminal preview: spent reference cannot reread, send or fall back to the screen");
+        var paneSource=WindowShot.ForTest("powershell.exe",()=>valid,()=>{++captures;return jpeg;});
+        paneSource.TestTerminal=source.TestTerminal;
+        paneSource.EditorTarget.DialogueField="first-pane";
+        var newer=(await panel.ProbeTerminalPreview(paneSource)).Split(new[]{'\t'},4);
+        Assert(newer.Length==4&&newer[1]!=preview[1]&&newer[3].Contains("newer-output"),
+          "Terminal preview: reread takes a fresh snapshot");
+        paneSource.EditorTarget.DialogueField="other-pane";
+        wire=await panel.ProbeDiagnostic(paneSource,"继续","preview",new Discussion(),attach:true,mode:true,snapshot:newer[1]);
+        Assert(wire.StartsWith("!\t")&&calls==prior+1&&captures==0&&reads==beforeReads+2,
+          "Terminal preview: a different pane in the same window cannot use a preview");
         output=null;
+        var failed=await panel.ProbeTerminalPreview(source);
+        Assert(failed.StartsWith("!\t重试")&&reads==beforeReads+4&&calls==prior+1&&captures==0,
+          "Terminal preview: automatic retry and local failure without fallback");
+        var timeoutSource=WindowShot.ForTest("cmd.exe",()=>true,()=>null);
+        timeoutSource.TestTerminal=ct=>{throw new TimeoutException();};
+        var timedOut=await panel.ProbeTerminalPreview(timeoutSource);
+        Assert(timedOut.Contains("重试")&&timedOut.Contains("超时")&&calls==prior+1&&captures==0,
+          "Terminal preview: timeout after retry is distinct from an empty result");
         wire=await panel.ProbeDiagnostic(source,request,"D",new Discussion(),attach:true);
         Assert(image==jpeg&&captures==1&&wire.Contains("终端截图"),"Terminal context: unavailable text falls back to opted-in screenshot: "+wire);
         int sent=calls;

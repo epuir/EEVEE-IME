@@ -239,7 +239,7 @@ namespace EeveeIme {
     internal async Task<string> DeliverChat(Discussion request,string result,CancellationToken ct,bool supported=true){
       // The grid owns its own confirmation UI. Dismiss the input card
       // through the existing non-inserting acknowledgement.
-      if(result==SheetCommand.Previewed||result==BlenderCommand.Previewed)return Discussion.Opened;
+      if(result==SheetCommand.Previewed||result==BlenderCommand.Previewed||result==TerminalOption.Previewed)return Discussion.Opened;
       if(result==Discussion.Opened)return Discussion.Acknowledge(await OpenChat(request,ct).ConfigureAwait(false),supported);
       if(request?.Explanation!=null&&(result.StartsWith("+",StringComparison.Ordinal)||result.StartsWith("~@",StringComparison.Ordinal)||result.StartsWith("~#",StringComparison.Ordinal)||result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal))){
         ct.ThrowIfCancellationRequested();

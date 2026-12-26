@@ -6,10 +6,12 @@ using System.Windows.Input;
 namespace EeveeIme {
   internal static partial class Checks {
     static void CheckCommandLength(){
-      Assert(PanelApp.ReadCommandLimit(16000)==16000&&PanelApp.ReadCommandLimit(null)==8000&&
-        PanelApp.ReadCommandLimit(511)==8000&&PanelApp.ReadCommandLimit(200001)==8000&&
+      Assert(PanelApp.ReadCommandLimit(16000)==16000&&PanelApp.ReadCommandLimit(null)==200000&&
+        PanelApp.ReadCommandLimit(511)==200000&&PanelApp.ReadCommandLimit(200001)==200000&&
         PanelApp.ReadCommandLimit(200000)==200000&&PanelApp.ReadCommandLimit(32001)==32001&&
-        PanelApp.ReadCommandLimit("9000")==8000,"Command length: valid registry DWORD or safe default");
+        PanelApp.ReadCommandLimit("9000")==200000,"Command length: unset or invalid settings use the new 200000 default");
+      Assert(PanelApp.ReadCommandLimit(8000)==8000&&PanelApp.ReadCommandLimit(512)==512,
+        "Command length: explicit previous default and minimum are preserved");
       Click("ModelMenu");panel.Window.UpdateLayout();
       var input=Box("CommandLength");
       var hint=panel.Get<TextBlock>("CommandLengthHint");
@@ -20,10 +22,11 @@ namespace EeveeIme {
         Assert(press.Handled,"Command length: Enter is handled inside the field");
       }
       try{
-        Assert(input.IsVisible&&input.ActualWidth>=75&&input.Text=="8000"&&panel.CommandLimit==8000,
+        Assert(input.IsVisible&&input.ActualWidth>=75&&input.Text=="200000"&&panel.CommandLimit==200000&&
+          hint.Text.Contains("32000")&&hint.Text.Contains("8191"),
           "Command length: default setting visible in model panel");
         input.Text="32000";
-        Assert(panel.CommandLimit==8000,"Command length: a draft does not change the active cap");
+        Assert(panel.CommandLimit==200000,"Command length: a draft does not change the active cap");
         Enter();
         Assert(panel.CommandLimit==32000&&hint.Text.Contains("终端")&&hint.Text.Contains("32000")&&hint.Text.Contains("CMD"),
           "Command length: terminal and Cocos share the upper bound, CMD keeps its own single-line limit");
@@ -44,7 +47,7 @@ namespace EeveeIme {
       }finally{
         Click("ResetCommandLength");Click("SettingsBack");
       }
-      Assert(input.Text=="8000"&&panel.CommandLimit==8000,"Command length: reset immediately restores 8000");
+      Assert(input.Text=="200000"&&panel.CommandLimit==200000,"Command length: reset immediately restores 200000");
     }
   }
 }

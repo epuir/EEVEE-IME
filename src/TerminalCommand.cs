@@ -23,6 +23,11 @@ namespace EeveeIme {
       "\n存在不同的简短可行方案时，可给 2 到 5 个互相独立的候选。第一行单独写 "+CommandChoice.Tag+
       "，后面每行严格写「完整单行命令"+CommandChoice.InfoTag+"简短名称」，名称最多 20 字，合计不超过 1800 字符。不要把同一脚本的步骤拆成选项。"+
       "长命令、目标唯一或明确要求一条时直接给一条完整命令，不要标签和分隔符。";
+    internal const string ProgramChoices=
+      "\n终端脚本支持长候选。用户要求多个方案或有实质不同的实现时优先给 2 到 3 个完整、可分别运行的方案，最多 5 个。"+
+      "即使是长脚本也可给多个，每条分别遵守上述长度限制，不省略代码，不拆分步骤。所有方案使用同一种 Shell。"+
+      "此时第一行单独写 "+CommandChoice.Tag+"，后面每行严格写「完整单行命令"+CommandChoice.InfoTag+"简短中文名称」，名称最多 20 字，体现主要区别。"+
+      "不要输出候选之外的说明。修复指定脚本、只要求一条、目标唯一时只给完整一条。";
     internal static string Host(string app,FieldKind field){
       if(field!=FieldKind.Text)return null;
       switch(app?.ToLowerInvariant()){
@@ -54,7 +59,7 @@ namespace EeveeIme {
       return rules+"用户想在终端实现效果时，直接给完整单行命令，最多 "+(managed?limit:DirectLimit(host,limit))+" 个字符。"+
         "保留正确的引号、转义和管道。CMD 单行最多 8191 个字符，按交互式语法写。PowerShell 按当前版本写单行正文。"+
         "不要生成保存脚本、创建临时文件再运行的命令。不要加提示符、代码围栏、字段标记或说明。命令内不能有换行、制表或控制字符。"+
-        (alternatives?AlternativeRules:"只给一条完整命令。");
+        (alternatives?(managed?ProgramChoices:AlternativeRules):"只给一条完整命令。");
     }
 
     static readonly Regex fieldPrefix=new Regex(@"\A\[\[EEVEE_FIELD[:：][\p{L}\p{Nd}]{2,12}\]\]\s*",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);

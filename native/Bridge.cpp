@@ -1,4 +1,5 @@
 #include "Core.h"
+#include "Shortcuts.h"
 #include <memory>
 
 // The only part registered with Windows. Keep TSF's sink identity stable while
@@ -56,13 +57,34 @@ class Bridge final:public ITfTextInputProcessorEx,public ITfKeyEventSink,public 
   TfClientId client=TF_CLIENTID_NULL;
   DWORD flags=0,cookie=TF_INVALID_COOKIE;
   bool listening=false,updating=false;
+  bool languageRegistered=false,languageRequested=false;
+  static constexpr TF_PRESERVEDKEY languageKey={VK_SPACE,TF_MOD_CONTROL};
+  // Ask TSF for the default combination while this service is active. A
+  // conflicting registration is left alone. Normal key dispatch still works.
+  void languageShortcut(){
+    if(!listening||!manager||(flags&(TF_TMAE_SECUREMODE|TF_TMAE_UIELEMENTENABLEDONLY)))return;
+    ShortcutMap bindings;bindings.refresh();
+    bool wanted=bindings.codes[unsigned(Shortcut::Language)]==0x220;
+    if(languageRequested==wanted)return;
+    ComPtr<ITfKeystrokeMgr> keys;
+    if(FAILED(manager.As(&keys)))return;
+    languageRequested=wanted;
+    if(wanted){
+      constexpr wchar_t desc[]=L"EEVEE 切换中英文";
+      languageRegistered=keys->PreserveKey(client,EeveeLanguageKey,&languageKey,desc,_countof(desc)-1)==S_OK;
+    }else if(languageRegistered){
+      keys->UnpreserveKey(EeveeLanguageKey,&languageKey);
+      languageRegistered=false;
+    }
+  }
   WPARAM tested=0;
   wstring dir;
   shared_ptr<Engine> current;
   // Check on the opening delimiter too. After it is consumed the command
   // owns a live TSF context, so every subsequent letter is already too late.
   static bool entryKey(WPARAM key,LPARAM flags){
-    return !(flags&(1LL<<30))&&((key>='A'&&key<='Z')||
+    return !(flags&(1LL<<30))&&((key>='A'&&key<='Z')||key==VK_SHIFT||key==VK_LSHIFT||key==VK_RSHIFT||
+      key==VK_CAPITAL||(key==VK_SPACE&&(GetKeyState(VK_CONTROL)&0x8000))||
       (key==VK_OEM_COMMA&&(GetKeyState(VK_SHIFT)&0x8000)));
   }
   void refresh() noexcept {
@@ -80,6 +102,7 @@ class Bridge final:public ITfTextInputProcessorEx,public ITfKeyEventSink,public 
     updating=false;
   }
   HRESULT focus(BOOL active){
+    if(active)languageShortcut();
     auto live=current;
     return live?live->core->OnSetFocus(active):S_OK;
   }
@@ -112,6 +135,7 @@ public:
     if(SUCCEEDED(hr))hr=keys->AdviseKeyEventSink(id,this,TRUE);
     if(FAILED(hr)){current.reset();manager.Reset();return hr;}
     listening=true;
+    languageShortcut();
     ComPtr<ITfSource> source;
     if(SUCCEEDED(manager.As(&source)))source->AdviseSink(__uuidof(ITfThreadMgrEventSink),static_cast<ITfThreadMgrEventSink*>(this),&cookie);
     return S_OK;
@@ -123,13 +147,18 @@ public:
       ComPtr<ITfSource> source;
       if(cookie!=TF_INVALID_COOKIE&&SUCCEEDED(old.As(&source)))source->UnadviseSink(cookie);
       ComPtr<ITfKeystrokeMgr> keys;
-      if(listening&&SUCCEEDED(old.As(&keys)))keys->UnadviseKeyEventSink(client);
+      if(listening&&SUCCEEDED(old.As(&keys))){
+        if(languageRegistered)keys->UnpreserveKey(EeveeLanguageKey,&languageKey);
+        keys->UnadviseKeyEventSink(client);
+      }
     }
+    languageRegistered=languageRequested=false;
     cookie=TF_INVALID_COOKIE;client=TF_CLIENTID_NULL;listening=false;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
     tested=k;
+    if((k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL)&&!(l&(1LL<<30)))languageShortcut();
     if(entryKey(k,l))refresh();
     return deliver(eat,[&](auto p){return p->OnTestKeyDown(c,k,l,eat);});
   }

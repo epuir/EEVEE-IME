@@ -185,6 +185,14 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
+          if(message.StartsWith("iR\t",StringComparison.Ordinal)){
+            timeout.CancelAfter(8200);
+            _=ObserveClose(channel,timeout);
+            var previewReply=await CaptureTerminalPreview(AppScope.CallerId(channel),message,timeout.Token).ConfigureAwait(false);
+            var packet=Encoding.Unicode.GetBytes(previewReply);
+            await channel.WriteAsync(packet,0,packet.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
           if(message.StartsWith("ir\t",StringComparison.Ordinal)){
             if(!Guid.TryParseExact(message.Substring(3),"N",out _)||!AppScope.SameProgram(AppScope.CallerId(channel)))return;
             timeout.CancelAfter(9000);
@@ -268,7 +276,7 @@ namespace EeveeIme {
             int at=scoped?6:dialogue?5:4;
             int expected=at+(illustrated||scoped?2:0)+(positioned?1:0);
             bool interactive=scoped&&supportsChat&&requestedEffort.HasValue&&nested==null;
-            if(!TerminalContext.Parse(fields,expected,out var terminalMode,out var manual)||
+            if(!TerminalContext.Parse(fields,expected,out var terminalMode,out var manual,out var terminalSnapshot)||
                !interactive&&(manual||terminalMode.HasValue))return;
             string parent=dialogue?fields[4]:"";
             if(!Discussion.ReadParent(ref parent,chat))return;
@@ -308,7 +316,7 @@ namespace EeveeIme {
             var appName=AppScope.FromProcess(caller);
             bool terminalHost=TerminalCommand.Host(appName,kind)!=null;
             terminalClient=terminalClient&&nested==null&&scoped&&terminalHost;
-            var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview}:null;
+            var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview,Interactive=interactive}:null;
             Action endProgress=null;
             bool reports=terminalClient&&teamClient&&profile.Codex();
             if(terminalClient){
@@ -349,7 +357,7 @@ namespace EeveeIme {
                 await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
                   parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
                   jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,submission:submission,longText:longText,
-                  terminalOrigin:interactive&&terminalHost?origin:null,terminalMode:terminalMode,
+                  terminalOrigin:interactive&&terminalHost?origin:null,terminalMode:terminalMode,terminalSnapshot:terminalSnapshot,
                   sheetOrigin:interactive&&SheetCommand.Host(appName)?origin:null,
                   editorOrigin:interactive?origin:null,
                   allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,

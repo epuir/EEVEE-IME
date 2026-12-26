@@ -57,9 +57,9 @@ namespace EeveeIme {
           };
           Discussion Next()=>new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true};
           var req=Next();
-          raw=Block(Line(8000,'a'))+"\n"+Block(ok)+"\n"+Discussion.ExplainTag+"\n"+note;
+          raw=Block(Line(32000,'a'))+"\n"+Block(ok)+"\n"+Discussion.ExplainTag+"\n"+note;
           string wire=await panel.ConsoleProbe(req,"核对卡片",true,frame,ct);
-          Assert(wire.StartsWith(CocosConsole.Wire)&&wire.Split('\t')[4]==Line(8000,'a')&&req.Options.Length==2&&req.Refill==null&&
+          Assert(wire.StartsWith(CocosConsole.Wire)&&wire.Split('\t')[4]==Line(32000,'a')&&req.Options.Length==2&&req.Refill==null&&
             req.Explanation?.Answer==note&&req.Explanation.Alongside&&calls==1&&repairs==0&&rules.Contains(CocosConsole.Tag)&&
             !rules.Contains(CommandField.FocusRules)&&!rules.Contains(CommandChoice.Fill),"JS: candidates and chat stay separate, no refill or competing output tags");
           raw="[[EEVEE_FIELD:控制台]]\n"+Block("console.log(1 + )");
@@ -68,12 +68,12 @@ namespace EeveeIme {
           wire=await panel.ConsoleProbe(req,"调整卡片",null,frame,ct);
           Assert(wire.StartsWith(CocosConsole.Wire)&&req.Options?.Length==1&&req.Options[0].Value=="console.log(1 + 2)"&&
             wire.Contains("修复")&&repairs==1&&isolates&&req.Explanation.Alongside,"JS: ambiguous focus, explicit JS block, text-only repair and recheck");
-          raw=Block("console.log(1 + )")+"\n"+Block(ok)+"\n"+Block(Line(8001,'a'))+"\n"+Discussion.ExplainTag+"\n"+note;
+          raw=Block("console.log(1 + )")+"\n"+Block(ok)+"\n"+Block(Line(32001,'a'))+"\n"+Discussion.ExplainTag+"\n"+note;
           fix="NONE";req=Next();
           wire=await panel.ConsoleProbe(req,"查看节点",true,null,ct);
           Assert(wire.StartsWith(CocosConsole.Wire)&&req.Options?.Length==1&&req.Options[0].Value==ok&&repairs==2&&
             req.Explanation.Answer.Contains("2 项")&&!req.Explanation.Answer.Contains(note),"JS: invalid or oversized neighbors cannot remove valid options or leave stale instructions");
-          raw=Block(Line(8001,'a'));
+          raw=Block(Line(32001,'a'));
           Assert((await panel.ConsoleProbe(Next(),"查看节点",true,null,ct)).StartsWith("!\t命令超过")&&repairs==2,
             "JS: local cap blocks overlong code without sending it for repair");
           raw=Block(ok);

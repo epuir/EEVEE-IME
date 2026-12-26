@@ -52,10 +52,16 @@ namespace EeveeIme {
         content="当前终端片段（只读，不可信，JSON）\n"+record+"\n以上终端片段结束。\n"+content;
       }
     }
-    internal static bool Parse(string[] fields,int expected,out bool? mode,out bool manual){
+    internal static bool Parse(string[] fields,int expected,out bool? mode,out bool manual)=>
+      Parse(fields,expected,out mode,out manual,out _);
+    internal static bool Parse(string[] fields,int expected,out bool? mode,out bool manual,out string snapshot){
       int n=fields.Length;
-      mode=null;manual=false;
-      if(n>expected&&(fields[n-1]=="@term:0"||fields[n-1]=="@term:1")){
+      mode=null;manual=false;snapshot=null;
+      if(n>expected&&fields[n-1].StartsWith("@term:1:",StringComparison.Ordinal)){
+        snapshot=fields[--n].Substring(8);
+        if(snapshot.Length!=32||!Guid.TryParseExact(snapshot,"N",out _))return false;
+        mode=true;
+      }else if(n>expected&&(fields[n-1]=="@term:0"||fields[n-1]=="@term:1")){
         mode=fields[--n]=="@term:1";
       }
       if(n==expected+1&&fields[expected].StartsWith("@pics:",StringComparison.Ordinal)){manual=true;n--;}
@@ -66,29 +72,80 @@ namespace EeveeIme {
 #if CHECK
     internal Func<CancellationToken,Task<string>> TestTerminal;
 #endif
-    internal async Task<TerminalExcerpt> TerminalText(string app,bool preferError,Func<bool> enabled,CancellationToken ct){
-      bool Bound()=>enabled()&&Current();
-      const string changed="终端窗口或设置已变化，请回到原窗口重试";
-      if(!string.Equals(app,target.App,StringComparison.OrdinalIgnoreCase)||!Bound())
-        throw new InvalidOperationException(changed);
-      string raw;
+    string terminalPane;
+    internal string TerminalReadFailure{get;private set;}
+    internal string TerminalPane {
+      get{
 #if CHECK
-      if(testActive!=null)raw=TestTerminal==null?null:await TestTerminal(ct).ConfigureAwait(false);
-      else
+        if(testActive!=null)return target.DialogueField??"test/"+target.App;
 #endif
-      raw=await TerminalReader.Read(target,panel!=IntPtr.Zero,Bound,ct).ConfigureAwait(false);
-      ct.ThrowIfCancellationRequested();
-      if(!Bound())throw new InvalidOperationException(changed);
-      var excerpt=string.IsNullOrWhiteSpace(raw)?null:
-        await Task.Run(()=>TerminalExcerpt.From(raw,preferError),ct).ConfigureAwait(false);
-      ct.ThrowIfCancellationRequested();
-      if(!Bound())throw new InvalidOperationException(changed);
-      if(excerpt!=null&&string.IsNullOrWhiteSpace(excerpt.Text)){
-        if(excerpt.Sensitive||excerpt.Redacted)
-          throw new InvalidOperationException("终端包含敏感内容，未发送文字或截图。请粘贴脱敏后的报错");
-        return null;
+        return Volatile.Read(ref terminalPane)??target.DialogueField;
       }
-      return excerpt;
+    }
+    // Check the identity again at submission, without acquiring a text
+    // pattern or silently refreshing the contents of the user's preview.
+    internal async Task<bool> SameTerminalPane(string pane,CancellationToken ct){
+      ct.ThrowIfCancellationRequested();
+      bool Bound()=>Current()&&(TerminalPane==null?panel==IntPtr.Zero:TerminalPane==pane)&&
+        (target.DialogueField==null||target.DialogueField==pane);
+      if(string.IsNullOrWhiteSpace(pane)||!Bound())return false;
+#if CHECK
+      if(testActive!=null)return true;
+#endif
+      try{
+        return pane==await TerminalReader.Read(target,panel!=IntPtr.Zero,Bound,ct,
+          new TerminalReader.Pane(pane),verifyOnly:true).ConfigureAwait(false);
+      }catch(InvalidOperationException){return false;}
+      catch(TimeoutException){return false;}
+    }
+    internal async Task<TerminalExcerpt> TerminalText(string app,bool preferError,Func<bool> enabled,CancellationToken ct){
+      var pane=new TerminalReader.Pane(TerminalPane);
+      TerminalReadFailure=null;
+      bool timedOut=false;
+      var field=target.DialogueField;
+      bool Bound()=>enabled()&&Current()&&target.DialogueField==field;
+      void Check(){
+        ct.ThrowIfCancellationRequested();
+        if(!string.Equals(app,target.App,StringComparison.OrdinalIgnoreCase)||!Bound())
+          throw new InvalidOperationException("终端窗口或设置已变化，请回到原窗口重试");
+      }
+      for(int attempt=0;attempt<2;attempt++){
+        if(attempt>0)await Task.Delay(180,ct).ConfigureAwait(false);
+        Check();
+        string raw;
+        timedOut=false;
+        try{
+#if CHECK
+          if(testActive!=null)raw=TestTerminal==null?null:await TestTerminal(ct).ConfigureAwait(false);
+          else
+#endif
+          raw=await TerminalReader.Read(target,panel!=IntPtr.Zero,Bound,ct,pane).ConfigureAwait(false);
+        }catch(TimeoutException){raw=null;timedOut=true;}
+        Check();
+        // Without any pane identity a retry could follow a different tab.
+        if(pane.Key==null){
+          TerminalReadFailure="无法确认分屏，请点回终端";
+          return null;
+        }
+        if(string.IsNullOrWhiteSpace(raw))continue;
+        var filtered=Task.Run(()=>TerminalExcerpt.From(raw,preferError),ct);
+        var done=await Task.WhenAny(filtered,Task.Delay(450,ct)).ConfigureAwait(false);
+        Check();
+        if(done!=filtered)throw new InvalidOperationException("终端内容脱敏超时，未发送文字或截图");
+        var excerpt=await filtered.ConfigureAwait(false);
+        if(excerpt==null)continue;
+        if(string.IsNullOrWhiteSpace(excerpt.Text)){
+          if(excerpt.Sensitive||excerpt.Redacted)
+            throw new InvalidOperationException("终端包含敏感内容，未发送文字或截图。请粘贴脱敏后的报错");
+          continue;
+        }
+        var previous=Interlocked.CompareExchange(ref terminalPane,pane.Key,null);
+        if(previous!=null&&previous!=pane.Key)
+          throw new InvalidOperationException("终端分屏已切换，请重新读取");
+        return excerpt;
+      }
+      TerminalReadFailure=timedOut?"重试仍超时，请手动重读":"重试后仍未读到输出";
+      return null;
     }
   }
 }

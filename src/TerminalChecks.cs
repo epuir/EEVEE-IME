@@ -354,7 +354,7 @@ namespace EeveeIme {
           var result=await Probe(app,request);
           Assert(result.StartsWith("+@\t")&&result.EndsWith("\t"+text,StringComparison.Ordinal)&&result.Length<=PanelApp.ReplyUnits&&
             !result.Contains("[[EEVEE_")&&calls==before+1&&received==frame&&request.Refill==null&&request.Options==null&&
-            rules.Contains("8000")&&rules.Contains("终端命令预览")&&rules.Contains(FieldEdit.Unavailable)&&rules.Contains(Writing.VisualInstruction)&&!rules.Contains(CommandChoice.Fill)&&
+            rules.Contains(app=="cmd.exe"?"8191":"32000")&&rules.Contains("终端命令预览")&&rules.Contains(FieldEdit.Unavailable)&&rules.Contains(Writing.VisualInstruction)&&!rules.Contains(CommandChoice.Fill)&&
             !rules.Contains(CommandField.FocusRules),"Terminal: full screenshot and exact long preview for "+app);
         }
         var packet="+@\t"+new string('a',32)+"\t"+new string('T',64)+"\t"+cmd;
@@ -372,7 +372,7 @@ namespace EeveeIme {
         Assert((await Probe("cmd.exe")).EndsWith("\t"+cmd),"Terminal: single legacy candidate bypasses short-value limit");
         answer=power;
         Assert((await Probe("powershell.exe")).EndsWith("\t"+power),"Terminal: untagged command remains byte-for-byte intact");
-        foreach(var bad in new[]{cmd+"x","echo 1\necho 2","echo 1\recho 2","echo a\tb","echo a\u2028b","echo a\u202eb",
+        foreach(var bad in new[]{cmd+new string('x',TerminalCommand.CmdLine+1-cmd.Length),"echo 1\necho 2","echo 1\recho 2","echo a\tb","echo a\u2028b","echo a\u202eb",
             "[[EEVEE_FIELD:命令]]","[[EEVEE_FIELD:命令]]echo a[[EEVEE_URL]]","[[EEVEE_FIELD:broken!]]echo a",
             CommandChoice.Tag+"\necho 1\necho 2","\u0060\u0060\u0060cmd\necho a\necho b\n\u0060\u0060\u0060"}){
           answer=bad;

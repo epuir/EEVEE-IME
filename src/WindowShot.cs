@@ -31,7 +31,8 @@ namespace EeveeIme {
     static readonly SemaphoreSlim printing=new SemaphoreSlim(1,1);
     readonly Native.Target target;
     readonly IntPtr panel;
-    WindowShot(Native.Target t,IntPtr owner=default(IntPtr)){target=t;panel=owner;}
+    readonly uint writerEditor;
+    WindowShot(Native.Target t,IntPtr owner=default(IntPtr),uint writer=0){target=t;panel=owner;writerEditor=writer;}
     internal string DialogueField=>target.DialogueField;
     internal bool? CocosConsole=>target.CocosConsole;
     internal bool SiteWindow=>Native.SiteWindow(target);
@@ -48,15 +49,17 @@ namespace EeveeIme {
     internal static WindowShot BindWriting(uint client,string handle,string focus){
       if(!long.TryParse(focus,out var field)||field<=0)return null;
       var shot=Bind(client,handle);
-      // WPS can put its spreadsheet editor and outer frame in separate
-      // processes. A same-name process alone is not a valid caller.
+      // WPS can put the document canvas and frame in separate processes.
+      // Bind the exact TSF caller and focus, never any editor with that name.
       if(shot==null&&client!=0&&long.TryParse(handle,out var id)&&id>0){
         var t=Native.Capture(IntPtr.Zero);
         if(t!=null&&t.Window.ToInt64()==id&&t.Focus.ToInt64()==field&&
             t.Process!=client&&SheetCommand.Wps(t.App)&&
             Native.GetWindowThreadProcessId(t.Focus,out var owner)!=0&&owner==client&&
-            SheetCommand.Wps(AppScope.FromProcess(client))&&AppScope.SameOfficeFolder(t.Process,client)&&SheetTarget.IsSheetHost(t)){
-          var exact=new WindowShot(t);
+            SheetCommand.Wps(AppScope.FromProcess(client))&&AppScope.SameOfficeFolder(t.Process,client)){
+          bool writer=WpsWriter.IsDocument(t,client);
+          if(!writer&&!SheetTarget.IsSheetHost(t))return null;
+          var exact=new WindowShot(t,writer:writer?client:0);
           if(exact.Current())shot=exact;
         }
       }
@@ -82,6 +85,7 @@ namespace EeveeIme {
       if(testActive!=null)return true;
 #endif
       return GetWindowThreadProcessId(target.Window,out uint process)!=0&&process==target.Process&&
+        (writerEditor==0||WpsWriter.IsDocument(target,writerEditor))&&
         (!GetWindowDisplayAffinity(target.Window,out uint affinity)||affinity==0);
     }
     public bool Current(){
@@ -89,6 +93,7 @@ namespace EeveeIme {
       if(testActive!=null)return testActive();
 #endif
       if(!IsWindowVisible(target.Window)||IsIconic(target.Window)||
+         (writerEditor!=0&&(!IsWindowVisible(target.Focus)||!WpsWriter.IsDocument(target,writerEditor)))||
          (GetWindowDisplayAffinity(target.Window,out uint affinity)&&affinity!=0))return false;
       if(panel!=IntPtr.Zero){
         // The hotkey panel owns the foreground. Keep the original application

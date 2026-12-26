@@ -113,23 +113,66 @@ struct WritingDraft {
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
   bool active=false,codex=false,canAttach=false,attach=false;
+  bool directInput=false; // Each command starts in pinyin, independent of the host.
   DraftPictures pictures;
   bool choosingPictures=false;
   bool acceptsPictures()const{
     return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
   }
   RECT addPicture={},removePicture[DraftPictures::limit]={};
-  // The choice belongs to one submitted draft, independent of the screenshot
-  // switch. Only the broker reads the terminal and resolves automatic intent.
-  static constexpr int terminalButton=220,terminalRow=35;
+  // Follow-ups keep the choice, never the snapshot. Only the broker reads
+  // the terminal. Send its opaque reference, not the preview, with a draft.
+  static constexpr int terminalButton=220,terminalToggle=223,terminalRetry=224;
+  static constexpr int terminalRow=35,terminalInfoRow=33,terminalPanel=118;
+  static constexpr size_t terminalLimit=8000;
   bool terminalContext=false;
   int terminalMode=0;
-  RECT terminalButtons[3]={};
+  RECT terminalButtons[3]={},terminalToggleBox={},terminalRetryBox={},terminalView={};
+  bool terminalReading=false,terminalMasked=false,terminalExpanded=false;
+  wstring terminalText,terminalError,terminalToken;
+  int terminalOffset=0,terminalMaxOffset=0,terminalWidth=0,terminalLine=0;
+  vector<int> terminalEnds;
+  void resetTerminal(){
+    terminalReading=terminalMasked=terminalExpanded=false;
+    terminalText.clear();terminalError.clear();terminalToken.clear();
+    terminalOffset=terminalMaxOffset=terminalWidth=terminalLine=0;
+    terminalEnds.clear();
+    terminalToggleBox=terminalRetryBox=terminalView={};
+  }
+  bool terminalReady()const{
+    return !terminalReading&&terminalError.empty()&&terminalToken.size()==32&&
+      !terminalText.empty()&&terminalText.size()<=terminalLimit;
+  }
+  // + TAB token TAB masked TAB text. Split only the fixed header, since
+  // the excerpt itself may contain tabs, newlines and protocol-like text.
+  void terminalReply(const wstring& reply){
+    resetTerminal();
+    constexpr size_t start=37;
+    if(reply.size()>start&&reply.size()<=start+terminalLimit&&reply.rfind(L"+\t",0)==0&&
+       reply[34]==L'\t'&&(reply[35]==L'0'||reply[35]==L'1')&&reply[36]==L'\t'&&
+       reply.find_first_not_of(L"0123456789abcdef",2)==34&&
+       displayable(reply.data()+start,reply.size()-start,true)){
+      terminalToken=reply.substr(2,32);
+      terminalMasked=reply[35]==L'1';
+      terminalText=reply.substr(start);
+    }else if(reply.size()>2&&reply.size()<=82&&reply.rfind(L"!\t",0)==0&&
+             displayable(reply.data()+2,reply.size()-2,false)){
+      terminalError=reply.substr(2);
+    }else terminalError=L"读取结果无效，请重试";
+  }
+  void scrollTerminal(int deltaPx){
+    if(terminalExpanded&&!IsRectEmpty(&terminalView))
+      terminalOffset=clamp(terminalOffset+deltaPx,0,terminalMaxOffset);
+  }
   bool terminalControls()const{
     return terminalContext&&active&&codex&&!nested()&&field==L'd'&&!navigation&&!editPending&&answer.empty();
   }
+  bool showTerminalText()const{
+    return terminalMode==1&&terminalExpanded&&!floating&&terminalReady();
+  }
   wstring terminalSuffix()const{
     if(!terminalControls()||!terminalMode)return {};
+    if(terminalMode==1&&terminalToken.size()==32)return L"\t@term:1:"+terminalToken;
     return terminalMode==1?L"\t@term:1":L"\t@term:0";
   }
   CommandEffort effort;
@@ -373,8 +416,13 @@ struct WritingDraft {
       for(int i=0;i<int(pictures.items.size());++i)
         if(PtInRect(&removePicture[i],pt))return DraftPictures::removeButton+i;
     }
-    if(terminalControls()&&!floating)
+    if(terminalControls()&&!floating){
       for(int i=0;i<3;++i)if(PtInRect(&terminalButtons[i],pt))return terminalButton+i;
+      if(terminalMode==1&&!terminalReading){
+        if(terminalReady()&&PtInRect(&terminalToggleBox,pt))return terminalToggle;
+        if(PtInRect(&terminalRetryBox,pt))return terminalRetry;
+      }
+    }
     if(codex&&answer.empty()&&!floating)if(int choice=effort.hit(pt))return choice;
     if(pageRequest.empty()){
       for(int i=0;i<maxSites;i++)if(PtInRect(&siteBoxes[i],pt)&&canMakePage())return siteButton+i;
@@ -390,17 +438,22 @@ struct WritingDraft {
   void scroll(int amount){
     offset=max(0,min(maxOffset,offset+amount));
   }
+  static bool displayable(const wchar_t* text,size_t n,bool multiline){
+    for(size_t i=0;i<n;++i){
+      auto c=text[i];
+      if(IS_HIGH_SURROGATE(c)&&i+1<n&&IS_LOW_SURROGATE(text[i+1])){++i;continue;}
+      if(multiline&&(c==L'\t'||c==L'\n'||c==L'\r'))continue;
+      if(IS_HIGH_SURROGATE(c)||IS_LOW_SURROGATE(c)||c<32||(c>=0x7f&&c<=0x9f))return false;
+    }
+    return true;
+  }
   // Only invoked by an explicit Ctrl+V while the prompt editor is open.
   static wstring pastedText(const wchar_t* text,size_t size,wstring& error){
     size_t n=0;while(n<size&&n<=limit&&text[n])n++;
     if(n>limit){error=tooLong;return {};}
     if(!n||n>=size)return {};
-    for(size_t i=0;i<n;++i){
-      auto c=text[i];
-      if(IS_HIGH_SURROGATE(c)&&i+1<n&&IS_LOW_SURROGATE(text[i+1])){++i;continue;}
-      if(IS_HIGH_SURROGATE(c)||IS_LOW_SURROGATE(c)||(c<32&&c!=L'\t'&&c!=L'\n'&&c!=L'\r')||(c>=0x7f&&c<=0x9f)){
-        error=L"含不支持的控制符或无效文字，未粘贴";return {};
-      }
+    if(!displayable(text,n,true)){
+      error=L"含不支持的控制符或无效文字，未粘贴";return {};
     }
     return wstring(text,n);
   }
@@ -414,6 +467,19 @@ struct WritingDraft {
     if(!text)return {};
     struct Unlock { HANDLE h;~Unlock(){GlobalUnlock(h);} } lock{handle};
     return pastedText(text,size,error);
+  }
+  wchar_t literalSymbol(WPARAM k,bool shift)const{
+    if(directInput){
+      switch(k){
+        case VK_OEM_COMMA:return shift?L'<':L',';
+        case VK_OEM_PERIOD:return shift?L'>':L'.';
+        case VK_OEM_1:return shift?L':':L';';
+        case VK_OEM_2:return shift?L'?':L'/';
+        case VK_OEM_4:return shift?L'{':L'[';
+        case VK_OEM_6:return shift?L'}':L']';
+      }
+    }
+    return symbol(k,shift);
   }
   static wchar_t symbol(WPARAM k,bool shift){
     if(k>='0'&&k<='9')return shift?L")!@#$%^&*("[k-'0']:wchar_t(k);
@@ -605,8 +671,14 @@ struct WritingDraft {
     const bool pages=canMakePage();
     int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
     if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
-    if(answer.empty())return extra+(terminalControls()?terminalRow:0)+(!pictures.empty()&&acceptsPictures()?58:0)+
-      (body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
+    if(answer.empty()){
+      if(terminalControls()){
+        extra+=terminalRow;
+        if(terminalMode==1)extra+=terminalInfoRow+(showTerminalText()?terminalPanel:0);
+      }
+      return extra+(!pictures.empty()&&acceptsPictures()?58:0)+
+        (body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
+    }
     if(answer.size()>512)return extra+362;
     auto dc=GetDC(window);if(!dc)return 362+extra;
     auto font=CreateFontW(-MulDiv(16,dpi,96),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
@@ -729,6 +801,104 @@ struct WritingDraft {
     button(childLessBox,12,min(114,x-16-cancelWidth),L"只输入 <");
   }
 
+  // The preview is read-only and has its own viewport. It never shares the
+  // draft's line offsets, selection, or clipboard/insert targets.
+  template<class Font,class Px>
+  void drawTerminalText(SkinBuffer& canvas,Font font,Px px,int width,int top,int height){
+    auto dc=canvas.dc;
+    const auto& skin=canvas.skin;
+    terminalView={px(12),px(top),px(width-12),px(top+height-7)};
+    canvas.panel(terminalView,px(8),skin.soft(0xF6E9D6));
+    RECT view={px(22),px(top+5),px(width-28),px(top+height-12)};
+    int wrap=int(view.right-view.left),span=int(view.bottom-view.top),line=max(1,px(20));
+    auto face=font(14,400);auto old=SelectObject(dc,face);
+    // The broker's snapshot is immutable until resetTerminal().
+    if(terminalWidth!=wrap||terminalLine!=line||terminalEnds.empty()){
+      terminalEnds=editLines(dc,terminalText,wrap,true);
+      terminalWidth=wrap;terminalLine=line;
+    }
+    terminalMaxOffset=max(0,int(terminalEnds.size())*line-span);
+    terminalOffset=clamp(terminalOffset,0,terminalMaxOffset);
+    int saved=SaveDC(dc);
+    if(saved){
+      IntersectClipRect(dc,view.left,view.top,view.right,view.bottom);
+      SetTextColor(dc,skin.ink());
+      int y=view.top-terminalOffset%line;
+      for(int i=terminalOffset/line;i<int(terminalEnds.size())&&y<view.bottom;++i,y+=line){
+        int start=i?terminalEnds[i-1]:0,end=terminalEnds[i];
+        while(end>start&&(terminalText[end-1]==L'\r'||terminalText[end-1]==L'\n'))--end;
+        RECT slice={view.left,y,view.right,y+line};
+        if(end>start)DrawTextW(dc,terminalText.data()+start,end-start,&slice,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+      }
+      RestoreDC(dc,saved);
+    }
+    SelectObject(dc,old);DeleteObject(face);
+    if(terminalMaxOffset){
+      int thumb=min(span,max(px(14),MulDiv(span,span,terminalMaxOffset+span)));
+      int y=int(view.top)+MulDiv(span-thumb,terminalOffset,terminalMaxOffset);
+      canvas.panel({px(width-21),y,px(width-17),y+thumb},px(2),skin.border(0xCD9B6B));
+    }
+  }
+
+  template<class Text,class Font,class Px>
+  int drawTerminal(SkinBuffer& canvas,Text text,Font font,Px px,int width,int top,int base,bool waiting){
+    const auto& skin=canvas.skin;
+    const auto accent=skin.label(RGB(142,65,28)),muted=skin.label(RGB(123,82,54));
+    const bool locked=waiting||floating;
+    text(locked?L"已锁定":L"终端文本",17,top,83,28,13,locked?RGB(94,99,101):muted,600);
+    const wchar_t* choices[]={L"自动判断",L"本次读取",L"本次不读"};
+    int span=width-99;
+    for(int i=0;i<3;++i){
+      int left=87+i*span/3,right=87+(i+1)*span/3-3;
+      RECT area={px(left),px(top),px(right),px(top+28)};
+      if(!locked)terminalButtons[i]=area;
+      bool selected=i==terminalMode;
+      DWORD fill=locked?(selected?0x6B7074:0xEBEDEC):(selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
+      canvas.panel(area,px(8),fill);
+      text(choices[i],left,top,right,28,width>=355?13:11,
+           selected?RGB(255,255,255):locked?RGB(94,99,101):skin.ink(),selected?700:500,true);
+    }
+    top+=terminalRow;
+    if(terminalMode!=1)return top;
+    const bool ok=terminalReady();
+    int right=width-12;
+    auto button=[&](RECT& box,const wchar_t* label,int size){
+      int left=right-size;
+      box={px(left),px(top),px(right),px(top+26)};
+      canvas.panel(box,px(8),skin.soft(0xF6E9D6));
+      text(label,left,top,right,26,12,accent,600,true);
+      right=left-6;
+    };
+    if(!locked&&!terminalReading){
+      button(terminalRetryBox,L"重新读取",72);
+      if(ok)button(terminalToggleBox,terminalExpanded?L"收起":L"预览",54);
+    }
+    wstring status;
+    if(ok){
+      int lines=0;
+      for(size_t i=0;i<terminalText.size();++i)
+        if(terminalText[i]==L'\n'||(terminalText[i]==L'\r'&&
+           (i+1==terminalText.size()||terminalText[i+1]!=L'\n')))++lines;
+      if(terminalText.back()!=L'\r'&&terminalText.back()!=L'\n')++lines;
+      status=L"已读取 "+to_wstring(lines)+L" 行";
+      if(terminalMasked)status+=L" · 已脱敏";
+    }else if(waiting)status=L"正在处理终端文本…";
+    else if(terminalReading)status=L"正在读取终端文本…";
+    else status=terminalError.empty()?L"请重新读取终端文本":terminalError;
+    text(status,17,top,right,26,13,ok||terminalReading||waiting?muted:RGB(161,57,30),500);
+    top+=terminalInfoRow;
+    if(!locked&&showTerminalText()){
+      // Let the panel shrink before the editor on small work areas.
+      int available=base-top-48-(!pictures.empty()&&acceptsPictures()?58:0);
+      int height=min(terminalPanel,available);
+      if(height>=38){
+        drawTerminalText(canvas,font,px,width,top,height);
+        top+=height;
+      }
+    }
+    return top;
+  }
+
   // Draw the complete response with a clipped, scrollable text area, so that
   // line breaks are independent of the single-line candidate protocol.
   template<class Text,class Font,class Px>
@@ -739,6 +909,7 @@ struct WritingDraft {
     const bool enteringDraft=IsRectEmpty(&draftView);
     draftView=generateBox=joinBox=clearSitesBox=addPicture={};
     for(auto& box:removePicture)box={};
+    terminalToggleBox=terminalRetryBox=terminalView={};
     for(auto& box:terminalButtons)box={};
     for(auto& box:siteBoxes)box={};
     const auto& skin=canvas.skin;
@@ -787,16 +958,17 @@ struct WritingDraft {
     if(showCapture){
       const int end=width-shift;
       RECT area={px(end-257),px(8),px(end-131),px(33)};
-      bool editable=!navigation&&!waiting&&!ready&&!floating;
+      const bool terminalOnly=terminalControls()&&terminalMode==1;
+      bool editable=!terminalOnly&&!navigation&&!waiting&&!ready&&!floating;
       if(editable)attachment=area;
-      canvas.panel(area,px(9),attach?skin.selected(0xFCE4BA):skin.soft(0xF1EDE5));
+      canvas.panel(area,px(9),attach&&!terminalOnly?skin.selected(0xFCE4BA):skin.soft(0xF1EDE5));
       if(editable){
         canvas.panel({px(end-249),px(13),px(end-223),px(28)},px(8),attach?skin.accent(0xB75920):0x9B9289);
         int pos=end-(attach?236:247);
         canvas.panel({px(pos),px(15),px(pos+11),px(26)},px(6),0xFFFFFF);
       }
-      text(source?source:attach?(ready?L"已附整窗截图":L"附整窗截图"):pictures.empty()&&!terminalControls()?L"仅文字":L"不截窗口",
-           end-(editable?219:257),8,end-131,25,12,attach?accent:muted,600,true);
+      text(terminalOnly?L"本次不截窗口":source?source:attach?(ready?L"已附整窗截图":L"附整窗截图"):pictures.empty()&&!terminalControls()?L"仅文字":L"不截窗口",
+           end-(editable?219:257),8,end-131,25,12,attach&&!terminalOnly?accent:muted,600,true);
     }
     RECT model={px(width-123-shift),px(8),px(width-41),px(33)};
     canvas.panel(model,px(9),0xEAF0DF);
@@ -823,20 +995,7 @@ struct WritingDraft {
       }
       top+=CommandEffort::rowHeight;
     }
-    if(terminalControls()){
-      text(L"终端文本",17,top,83,28,13,muted,600);
-      const wchar_t* choices[]={L"自动判断",L"本次读取",L"本次不读"};
-      int span=width-99;
-      for(int i=0;i<3;++i){
-        int left=87+i*span/3,right=87+(i+1)*span/3-3;
-        RECT area={px(left),px(top),px(right),px(top+28)};
-        if(!waiting&&!floating)terminalButtons[i]=area;
-        bool selected=i==terminalMode;
-        canvas.panel(area,px(8),selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
-        text(choices[i],left,top,right,28,width>=355?13:11,selected?RGB(255,255,255):ink,selected?700:500,true);
-      }
-      top+=terminalRow;
-    }
+    if(terminalControls())top=drawTerminal(canvas,text,font,px,width,top,base,waiting);
     if(!pictures.empty()&&acceptsPictures()){
       int cell=min(86,(width-24)/int(pictures.items.size()));
       for(int i=0;i<int(pictures.items.size());++i){
@@ -1067,6 +1226,7 @@ struct WritingDraft {
         else if(nested())value=replacing?L"说明怎样修改选中的文字，例如“再简短一点”":L"输入子指令，选好结果后填回上层";
         else if(rejected)value=L"你更想要什么样的？补充一句，我换个方向找。";
         else if(previous.asking)value=previous.answer;
+        else if(waiting&&terminalControls())value=L"正在处理终端指令…";
         else if(!pictures.empty())value=L"说说要看什么，或直接生成图片描述";
         else if(following())value=L"接着上一条问，例如“再简短一点”";
         else value=L"输入要求，或按 "+shortcuts.label(Shortcut::Command)+L" 插入子指令";
@@ -1139,7 +1299,10 @@ struct WritingDraft {
       hint=waiting?L"后台生成中 · 可切换软件":!ready?L"草稿已保留 · 回原窗口继续":nested()?L"回原窗口后可填回上层":L"可拖动标题栏 · 回原窗口上屏";
     if(!nested()&&navigation&&!ready&&waiting)
       hint=previous.changingSites?L"正在换一批 · 已选 "+to_wstring(selection.size())+L" 个网址":L"地址栏 · 仅文字 · 正在查找并核对网址…";
-    if(!waiting){
+    if(!waiting&&!floating&&terminalControls()&&terminalMode==1&&!terminalReady()){
+      canvas.panel({px(width-122),px(y),px(width-12),px(y+33)},px(9),0xEBEDEC);
+      text(terminalReading?L"读取中…":L"等待读取",width-122,y,width-12,33,14,RGB(94,99,101),600,true);
+    }else if(!waiting){
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
@@ -1185,9 +1348,15 @@ struct WritingDraft {
       if(terminalControls()&&!waiting&&!floating){
         if(terminalMode==2||(!terminalMode&&!pictures.empty()))
           hint=attach?L"不读文本 · 仍附整窗截图":pictures.empty()?L"本次不读终端文本":L"已附图片 · 不读终端文本";
-        else if(terminalMode==1)hint=L"发给 Codex · 最多 100 行";
+        else if(terminalMode==1){
+          if(terminalReading)hint=L"本地预览 · 最多 100 行";
+          else if(!terminalReady()&&!terminalError.empty())hint=L"请重读或切换模式";
+          else if(terminalExpanded&&terminalMaxOffset)hint=L"滚轮查看 · 提交时发送";
+          else hint=L"发给 Codex · 最多 100 行";
+        }
         else hint=left-start>=228?L"问报错或输出时发给 Codex · 最多 100 行":L"按需发给 Codex · 最多 100 行";
       }
+      if(directInput&&!waiting&&!ready&&!floating&&!terminalControls())hint=L"英文直输 · Shift 切换拼音";
       text(notice.empty()?hint:notice,start,y,left,33,12,notice.empty()?muted:accent);
     }
   }

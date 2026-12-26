@@ -322,7 +322,13 @@ class Tip final:public EeveeCoreV1{
   ULONGLONG retryMode=0;
   void switchLanguage(){
     if(stopped||bypass)return;
-    if(owner){owner->switchLanguage();return;}
+    if(writing.active){
+      if(!editableLanguage()||!finishSpelling())return;
+      writing.directInput=!writing.directInput;
+      note=writing.directInput?L"英文直输 · Shift 切换拼音":L"中文拼音 · Shift 切换英文";
+      refreshWriting();return;
+    }
+    if(owner||!finishSpelling())return;
     clear();latin=!latin;
     if(modeButton)modeButton->sync(latin);
   }
@@ -341,7 +347,7 @@ class Tip final:public EeveeCoreV1{
   }
   HWND popup=nullptr,foreground=nullptr,focusWindow=nullptr;
   // Timer 1 belongs to generation and is stopped while a draft is floating.
-  static constexpr UINT_PTR returnTimer=4,pageTimer=5;
+  static constexpr UINT_PTR returnTimer=4,pageTimer=5,terminalTimer=6;
   struct ReturnState {
     ULONGLONG until=0;
     HWND previous=nullptr;
@@ -443,6 +449,59 @@ class Tip final:public EeveeCoreV1{
   static bool modifier(WPARAM k){
     return k==VK_SHIFT||k==VK_LSHIFT||k==VK_RSHIFT||k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL||
       k==VK_MENU||k==VK_LMENU||k==VK_RMENU||k==VK_LWIN||k==VK_RWIN;
+  }
+  static bool shiftKey(WPARAM k){return k==VK_SHIFT||k==VK_LSHIFT||k==VK_RSHIFT;}
+  static bool capsLock(){return (GetKeyState(VK_CAPITAL)&1)!=0;}
+  bool editableLanguage()const{
+    return !writing.active||(!writingBusy()&&writing.answer.empty()&&!writing.floating&&
+        !writing.choosingPictures&&!writing.editPending&&!writing.childPending);
+  }
+  bool finishSpelling(){
+    if(code.empty())return true;
+    if(!writing.active)return commit(code);
+    if(!writing.append(code)){note=WritingDraft::tooLong;show();return false;}
+    finishWord();refreshWriting();return true;
+  }
+  // Shift is always passed to the application. Some TSF hosts only call
+  // OnTestKey* for an unconsumed modifier. Others deliver both callbacks.
+  struct ShiftTap {
+    Tip* target=nullptr;
+    ITfContext* field=nullptr; // identity only, never dereferenced
+    HWND window=nullptr,focus=nullptr;
+    ULONGLONG start=0;
+    unsigned scan=0;
+  } tap;
+  static bool chord(){
+    return (modifiers()&~MOD_SHIFT)||held(VK_LBUTTON)||held(VK_RBUTTON)||held(VK_MBUTTON);
+  }
+  void trackKey(Tip* target,ITfContext* c,WPARAM k,LPARAM flags){
+    if(!shiftKey(k)){
+      tap={};
+      if((k==VK_CONTROL||k==VK_LCONTROL||k==VK_RCONTROL)&&!(flags&(1LL<<30)))eaten[VK_SPACE]=false;
+      if(k==VK_CAPITAL&&!bypass&&!(flags&(1LL<<30))){
+        if(modeButton)modeButton->sync(latin);
+        if(target->editableLanguage()&&!target->code.empty()&&target->context.Get()==c&&
+           target->sameFocus()&&!disabled(c))target->finishSpelling();
+      }
+      return;
+    }
+    unsigned scan=(flags>>16)&255;
+    if(!c||stopped||bypass||capsLock()||chord()||(flags&(1LL<<30))||
+       (held(VK_LSHIFT)&&held(VK_RSHIFT))||!target->editableLanguage()||
+       !target->acceptsEditor()||disabled(c)){
+      tap={};return;
+    }
+    if(tap.target&&tap.field==c&&tap.scan==scan)return;
+    tap={target,c,GetForegroundWindow(),GetFocus(),GetTickCount64(),scan};
+  }
+  void finishShift(ITfContext* c,WPARAM k,LPARAM flags){
+    auto pending=tap;tap={};
+    if(!pending.target||!shiftKey(k)||c!=pending.field||GetTickCount64()-pending.start>500||
+       (pending.scan&&((flags>>16)&255)&&pending.scan!=unsigned((flags>>16)&255))||
+       pending.window!=GetForegroundWindow()||pending.focus!=GetFocus()||stopped||bypass||
+       capsLock()||chord()||!acceptsEditor()||disabled(c))return;
+    auto target=route(c,k,modifiers());
+    if(target==pending.target&&target->editableLanguage())target->switchLanguage();
   }
   static unsigned modifiers(){
     return (held(VK_MENU)?MOD_ALT:0)|(held(VK_CONTROL)?MOD_CONTROL:0)|(held(VK_SHIFT)?MOD_SHIFT:0)|
@@ -647,8 +706,9 @@ class Tip final:public EeveeCoreV1{
   bool settingsHover=false,settingsDown=false;
   BYTE eaten[256]={};
   int callbacks=0;
-  Channel channel,receipt,page;
-  ULONGLONG pageUntil=0;
+  Channel channel,receipt,page,terminalRead;
+  ULONGLONG pageUntil=0,terminalUntil=0;
+  wstring terminalRequest;
   bool learnableField=false;
   vector<wstring> waitingChoices;
   ULONGLONG receiptDeadline=0;
@@ -716,7 +776,7 @@ class Tip final:public EeveeCoreV1{
     writing.effort.running=false;
   }
   void clear(){
-    cancelReturn();stopPage();returnClick=0;
+    cancelReturn();stopPage();stopTerminal();returnClick=0;
     if(writing.active&&popup){
       WritingWindows::observe(popup,false);
       RemovePropW(popup,WritingWindows::card);
@@ -774,6 +834,7 @@ class Tip final:public EeveeCoreV1{
       if(msg==WM_TIMER&&a==animationTimer){obj->animate();return 0;}
       if(msg==WM_TIMER&&a==returnTimer){obj->finishReturn();return 0;}
       if(msg==WM_TIMER&&a==pageTimer){obj->pollPage();return 0;}
+      if(msg==WM_TIMER&&a==terminalTimer){obj->pollTerminal();return 0;}
       if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
       if(msg==WM_DROPFILES){
         auto drop=reinterpret_cast<HDROP>(a);
@@ -1257,6 +1318,8 @@ class Tip final:public EeveeCoreV1{
     }
     if(writing.floating)return;
     writing.floating=true;writing.effort.expanded=false;
+    if(writing.terminalReading)stopTerminal();
+    writing.terminalExpanded=false;
     if(writing.dragSelect&&GetCapture()==popup)ReleaseCapture();
     writing.dragSelect=false;
     writing.pressed=0;
@@ -1443,13 +1506,15 @@ class Tip final:public EeveeCoreV1{
     WritingDraft child;
     child.active=true;child.depth=writing.depth+1;
     child.replacing=writing.hasSelection();child.hasParentText=!writing.body.empty();
-    child.codex=writing.codex;child.field=writing.field;
+    child.codex=writing.codex;child.field=writing.field;child.directInput=writing.directInput;
     child.effort.choice=writing.effort.choice;
     writing.effort.expanded=false;
     child.navigation=writing.navigation||writing.field==L'u';
     child.canAttach=writing.canAttach&&!child.navigation;
     child.attach=child.canAttach&&writing.attach;
     child.position=writing.position;child.positioned=writing.positioned;child.dragged=writing.dragged;
+    if(writing.terminalReading)stopTerminal();
+    writing.terminalExpanded=false;
     parents.push_back({move(writing),move(edit),move(priorEdit),editEpoch,priorEditEpoch,full});
     edit={};priorEdit={};editEpoch=priorEditEpoch=0;
     writing=move(child);
@@ -1489,17 +1554,19 @@ class Tip final:public EeveeCoreV1{
     writing.previous={move(writing.body),move(writing.spelling),move(writing.answer),move(writing.parent),move(writing.dialogue),writing.attach,writing.asking,move(writing.picks),writing.rejected,writing.cursor,writing.mark};
     writing.previous.pictures=writing.pictures;
     writing.previous.terminalMode=writing.terminalMode;
-    writing.terminalMode=0;
+    stopTerminal();
     if(!writing.pictures.empty())writing.attach=false;
     writing.rejected=reject;
     writing.picks={};
     writing.asking=false;
     writing.parent=move(writing.turn);writing.turn.clear();
     writing.body.clear();writing.spelling.clear();writing.answer.clear();writing.setCaret(0);
-    writing.offset=0;finishWord();react(reject?BuddySpeech::Rethink:BuddySpeech::Follow);refreshWriting();
+    writing.offset=0;finishWord();react(reject?BuddySpeech::Rethink:BuddySpeech::Follow);
+    if(writing.terminalControls()&&writing.terminalMode==1)beginTerminalRead();
+    else refreshWriting();
   }
   void restorePreview(){
-    finishWord();
+    stopTerminal();finishWord();
     edit=move(priorEdit);editEpoch=priorEditEpoch;priorEdit={};priorEditEpoch=0;
     auto& old=writing.previous;
     writing.body=move(old.body);writing.spelling=move(old.spelling);
@@ -1552,6 +1619,13 @@ class Tip final:public EeveeCoreV1{
   void submitWriting(){
     if(writingBusy()||!writing.answer.empty()||writing.choosingPictures)return;
     if(!sameFocus()||disabled(context.Get())){floatWriting();return;}
+    const bool withPreview=writing.terminalControls()&&writing.terminalMode==1;
+    if(withPreview&&!writing.terminalReady()){
+      note=writing.terminalReading?L"正在读取，请稍后生成":L"请重新读取或选择本次不读";
+      if(writingCard())refreshWriting();else show();
+      return;
+    }
+    const bool attach=writing.attach&&!withPreview;
     if(!code.empty()&&writing.retainedSize()+code.size()>WritingDraft::limit){
       note=WritingDraft::tooLong;refreshWriting();return;
     }
@@ -1585,7 +1659,7 @@ class Tip final:public EeveeCoreV1{
     if(writing.codex&&terminalHost&&(!check->canLearn||!codexEnabled()||writing.terminalContext!=terminalContextEnabled())){
       note=L"终端或设置已变化，请重新打开指令";refreshWriting();return;
     }
-    if(writing.attach&&(!check->canLearn||!codexEnabled()||!writingShotEnabled())){
+    if(attach&&(!check->canLearn||!codexEnabled()||!writingShotEnabled())){
       note=L"当前窗口无法附图，请切换为仅文字";refreshWriting();return;
     }
     // Keep the displayed interpretation, including a streamed first choice.
@@ -1600,14 +1674,14 @@ class Tip final:public EeveeCoreV1{
     wstring mark;
     RECT bounds={};
     const auto& r=check->caret;
-    if(writing.attach&&check->visibleRange&&GetWindowRect(foreground,&bounds)&&
+    if(attach&&check->visibleRange&&GetWindowRect(foreground,&bounds)&&
        bounds.right>bounds.left&&bounds.bottom>bounds.top&&r.left>=bounds.left&&r.right>=r.left&&
        r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom){
       auto x=[&](LONG p){return to_wstring(MulDiv(p-bounds.left,10000,bounds.right-bounds.left));};
       auto y=[&](LONG p){return to_wstring(MulDiv(p-bounds.top,10000,bounds.bottom-bounds.top));};
       mark=x(r.left)+L","+y(r.top)+L","+x(r.right)+L","+y(r.bottom);
     }
-    query=(writing.attach?(mark.empty()?L"i3+\t":L"i4+\t"):L"i3\t")+writing.commandBody()+L"\t"+writing.spelling+(full?L"\tf\t":L"\ts\t")+writing.parent;
+    query=(attach?(mark.empty()?L"i3+\t":L"i4+\t"):L"i3\t")+writing.commandBody()+L"\t"+writing.spelling+(full?L"\tf\t":L"\ts\t")+writing.parent;
     if(writing.previous.changingSites)query+=L"#0:"+writing.selectionFrame();
     else if(writing.codex&&!writing.parent.empty()&&writing.rejected)query+=L"#0";
     else if(writing.codex&&!writing.parent.empty()&&!writing.previous.picks.rows.empty())
@@ -1629,6 +1703,7 @@ class Tip final:public EeveeCoreV1{
     if(query.size()+(writing.codex?CommandEffort::headerSize:0)>WritingDraft::packetLimit+(writing.nested()?WritingDraft::limit:0)){
       editWriting();note=writing.nested()?L"选区和子指令过长，请缩短后再试":L"指令和附加信息过长，请用独立聊天";refreshWriting();return;
     }
+    if(withPreview)stopTerminal(); // Only the single-use reference is in the request.
     react(BuddySpeech::Working);
     since=GetTickCount64();lastTry=0;
     if(writing.codex)writing.effort.begin(since);
@@ -1748,13 +1823,79 @@ class Tip final:public EeveeCoreV1{
     if(WritingDraft::pageAccepted(status,reply,note)){clear();return;}
     InvalidateRect(popup,nullptr,FALSE);
   }
+  // A preview is independent of pinyin, generation and task responses. Closing
+  // this channel cancels the pending probe and discards its result on a switch.
+  void stopTerminal(){
+    if(terminalUntil&&popup)KillTimer(popup,terminalTimer);
+    terminalUntil=0;terminalRead.close();terminalRequest.clear();writing.resetTerminal();
+  }
+  void pollTerminal(){
+    if(!terminalUntil)return;
+    if(!writing.terminalReading||!writing.terminalControls()||writing.terminalMode!=1||
+       writing.floating||writingBusy()){stopTerminal();return;}
+    const auto now=GetTickCount64();
+    wstring reply;
+    if(!sameFocus()||!context||disabled(context.Get()))reply=L"!\t终端焦点已变化";
+    else if(now>=terminalUntil)reply=L"!\t读取超时，请重新读取";
+    else{
+      if(!terminalRead.connected()&&!terminalRead.connect(terminalRequest)){
+        if(!inHelper&&(!lastLaunch||now-lastLaunch>5000)){lastLaunch=now;startHelper();}
+        return;
+      }
+      int status=terminalRead.poll(reply);
+      if(!status)return;
+      if(status!=1)reply=L"!\t读取中断，请重新读取";
+      else if(!terminalContextEnabled()||!codexEnabled()||!originalDocument())
+        reply=L"!\t终端或设置已变化";
+    }
+    if(!terminalUntil)return;
+    stopTerminal();
+    writing.terminalReply(reply);
+    writing.pressed=0;
+    if(writingCard()){note.clear();refreshWriting();}
+  }
+  void beginTerminalRead(){
+    stopTerminal();note.clear();
+    auto original=context;
+    if(!allowHelper||!learnableField||!terminalContextEnabled()||!codexEnabled()||
+       !TerminalWire::caller(modulePath(nullptr))||!focusWindow||!originalDocument()){
+      writing.terminalError=L"请回到原终端输入区";
+    }else{
+      ComPtr<Session> check;check.Attach(new Session(original.Get(),L""));
+      check->expectedField=writing.field;
+      HRESULT result=E_FAIL;
+      auto hr=original->RequestEditSession(client,check.Get(),TF_ES_READ|TF_ES_SYNC,&result);
+      if(context!=original||!writing.terminalControls()||writing.terminalMode!=1||writing.floating)return;
+      if(FAILED(hr)||FAILED(result)||!check->canLearn||!check->canCommand()||
+         check->field!=writing.field||!sameFocus()||disabled(original.Get())){
+        writing.terminalError=L"输入区已切换或受保护";
+      }else if(!popup||!SetTimer(popup,terminalTimer,45,nullptr)){
+        writing.terminalError=L"无法启动读取，请重试";
+      }else{
+        terminalRequest=L"iR\t"+to_wstring(reinterpret_cast<UINT_PTR>(foreground))+L"\t"+
+          to_wstring(reinterpret_cast<UINT_PTR>(focusWindow));
+        terminalUntil=GetTickCount64()+9500;
+        writing.terminalReading=true;
+      }
+    }
+    refreshWriting();
+    if(terminalUntil)pollTerminal();
+  }
   void writingAction(int button,bool mouse=false){
     if(!writing.active||writing.choosingPictures)return;
     if(writing.childPending){resolveChild(button,mouse);return;}
-    if(mouse&&!writingBusy()&&!writing.floating&&writing.terminalControls()&&
-       button>=WritingDraft::terminalButton&&button<WritingDraft::terminalButton+3){
-      writing.terminalMode=button-WritingDraft::terminalButton;
-      note.clear();refreshWriting();return;
+    if(mouse&&!writingBusy()&&!writing.floating&&writing.terminalControls()){
+      if(button>=WritingDraft::terminalButton&&button<WritingDraft::terminalButton+3){
+        writing.terminalMode=button-WritingDraft::terminalButton;
+        if(writing.terminalMode==1)beginTerminalRead();
+        else{stopTerminal();note.clear();refreshWriting();}
+        return;
+      }
+      if(button==WritingDraft::terminalRetry&&writing.terminalMode==1){beginTerminalRead();return;}
+      if(button==WritingDraft::terminalToggle&&writing.terminalMode==1&&writing.terminalReady()){
+        writing.terminalExpanded=!writing.terminalExpanded;
+        writing.effort.expanded=false;refreshWriting();return;
+      }
     }
     if(mouse&&!writingBusy()&&writing.acceptsPictures()){
       if(button==DraftPictures::addButton){addPictures(false);return;}
@@ -1887,7 +2028,10 @@ class Tip final:public EeveeCoreV1{
     bool draft=!writingBusy()&&writing.answer.empty()&&writing.spelling.empty()&&!writing.editPending&&!writing.childPending;
     if(msg==WM_MOUSEWHEEL){
       if(writing.childPending)return true;
-      writing.scroll(-int(short(HIWORD(a)))*px(64)/WHEEL_DELTA);
+      int delta=-int(short(HIWORD(a)))*px(64)/WHEEL_DELTA;
+      POINT pt={short(LOWORD(b)),short(HIWORD(b))};ScreenToClient(w,&pt);
+      if(writing.showTerminalText()&&PtInRect(&writing.terminalView,pt))writing.scrollTerminal(delta);
+      else writing.scroll(delta);
       InvalidateRect(w,nullptr,FALSE);return true;
     }
     if(msg==WM_MOUSEMOVE){
@@ -1998,6 +2142,15 @@ class Tip final:public EeveeCoreV1{
       if(!repeat){writing.effort.expanded=false;refreshWriting();}
       return true;
     }
+    if(writingCard()&&writing.showTerminalText()){
+      if(k==VK_ESCAPE){
+        if(!repeat){writing.terminalExpanded=false;refreshWriting();}
+        return true;
+      }
+      if(k==VK_PRIOR||k==VK_NEXT){
+        writing.scrollTerminal(px(k==VK_PRIOR?-92:92));InvalidateRect(popup,nullptr,FALSE);return true;
+      }
+    }
     if(writing.editPending){
       if(k==VK_ESCAPE)clear();
       else if(k==VK_RETURN)writingAction(1);
@@ -2081,7 +2234,7 @@ class Tip final:public EeveeCoreV1{
       writing.scroll(k==VK_PRIOR?-writing.step:writing.step);
       InvalidateRect(popup,nullptr,FALSE);return true;
     }
-    if(auto ch=WritingDraft::symbol(k,shift)){addWriting(wstring(1,ch));return true;}
+    if(auto ch=writing.literalSymbol(k,shift)){addWriting(wstring(1,ch));return true;}
     return false;
   }
   void tick(){
@@ -2364,6 +2517,8 @@ class Tip final:public EeveeCoreV1{
     // must never send it down the command/submit path or leak it into the app.
     if(key.unbound)return writingCard()&&!ctrl&&!writingBusy()&&writing.answer.empty()&&WritingDraft::symbol(k,shift);
     if(writing.active){
+      if(editableLanguage()&&ctrl&&!shift&&k==VK_SPACE&&shortcuts().codes[unsigned(Shortcut::Language)]==0x220)return true;
+      if(!ctrl&&k>='A'&&k<='Z'&&(shift||capsLock()||writing.directInput))return true;
       if(!writingBusy()&&writing.answer.empty()&&!writing.editPending&&
          (draftEditKey(k,ctrl,shift)||(!ctrl&&k==VK_BACK)))return true;
       if(ctrl)return (!shift&&(k=='V'||k==VK_RETURN))||k=='G';
@@ -2378,7 +2533,7 @@ class Tip final:public EeveeCoreV1{
     if(shift)return (selecting&&(k==VK_LEFT||k==VK_RIGHT))||(!writing.active&&k==VK_SPACE);
     // Only the host editor passes letters through. The draft needs the full
     // pinyin key map, including selection and paging, without changing mode.
-    if(latin&&!writing.active)return false;
+    if(!writing.active&&(latin||capsLock()))return false;
     if(k>='A'&&k<='Z')return true;
     if(code.empty())return false;
     if(allowHelper&&!full&&(k==VK_F2||(k==VK_F3&&!pins.empty())))return true;
@@ -2399,9 +2554,18 @@ class Tip final:public EeveeCoreV1{
     const bool shift=mapped.shift(),ctrl=mapped.ctrl(),repeat=(param&(1LL<<30))!=0;
     if(mapped.unbound){
       if(writing.childPending)return true;
-      addWriting(wstring(1,WritingDraft::symbol(k,shift)));return true;
+      addWriting(wstring(1,writing.literalSymbol(k,shift)));return true;
     }
     if(!writing.active&&mapped.command())return repeat||startWriting(c);
+    if(writing.active&&editableLanguage()&&ctrl&&!shift&&k==VK_SPACE){
+      if(!repeat)switchLanguage();return true;
+    }
+    if(writing.active&&editableLanguage()&&!ctrl&&k>='A'&&k<='Z'&&(shift||capsLock()||writing.directInput)){
+      // A draft owns its text. Never pass a direct letter through to the
+      // editor behind the card, even with a partially spelled word.
+      const wchar_t ch=shift!=capsLock()?wchar_t(k):wchar_t(k-'A'+L'a');
+      addWriting(code+ch);return true;
+    }
     if(writing.active&&writingKey(k,shift,ctrl,param))return true;
     if(shift&&k==VK_SPACE){if(!repeat)switchLanguage();return true;}
     if(query!=L"settings"&&(k==VK_F2||k==VK_F3||(selecting&&(k==VK_ESCAPE||k==VK_LEFT||k==VK_RIGHT||
@@ -2531,20 +2695,22 @@ public:
   ULONG STDMETHODCALLTYPE AddRef() override{return InterlockedIncrement(&refs);}
   ULONG STDMETHODCALLTYPE Release() override{LONG n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
   BOOL STDMETHODCALLTYPE Idle(EeveeModeV1* mode) override{
-    if(!mode||callbacks||!code.empty()||context||!query.empty()||!waitingChoices.empty())return FALSE;
+    if(!mode||callbacks||!code.empty()||context||!query.empty()||!waitingChoices.empty()||
+        (tap.target&&GetTickCount64()-tap.start<=500))return FALSE;
     for(auto& child:commands)if(child->writing.active||child->callbacks||!child->waitingChoices.empty())return FALSE;
     mode->latin=latin;mode->setPinyin(full);
     CopyMemory(mode->eaten,eaten,sizeof(eaten));
     return TRUE;
   }
   void STDMETHODCALLTYPE Shutdown() override{stopped=true;disconnectMode();destroy();}
-  HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM,BOOL* eat) override{
+  HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
     if(!eat)return E_POINTER;
     *eat=FALSE;
     try{
       if(!modeButton)connectMode();
       const auto mods=modifiers();
       auto t=route(c,k,mods);
+      trackKey(t,c,k,l);
       *eat=t->wants(c,t->stroke(k,mods))&&!disabled(c);
       if(!*eat&&composing()&&!modifier(k))clear();
     }catch(...){*eat=FALSE;}
@@ -2557,6 +2723,10 @@ public:
       if(!modeButton)connectMode();
       const auto mods=modifiers();
       auto t=route(c,k,mods);
+      trackKey(t,c,k,l);
+      if(k==VK_SPACE&&mods==MOD_CONTROL&&eaten[k]&&bindings.codes[unsigned(Shortcut::Language)]==0x220){
+        *eat=TRUE;return S_OK;
+      }
       if(t==this&&!composing()){
         const auto mapped=stroke(k,mods);
         if(mapped.command()&&wants(c,mapped)){
@@ -2569,16 +2739,32 @@ public:
     }catch(...){clear();}
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* eat) override{
-    if(!eat)return E_POINTER;*eat=k<256&&eaten[k];return S_OK;
+  HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
+    if(!eat)return E_POINTER;
+    if(tap.target)try{finishShift(c,k,l);}catch(...){tap={};}
+    *eat=k<256&&eaten[k];return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext*,WPARAM k,LPARAM,BOOL* eat) override{
-    if(!eat)return E_POINTER;*eat=k<256&&eaten[k];if(k<256)eaten[k]=false;return S_OK;
+  HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* c,WPARAM k,LPARAM l,BOOL* eat) override{
+    if(!eat)return E_POINTER;
+    if(tap.target)try{finishShift(c,k,l);}catch(...){tap={};}
+    *eat=k<256&&eaten[k];if(k<256)eaten[k]=false;return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*,REFGUID,BOOL* eat) override{
-    if(!eat)return E_POINTER;*eat=FALSE;return S_OK;
+  HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* c,REFGUID id,BOOL* eat) override{
+    if(!eat)return E_POINTER;
+    *eat=FALSE;tap={};
+    if(id!=EeveeLanguageKey||bypass||stopped||!acceptsEditor()||disabled(c))return S_OK;
+    try{
+      auto t=route(c,VK_SPACE,MOD_CONTROL);
+      if(bindings.codes[unsigned(Shortcut::Language)]!=0x220||!t->editableLanguage())return S_OK;
+      // Hosts may report auto-repeat, or both raw and preserved events.
+      if(!eaten[VK_SPACE])eaten[VK_SPACE]=t->key(c,VK_SPACE,MOD_CONTROL,0);
+      *eat=eaten[VK_SPACE]!=0;
+    }catch(...){*eat=FALSE;}
+    return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL active) override{
+    tap={};
+    eaten[VK_SPACE]=false;
     if(active){
       connectMode(true);
       if(modeButton)modeButton->sync(latin);

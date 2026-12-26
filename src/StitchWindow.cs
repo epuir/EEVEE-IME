@@ -7,7 +7,9 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace EeveeIme {
   internal partial class PanelApp {
@@ -24,8 +26,7 @@ namespace EeveeIme {
       if(options==null||selection!=null&&options.Length<2)return InvalidPageSelection;
       var key=PageWindowKey(id,selection);
       if(stitchWindows.TryGetValue(key,out var active)){
-        if(active.WindowState==WindowState.Minimized)active.WindowState=WindowState.Normal;
-        active.Activate();
+        active.Present();
         return "ok";
       }
       try{
@@ -37,7 +38,7 @@ namespace EeveeIme {
           if(!InDiscussion)LastDiscussionClosed?.Invoke();
         };
         stitchWindows.Add(key,view);
-        view.Show();
+        view.Present();
         return "ok";
       }catch{
         if(stitchWindows.TryGetValue(key,out var view))view.Close();
@@ -57,6 +58,7 @@ namespace EeveeIme {
     readonly List<FrameworkElement> tiles=new List<FrameworkElement>();
     readonly List<IDisposable> sites=new List<IDisposable>();
     readonly List<Button> tabs=new List<Button>();
+    readonly DispatcherTimer lift=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
     bool closed,joining;
     int active=-1;
     TextBlock status;
@@ -80,7 +82,27 @@ namespace EeveeIme {
 #endif
       picker=new StitchPicker(options,Join,Close);
       Content=picker;
-      Closed+=(s,e)=>{closed=true;DisposeSites();};
+      lift.Tick+=(s,e)=>EndLift();
+      Deactivated+=(s,e)=>EndLift();
+      StateChanged+=(s,e)=>{if(WindowState==WindowState.Minimized)EndLift();};
+      Closed+=(s,e)=>{closed=true;lift.Stop();DisposeSites();};
+    }
+    // The address card is a non-activating, topmost window in the browser
+    // process. Keep this window above it until the browser processes the reply.
+    // Only a click can request activation. The timer can only lower the window.
+    internal void Present(){
+      if(closed)return;
+      lift.Stop();
+      Topmost=true;
+      if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+      if(!IsVisible)Show();
+      if(ShowActivated&&!IsActive&&!Activate())
+        Native.SetForegroundWindow(new WindowInteropHelper(this).Handle);
+      if(!closed&&Topmost)lift.Start();
+    }
+    void EndLift(){
+      lift.Stop();
+      if(!closed)Topmost=false;
     }
     void DisposeSites(){
       foreach(var site in sites)site.Dispose();
@@ -102,7 +124,7 @@ namespace EeveeIme {
       }catch{
         joining=false;picker.Error("无法保存拼接页面，请检查网址和本地目录写入权限。");return;
       }
-      try{Display(selection);}
+      try{Display(selection);Present();}
       catch{
         DisposeSites();
         try{FilePage.Open();Close();}

@@ -2,10 +2,12 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using Microsoft.Web.WebView2.Core;
 
 namespace EeveeIme {
@@ -21,6 +23,42 @@ namespace EeveeIme {
     }
   }
   internal static partial class Checks {
+    [DllImport("user32.dll",EntryPoint="GetWindow")]
+    static extern IntPtr StitchNeighbor(IntPtr window,uint direction);
+    static bool StitchAbove(Window view,Window behind){
+      var expected=new WindowInteropHelper(view).Handle;
+      var other=new WindowInteropHelper(behind).Handle;
+      for(int i=0;i<2048&&other!=IntPtr.Zero;i++){
+        other=StitchNeighbor(other,3); // GW_HWNDPREV
+        if(other==expected&&expected!=IntPtr.Zero)return true;
+      }
+      return false;
+    }
+    static async Task CheckStitchOrder(StitchWindow window){
+      // Use a second real HWND, off screen, without sending input to a browser.
+      var host=new Window{ShowActivated=false,ShowInTaskbar=false,Left=-5000,Top=-2500,Width=620,Height=460};
+      try{
+        host.Show();
+        window.Present();window.UpdateLayout();
+        Assert(window.IsVisible&&window.Topmost&&StitchAbove(window,host),
+          "Stitch: new picker appears above the host");
+        await Task.Delay(550);
+        Assert(!window.Topmost&&StitchAbove(window,host),"Stitch: picker stays above host without permanent pinning");
+        host.Topmost=true;host.Topmost=false;
+        Assert(StitchAbove(host,window),"Stitch: simulate host covering an existing picker");
+        var original=window.Content;
+        window.Present();
+        Assert(window.Topmost&&StitchAbove(window,host)&&window.Content==original,
+          "Stitch: clicking again raises the same picker and preserves its contents");
+        window.WindowState=WindowState.Minimized;
+        Assert(!window.Topmost,"Stitch: minimizing cancels the temporary lift");
+        window.Present();
+        Assert(window.WindowState==WindowState.Normal&&StitchAbove(window,host)&&window.Content==original,
+          "Stitch: restore a minimized picker in front");
+        await Task.Delay(550);
+        Assert(!window.Topmost,"Stitch: restored window releases the temporary lift");
+      }finally{host.Close();}
+    }
     static int StitchProbe(Application app){
       int result=1;
       Directory.CreateDirectory(folder);
@@ -30,11 +68,12 @@ namespace EeveeIme {
         StitchWindow window=null;
         try{
           CheckStitchDocument();
+          await CheckResearchPage(panel.TestPictureService());
           string a="https://learn.example.com/lessons",b="https://learn.example.com/unselected",c="https://listen.example.com/english";
           var options=new[]{new PageCandidate("英语入门课程",a,"按章节浏览课程和配套练习。"),
             new PageCandidate("词汇练习",b,"通过随堂练习巩固词汇。"),new PageCandidate("英语听力与跟读",c,"打开播放器，边听边练习。")};
           window=new StitchWindow(folder,options);
-          window.Show();window.UpdateLayout();
+          await CheckStitchOrder(window);
           var picker=(StitchPicker)window.Content;
           void Press(string name)=>((Button)picker.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           var first=(CheckBox)picker.FindName("PickSite1");
@@ -54,6 +93,7 @@ namespace EeveeIme {
           window.UpdateLayout();
           ChatSnap(window,"-stitch");
           Press("JoinPages");
+          Assert(window.Topmost,"Stitch: the combined page is raised on confirmation");
           Assert(window.FilePage!=null&&window.FilePage.Intact(),"Stitch: save a separate HTML file without a model");
           var html=File.ReadAllText(window.FilePage.FileName);
           Assert(html.Contains(a)&&html.Contains(c)&&!html.Contains(b)&&!html.Contains("speak.example.com"),"Stitch: keep exact chosen origins only");
@@ -65,6 +105,8 @@ namespace EeveeIme {
           Assert(sites.Length==2,"Stitch: independent browser controls");
           for(int i=0;i<260&&sites.Any(p=>p.TestView?.CoreWebView2?.DocumentTitle!="Local fixture");i++)await Task.Delay(50);
           var browsers=sites.Select(p=>p.TestView?.CoreWebView2).ToArray();
+          await Task.Delay(500);
+          Assert(!window.Topmost,"Stitch: the combined page is not pinned over other apps");
           Assert(browsers.All(v=>v!=null&&v.DocumentTitle=="Local fixture"&&v.Profile.IsInPrivateModeEnabled&&
             !v.Settings.AreHostObjectsAllowed&&!v.Settings.IsWebMessageEnabled),"Stitch: local test pages with framing denied work as separate private top-level views");
           Assert(browsers[0].Source==a&&browsers[1].Source==c,"Stitch: pages loaded at the correct origins");

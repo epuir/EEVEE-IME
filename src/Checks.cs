@@ -337,6 +337,12 @@ namespace EeveeIme{
             w.Close();app.Shutdown(0);return;
           }
           await CheckTerminalReader();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-options"){
+            CheckCommandLength();
+            await CheckTerminalPreviewWindow();
+            await CheckTerminalOptionFlow(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-context"){
             await CheckTerminalContext(panel.TestPictureService());
             w.Close();app.Shutdown(0);return;

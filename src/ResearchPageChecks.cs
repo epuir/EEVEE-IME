@@ -93,7 +93,7 @@ namespace EeveeIme {
             "Stitch: separate original-site and AI actions in navigation chat");
           stitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           var blank=panel.TestStitchWindow(miss.Id);
-          Assert(blank?.Content is StitchPicker&&calls==0&&panel.TestPageWindow(miss.Id)==null,
+          Assert(blank?.Content is StitchPicker&&blank.Topmost&&calls==0&&panel.TestPageWindow(miss.Id)==null,
             "Stitch: manual URL picker after a miss without invoking the page model");
           blank.Close();
           Assert(action!=null&&action.IsEnabled&&calls==0&&!Directory.Exists(pages),"Page: visible after a miss, no research or file until clicked");
@@ -125,6 +125,8 @@ namespace EeveeIme {
             "Stitch: only the original browser and process can recover the picker");
           var original=panel.TestStitchWindow(turn);
           try{
+            Assert(original.Topmost&&panel.OpenPageRequest("iZ\t"+turn,app,owner)=="ok"&&
+              panel.TestStitchWindow(turn)==original,"Stitch: address bar opens and restores a single raised window");
             Assert(original.Content is StitchPicker picker&&picker.FindName("PickSite3") is CheckBox&&
               panel.TestPageWindow(turn)==null&&calls==1,"Stitch: three choices arrive without creating an AI page");
           }finally{original.Close();}

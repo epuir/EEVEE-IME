@@ -20,6 +20,7 @@ class TestManager final: public ITfThreadMgr, public ITfKeystrokeMgr{
   LONG refs=1;
 public:
   ComPtr<ITfKeyEventSink> keys;
+  bool languageKey=false;
   METHOD(QueryInterface)(REFIID id,void** p) override{
     *p=nullptr;
     if(id==IID_IUnknown||id==__uuidof(ITfThreadMgr))*p=static_cast<ITfThreadMgr*>(this);
@@ -49,8 +50,14 @@ public:
   HRESULT STDMETHODCALLTYPE KeyUp( WPARAM wParam, LPARAM lParam, BOOL *pfEaten) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE GetPreservedKey( ITfContext *pic, const TF_PRESERVEDKEY *pprekey, GUID *pguid) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE IsPreservedKey( REFGUID rguid, const TF_PRESERVEDKEY *pprekey, BOOL *pfRegistered) override{return E_NOTIMPL;}
-  HRESULT STDMETHODCALLTYPE PreserveKey( TfClientId tid, REFGUID rguid, const TF_PRESERVEDKEY *prekey, const WCHAR *pchDesc, ULONG cchDesc) override{return E_NOTIMPL;}
-  HRESULT STDMETHODCALLTYPE UnpreserveKey( REFGUID rguid, const TF_PRESERVEDKEY *pprekey) override{return E_NOTIMPL;}
+  HRESULT STDMETHODCALLTYPE PreserveKey( TfClientId tid, REFGUID rguid, const TF_PRESERVEDKEY *prekey, const WCHAR *pchDesc, ULONG cchDesc) override{
+    if(!prekey||rguid!=EeveeLanguageKey||prekey->uVKey!=VK_SPACE||prekey->uModifiers!=TF_MOD_CONTROL)return E_NOTIMPL;
+    languageKey=true;return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE UnpreserveKey( REFGUID rguid, const TF_PRESERVEDKEY *pprekey) override{
+    if(rguid!=EeveeLanguageKey)return E_NOTIMPL;
+    languageKey=false;return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE SetPreservedKeyDescription( REFGUID rguid, const WCHAR *pchDesc, ULONG cchDesc) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE GetPreservedKeyDescription( REFGUID rguid, BSTR *pbstrDesc) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE SimulatePreservedKey( ITfContext *pic, REFGUID rguid, BOOL *pfEaten) override{return E_NOTIMPL;}
@@ -614,6 +621,26 @@ int installed(bool live,bool checkMode=false){
     if(result)return result;
     if(!current(L"中"))return 19;
     printf("OK installed English draft opens, cancels, Ctrl+Space restores Chinese\n");
+    // Test pass-through modifiers on the actual TSF manager in this private
+    // document. Do not send input to the desktop or toggle physical LEDs.
+    for(auto expected:{L"英",L"中"}){
+      if(!uninterrupted())return 11;
+      BYTE shifted[256]={},neutral[256]={};
+      shifted[VK_SHIFT]=shifted[VK_LSHIFT]=0x80;
+      if(!SetKeyboardState(shifted))return 16;
+      BOOL down=FALSE,up=FALSE;
+      auto a=keys->TestKeyDown(VK_SHIFT,0x2a0001,&down);
+      SetKeyboardState(neutral);
+      auto b=keys->TestKeyUp(VK_SHIFT,0xc02a0001,&up);
+      SetKeyboardState(original);
+      if(FAILED(a)||FAILED(b)||down||up||!current(expected))return 20;
+    }
+    BYTE caps[256]={};caps[VK_CAPITAL]=1;
+    if(!SetKeyboardState(caps))return 16;
+    auto checked=keys->TestKeyDown('A',1,&eaten);
+    SetKeyboardState(original);
+    if(FAILED(checked)||eaten||!store->text.empty())return 21;
+    printf("OK installed Shift tap and Caps Lock passthrough\n");
     button.Reset();slot.Reset();items.Reset();
     DestroyWindow(host);manager->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();manager->Deactivate();
     return 0;
@@ -755,7 +782,7 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
-// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2|3|4|5]. The source is a
+// Optional off-screen preview for --skins <core> <new.bmp> [0..8]. The source is a
 // synthetic card, never a capture of the desktop or an actual browser.
 static bool saveCard(const wchar_t* path,HDC dc,int height){
   BITMAP bits={};GdiFlush();
@@ -799,10 +826,10 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     DrawTextW(canvas.dc,s.c_str(),-1,&box,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|(center?DT_CENTER:0));
     SelectObject(canvas.dc,old);DeleteObject(f);
   };
-  auto paint=[&](int maxHeight=520){
+  auto paint=[&](int maxHeight=520,bool waiting=false){
     labels.clear();
     int h=min(maxHeight,draft.height(nullptr,px(width),dpi,voice.enabled));
-    draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,false,notice,voice,art,keys);
+    draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,waiting,notice,voice,art,keys);
     return px(h);
   };
   auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
@@ -1004,6 +1031,79 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   draft.terminalMode=1;paint();
   check(draft.terminalSuffix()==L"\t@term:1"&&draft.pictures.suffix()==suffix&&labels.find(L"最多 100 行")!=wstring::npos,
     "explicit terminal read with pictures without screenshot");
+  auto terminalShot=[&](int index,int h){
+    if(!preview||previewCount!=index)return;
+    ThemeIcon ball;BuddyLayers buddy;
+    ball.draw(canvas.dc,102,px(13),px(11),px(20));
+    if(!IsRectEmpty(&art))buddy.draw(canvas.dc,{},art.left,art.top,art.right-art.left,skin);
+    check(saveCard(preview,canvas.dc,h),"save synthetic terminal read state");
+  };
+  draft.attach=true;draft.effort.expanded=false;draft.chatOnly=false;
+  draft.terminalReading=true;
+  int readingHeight=paint();
+  check(!draft.terminalReady()&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalToggleBox)&&
+    IsRectEmpty(&draft.terminalRetryBox)&&IsRectEmpty(&draft.attachment)&&draft.attach&&
+    hit(draft.terminalButtons[2])==WritingDraft::terminalButton+2&&
+    labels.find(L"正在读取终端文本")!=wstring::npos&&labels.find(L"本次不截窗口")!=wstring::npos,
+    "read in progress suppresses submission and screenshot without changing either preference");
+  terminalShot(6,readingHeight);
+  const wstring header=L"+\t"+id+L"\t1\t";
+  const wstring excerpt=L"PS C:\\Demo> Get-Content .\\notes.txt\r\nGet-Content : 找不到路径 C:\\Demo\\notes.txt\n"
+    L"所在位置 行:1 字符:1\n+ Get-Content .\\notes.txt\n+ ~~~~~~~~~~~~~~~~~~~~~~~\n"
+    L"    + CategoryInfo\t: ObjectNotFound\n    + FullyQualifiedErrorId : PathNotFound\nPS C:\\Demo>";
+  draft.terminalReply(header+excerpt);
+  check(paint()==readingHeight&&draft.terminalReady()&&draft.terminalText==excerpt&&
+    draft.terminalSuffix()==L"\t@term:1:"+id&&draft.commandBody().find(excerpt)==wstring::npos&&
+    labels.find(L"已读取 8 行 · 已脱敏")!=wstring::npos&&labels.find(L"预览")!=wstring::npos&&
+    hit(draft.action)==1&&hit(draft.terminalToggleBox)==WritingDraft::terminalToggle&&
+    hit(draft.terminalRetryBox)==WritingDraft::terminalRetry&&
+    draft.terminalToggleBox.right<draft.terminalRetryBox.left&&IsRectEmpty(&draft.terminalView),
+    "ready snapshot keeps the full multiline text local and only sends a reference");
+  draft.terminalExpanded=true;
+  int panelHeight=paint();
+  check(panelHeight==readingHeight+px(WritingDraft::terminalPanel)&&labels.find(L"收起")!=wstring::npos&&
+    draft.terminalToggleBox.bottom<draft.terminalView.top&&draft.terminalView.bottom<draft.removePicture[0].top&&
+    draft.removePicture[0].bottom<draft.draftView.top&&hit(draft.removePicture[0])==DraftPictures::removeButton&&
+    !hit(draft.terminalView)&&draft.terminalMaxOffset>0&&!draft.terminalEnds.empty()&&
+    draft.terminalEnds.back()==int(excerpt.size())&&draft.draftVisible(),"expanded preview leaves pictures and editor independent");
+  terminalShot(7,panelHeight);
+  auto oldOffset=draft.offset;auto oldCaret=draft.caret();
+  draft.scrollTerminal(1000000);paint();
+  check(draft.terminalOffset==draft.terminalMaxOffset&&draft.offset==oldOffset&&draft.caret()==oldCaret&&
+    draft.terminalText==excerpt&&draft.pictures.suffix()==suffix,"scrolling the terminal never changes the prompt");
+  draft.scrollTerminal(-1000000);
+  auto oldToggle=draft.terminalToggleBox;
+  draft.childPending=true;paint();
+  check(!draft.terminalOffset&&IsRectEmpty(&draft.terminalView)&&IsRectEmpty(&draft.terminalToggleBox)&&
+    hit(oldToggle)!=WritingDraft::terminalToggle,"child confirmation isolates the terminal preview");
+  draft.childPending=false;draft.terminalExpanded=false;paint(520,true);
+  check(labels.find(L"已锁定")!=wstring::npos&&labels.find(L"本次读取")!=wstring::npos&&
+    labels.find(L"生成")==wstring::npos&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalButtons[1])&&
+    IsRectEmpty(&draft.terminalToggleBox)&&IsRectEmpty(&draft.terminalRetryBox)&&hit(draft.back)==2,
+    "generation keeps selected terminal mode visible and locks all read controls");
+  draft.terminalReply(L"!\t未能获取终端文本，请重试");
+  int failedHeight=paint();
+  check(!draft.terminalReady()&&draft.terminalToken.empty()&&draft.terminalText.empty()&&!draft.terminalMasked&&
+    draft.terminalEnds.empty()&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalToggleBox)&&
+    hit(draft.terminalRetryBox)==WritingDraft::terminalRetry&&labels.find(L"未能获取终端文本")!=wstring::npos,
+    "read failure clears the previous result and provides retry plus reason");
+  terminalShot(8,failedHeight);
+  draft.terminalReply(L"+\t"+id+L"\t0\t"+wstring(7999,L'a')+L'尾');
+  draft.terminalExpanded=true;paint();
+  check(draft.terminalReady()&&!draft.terminalMasked&&labels.find(L"已脱敏")==wstring::npos&&
+    !draft.terminalEnds.empty()&&draft.terminalEnds.back()==8000&&draft.terminalMaxOffset>0,
+    "maximum unbroken excerpt reaches its last character");
+  bool badTerminal=false;
+  for(const auto& response:vector<wstring>{L"",L"!\t",L"!\tx\ny",header,header+wstring(8001,L'x'),
+      L"+\t"+id+L"\t2\tx",L"+\tA"+id.substr(1)+L"\t0\tx",L"+\t"+id.substr(1)+L"\t0\tx",
+      header+wstring(1,0),header+wstring(1,0xd800),header+L"\x1b[1m"}){
+    draft.terminalReply(response);
+    if(draft.terminalReady()||draft.terminalError.empty()||!draft.terminalToken.empty()||
+       !draft.terminalText.empty()||draft.terminalExpanded||!draft.terminalEnds.empty())badTerminal=true;
+  }
+  draft.resetTerminal();
+  check(!badTerminal&&draft.terminalMode==1&&draft.terminalError.empty()&&draft.terminalSuffix()==L"\t@term:1",
+    "invalid excerpts never retain data and reset does not erase the read choice");
   draft.terminalMode=2;draft.attach=true;paint();
   check(draft.terminalSuffix()==L"\t@term:0"&&labels.find(L"仍附整窗截图")!=wstring::npos,"terminal opt out keeps screenshot independent");
   draft.depth=2;paint();
@@ -1287,7 +1387,7 @@ int run(int argc,wchar_t** argv){
     return errors?1:0;
   }
   if(argc>=3&&argc<=5&&!wcscmp(argv[1],L"--skins")){
-    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'5'))return 1;
+    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'8'))return 1;
     return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc==5?argv[4][0]-L'0':2);
   }
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
@@ -1819,6 +1919,15 @@ int run(int argc,wchar_t** argv){
     // the pointer in the installed directory or make real learning requests.
     if(GetFileAttributesW(L"EEVEE-IME.exe")!=INVALID_FILE_ATTRIBUTES||
        GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
+    // Use a neutral state on this test input queue, regardless of physical
+    // Caps Lock. No hardware toggle, SendInput or system-wide hook.
+    struct RestoreKeys{
+      BYTE saved[256]={};
+      bool valid=GetKeyboardState(saved)!=FALSE;
+      ~RestoreKeys(){if(valid)SetKeyboardState(saved);}
+    } restoreKeys;
+    BYTE neutral[256]={};
+    if(!restoreKeys.valid||!SetKeyboardState(neutral))return 17;
     auto publish=[&](LPCWSTR file){
       return MoveFileExW(file,L"EeveeLive.v1",MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
     };
@@ -1952,9 +2061,76 @@ int run(int argc,wchar_t** argv){
     check(clickMode()&&shows(L"英")&&!key('N'),"mode icon switches to English passthrough");
     check(clickMode()&&shows(L"中")&&key('N')&&key(VK_ESCAPE),"mode icon switches back to Chinese");
     store->replace(L"",0,0);
+    // Exercise the newly published engine through its TSF sink. A host may
+    // only test pass-through modifiers, or may deliver both callbacks.
+    auto shiftEvent=[&](int vk,bool down,bool deliver=false,bool ctrl=false){
+      BYTE state[256]={};
+      if(down)state[VK_SHIFT]=state[vk==VK_RSHIFT?VK_RSHIFT:VK_LSHIFT]=0x80;
+      if(ctrl)state[VK_CONTROL]=state[VK_LCONTROL]=0x80;
+      if(!SetKeyboardState(state))return false;
+      LPARAM bits=1|((vk==VK_RSHIFT?0x36:0x2a)<<16);
+      if(!down)bits|=0xc0000000u;
+      BOOL used=TRUE;
+      auto hr=down?keys->OnTestKeyDown(ctx.Get(),vk,bits,&used):keys->OnTestKeyUp(ctx.Get(),vk,bits,&used);
+      if(FAILED(hr)||used)return false;
+      if(!deliver)return true;
+      used=TRUE;
+      hr=down?keys->OnKeyDown(ctx.Get(),vk,bits,&used):keys->OnKeyUp(ctx.Get(),vk,bits,&used);
+      return SUCCEEDED(hr)&&!used;
+    };
+    auto tap=[&](int vk,bool deliver=false){return shiftEvent(vk,true,deliver)&&shiftEvent(vk,false,deliver);};
+    auto caps=[&](bool on){
+      BYTE state[256]={};state[VK_CAPITAL]=on?1:0;
+      return SetKeyboardState(state)&&!key(VK_CAPITAL);
+    };
+    check(shiftEvent(VK_SHIFT,true)&&shows(L"中")&&shiftEvent(VK_SHIFT,false)&&shows(L"英")&&!key('N'),
+          "test-only Shift switches on release and passes through");
+    check(tap(VK_LSHIFT,true)&&shows(L"中")&&tap(VK_RSHIFT,true)&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
+          "left and right Shift toggle once across test and delivery");
+    check(shiftEvent(VK_SHIFT,true)&&!key('A')&&shiftEvent(VK_SHIFT,false)&&shows(L"中")&&!candidateWindow(),
+          "Shift+letter types uppercase without a language toggle");
+    check(shiftEvent(VK_SHIFT,true)&&!key('1')&&shiftEvent(VK_SHIFT,false)&&shows(L"中")&&
+          shiftEvent(VK_SHIFT,true)&&!key(VK_LEFT)&&shiftEvent(VK_SHIFT,false)&&shows(L"中"),
+          "shifted punctuation and selection shortcuts preserve input mode");
+    check(shiftEvent(VK_SHIFT,true,false,true)&&shiftEvent(VK_SHIFT,false)&&shows(L"中")&&
+          shiftEvent(VK_SHIFT,true)&&!key(VK_CONTROL)&&shiftEvent(VK_SHIFT,false)&&shows(L"中"),
+          "Ctrl+Shift in either order never counts as a solo tap");
+    check(shiftEvent(VK_SHIFT,true)&&SUCCEEDED(keys->OnSetFocus(FALSE))&&SUCCEEDED(keys->OnSetFocus(TRUE))&&
+          shiftEvent(VK_SHIFT,false)&&shows(L"中"),"focus loss cancels an armed Shift");
+    check(caps(true)&&!key('A')&&!modified('B')&&!candidateWindow()&&caps(false)&&shows(L"中")&&key('N')&&key(VK_ESCAPE),
+          "Caps Lock and Shift+Caps pass letters to the host, then restore pinyin");
+    check(tap(VK_SHIFT)&&caps(true)&&!key('A')&&caps(false)&&!key('N')&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
+          "Caps Lock round trip preserves English direct input");
+    check(type(L"abc")&&tap(VK_SHIFT)&&store->text==L"abc"&&shows(L"英")&&tap(VK_SHIFT)&&shows(L"中"),
+          "Shift keeps a pending spelling as literal text on mode change");
+    store->replace(L"",0,0);
+    check(type(L"xyz")&&caps(true)&&store->text==L"xyz"&&!key('A')&&caps(false)&&shows(L"中"),
+          "Caps Lock keeps the spelling without leaking a candidate");
+    store->replace(L"",0,0);
+    if(!privileged()){
+      check(shiftEvent(VK_SHIFT,true)&&key(VK_OEM_COMMA)&&shiftEvent(VK_SHIFT,false)&&candidateWindow()&&
+            caps(true)&&key('A')&&modified('B')&&caps(false)&&modified(VK_RETURN,VK_CONTROL)&&store->text==L"<Ab>"&&
+            shows(L"中"),"command opener keeps mode and Caps Lock types literal draft letters");
+      store->replace(L"",0,0);
+      check(less()&&tap(VK_SHIFT)&&key('X')&&tap(VK_SHIFT)&&type(L"nh")&&key('1')&&
+            modified(VK_RETURN,VK_CONTROL)&&store->text==L"<x你好>"&&shows(L"中"),
+            "Shift inside a command independently switches direct input and pinyin");
+      store->replace(L"",0,0);
+    }
+    if(!SetKeyboardState(neutral))return 17;
     check(!modified('T',VK_CONTROL)&&key('N')&&!modified('T',VK_CONTROL)&&!candidateWindow()&&store->text.empty(),
           "Ctrl+T passes through both at rest and during composition without committing");
     check(!modified(VK_SPACE)&&shows(L"中"),"Shift+Space is no longer a language switch");
+    auto preserved=[&](){
+      BOOL used=FALSE;
+      return SUCCEEDED(keys->OnPreservedKey(ctx.Get(),EeveeLanguageKey,&used))&&used;
+    };
+    BOOL spaceUp=FALSE;
+    check(test->languageKey&&preserved()&&preserved()&&shows(L"英")&&
+      SUCCEEDED(keys->OnKeyUp(ctx.Get(),VK_SPACE,0,&spaceUp))&&spaceUp&&preserved()&&shows(L"中")&&
+      SUCCEEDED(keys->OnKeyUp(ctx.Get(),VK_SPACE,0,&spaceUp)),"TSF preserved Ctrl+Space switches once per press");
+    check(preserved()&&modified(VK_SPACE,VK_CONTROL)&&shows(L"英")&&modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),
+          "a raw Ctrl+Space paired with a preserved key cannot toggle twice");
     check(modified(VK_SPACE,VK_CONTROL)&&!key('A')&&!key(VK_OEM_COMMA)&&!modified(VK_OEM_PERIOD),
           "Ctrl+Space switches to English and leaves letters and punctuation alone");
     check(shows(L"英"),"keyboard switch refreshes the mode indicator");
@@ -1994,7 +2170,7 @@ int run(int argc,wchar_t** argv){
       check(started,"temporary shortcut profile is isolated to this test process");
       if(started){
         pump(300);
-        check(!modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),"old Ctrl+Space binding is inactive");
+        check(!key(VK_CONTROL)&&!test->languageKey&&!preserved()&&!modified(VK_SPACE,VK_CONTROL)&&shows(L"中"),"old Ctrl+Space binding is inactive");
         check(modified('L',VK_CONTROL)&&shows(L"英")&&!key('N'),"live Ctrl+L switches to English");
         if(!privileged()){
           check(!less()&&!candidateWindow(),"old command opener is inactive");
@@ -2011,7 +2187,7 @@ int run(int argc,wchar_t** argv){
     }
     if(!errors){
       pump(300);
-      check(!modified('L',VK_CONTROL)&&modified(VK_SPACE,VK_CONTROL)&&shows(L"英"),
+      check(!key(VK_CONTROL)&&test->languageKey&&!modified('L',VK_CONTROL)&&modified(VK_SPACE,VK_CONTROL)&&shows(L"英"),
             "original Ctrl+Space works again in the same TSF instance");
       if(!privileged())check(!key(VK_F8)&&less()&&candidateWindow()&&key(VK_ESCAPE)&&!candidateWindow(),
                              "original opener and cancel keys work after profile restoration");
@@ -2019,7 +2195,7 @@ int run(int argc,wchar_t** argv){
             "shortcut changes preserve the text store and loaded engine");
     }
     tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
-    check(!indicator(),"mode indicator removed on detach");
+    check(!indicator()&&!test->languageKey,"mode indicator and Ctrl+Space removed on detach");
     check(ready()==S_OK&&!loaded(3)&&!loaded(4),"clean detach");
     mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
     return errors?1:0;

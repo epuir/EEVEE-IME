@@ -5,7 +5,7 @@ using System.Windows.Input;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    internal const int MinCommandLimit=512,MaxCommandLimit=200000,DefaultCommandLimit=8000;
+    internal const int MinCommandLimit=512,MaxCommandLimit=200000,DefaultCommandLimit=MaxCommandLimit;
     internal const int DirectCommandLimit=32000;
     volatile int commandLimit=DefaultCommandLimit;
     internal int CommandLimit=>commandLimit;

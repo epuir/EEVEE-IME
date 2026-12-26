@@ -11,7 +11,7 @@ namespace EeveeIme {
   // No clipboard, console attachment or scroll/selection changes. Resolve a
   // single provider in the original HWND, both before and after reading.
   internal static class TerminalReader {
-    const int Lines=100,Chars=24000,Budget=1250;
+    const int Lines=100,Chars=24000,Budget=1800;
     const string Changed="终端窗口或分屏已切换，请回到原终端重试";
     const string Protected="当前不是可读取的终端输入区，未发送文字或截图";
     static readonly SemaphoreSlim slots=new SemaphoreSlim(2,2);
@@ -19,6 +19,18 @@ namespace EeveeIme {
     [DllImport("user32.dll")]static extern bool GetWindowDisplayAffinity(IntPtr window,out uint affinity);
     sealed class Refused:InvalidOperationException {
       internal Refused(string reason):base(reason){}
+    }
+    // One binding per request, including any retry. A timed-out UIA call
+    // may still be unwinding, but cannot replace the first identified pane.
+    internal sealed class Pane {
+      string key;
+      internal Pane(string initial){key=initial;}
+      internal string Key=>Volatile.Read(ref key);
+      internal void Bind(string actual){
+        if(string.IsNullOrEmpty(actual))throw new Refused(Changed);
+        var original=Interlocked.CompareExchange(ref key,actual,null);
+        if(original!=null&&original!=actual)throw new Refused(Changed);
+      }
     }
     static bool Classic(Native.Target t){
       var name=new StringBuilder(80);
@@ -71,7 +83,7 @@ namespace EeveeIme {
       if(!el.Current.IsEnabled||el.Current.IsPassword)throw new Refused(Protected);
       return CommandField.FieldKey(t,FieldKind.Text,el.GetRuntimeId(),false);
     }
-    static AutomationElement Select(Native.Target t,bool panel,bool classic,ref string key){
+    static AutomationElement Select(Native.Target t,bool panel,bool classic,Pane pane){
       var window=AutomationElement.FromHandle(t.Window);
       var pid=Provider(t,window,classic);
       if(!panel){
@@ -79,14 +91,13 @@ namespace EeveeIme {
         if(active==null)return null;
         // FocusedElement is authoritative. Some providers only advertise
         // keyboard focus on the containing HWND, not on the text child.
-        var actual=Identity(t,active,pid);
-        if(actual==null||key!=null&&key!=actual)throw new Refused(Changed);
-        key=actual;
+        pane.Bind(Identity(t,active,pid));
       }
       // Never inspect the text of siblings. A provider may reuse one window
       // handle and OS keyboard focus across tabs and split panes.
       var nodes=window.FindAll(classic?TreeScope.Children:TreeScope.Descendants,classic?document:control);
       if(nodes.Count==0)return null;
+      var key=pane.Key;
       AutomationElement match=null;
       foreach(AutomationElement el in nodes){
         if(!Document(el,classic)||el.Current.IsOffscreen)continue;
@@ -96,7 +107,7 @@ namespace EeveeIme {
         match=el;
       }
       if(match==null)throw new Refused(Changed);
-      if(key==null)key=Identity(t,match,pid);
+      if(key==null)pane.Bind(Identity(t,match,pid));
       return match;
     }
     internal static string Tail(string value){
@@ -131,27 +142,33 @@ namespace EeveeIme {
       }
       return null;
     }
-    static string Probe(Native.Target t,bool panel,Action guard){
+    static string Probe(Native.Target t,bool panel,Action guard,Pane pane,bool verifyOnly){
       guard();
       if(!Native.SameTarget(t)||!panel&&Native.GetForegroundWindow()!=t.Window||
          AppScope.FromProcess(t.Process)!=t.App)throw new Refused(Changed);
       if(GetWindowDisplayAffinity(t.Window,out uint affinity)&&affinity!=0)throw new Refused(Protected);
       bool classic=Classic(t);
-      string key=t.DialogueField;
-      var el=Select(t,panel,classic,ref key);
-      if(el==null||!el.TryGetCurrentPattern(TextPattern.Pattern,out var provider))return null;
+      var el=Select(t,panel,classic,pane);
+      if(el==null)return null;
+      guard();
+      if(verifyOnly)return pane.Key;
+      if(!el.TryGetCurrentPattern(TextPattern.Pattern,out var provider))return null;
       guard();
       var text=ReadRange((TextPattern)provider,guard);
       guard();
-      if(!Native.SameTarget(t)||Select(t,panel,classic,ref key)==null)throw new Refused(Changed);
+      if(!Native.SameTarget(t)||Select(t,panel,classic,pane)==null)throw new Refused(Changed);
       return text;
     }
     // Some UIA providers block indefinitely. Keep the slot occupied until
     // the actual COM call returns and discard late results unconditionally.
-    internal static async Task<string> Read(Native.Target t,bool panel,Func<bool> current,CancellationToken ct){
+    internal static async Task<string> Read(Native.Target t,bool panel,Func<bool> current,CancellationToken ct,
+        Pane pane=null,bool verifyOnly=false){
       ct.ThrowIfCancellationRequested();
       if(t==null||t.Window==IntPtr.Zero||t.Focus==IntPtr.Zero||t.Process==0||
          t.Field!=FieldKind.Text||TerminalCommand.Host(t.App,t.Field)==null||current==null)throw new Refused(Protected);
+      if(pane==null)pane=new Pane(t.DialogueField);
+      if(verifyOnly&&string.IsNullOrEmpty(pane.Key))throw new Refused(Changed);
+      if(t.DialogueField!=null)pane.Bind(t.DialogueField);
       var clock=Stopwatch.StartNew();
       void Guard(){
         ct.ThrowIfCancellationRequested();
@@ -161,19 +178,24 @@ namespace EeveeIme {
       if(!slots.Wait(0))return null;
       Refused refused=null;
       var read=Task.Run(()=>{
-        try{return Probe(t,panel,Guard);}
+        try{return Probe(t,panel,Guard,pane,verifyOnly);}
         // No task fault can surface after the caller's timeout/cancellation.
         catch(Refused e){refused=e;return null;}
+        catch(Exception e) when(e is UnauthorizedAccessException||e is System.Security.SecurityException||
+            e is ElementNotEnabledException||e.HResult==unchecked((int)0x80070005)){
+          refused=new Refused(Protected);return null;
+        }
         catch(Exception){return null;}
         finally{slots.Release();}
       });
       var done=await Task.WhenAny(read,Task.Delay(Budget,ct)).ConfigureAwait(false);
       ct.ThrowIfCancellationRequested();
       if(!current())throw new Refused(Changed);
-      if(done!=read)return null;
+      if(done!=read)throw new TimeoutException();
       var result=await read.ConfigureAwait(false);
       if(refused!=null)throw refused;
-      return clock.ElapsedMilliseconds>=Budget?null:result;
+      if(clock.ElapsedMilliseconds>=Budget)throw new TimeoutException();
+      return result;
     }
   }
 }

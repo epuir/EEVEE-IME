@@ -552,7 +552,7 @@
         <TextBlock Text="命令长度上限" Margin="0,0,10,0" VerticalAlignment="Center"/>
         <TextBox x:Name="CommandLength" Grid.Column="1" Style="{StaticResource field}" Height="32" TextAlignment="Center" Padding="5,2" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="单条命令长度上限" ToolTip="终端任务可设 512 至 200000 个 UTF-16 单元，回车或失焦保存。超长脚本用 PowerShell 运行。CMD 单行最多 8191，Cocos Console 最多 32000。仅明确要求保存时才写入 .ps1。"/>
         <TextBlock Grid.Column="2" x:Name="CommandLengthHint" VerticalAlignment="Center" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
-        <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 8000 个字符"/>
+        <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 200000 个字符"/>
        </Grid>
        <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed" Margin="0,12,0,0">
         <CheckBox x:Name="TerminalContext" VerticalContentAlignment="Center" Content="终端上下文 · 问报错或输出时，将当前终端文本发给 Codex"/>

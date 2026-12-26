@@ -209,7 +209,7 @@ namespace EeveeIme {
       string K(string id)=>KeyHint(id);
       return "系统输入法  ·  Win + 空格切到 EEVEE，默认混拼，全拼和首字母可以混着打。按 "+K("Spelling")+" 可手动切换到简拼。\n"+
         "按 "+K("Confirm")+" 或 "+ChoiceKeys.Labels("Pick",7)+" 上屏（6、7 为模型原句），"+K("Raw")+" 保留字母，"+K("Cancel")+" 取消。\n"+
-        "单击伊布旁的「中 / 英」或按 "+K("Language")+" 切换。两种模式都能按 "+K("Command")+" 打开 AI 指令。\n"+
+        "单按 Shift、按 "+K("Language")+" 或点击「中 / 英」切换。Caps Lock 临时直输大写。按 "+K("Command")+" 打开 AI 指令。\n"+
         "选字后按 "+K("Generate")+" 开始创作。"+K("DraftEnter")+" 确认结果，"+K("Cancel")+" 取消。\n"+
         GlobalHint("Tasks")+" 打开工作空间，选择固定任务后可以绑定项目文件或文件夹。\n"+
         "需要翻译时，在 AI 指令中写明目标语言和原文，例如「把明天见翻译成英文」。提交前请检查截图开关。\n"+

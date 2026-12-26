@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.83.15.0")]
+[assembly:AssemblyVersion("2.83.19.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -68,6 +68,8 @@ static class Setup {
                     // Older particle surfaces have an empty title. Don't send
                     // WM_CLOSE to their owner, even when its panel is hidden.
                     if(IsWindowVisible(window)&&(title=="EEVEE · 聊天"||title=="EEVEE · 长结果预览"||
+                       title=="EEVEE · 拼接原网页"||title.StartsWith("EEVEE · 原网页拼接",StringComparison.Ordinal)||
+                       title=="EEVEE · AI 生成网页"||title=="EEVEE · 终端任务中心"||
                        title=="EEVEE · 表格预览"||title=="EEVEE · Blender 脚本预览"||title.Length==0))busy=true;
                     if((title=="EEVEE输入法 · 输入面板"||title=="EEVEE输入法 · 输入和翻译")&&!IsWindowVisible(window))hidden=window;
                     return true;
