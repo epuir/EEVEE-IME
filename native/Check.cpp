@@ -755,7 +755,7 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
-// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2|3|4]. The source is a
+// Optional off-screen preview for --skins <core> <new.bmp> [0|1|2|3|4|5]. The source is a
 // synthetic card, never a capture of the desktop or an actual browser.
 static bool saveCard(const wchar_t* path,HDC dc,int height){
   BITMAP bits={};GdiFlush();
@@ -1015,6 +1015,21 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty()&&
     labels.find(L"已读终端文本")!=wstring::npos&&labels.find(L"已附整窗截图")==wstring::npos,
     "text result does not claim a screenshot");
+  draft={};draft.active=draft.codex=draft.canAttach=true;
+  draft.append(L"整理周报");paint();
+  auto oldCapture=draft.attachment;
+  draft.childPending=true;
+  int confirmHeight=paint();
+  check(labels.find(L"创建第 2 层")!=wstring::npos&&labels.find(L"光标位置")!=wstring::npos&&
+    hit(draft.childCreateBox)==WritingDraft::createChild&&hit(draft.childCancelBox)==WritingDraft::cancelChild&&
+    hit(draft.childCloseBox)==WritingDraft::cancelChild&&hit(draft.childLessBox)==WritingDraft::literalLess&&
+    !draft.acceptsPictures()&&!draft.draftVisible()&&!hit(oldCapture)&&
+    draft.childLessBox.right<draft.childCancelBox.left&&draft.childCancelBox.right<draft.childCreateBox.left&&
+    draft.childCreateBox.bottom<confirmHeight,"child confirmation isolates buttons and hides the editor");
+  if(preview&&previewCount==5)check(saveCard(preview,canvas.dc,confirmHeight),"save child confirmation card");
+  draft.depth=4;draft.selectAll();paint();
+  check(labels.find(L"创建第 5 层")!=wstring::npos&&labels.find(L"替换第 4 层选中的文字")!=wstring::npos&&
+    draft.hasSelection()&&draft.body==L"整理周报","child confirmation reports the destination of a selected range");
 }
 // Read the versioned core as a resource file only. All skin writes target
 // the private volatile hive and all painting is off-screen.
@@ -1272,7 +1287,7 @@ int run(int argc,wchar_t** argv){
     return errors?1:0;
   }
   if(argc>=3&&argc<=5&&!wcscmp(argv[1],L"--skins")){
-    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'4'))return 1;
+    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'5'))return 1;
     return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc==5?argv[4][0]-L'0':2);
   }
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
@@ -1405,12 +1420,33 @@ int run(int argc,wchar_t** argv){
         if(nestedCheck){
           // Keep the read-only preflight blocked throughout each draft. Only
           // the last literal shortcut may write to the private test store.
-          auto child=[&](){return press(VK_OEM_COMMA,VK_SHIFT)&&candidateWindow()==card;};
+          auto ask=[&](){return press(VK_OEM_COMMA,VK_SHIFT)&&candidateWindow()==card;};
+          auto child=[&](){return ask()&&press(VK_RETURN);};
+          auto clickPrompt=[&](int fromRight){
+            if(!focused(first)||candidateWindow()!=card)return false;
+            UpdateWindow(card);RECT r={};GetClientRect(card,&r);
+            int dpi=GetDpiForWindow(card);
+            auto point=MAKELPARAM(fromRight<0?MulDiv(-fromRight,dpi,96):r.right-MulDiv(fromRight,dpi,96),
+                                  r.bottom-MulDiv(26,dpi,96));
+            SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            SendMessageW(card,WM_LBUTTONUP,0,point);
+            return focused(first)&&candidateWindow()==card&&unchanged();
+          };
           auto accept=[&](){return press(VK_RETURN,VK_CONTROL)&&candidateWindow()==card;};
           check(begin()&&finish(L"A<B"),"empty root Ctrl+Enter still types a single less-than");
           if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1')&&ask()&&ask()&&press('8')&&press(VK_RETURN,VK_CONTROL)&&
+                key(VK_RETURN,1LL<<30)&&press(VK_ESCAPE)&&press('2')&&finish(L"A<12>B"),
+                "repeated opener, typing, literal and auto-repeat cannot confirm or edit a draft");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1')&&ask()&&clickPrompt(-54)&&press('2')&&finish(L"A<1<2>B"),
+                "literal less-than only inserts punctuation into the current draft");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1')&&ask()&&clickPrompt(64)&&press('2')&&accept()&&finish(L"A<12>B"),
+                "mouse confirmation opens a child without changing TSF focus");
+          if(errors||!idle())return idle()?1:11;
           check(begin()&&child()&&press('2')&&accept()&&press('3')&&finish(L"A<23>B"),
-                "double less-than opens an editable child without sending brackets to the host");
+                "confirmation opens an editable child without sending brackets to the host");
           if(errors||!idle())return idle()?1:11;
           check(begin()&&sequence({'1','4',VK_LEFT})&&child()&&press('2')&&accept()&&
                 press('3')&&finish(L"A<1234>B"),"child fills the middle and leaves the caret before the suffix");
@@ -1418,6 +1454,15 @@ int run(int argc,wchar_t** argv){
           auto selected=[&](){
             return begin()&&sequence({'1','8','9','4',VK_LEFT})&&press(VK_LEFT,VK_SHIFT)&&press(VK_LEFT,VK_SHIFT);
           };
+          check(selected()&&ask()&&sequence({VK_ESCAPE,'2'})&&finish(L"A<124>B"),
+                "Escape at confirmation leaves the original selection unchanged");
+          if(errors||!idle())return idle()?1:11;
+          check(selected()&&ask()&&clickPrompt(192)&&press('2')&&finish(L"A<124>B"),
+                "mouse cancel preserves the parent selection");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1')&&child()&&press('2')&&ask()&&sequence({VK_ESCAPE,'3'})&&
+                accept()&&finish(L"A<123>B"),"cancel at depth two stays in the current child");
+          if(errors||!idle())return idle()?1:11;
           check(selected()&&child()&&sequence({'2','3'})&&accept()&&finish(L"A<1234>B"),
                 "accepting a child replaces only the selected parent text");
           if(errors||!idle())return idle()?1:11;
@@ -1428,7 +1473,7 @@ int run(int argc,wchar_t** argv){
                 "after cancellation the same two parent digits are still selected");
           if(errors||!idle())return idle()?1:11;
           check(begin()&&press('1')&&child()&&press('2')&&child()&&press('3')&&child()&&
-                press('4')&&child()&&press('5')&&child()&&press('6')&&
+                press('4')&&child()&&press('5')&&ask()&&press('6')&&
                 accept()&&accept()&&accept()&&accept()&&finish(L"A<123456>B"),
                 "five levels fill one at a time; a sixth opener adds neither a level nor a literal");
           if(errors||!idle())return idle()?1:11;
@@ -1440,6 +1485,21 @@ int run(int argc,wchar_t** argv){
           if(errors||!focused(next))return idle()?1:11;
           SetFocus(first);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);
           check(press('2')&&accept()&&finish(L"A<123>B"),"return restores both the child and the parent insertion point");
+          if(errors||!idle())return idle()?1:11;
+          check(selected()&&ask(),"open confirmation on an existing selection before switching fields");
+          if(errors||!focused(first))return idle()?1:11;
+          keys->OnSetFocus(FALSE);SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));pump(25);
+          check(focused(next)&&candidateWindow()==card&&unchanged(),"no writes on leaving a pending confirmation");
+          SetFocus(first);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);
+          check(press('2')&&finish(L"A<124>B"),"focus loss dismisses confirmation and restores the selection");
+          if(errors||!idle())return idle()?1:11;
+          check(begin()&&press('1'),"prepare the parent before applying temporary shortcuts");
+          constexpr wchar_t custom[]=L"Command=77;Cancel=78;DraftEnter=79;";
+          if(!hive.setting(L"ShortcutsV1",REG_SZ,custom,sizeof(custom)))return 2;
+          pump(260);
+          check(press(VK_F8)&&press(VK_RETURN)&&press(VK_F9)&&press('2')&&press(VK_F8)&&
+                press(VK_F10)&&press('3')&&accept()&&finish(L"A<123>B"),
+                "custom opener, cancel and confirm work together without leaking an unbound Enter");
           check(hive.restore(),"restore process settings after nested checks");
           return !idle()?11:errors?1:0;
         }
@@ -1920,7 +1980,7 @@ int run(int argc,wchar_t** argv){
       store->replace(L"",0,0);
       check(less()&&type(L"nh")&&key(VK_NEXT)&&key(VK_ESCAPE)&&!key('A')&&store->text.empty(),
             "English draft supports candidate paging and cancellation");
-      check(less()&&less()&&key(VK_ESCAPE)&&candidateWindow()&&key(VK_ESCAPE)&&
+      check(less()&&less()&&key(VK_RETURN)&&key(VK_ESCAPE)&&candidateWindow()&&key(VK_ESCAPE)&&
             !candidateWindow()&&!key('A')&&store->text.empty(),"English double '<' opens a child and Escape unwinds one level");
       check(less()&&modified(VK_RETURN,VK_CONTROL)&&store->text==L"<"&&!candidateWindow()&&!key('A'),
             "English empty draft literal shortcut inserts one less-than");
@@ -1939,7 +1999,7 @@ int run(int argc,wchar_t** argv){
         if(!privileged()){
           check(!less()&&!candidateWindow(),"old command opener is inactive");
           check(key(VK_F8)&&candidateWindow(),"live F8 opens a prompt in English");
-          check(key(VK_F8)&&key(VK_F9)&&candidateWindow()&&store->text.empty(),
+          check(key(VK_F8)&&key(VK_F9)&&candidateWindow()&&key(VK_F8)&&key(VK_RETURN)&&key(VK_F9)&&candidateWindow()&&store->text.empty(),
                 "custom open and cancel keys also enter and leave one nested level");
           check(!key(VK_ESCAPE)&&candidateWindow(),"old cancel key leaves the prompt open");
           check(key(VK_F9)&&!candidateWindow()&&shows(L"英")&&store->text.empty(),

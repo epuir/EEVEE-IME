@@ -104,6 +104,11 @@ struct WritingDraft {
   static constexpr size_t limit=200000,packetLimit=204096,draftLimit=720;
   static constexpr int maxDepth=5;
   int depth=1;
+  // This prompt belongs to the current draft. No stack frame exists until
+  // the user confirms. Give it distinct hit IDs, even over old buttons.
+  static constexpr int createChild=240,cancelChild=241,literalLess=242;
+  bool childPending=false;
+  RECT childCreateBox={},childCancelBox={},childLessBox={},childCloseBox={};
   bool replacing=false,hasParentText=false;
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
@@ -111,7 +116,7 @@ struct WritingDraft {
   DraftPictures pictures;
   bool choosingPictures=false;
   bool acceptsPictures()const{
-    return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&answer.empty();
+    return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
   }
   RECT addPicture={},removePicture[DraftPictures::limit]={};
   // The choice belongs to one submitted draft, independent of the screenshot
@@ -358,6 +363,9 @@ struct WritingDraft {
   void eraseForward(){erase(true);}
   int hit(LPARAM coords)const{
     POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
+    if(childPending)return PtInRect(&childCreateBox,pt)?createChild:
+      PtInRect(&childCancelBox,pt)||PtInRect(&childCloseBox,pt)?cancelChild:
+      PtInRect(&childLessBox,pt)?literalLess:0;
     if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:
       !editLaunch.empty()&&PtInRect(&copyBox,pt)?5:0;
     if(acceptsPictures()){
@@ -583,6 +591,7 @@ struct WritingDraft {
   // window, no resize under the pointer, and no extra hit target.
   static constexpr int introHeight=86, companionHeight=56;
   int height(HWND window,int width,int dpi,bool talk)const{
+    if(childPending)return 154;
     if(editPending){
       if(editReplacement.size()>512)return 362;
       auto dc=GetDC(window);if(!dc)return 362;
@@ -689,6 +698,37 @@ struct WritingDraft {
     text(notice.empty()?wstring(hint):notice,15,y,cancelAt-6,33,12,notice.empty()&&visible&&!editFailed?muted:red);
   }
 
+  // Reuse the no-activate card. A modal system dialog would move TSF focus
+  // away from the field and could detach or discard the draft.
+  template<class Text,class Px>
+  void drawChildPrompt(SkinBuffer& canvas,Text text,Px px,int width,int height,const ShortcutMap& shortcuts){
+    const auto& skin=canvas.skin;
+    auto ink=skin.ink(),muted=skin.label(RGB(123,82,54));
+    childCloseBox={px(width-38),px(5),px(width-6),px(36)};
+    text(L"创建第 "+to_wstring(depth+1)+L" 层子指令？",42,0,width-40,42,16,ink,700);
+    text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
+    auto target=L"第 "+to_wstring(depth)+L" 层";
+    canvas.panel({px(12),px(43),px(width-12),px(99)},px(9),skin.wash(0xFFF6E7));
+    text(hasSelection()?L"填回时将替换"+target+L"选中的文字。":L"结果可填回"+target+L"的光标位置。",
+      22,47,width-20,24,14,ink,600);
+    text(L"创建只会打开新草稿，不会发送内容。",22,71,width-20,23,13,muted);
+    int y=height-43;
+    int createWidth=min(134,(width-30)*2/5),cancelWidth=min(98,(width-30)*3/10);
+    auto button=[&](RECT& box,int x,int right,const wstring& label,bool primary=false){
+      box={px(x),px(y),px(right),px(y+33)};
+      canvas.panel(box,px(9),primary?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
+      text(label,x+3,y,right-3,33,14,primary?RGB(255,255,255):ink,primary?600:500,true);
+    };
+    auto caption=[&](const wchar_t* title,Shortcut id,int span){
+      auto key=shortcuts.label(id);
+      return key.size()<=4&&span>=90?wstring(title)+L"  "+key:wstring(title);
+    };
+    int x=width-12-createWidth;
+    button(childCreateBox,x,width-12,caption(L"创建",Shortcut::DraftEnter,createWidth),true);
+    button(childCancelBox,x-8-cancelWidth,x-8,caption(L"取消",Shortcut::Cancel,cancelWidth));
+    button(childLessBox,12,min(114,x-16-cancelWidth),L"只输入 <");
+  }
+
   // Draw the complete response with a clipped, scrollable text area, so that
   // line breaks are independent of the single-line candidate protocol.
   template<class Text,class Font,class Px>
@@ -707,6 +747,7 @@ struct WritingDraft {
     RECT inner=rect;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
     canvas.panel(inner,px(12),skin.paper(),skin.wash());
     SetBkMode(dc,TRANSPARENT);
+    if(childPending){art={};drawChildPrompt(canvas,text,px,width,height,shortcuts);return;}
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
     const bool chooseEffort=codex&&!waiting&&!ready&&!floating;
     const auto source=ready&&dialogue.rfind(L"终端文本",0)==0?L"已读终端文本":

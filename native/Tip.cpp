@@ -465,7 +465,7 @@ class Tip final:public EeveeCoreV1{
   bool writingBusy()const{return writing.active&&querying(L'i')&&!streamed;}
   bool refilling()const{return writing.active&&querying(L'i')&&streamed;}
   bool emptyWriting()const{
-    return writingCard()&&!writing.nested()&&!writingBusy()&&!writing.choosingPictures&&writing.pictures.empty()&&writing.answer.empty()&&writing.spelling.empty()&&
+    return writingCard()&&!writing.childPending&&!writing.nested()&&!writingBusy()&&!writing.choosingPictures&&writing.pictures.empty()&&writing.answer.empty()&&writing.spelling.empty()&&
       writing.body.find_first_not_of(L" \t\r\n　")==wstring::npos;
   }
   wstring prefix,recent,source;
@@ -1247,6 +1247,8 @@ class Tip final:public EeveeCoreV1{
   }
   void floatWriting(){
     if(!writing.active)return;
+    // A confirmation never follows the user into a different input field.
+    writing.childPending=false;
     if(refilling()&&!writing.navigation)stop();
     // A drag out of Explorer can temporarily move focus off an empty card.
     if(emptyWriting()&&!(writing.acceptsPictures()&&(GetAsyncKeyState(VK_LBUTTON)&0x8000))){
@@ -1411,11 +1413,33 @@ class Tip final:public EeveeCoreV1{
     else{finishWord();onLetter();}
     refreshWriting();
   }
-  void pushDraft(){
-    if(!writing.active||writing.floating||writingBusy()||writing.editPending||!writing.answer.empty())return;
+  void requestChild(){
+    if(!writing.active||writing.floating||writingBusy()||writing.editPending||writing.childPending||
+       writing.choosingPictures||!writing.answer.empty())return;
     if(!code.empty()){note=L"请先选字，再打开子指令";show();return;}
     if(writing.depth>=WritingDraft::maxDepth){note=L"最多 5 层，请先完成这一层";show();return;}
-    if(GetCapture()==popup)ReleaseCapture();
+    writing.pressed=0;writing.dragSelect=writing.moving=false;
+    if(popup&&GetCapture()==popup)ReleaseCapture();
+    writing.childPending=true;
+    refreshWriting();
+    if(popup)UpdateWindow(popup);
+  }
+  void resolveChild(int button,bool mouse){
+    if(!writing.childPending)return;
+    if(button!=WritingDraft::createChild&&button!=WritingDraft::cancelChild&&button!=WritingDraft::literalLess)return;
+    if(button!=WritingDraft::cancelChild&&!rowsPresented)return;
+    if(button!=WritingDraft::cancelChild&&(writing.floating||!sameFocus()||
+       (mouse&&!originalDocument()))){
+      writing.childPending=false;floatWriting();return;
+    }
+    if(!writing.childPending)return; // TSF calls above may change focus.
+    writing.childPending=false;
+    writing.pressed=0;writing.dragSelect=writing.moving=false;
+    if(popup&&GetCapture()==popup)ReleaseCapture();
+    if(button==WritingDraft::cancelChild){refreshWriting();return;}
+    if(button==WritingDraft::literalLess){addWriting(L"<");return;}
+    if(!writingCard()||writingBusy()||writing.editPending||!writing.answer.empty()||
+       writing.depth>=WritingDraft::maxDepth){refreshWriting();return;}
     WritingDraft child;
     child.active=true;child.depth=writing.depth+1;
     child.replacing=writing.hasSelection();child.hasParentText=!writing.body.empty();
@@ -1726,6 +1750,7 @@ class Tip final:public EeveeCoreV1{
   }
   void writingAction(int button,bool mouse=false){
     if(!writing.active||writing.choosingPictures)return;
+    if(writing.childPending){resolveChild(button,mouse);return;}
     if(mouse&&!writingBusy()&&!writing.floating&&writing.terminalControls()&&
        button>=WritingDraft::terminalButton&&button<WritingDraft::terminalButton+3){
       writing.terminalMode=button-WritingDraft::terminalButton;
@@ -1859,8 +1884,9 @@ class Tip final:public EeveeCoreV1{
   }
   bool writingWindow(HWND w,UINT msg,WPARAM a,LPARAM b){
     if(msg==WM_CAPTURECHANGED){writing.pressed=0;writing.moving=writing.dragSelect=false;return true;}
-    bool draft=!writingBusy()&&writing.answer.empty()&&writing.spelling.empty()&&!writing.editPending;
+    bool draft=!writingBusy()&&writing.answer.empty()&&writing.spelling.empty()&&!writing.editPending&&!writing.childPending;
     if(msg==WM_MOUSEWHEEL){
+      if(writing.childPending)return true;
       writing.scroll(-int(short(HIWORD(a)))*px(64)/WHEEL_DELTA);
       InvalidateRect(w,nullptr,FALSE);return true;
     }
@@ -1917,7 +1943,7 @@ class Tip final:public EeveeCoreV1{
       int pressed=writing.pressed;writing.pressed=0;writing.moving=writing.dragSelect=false;
       if(GetCapture()==w)ReleaseCapture();
       if(pressed&&pressed==writing.hit(b)&&rowsPresented){
-        if(WritingDraft::pageAction(pressed)||(writing.floating&&(pressed==1||pressed==6))||
+        if(writing.childPending||WritingDraft::pageAction(pressed)||(writing.floating&&(pressed==1||pressed==6))||
            (writing.nested()&&(pressed==4||(pressed==1&&!writing.answer.empty())))){
           returnClick=GetTickCount64();
           returnPoint={short(LOWORD(b)),short(HIWORD(b))};ClientToScreen(w,&returnPoint);
@@ -1961,6 +1987,13 @@ class Tip final:public EeveeCoreV1{
   }
   bool writingKey(WPARAM k,bool shift,bool ctrl,LPARAM flags){
     bool repeat=(flags&(1LL<<30))!=0;
+    if(writing.childPending){
+      if(!repeat&&!ctrl&&!shift){
+        if(k==VK_ESCAPE)resolveChild(WritingDraft::cancelChild,false);
+        else if(k==VK_RETURN)resolveChild(WritingDraft::createChild,false);
+      }
+      return true;
+    }
     if(writing.effort.expanded&&k==VK_ESCAPE){
       if(!repeat){writing.effort.expanded=false;refreshWriting();}
       return true;
@@ -2034,7 +2067,7 @@ class Tip final:public EeveeCoreV1{
     }
     if(shift&&k==VK_OEM_PERIOD){if(!repeat)submitWriting();return true;}
     if(shift&&k==VK_OEM_COMMA){
-      if(!repeat)pushDraft();return true;
+      if(!repeat)requestChild();return true;
     }
     if(!code.empty())return false;
     if(k==VK_BACK){
@@ -2320,6 +2353,13 @@ class Tip final:public EeveeCoreV1{
     if(!c||bypass||!acceptsEditor()||key.key>=256||(key.mods&(MOD_ALT|MOD_WIN)))return false;
     const auto k=key.key;
     const bool shift=key.shift(),ctrl=key.ctrl();
+    // Freeze the draft while the prompt is visible. Consume typing and
+    // draft shortcuts, but leave unrelated application shortcuts alone.
+    if(writing.childPending){
+      if(modifier(k))return false;
+      if(ctrl)return k==VK_RETURN||k=='V'||k=='G'||draftEditKey(k,ctrl,shift);
+      return !key.unbound||k==VK_RETURN||k==VK_ESCAPE||WritingDraft::symbol(k,shift)!=0;
+    }
     // Moving '<' or '>' frees the old punctuation in the prompt editor, but
     // must never send it down the command/submit path or leak it into the app.
     if(key.unbound)return writingCard()&&!ctrl&&!writingBusy()&&writing.answer.empty()&&WritingDraft::symbol(k,shift);
@@ -2358,6 +2398,7 @@ class Tip final:public EeveeCoreV1{
     const auto k=mapped.key;
     const bool shift=mapped.shift(),ctrl=mapped.ctrl(),repeat=(param&(1LL<<30))!=0;
     if(mapped.unbound){
+      if(writing.childPending)return true;
       addWriting(wstring(1,WritingDraft::symbol(k,shift)));return true;
     }
     if(!writing.active&&mapped.command())return repeat||startWriting(c);
