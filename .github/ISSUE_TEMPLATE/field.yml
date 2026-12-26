@@ -1,0 +1,29 @@
+name: 下一个输入框
+description: 说说你想让 EEVEE 在哪个软件里试哪句话，没装过也可以提。
+title: "[输入框] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        只要写出输入框和你的原话。不用先安装，也不需要上传截图。
+        **这里的内容会公开。** 请使用虚构数据，别贴账号、密钥、聊天记录、项目源码或真实终端输出。
+  - type: input
+    id: field
+    attributes:
+      label: 软件和输入框
+      description: 尽量具体到某个控件，方便复现。标题也可以写上软件名。
+      placeholder: 例如 Unity 的颜色框
+    validations:
+      required: true
+  - type: textarea
+    id: intent
+    attributes:
+      label: 你会怎么说？
+      placeholder: 例如 想要夏天晚霞那种温柔的橘粉色
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 你希望它填什么？试过的话，实际得到了什么？（选填）
+      placeholder: 例如 想直接得到能填进颜色框的十六进制色值。现在得到的是一段颜色描述。
