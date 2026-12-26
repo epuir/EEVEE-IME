@@ -312,6 +312,9 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-samples"){
+            await CheckTerminalSamples();await CheckTerminalPreviewWindow();w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="favorite-names"){
             await CheckFavoriteNames();w.Close();app.Shutdown(0);return;
           }
@@ -366,6 +369,7 @@ namespace EeveeIme{
           CheckCommandLength();
           CheckEffects();
           CheckEffectLibrary();
+          await CheckTerminalSamples();
           await CheckFavoriteNames();
           CheckCocosFocus();
           Assert(panel.Get<Button>("Pinyin").FontWeight==FontWeights.SemiBold&&

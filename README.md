@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.76.0/EEVEE-Setup-2.76.0.exe">↓ 下载 Windows 安装包 · 2.76.0</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.76.0">更新说明与校验值</a>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.83.20/EEVEE-Setup-2.83.20.exe">↓ 下载 Windows 安装包 · 2.83.20</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.20">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
   &nbsp; · &nbsp; <a href="#从源码构建">从源码构建</a>
 </p>
@@ -32,7 +32,19 @@
 > [!IMPORTANT]
 > 全新安装默认使用 Codex，开启停顿补全和指令附图，会消耗登录账号的额度。普通打字停顿时可能向 OpenAI 发送输入和相关前文，不自动截图。提交 AI 指令时可能附上当前应用的完整窗口截图，已识别的浏览器地址栏只发文字。可在「AI 能力 → 系统补全与指令」分别关闭，或在提交前切到「仅文字」。升级保留已有设置。
 
-## 2.76.0 · 伊布小屋
+## 2.83.20 · 试试视频里的六个桌面特效
+
+安装后打开 **伊布小屋 → 终端任务中心 → 当前**。空闲时直接显示示例，已有任务时点「使用示例」。无需登录模型服务。
+
+<p align="center">
+  <img src="docs/terminal-samples.png" width="660" alt="终端任务中心里的六个桌面特效示例">
+</p>
+
+- 先试 **窗沿接雨**。点卡片预览脚本，点「运行」并确认。拖动「风力」和「积水厚度」，观察雨水如何沿窗口滴落。
+- 再试 **鼠标光影、彩虹粒子、像素滤镜、猩猩双人舞、鼠标扫雪**。预览时也能只收藏，稍后在「收藏」里启动。
+- 要停止效果，在「当前」选中它并点「关闭任务」。关闭任务中心后效果仍会继续。像素滤镜会在本机读取屏幕像素，录屏或共享时可能显示原画面。[使用说明](docs/guide.md#桌面特效示例)
+
+## 伊布小屋
 
 单击托盘伊布，回到新版控制中心。首页能看到最近在做的事，点任务就能检查伊布记住了什么。只想打字时，在目标输入框按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>J</kbd> 直接打开独立输入面板。
 

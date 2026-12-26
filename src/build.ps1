@@ -60,6 +60,9 @@ if($Bench){
  $opts+="/resource:$PSScriptRoot\Main.xaml,Main.xaml"
  $opts+="/resource:$PSScriptRoot\Discussion.xaml,Discussion.xaml"
   $opts+="/resource:$PSScriptRoot\TerminalCenter.xaml,TerminalCenter.xaml"
+ foreach($sample in 'Rain','Light','Dust','Pixel','Dance','Snow'){
+  $opts+="/resource:$PSScriptRoot\Samples\$sample.txt,Samples.$sample.txt"
+ }
  $opts+="/win32manifest:$PSScriptRoot\app.manifest"
 }
 $opts+="/out:$exe"

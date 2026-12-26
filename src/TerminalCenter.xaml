@@ -271,6 +271,10 @@
    </StackPanel>
    <ScrollViewer Name="Guide" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="30,20">
+     <TextBlock Text="桌面特效示例" FontWeight="SemiBold" FontSize="18"/>
+     <TextBlock Text="点选预览，确认后运行。无需联网，也可以先收藏。" TextWrapping="Wrap" Margin="0,5,0,8" Foreground="{DynamicResource Muted}"/>
+     <UniformGrid Name="SampleList" Columns="2" Margin="-4,0,-4,0"/>
+     <TextBlock Text="在「当前」里点「关闭任务」停止效果。只关闭任务中心，效果会继续运行。" TextWrapping="Wrap" Margin="0,8,0,16" Foreground="{DynamicResource Muted}"/>
      <TextBlock Text="从终端开始" FontWeight="SemiBold" FontSize="18"/>
      <TextBlock Text="在 CMD 或 PowerShell 里用 EEVEE 生成命令。先核对内容，再按回车运行。也可以打开「最近」查看原命令、收藏或运行。" TextWrapping="Wrap" Margin="0,6,0,14" Foreground="{DynamicResource Muted}"/>
      <Border Background="{DynamicResource Ink}" CornerRadius="11" Padding="20,14" TextElement.Foreground="White">

@@ -59,6 +59,7 @@ namespace EeveeIme {
       tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
       records=Get<ListBox>("Records");
       InitRename();
+      InitSamples();
       records.SelectionChanged+=(s,e)=>{if(!loadingRecords)ShowRecord();};
       records.AddHandler(Button.ClickEvent,new RoutedEventHandler((s,e)=>{
         if(page==Page.Favorites&&e.OriginalSource is Button button&&button.Name=="QuickReplay"&&
