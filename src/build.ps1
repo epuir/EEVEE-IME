@@ -37,6 +37,7 @@ foreach($ref in (Get-ChildItem -LiteralPath "$dir\runtime" -Filter '*.dll' | Whe
  $opts+="/r:$($ref.FullName)"
 }
 $opts+="/resource:$PSScriptRoot\phrases.tsv,phrases.tsv"
+$opts+="/resource:$PSScriptRoot\everyday.txt,everyday.txt"
 $opts+="/resource:$PSScriptRoot\grammar.txt,grammar.txt"
 $opts+="/resource:$PSScriptRoot\..\native\Shortcuts.inc,Shortcuts.inc"
 $opts+="/resource:$PSScriptRoot\writing.txt,writing.txt"
@@ -66,7 +67,7 @@ if($Bench){
  $opts+="/win32manifest:$PSScriptRoot\app.manifest"
 }
 $opts+="/out:$exe"
-$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs')) } | ForEach-Object { $_.FullName })
+$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs','MixedPinyin.cs','PinyinSuggestions.cs')) } | ForEach-Object { $_.FullName })
 & $csc @opts
 if($LASTEXITCODE -ne 0){throw 'Compile error'}
 Copy-Item -LiteralPath "$PSScriptRoot\App.config" -Destination "$exe.config" -Force

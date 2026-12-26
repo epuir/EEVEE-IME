@@ -169,6 +169,14 @@ namespace EeveeIme{
       raw=raw.Trim();var result=new List<Candidate>();string key=Normalize(raw);ctx=ctx.Trim();
       full=UsesSyllables(key,full);
       if(key.Length==0||pins!=null&&(full||engine==null||!engine.ValidPins(key,pins)))return result;
+      ct.ThrowIfCancellationRequested();
+      // Cache only the decoder's local page. Personal dictionaries, pinned
+      // letters, pagination, per-app learning and task ranking stay live.
+      bool plain=engine!=null&&pins==null&&raw==key&&key.Length<=48&&key.All(c=>c>='a'&&c<='z')&&
+        !custom.ContainsKey(key)&&(full||!custom.Keys.Any(k=>k.Length>=4&&key.Contains(k)));
+      var pages=plain?engine.PagesFor(ctx):null;
+      string pageKey=full?"+"+key:key;
+      if(pages!=null&&pages.TryRead(pageKey,out var hit))return hit;
       Action<string,string> add=(text,kind)=>{
         if(!ReverseLexicon.Accept(pins,text)||string.IsNullOrWhiteSpace(text)||result.Any(x=>x.Text==text))return;
         result.Add(new Candidate{Text=text,Kind=kind,Number=(result.Count+1).ToString()});
@@ -253,7 +261,11 @@ namespace EeveeIme{
           add(alternative.Text,"快选");
       }
       if(result.Count==0&&pins==null)add(raw,"原文");
-      return Page(result);
+      if(plain)engine.SuggestSpellings(result,key,full,ctx.Length>0,ct);
+      ct.ThrowIfCancellationRequested();
+      var page=Page(result);
+      pages?.Remember(pageKey,page);
+      return page;
     }
   }
 }

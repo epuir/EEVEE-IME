@@ -16,7 +16,7 @@ namespace EeveeIme {
       public bool Noun;
     }
     readonly Dictionary<string,List<Entry>> forms=new Dictionary<string,List<Entry>>();
-    public ReverseLexicon(Dictionary<char,string> initials){
+    public ReverseLexicon(Dictionary<char,string> initials,Action<string> frequent=null){
       using(var zip=new GZipStream(typeof(ReverseLexicon).Assembly.GetManifestResourceStream("words.tsv.gz"),CompressionMode.Decompress))
       using(var file=new StreamReader(zip,Encoding.UTF8)){
         for(string line;(line=file.ReadLine())!=null;){
@@ -27,7 +27,9 @@ namespace EeveeIme {
             key[i]=options[0];
           }
           if(!valid)continue;
-          var e=new Entry{Word=word,Noun=row[2]=="1",Weight=Math.Log(1+int.Parse(row[1]))};
+          int frequency=int.Parse(row[1]);
+          var e=new Entry{Word=word,Noun=row[2]=="1",Weight=Math.Log(1+frequency)};
+          if(frequency>=300)frequent?.Invoke(word);
           Add(new string(key),e);
           // One alternate pronunciation at a time avoids a cross product.
           for(int k=0;k<key.Length;k++){

@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [下载 Windows 安装包 2.83.25](https://github.com/epuir/EEVEE-IME/releases/download/v2.83.25/EEVEE-Setup-2.83.25.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.25) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
 
-本手册对应 **EEVEE 输入法 2.83.25**。截图使用演示任务和示例设置。下文的构建、打包和测试命令均从仓库根目录运行。
+本手册对应 **EEVEE 输入法 2.83.26 源码**。截图使用演示任务和示例设置。下文的构建、打包和测试命令均从仓库根目录运行。
 
 | 想做什么 | 相关章节 |
 | --- | --- |
@@ -114,6 +114,10 @@
 | `nihaosj` | ni hao s j | 你好世界 |
 | `nhshijie` | n h shi jie | 你好世界 |
 | `woxiangqly` | wo xiang q l y | 我想去旅游 |
+
+试试 llq（浏览器）、dkwx（打开微信）、bwkanyixia（帮我看一下）或 chongxinaz（重新安装）。打错、漏打、多打或颠倒字母时，本地词库会尝试给出纠错候选。较长的常用全拼最多容忍两处错键，有歧义时请查看后面的候选。指定分词边界或锁字时不做模糊纠错。
+
+伊布在内存中缓存最近用过的本地候选。上下文变化时会重新计算相关候选，个人词典和选词习惯仍即时生效。快打时，按空格、数字、逗号或句号确认后，可以直接继续下一段拼音。
 
 有歧义时可以用单引号指定边界，例如 `xi'an`。想逐字按首字母输入或锁字时，在候选框按 `Tab` 进入「简拼」，再按一次回到「混拼」。独立面板用 `Ctrl + M` 切换。
 
@@ -563,7 +567,7 @@ Windows 注册的入口本身保持稳定。只有未来更换入口或接口不
 ```powershell
 python .\src\prepare.py
 .\native\package.ps1
-.\outputs\EEVEE-Setup-2.83.25.exe
+.\outputs\EEVEE-Setup-2.83.26.exe
 ```
 
 安装程序在两个架构的组件全部就绪后，以同目录原子替换发布 `EeveeLive.v1`。运行中的入口仅加载同目录、名称匹配版本标识的组件。若新文件缺失或接口不符，当前输入框保留工作中的版本。验证版本切换时，先保留一份包含旧版清单和组件的构建目录，再生成有输入逻辑改动的新包，运行 `.\native\Test-Refresh.ps1 -Previous <旧构建目录>`。测试使用临时目录，不修改已安装的版本。

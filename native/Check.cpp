@@ -8,6 +8,7 @@
 #include "Writing.h"
 #include "Reply.h"
 #include "FieldEdit.h"
+#include "PinyinAhead.h"
 #include <cstdio>
 #include <initializer_list>
 #include <stdexcept>
@@ -1331,8 +1332,57 @@ void draftCaretChecks(Check check){
   check(draft.moveLine(VK_END)&&draft.caret()>0&&draft.caret()<draft.body.size()&&
         draft.moveLine(VK_HOME)&&draft.caret()==0,"End then Home stays on the first wrapped line");
 }
+// No server, real editor, key events or sleeps: delay page 1 until the
+// entire subsequent burst has been recorded, then consume one word per reply.
+static int pinyinAheadChecks(){
+  using Result=PinyinAhead::Result;
+  int errors=0;
+  auto check=[&](bool ok,const char* name){
+    if(!ok)++errors;
+    printf("%s %s\n",ok?"OK":"FAIL",name);
+  };
+  PinyinAhead pending;
+  auto hold=[&](WPARAM key){return pending.press(key,true,true)==Result::Held;};
+  auto spell=[&](const wstring& spelling){
+    for(auto ch:spelling)if(!hold(towupper(ch)))return false;
+    return true;
+  };
+  auto match=[&](const wstring& spelling,int row,wchar_t suffix=0){
+    if(pending.empty())return false;
+    auto next=pending.take();
+    return next.code==spelling&&next.row==row&&next.suffix==suffix;
+  };
+  check(pending.press('N',true,false)==Result::Pass&&pending.press(VK_SPACE,true,false)==Result::Pass&&
+    pending.press(VK_ESCAPE,true,true)==Result::Pass&&pending.press(VK_TAB,true,true)==Result::Pass&&
+    pending.press(VK_BACK,true,true)==Result::Pass&&pending.empty(),
+    "ordinary spelling, shortcuts and editing the first spelling pass through");
+  check(spell(L"shi")&&hold('2')&&spell(L"jie")&&hold(VK_SPACE)&&spell(L"ni")&&
+    match(L"shi",1)&&match(L"jie",0)&&match(L"ni",-1)&&pending.empty(),
+    "two quick confirmations keep the requested row and leave the last spelling uncommitted");
+  check(spell(L"nihao")&&hold(VK_OEM_COMMA)&&spell(L"shijie")&&hold(VK_OEM_PERIOD)&&
+    match(L"nihao",0,L'，')&&match(L"shijie",0,L'。')&&pending.empty(),
+    "each punctuation mark stays attached to its own confirmation");
+  check(spell(L"xi")&&hold(VK_OEM_7)&&spell(L"am")&&hold(VK_BACK)&&spell(L"n")&&
+    hold('3')&&hold(VK_BACK)&&hold('2')&&match(L"xi'an",1),
+    "backspace edits the newest pending word or undoes just its confirmation");
+  check(spell(L"abc")&&hold(VK_BACK)&&hold(VK_BACK)&&hold(VK_BACK)&&pending.empty()&&
+    pending.press(VK_OEM_7,false,true)==Result::Pass,
+    "removing the last letter restores the original composition");
+  check(spell(L"nihao")&&hold('2')&&spell(L"ma")&&pending.letters()==L"nihaoma"&&
+    pending.press(VK_SPACE,true,false)==Result::Pass,
+    "manual confirmation after a failed reply still targets the unresolved word");
+  pending.clear();
+  check(pending.empty()&&pending.letters().empty(),"cancellation clears letters and confirmation metadata");
+  check(spell(wstring(PinyinAhead::maxLetters,L'a'))&&pending.press('B',true,true)==Result::Full&&
+    hold('1')&&match(wstring(PinyinAhead::maxLetters,L'a'),0),"bounded spellings do not overwrite a word");
+  for(size_t i=0;i<PinyinAhead::maxWords;++i){hold('X');hold('1');}
+  check(pending.press('Y',true,true)==Result::Full&&pending.letters()==wstring(PinyinAhead::maxWords,L'x'),
+    "bounded queue preserves its existing confirmations");
+  return errors?1:0;
+}
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
+  if(argc==2&&!wcscmp(argv[1],L"--pinyin-ahead"))return pinyinAheadChecks();
   if(argc==2&&!wcscmp(argv[1],L"--long-draft")){
     int errors=0;
     auto check=[&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);};

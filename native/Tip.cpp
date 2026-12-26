@@ -5,6 +5,7 @@
 #include "Writing.h"
 #include "Reply.h"
 #include "FieldEdit.h"
+#include "PinyinAhead.h"
 HINSTANCE instance=nullptr;
 volatile LONG objects=0;
 BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID){
@@ -485,8 +486,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   }
   bool finishSpelling(){
     if(code.empty())return true;
-    if(!writing.active)return commit(code);
-    if(!writing.append(code)){note=WritingDraft::tooLong;show();return false;}
+    auto literal=code+ahead.letters();
+    if(!writing.active)return commit(move(literal));
+    if(!writing.append(literal)){note=WritingDraft::tooLong;show();return false;}
     finishWord();refreshWriting();return true;
   }
   // Modifier keys are never language shortcuts by themselves. Caps Lock
@@ -737,6 +739,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   ULONGLONG since=0,lastLaunch=0,queueUntil=0,lastTry=0;
   int queued=-1;
   wchar_t queuedSuffix=0;
+  PinyinAhead ahead;
   int px(int x)const{return MulDiv(x,scale,96);}
   RECT settingsBox(HWND w)const{
     RECT area={};GetClientRect(w,&area);
@@ -778,6 +781,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     writing.effort.running=false;
   }
   void clear(){
+    ahead.clear();
     cancelReturn();stopPage();stopTerminal();returnClick=0;
     if(writing.active&&popup){
       WritingWindows::observe(popup,false);
@@ -1031,7 +1035,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     int modeEnd=width-(allowHelper?78:10);
     // Always keep the most recently typed letters in view.
     auto inputFont=font(18,700,L"Segoe UI");auto previous=SelectObject(mem,inputFont);
-    const auto input=writing.active?writing.heading()+code:code;
+    auto input=writing.active?writing.heading()+code:code;
+    if(!ahead.empty())input+=(ahead.words.size()>1?L" … ":L"  ")+ahead.words.back().code;
     auto spelling=input;SIZE measured={};
     if(GetTextExtentPoint32W(mem,input.data(),int(input.size()),&measured)&&measured.cx>px(modeEnd-126)){
       size_t offset=0;
@@ -1230,7 +1235,28 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(i<0||i>=int(choices.size())||choices[i].empty())return;
     auto choice=choices[i];
     auto text=choice;if(suffix)text+=suffix;
-    commit(move(text),move(choice));
+    if(ahead.empty()){commit(move(text),move(choice));return;}
+    // Commit only the spelling which owns this response. A TSF edit can
+    // change the document, even when the application HWND stays the same.
+    if(!originalDocument()){if(writing.active)floatWriting();else clear();return;}
+    const auto doc=context;
+    const bool draft=writing.active;
+    PinyinAhead pending;
+    pending.words.swap(ahead.words);
+    bool accepted=commit(move(text),move(choice));
+    if(stopped||!sameFocus()||writing.active!=draft||writing.floating||disabled(doc.Get()))return;
+    if(!accepted||!code.empty()){
+      if(context==doc&&!code.empty()&&ahead.empty())ahead.words.swap(pending.words);
+      return;
+    }
+    // Restart through the normal first-letter path, with fresh caret,
+    // prefix, learning scope and draft guards. No simulated keyboard input.
+    if(!draft&&(context||!begin(doc.Get())))return;
+    if(context!=doc||!originalDocument()){if(draft)floatWriting();else clear();return;}
+    auto next=pending.take();
+    ahead.words.swap(pending.words);
+    code=move(next.code);
+    request(L'q',true,&next);
   }
   bool commit(wstring text,wstring chosen=L"",bool finalWriting=false){
     if(writing.editPending||(finalWriting&&(writing.nested()||!parents.empty())))return false;
@@ -1278,6 +1304,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   // The prompt owns a normal pinyin sub-composition. Finishing one word
   // must not release the TSF context, write to the host, or train habits.
   void finishWord(){
+    ahead.clear();
     stop();stopMotion();endSelection();pins.clear();resetPages();
     choices.clear();code.clear();note.clear();source.clear();selected=0;
     lastFooter.clear();widthDip=480;rowsPresented=false;
@@ -1328,7 +1355,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!code.empty()){
       // Preserve the unconfirmed pinyin but never deliver a queued choice
       // from a control that is no longer the active input target.
-      writing.spelling=code;
+      writing.spelling=code+ahead.letters();
       finishWord();
     }
     refreshWriting();
@@ -1620,6 +1647,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   }
   void submitWriting(){
     if(writingBusy()||!writing.answer.empty()||writing.choosingPictures)return;
+    if(!ahead.empty()){note=L"请先确认正在拼写的文字";show();return;}
     if(!sameFocus()||disabled(context.Get())){floatWriting();return;}
     const bool withPreview=writing.terminalControls()&&writing.terminalMode==1;
     if(withPreview&&!writing.terminalReady()){
@@ -2203,7 +2231,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
           show();
         }else request(L'g');
       }else if(!repeat&&k==VK_RETURN){
-        auto literal=writing.withSpelling(code);
+        auto literal=writing.withSpelling(code+ahead.letters());
         if(writing.nested())popDraft(&literal);
         else commit(literal.empty()?L"<":L"<"+literal+L">",L"",true);
       }
@@ -2387,12 +2415,13 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         streamed=partial;
         source=response.substr(2,split-2);
         choices=move(result);selected=0;note.clear();
-        if((firstPage||paging)&&response[0]==L'*'&&(!cloud||learnableField||writing.active))
+        if(ahead.empty()&&(firstPage||paging)&&response[0]==L'*'&&(!cloud||learnableField||writing.active))
           autoDue=GetTickCount64()+(cloud?600:380);
         if(follow){turnPage(1);return;}
         if(choose>=0&&choose<int(choices.size())&&!choices[choose].empty()){
           chooseCandidate(choose,suffix);return;
         }
+        if(choose>=0&&!ahead.empty())note=L"没有这个候选，请先选当前词";
       }else note=L"暂无候选，"+keyLabel(Shortcut::Raw)+L" 保留原文";
     }
     show();SetTimer(popup,1,partial?18:autoDue?45:140,nullptr);
@@ -2424,7 +2453,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(epoch&&SUCCEEDED(hr)&&SUCCEEDED(result)&&s->prefixRead)prefix=move(s->prefix);
     return true;
   }
-  void request(wchar_t op,bool typing=false){
+  void request(wchar_t op,bool typing=false,const PinyinAhead::Word* pending=nullptr){
     bool basic=op==L'q';
     bool hold=basic&&typing&&allowHelper&&pins.empty();
     stop(hold);
@@ -2488,7 +2517,10 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       }
     }
     since=GetTickCount64();lastTry=0;
-    if(basic)note=preview.empty()&&choices.empty()?L"正在拼写…":L"";
+    if(basic&&pending&&pending->row>=0){
+      queued=pending->row;queuedSuffix=pending->suffix;queueUntil=since+800;
+      note=L"正在等待候选…";
+    }else if(basic)note=preview.empty()&&choices.empty()?L"正在拼写…":L"";
     else if(op==L'p')note=L"正在生成新候选…";
     else if(!cloud&&op==L'r')note=L"本机千问正在尝试其他说法…";
     else if(op!=L'a'){
@@ -2502,7 +2534,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       else if(!recent.empty())note+=L" · 上屏"+to_wstring(recent.size())+L"字";
       note+=L"    "+keyLabel(Shortcut::Confirm)+L"选词";
     }
-    show();SetTimer(popup,1,18,nullptr);tick();
+    // Local pages can already be cached. Use the shorter poll only during
+    // a pending spelling request, without changing cloud or idle timers.
+    show();SetTimer(popup,1,basic?USER_TIMER_MINIMUM:18,nullptr);tick();
   }
   bool wants(ITfContext* c,const Stroke& key){
     if(!c||bypass||!acceptsEditor()||key.key>=256)return false;
@@ -2565,7 +2599,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       // A draft owns its text. Never pass a direct letter through to the
       // editor behind the card, even with a partially spelled word.
       const wchar_t ch=shift!=capsLock()?wchar_t(k):wchar_t(k-'A'+L'a');
-      addWriting(code+ch);return true;
+      addWriting(code+ahead.letters()+ch);return true;
     }
     if(writing.active&&writingKey(k,shift,ctrl,param))return true;
     if(query!=L"settings"&&(k==VK_F2||k==VK_F3||(selecting&&(k==VK_ESCAPE||k==VK_LEFT||k==VK_RIGHT||
@@ -2585,6 +2619,17 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return true;
     }
     if(query==L"settings")return true;
+    if(!ctrl&&!shift){
+      const bool waiting=queued>=0&&querying(L'q');
+      auto result=ahead.press(k,full,waiting);
+      if(result!=PinyinAhead::Result::Pass){
+        if(result==PinyinAhead::Result::Full)note=L"请先确认这段文字";
+        else if(k>='A'&&k<='Z')onLetter();
+        show();
+        if(waiting&&channel.connected())tick();
+        return true;
+      }
+    }
     if(k==VK_PRIOR||k==VK_NEXT||k==VK_OEM_MINUS||k==VK_OEM_PLUS){
       if(!repeat)turnPage(k==VK_PRIOR||k==VK_OEM_MINUS?-1:1);
       return true;
@@ -2596,7 +2641,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       else if(code.empty())clear();else request(L'q',true);return true;
     }
     if(k==VK_TAB){if(!repeat){pins.clear();full=!full;request(L'q');}return true;}
-    if(k==VK_RETURN){commit(code);return true;}
+    if(k==VK_RETURN){commit(code+ahead.letters());return true;}
     if(k==VK_UP||k==VK_LEFT||k==VK_DOWN||k==VK_RIGHT){
       if(preview.empty()&&!choices.empty()){
         stop();note.clear();int n=int(choices.size());
@@ -2613,7 +2658,10 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
          (!preview.empty()||i>=int(choices.size())||towlower(query[0])!=L'q'||!prefix.empty()||!recent.empty()||
           (channel.connected()&&(k==VK_SPACE||k==VK_OEM_COMMA||k==VK_OEM_PERIOD)))){
         queuedSuffix=k==VK_OEM_PERIOD?L'。':k==VK_OEM_COMMA?L'，':0;
-        queued=i;queueUntil=GetTickCount64()+800;note=L"正在等待候选…";show();return true;
+        queued=i;queueUntil=GetTickCount64()+800;note=L"正在等待候选…";show();
+        // A local reply may already be in the pipe before the next timer tick.
+        if(querying(L'q')&&channel.connected())tick();
+        return true;
       }
       if(i<int(choices.size())&&!choices[i].empty()){
         chooseCandidate(i,k==VK_OEM_PERIOD?L'。':k==VK_OEM_COMMA?L'，':0);
@@ -2621,7 +2669,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return true;
     }
     if(!context&&!begin(c))return false;
-    if(code.size()>=76){note=L"请先确认这段文字";show();return true;}
+    if(code.size()>=PinyinAhead::maxLetters){note=L"请先确认这段文字";show();return true;}
     if(!pins.empty())pins+=L'.';
     onLetter();
     code+=k==VK_OEM_7?L'\'':wchar_t(L'a'+(k-'A'));request(L'q',true);return true;

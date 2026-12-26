@@ -65,7 +65,8 @@ namespace EeveeIme {
       IndexPhrases();
       Grammar=new Grammar(readings);
       WritingGrammar=new Grammar(readings,true);
-      reverse=new ReverseLexicon(initials);
+      IndexEveryday();
+      reverse=new ReverseLexicon(initials,IndexFrequent);
       enders="。？！，～".Select(c=>(long)Id(c)).ToArray();
       if(!SetDllDirectory(Path.Combine(Root,"runtime")))throw new IOException("模型运行库路径无效");
       using(var opt=new SessionOptions()){
@@ -165,7 +166,7 @@ namespace EeveeIme {
       if(cache!=null)cache.Dispose(); cache=null;count=0;position=0;
       previous="";priorContext=null;current.Clear();
     }
-    public void Dispose(){Clear();run.Dispose();session.Dispose();}
+    public void Dispose(){Clear();simplePages.Clear();contextPages.Clear();pageContext=null;run.Dispose();session.Dispose();}
     static OrtValue Tensor<T>(T[] data,params long[] shape)where T:unmanaged{
       return OrtValue.CreateTensorValueFromMemory<T>(data,shape);
     }

@@ -601,6 +601,7 @@ namespace EeveeIme {
           }
           grammatical=shot==null?quick.FirstOrDefault(c=>c.Segments!=null):null;
           if(grammatical!=null&&op=='q')source="语法快选";
+          if(op=='q'&&quick.FirstOrDefault()?.Kind=="纠错")source="拼音纠错";
           priority=quick.Where(c=>c.Kind=="个人"||c.Kind=="语境").ToList();
           guesses=quick.Select(c=>Clean(c.Text)).Where(x=>x.Length>0&&x.Length<=260&&ReverseLexicon.Accept(pins,x)).ToList();
           if(shot==null&&pins==null&&grammatical==null&&(op=='a'||op=='g')&&!full&&snapshot.Quick!=null&&raw.Length>=5){
