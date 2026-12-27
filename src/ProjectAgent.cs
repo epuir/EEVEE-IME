@@ -26,23 +26,28 @@ namespace EeveeIme {
       const int MaxCalls=18,MaxChars=48000;
       ProjectContext project;
       readonly JavaScriptSerializer json=new JavaScriptSerializer();
-      readonly Dictionary<string,Item> files=new Dictionary<string,Item>();
-      readonly Dictionary<Item,string> fileIds=new Dictionary<Item,string>();
+      sealed partial class ProjectState {
+        internal bool SourcesIssued;
+        internal readonly Dictionary<string,Item> Files=new Dictionary<string,Item>();
+        internal readonly Dictionary<Item,string> FileIds=new Dictionary<Item,string>();
+        internal Item[] Catalog,Assets;
+        internal readonly List<string> ChoiceEvidence=new List<string>();
+        internal readonly HashSet<string> BriefNames=new HashSet<string>(StringComparer.Ordinal);
+      }
       readonly Func<string,GitIdentity.Choice[],CancellationToken,string> choose;
-      Item[] catalog,assets;
       int used;
       readonly List<string> evidence=new List<string>();
       internal string Evidence=>string.Join("；",evidence);
       void Note(string source,string detail){
-        string text=source+" "+detail;
+        string text=(choices?.Length>1?SelectedProject.Title+" / ":"")+source+" "+detail;
         if(evidence.Count<6&&text.Length<=140&&!evidence.Contains(text))evidence.Add(text);
       }
       // Per-command evidence only, not a cache. Keep the original, already
       // filtered lines so short search suggestions can be checked locally.
-      readonly List<string> choiceEvidence=new List<string>();
       internal string ChoiceEvidence(IEnumerable<string> originals){
+        if(!Available)return "";
         var terms=originals.Where(t=>!string.IsNullOrWhiteSpace(t)).ToArray();
-        return string.Join("\n",choiceEvidence.Where(t=>terms.Any(v=>Has(t,v))&&!DialogueBook.IsSensitive(t))
+        return string.Join("\n",scope.ChoiceEvidence.Where(t=>terms.Any(v=>Has(t,v))&&!DialogueBook.IsSensitive(t))
           .Distinct().Take(8).Select(t=>t.Length<=400?t:Clip(t,terms.First(v=>Has(t,v)),400)));
       }
       internal int Calls{get;private set;}
@@ -50,15 +55,15 @@ namespace EeveeIme {
       internal readonly List<string> Trace=new List<string>();
 #endif
       readonly DialogueBook.ContactSession contact;
-      internal readonly object[] Tools;
-      internal sealed class Output {internal bool Ok;internal string Text;}
+      internal object[] Tools{get;private set;}
+      internal sealed class Output {internal bool Ok;internal string Text;internal byte[] Picture;}
       static object Tool(string name,string description,string required,params string[] properties){
         var fields=new Dictionary<string,object>();
         foreach(string spec in properties){
           if(spec==null)continue;
           int i=spec.IndexOf(' ');
           string key=spec.Substring(0,i);
-          fields[key]=new{type=key=="offset"||key=="line"?"integer":"string",description=spec.Substring(i+1)};
+          fields[key]=new{type=key=="offset"||key=="line"||key=="index"?"integer":"string",description=spec.Substring(i+1)};
         }
         return new{type="function",name,description,inputSchema=new{type="object",properties=fields,
           required=required.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries),additionalProperties=false}};
@@ -66,10 +71,10 @@ namespace EeveeIme {
       internal Agent(ProjectContext owner,Func<string,GitIdentity.Choice[],CancellationToken,string> picker=null,DialogueBook.ContactSession conversation=null){
         project=owner;choose=picker;contact=conversation;
         bool visual=contact!=null&&!contact.Explicit;
-        const string source="source 仅限 project_sources 返回的编号，例如 r1。省略或空串为所有来源";
+        const string source="source 仅限 project_sources 返回的当前项目完整编号。省略或空串为当前项目所有来源";
         const string page="offset 从 0 开始，续查时使用返回的 next";
         Tools=new[]{
-          Tool("project_sources","列出当前固定任务允许查询的来源编号及标签。无须知道绝对路径。",""),
+          Tool("project_sources","列出当前项目允许查询的来源编号及标签。无须知道绝对路径。",""),
           Tool("find_files","按文件名或目录片段找当前已保存项目中的文档、代码或表格。返回本轮 file 编号，可换关键词或翻页。资源可核对相对路径，asset 编号只可用于 cocos_assets，不可读二进制原文。","name","name 文件名或连续片段，不使用通配符",source,page),
           Tool("search_text","在已保存的代码、Word、Excel 等正文中搜索字面文本。大项目优先用 name 限定范围，或按 next 继续扫描。","text","text 关键词、字段或编号","name 可选文件名或目录片段，如 .xlsx",source,page),
           Tool("read_file","凭已返回的 file 编号读取项目原文，按行翻页或围绕字面关键词定位。","file","file f 开头的文件编号","line 起始行，从 1 开始","text 可选，定位出现此文本的行"),
@@ -103,48 +108,73 @@ namespace EeveeIme {
         }
       }
       static bool Has(string value,string key)=>string.IsNullOrEmpty(key)||value.IndexOf(key,StringComparison.OrdinalIgnoreCase)>=0;
-      string Source(ProjectLink root)=>"r"+(Array.IndexOf(project.links,root)+1);
+      string Source(ProjectLink root)=>Handle("r",Array.IndexOf(project.links,root)+1);
       ProjectLink Source(Args args){
         string id=args.Get("source");
         if(id=="")return null;
         return project.links.FirstOrDefault(l=>Source(l)==id)??throw new BadInput("请使用 project_sources 返回的来源编号");
       }
       internal bool IncludeSelectedWork;
-      object Sources()=>project.links.Select(l=>new{source=Source(l),label=l.Source,kind=l.Folder?"目录":"文件"}).ToArray();
+      object Sources()=>project.links.Select(l=>(object)new{source=Source(l),label=l.Source,kind=l.Folder?"目录":"文件"})
+        .Concat(project.pages.Select((page,i)=>new{page=Handle("w",i+1),label=page.Label,kind="网页快照",captured=page.Captured,
+          pictures=page.PictureCount,hasBrief=SelectedProject?.MaterialTask!=null&&page.Brief()!=null})).ToArray();
       internal Output Call(string tool,Dictionary<string,object> values,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
+        if(!Available)throw new InvalidOperationException(CodexText.Changed);
         if(++Calls>MaxCalls||used>=MaxChars)throw new InvalidOperationException("本次查询已达到检索上限，请缩小范围");
 #if CHECK
         Trace.Add(tool);
+        if(TestToolGuard!=null&&!TestToolGuard(tool,values))
+          return new Output{Ok=false,Text="本次测试未授权该查询。"};
 #endif
-        int previousEvidence=choiceEvidence.Count;
+        int previousEvidence=scope.ChoiceEvidence.Count;
+        byte[] picture=null;
+        string[] briefNames=null;
+        Action acceptContributors=null;
         object data;
         var a=new Args(values);
         bool ok=true;
         try{
+          if(MaterialDeclined)throw new BadInput("本轮未获子任务读取授权，请停止查询。");
           if(tool=="recent_chat")data=ReadContact(a);
           else{
-            SelectProject(tool,a);
-            if(contact!=null&&SelectedProject!=null&&contact.PreviousTask?.Id!=SelectedProject.Id)contact.Previous=null;
-            data=RunTool(tool,a,ct);
+            if(tool=="project_sources"&&a.Get("focus")!="")ValidateFocus(a);
+            SelectProject(tool,a,ct);
+            previousEvidence=scope.ChoiceEvidence.Count;
+            if(tool=="project_sources"&&a.Get("focus")!="")data=ResourceFocus(a,ct);
+            else if(tool=="read_task_image")data=ReadTaskPicture(a,out picture);
+            else if(tool=="read_task_brief")data=ReadTaskBrief(a,out briefNames);
+            else if(tool=="task_contributors")data=TaskContributors(a,ct,out acceptContributors);
+            else data=RunTool(tool,a,ct);
           }
         }catch(BadInput e){ok=false;data=e.Message;}
          catch(Exception e)when(Expected(e)||e is System.ComponentModel.Win32Exception){ok=false;data="本次读取失败，请调整范围或使用其他线索。";}
         ct.ThrowIfCancellationRequested();
-        string text=json.Serialize(new{data,remaining=Math.Max(0,MaxCalls-Calls)});
+        if(!Available)throw new InvalidOperationException(CodexText.Changed);
+        int remaining=Math.Max(0,MaxCalls-Calls);
+        string text=choices?.Length>1&&SelectedProject!=null?
+          json.Serialize(new{project=scope.Suffix,name=SelectedProject.Title,data,remaining}):json.Serialize(new{data,remaining});
         if(text.Length>10000||text.Length+used>MaxChars){ok=false;text="超出本轮资料长度，请缩小范围或按已有证据作答。";}
-        if(!ok)choiceEvidence.RemoveRange(previousEvidence,choiceEvidence.Count-previousEvidence);
+        if(!ok&&previousEvidence<scope.ChoiceEvidence.Count)
+          scope.ChoiceEvidence.RemoveRange(previousEvidence,scope.ChoiceEvidence.Count-previousEvidence);
         used+=text.Length;
         if(project!=null&&usedProject)project.Report="本次指令已查证 "+Calls+" 次";
-        return new Output{Ok=ok,Text=text};
+        if(ok&&tool=="project_sources"){
+          scope.SourcesIssued=true;
+          if(resourceFocus&&a.Get("focus")!="")scope.FocusIssued=true;
+        }
+        if(ok&&briefNames!=null)scope.BriefNames.UnionWith(briefNames);
+        if(ok&&SelectedProject?.MaterialTask!=null&&(briefNames!=null||scope.ChoiceEvidence.Count>previousEvidence))
+          scope.MaterialRead=true;
+        if(ok)acceptContributors?.Invoke();
+        return new Output{Ok=ok,Text=text,Picture=ok?picture:null};
       }
       object RunTool(string tool,Args a,CancellationToken ct){
         usedProject=true;
         project.Report="本次指令正在查证 · 第 "+Calls+" 次检索";
         switch(tool){
           case "project_sources":
-            // A multi-project selector receives only names. Wait until a
-            // single project is locked before revealing its recent activity.
+            // Comparison requests never need to combine private work history.
             if(IncludeSelectedWork&&SelectedProject!=null){
               IncludeSelectedWork=false;
               var recent=SelectedProject.Work?.Invoke(true);
@@ -153,6 +183,7 @@ namespace EeveeIme {
             return Sources();
           case "find_files":case "search_text":return Search(a,tool=="search_text",ct);
           case "read_file":return Read(a,ct);
+          case "read_task_page":return ReadTaskPage(a);
           case "cocos_assets":return CocosAssets(a,ct);
           case "spine_animations":return SpineAnimations(a,ct);
           case "git_log":return Log(a,ct);
@@ -162,19 +193,19 @@ namespace EeveeIme {
         }
       }
       Item[] Catalog(CancellationToken ct){
-        if(catalog!=null)return catalog;
+        if(scope.Catalog!=null)return scope.Catalog;
         project.analysis.Gate.Wait(ct);
         try{
-          catalog=project.Find(ct,true);
-          assets=project.analysis.Assets??Array.Empty<Item>();
-          metadata=project.analysis.Meta;
-          return catalog;
+          scope.Catalog=project.Find(ct,true);
+          scope.Assets=project.analysis.Assets??Array.Empty<Item>();
+          scope.Metadata=project.analysis.Meta;
+          return scope.Catalog;
         }
         finally{project.analysis.Gate.Release();}
       }
       string Id(Item entry){
-        if(!fileIds.TryGetValue(entry,out var id)){
-          id="f"+(files.Count+1);files[id]=entry;fileIds[entry]=id;
+        if(!scope.FileIds.TryGetValue(entry,out var id)){
+          id=Handle("f",scope.Files.Count+1);scope.Files[id]=entry;scope.FileIds[entry]=id;
         }
         return id;
       }
@@ -194,7 +225,7 @@ namespace EeveeIme {
         var source=Source(a);string name=a.Get("name",!content),key=content?a.Get("text",true):"";
         int offset=a.Number("offset");
         IEnumerable<Item> available=Catalog(ct);
-        if(!content)available=available.Concat(assets);
+        if(!content)available=available.Concat(scope.Assets);
         var candidates=available.Where(f=>(source==null||f.Root==source)&&Has(f.Name.Replace('\\','/'),name.Replace('\\','/')))
           .OrderByDescending(f=>Path.GetFileName(f.Path).Equals(name,StringComparison.OrdinalIgnoreCase))
           .ThenByDescending(f=>Has(f.Name,key)).ThenByDescending(f=>f.Explicit).ThenByDescending(f=>f.Updated).ToArray();
@@ -211,7 +242,7 @@ namespace EeveeIme {
             line=Array.FindIndex(lines,s=>Has(s,key)&&!ProjectDocuments.Sensitive(s));
             if(line<0)continue;
             excerpt=Clip(lines[line],key,240);
-            choiceEvidence.Add(excerpt);
+            scope.ChoiceEvidence.Add(excerpt);
           }
           string relative=content||item.NameOnly||Scene(item)?RelativeName(item):null;
           matches.Add(new{source=Source(item.Root),label=item.Source,file=item.NameOnly?null:Id(item),
@@ -228,7 +259,7 @@ namespace EeveeIme {
         return name.Replace('\\','/');
       }
       object Read(Args a,CancellationToken ct){
-        if(!files.TryGetValue(a.Get("file",true),out var item))throw new BadInput("请先查找文件并使用返回的编号");
+        if(!scope.Files.TryGetValue(a.Get("file",true),out var item))throw new BadInput("请先查找文件并使用返回的编号");
         var lines=Lines(item,ct);
         if(lines.Length==0)throw new BadInput("此文件不可读或无可用文本");
         int start=Math.Max(0,a.Number("line",1)-1);
@@ -245,7 +276,7 @@ namespace EeveeIme {
           if(!ProjectDocuments.Sensitive(line)){
             var excerpt=Clip(line,key,1000);
             text.Append(i).Append(" ").AppendLine(excerpt);
-            choiceEvidence.Add(excerpt);
+            scope.ChoiceEvidence.Add(excerpt);
           }
         }
         Note(item.Source,Path.GetFileName(item.Path)+" L"+(start+1)+"-"+i);

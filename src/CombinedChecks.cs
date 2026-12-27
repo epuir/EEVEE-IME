@@ -111,7 +111,7 @@ namespace EeveeIme {
           book.Enable(true);book.UseCodex(true);book.Apps(new[]{source});
           Assert(book.Create(Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TASK")),"Combined demo: isolated task");
           var roots=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_ROOTS").Split(';');
-          Assert(book.Bind(book.Snapshot().Active,roots,true),"Combined demo: bound test folders");
+          Assert(LinkSample(book,book.Snapshot().Active,roots,true),"Combined demo: bound test folders");
           var question=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TEXT");
           var caption=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_LABEL");
           var role=CommandField.Identify(source,FieldKind.Text,"","Edit",caption,false,false);

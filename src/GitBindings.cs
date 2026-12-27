@@ -21,13 +21,25 @@ namespace EeveeIme {
   }
 
   internal sealed partial class TaskBook {
+    // Reverse lookup for a verified commit author. A bare search name must
+    // be unique in both directions in this project, including qualifiers.
+    internal string ContributorName(TaskHint project,string account){
+      lock(sync){
+        if(project?.Files==null||!project.Current()||!ProjectApp("dingtalk.exe"))return null;
+        var directory=state.Projects.Find(p=>p.Id==project.Id)?.GitNames;
+        if(directory==null)return null;
+        var hits=directory.Where(b=>b.Account.Equals(account,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if(hits.Length!=1||!hits[0].Valid()||directory.Count(b=>b.Name==hits[0].Name)!=1)return null;
+        return hits[0].Name;
+      }
+    }
     // Only one exact association is returned. The encrypted project directory
     // is deliberately absent from TaskHint, topic summaries and tool menus.
     internal GitBinding FindBinding(TaskHint task,string label,out bool canRemember){
       canRemember=false;
       lock(sync){
-        if(task?.Files==null||!task.Current()||!state.Apps.Contains("dingtalk.exe")||!Allowed("dingtalk.exe"))return null;
-        var row=state.Items.Find(t=>t.Id==task.Id);
+        if(task?.Files==null||!task.Current()||!ProjectApp("dingtalk.exe"))return null;
+        var row=state.Projects.Find(t=>t.Id==task.Id);
         var key=GitBinding.From(label,"");
         var names=row?.GitNames.Where(b=>b.Name==key.Name).ToList();
         if(names==null)return null;
@@ -41,12 +53,10 @@ namespace EeveeIme {
     internal bool EditBinding(string projectId,GitBinding previous,GitBinding next,TaskHint fromPicker=null){
       lock(sync){
         if(closed||unreadable||projectId==null||next==null&&previous==null||next!=null&&!next.Valid())return false;
-        if(fromPicker==null){
-          if(!state.Pinned||state.Active!=projectId)return false;
-        }else if(!Allowed("dingtalk.exe")||!state.Apps.Contains("dingtalk.exe")||
-          fromPicker.Files==null||fromPicker.Id!=projectId||!fromPicker.Current())return false;
+        if(fromPicker!=null&&(!ProjectApp("dingtalk.exe")||
+          fromPicker.Files==null||fromPicker.Id!=projectId||!fromPicker.Current()))return false;
         var candidate=Clone(state);
-        var row=candidate.Items.Find(t=>t.Id==projectId);
+        var row=candidate.Projects.Find(t=>t.Id==projectId);
         if(row==null||row.Files.Count==0)return false;
         if(previous!=null&&row.GitNames.RemoveAll(b=>b.Same(previous))!=1)return false;
         if(next!=null){
@@ -77,7 +87,7 @@ namespace EeveeIme {
       }
       internal string[] LocalAuthors(CancellationToken ct){
         Index(ct);
-        return history.Select(e=>e.Author).Where(HistoryQuery.ValidAuthor).Where(name=>!DialogueBook.IsSensitive(name))
+        return scope.History.Select(e=>e.Author).Where(HistoryQuery.ValidAuthor).Where(name=>!DialogueBook.IsSensitive(name))
           .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n=>n,StringComparer.OrdinalIgnoreCase).ToArray();
       }
       string BindingKey(string input){

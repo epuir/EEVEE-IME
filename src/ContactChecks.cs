@@ -18,9 +18,9 @@ namespace EeveeIme {
         try{
           panel.taskBook=book;
           book.ConfigureTopics(true,true,true);
-          book.Create("测试项目");
-          var pin=book.Snapshot().Active;
-          DemoAgent(false,(c,s)=>book.Bind(pin,new[]{c,s},true),true);
+          var pin=book.CreateProject("测试项目");
+          DemoAgent(false,(c,s)=>Assert(book.Bind(pin,new[]{c,s},true),"DM: bind a library project without creating a task"),true);
+          Assert(!book.Snapshot().Pinned&&book.Snapshot().Items.Count==0,"DM: no pinned task required");
           book.ObserveCommand(app,"我在学习摄影");
           await book.Update(true);
           var log=book.Dialogues;
@@ -105,10 +105,10 @@ namespace EeveeIme {
             Assert((await Ask(RoutingPrompt,a=>Query(a,title))).Answer==a1.Answer&&
               (await Ask(RoutingPrompt,a=>Query(a,other))).Answer==a4.Answer&&picks==2,"Bindings: two same-name people resolve separately after restart");
             Assert(!body.Contains("ExampleTester")&&!body.Contains("工作室甲"),"Bindings: directory stays out of the initial prompt");
-            var accounts=restart.Snapshot().Items.Single(t=>t.Id==pin).GitNames;
+            var accounts=restart.Snapshot().Projects.Single(t=>t.Id==pin).GitNames;
             Assert(accounts.Count==2&&!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(folder,"dm-tests",TaskBook.FileName))).Contains("ExampleTester"),
               "Bindings: only manually chosen identities are in the encrypted project store");
-            Click("TaskButton");Click("GitManage");
+            Click("TaskButton");LibraryClick("ProjectGit");
             var selector=panel.Get<ComboBox>("GitAccount");
             var rows=panel.Get<ListBox>("GitNameRows");
             for(int i=0;i<120&&!panel.Get<Button>("GitSave").IsEnabled;i++)await Task.Delay(50);
@@ -134,21 +134,23 @@ namespace EeveeIme {
             var fresh=restart.ProjectsForCommand(app).Single();
             Assert(restart.FindBinding(fresh,"林知夏",out _)?.Account=="SecondTester","Bindings: add a manual association");
             Click("GitManage");Click("WorkBack");
-            var before=restart.Snapshot().Items.Single(t=>t.Id==pin).GitNames.Count;
+            var before=restart.Snapshot().Projects.Single(t=>t.Id==pin).GitNames.Count;
             await Ask(RoutingPrompt,a=>{
               var hits=Invoke(a,"git_log","author","ExampleTester","contact","ExampleTester");
               return Discussion.Tag+"姓名可直接匹配";
             });
-            Assert(picks==3&&restart.Snapshot().Items.Single(t=>t.Id==pin).GitNames.Count==before,"Bindings: direct match skips the picker and creates no mapping");
-            var files=restart.Snapshot().Items.Single(t=>t.Id==pin).Files;
-            restart.Create("隔离项目");
-            var second=restart.Snapshot().Active;
-            restart.Bind(second,files.Select(f=>f.Path),true);
+            Assert(picks==3&&restart.Snapshot().Projects.Single(t=>t.Id==pin).GitNames.Count==before,"Bindings: direct match skips the picker and creates no mapping");
+            var files=restart.Snapshot().Projects.Single(t=>t.Id==pin).Files;
+            var second=restart.CreateProject("隔离项目");
+            Assert(restart.EnableProject(pin,false)&&restart.Bind(second,files.Select(f=>f.Path),true),
+              "Bindings: switch the only permitted project without changing the topic");
             chosen="SecondTester";
             Assert((await Ask(RoutingPrompt,a=>Query(a,title))).Answer==a4.Answer&&picks==4,
               "Bindings: same author label in another project needs its own confirmation");
             foreach(var file in files)restart.Unbind(second,file.Path);
-            Assert(restart.Snapshot().Items.Single(t=>t.Id==second).GitNames.Count==0,"Bindings: unbinding the last project source drops its directory");
+            Assert(restart.Snapshot().Projects.Single(t=>t.Id==second).GitNames.Count==0&&
+              restart.Snapshot().Projects.Single(t=>t.Id==pin).GitNames.Count==before,
+              "Bindings: unbinding the last source drops only that project's directory");
           }
         }finally{panel.taskBook=original;client.TestCodex=previous;panel.TestAuthor=picker;toggle(false);}
       }

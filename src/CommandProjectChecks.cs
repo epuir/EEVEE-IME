@@ -21,7 +21,21 @@ namespace EeveeIme {
   internal static partial class Checks {
     const string RoutingPrompt="我想看一下他的提交";
     const string PhotoTopic="[{\"inputs\":[1],\"task\":0,\"title\":\"摄影入门\",\"summary\":\"想练习夜景摄影。\"}]";
+    static bool LinkSample(TaskBook book,string taskId,string[] paths,bool directory){
+      string project=book.CreateProject(book.Snapshot().Items.Single(t=>t.Id==taskId).Title,paths,directory);
+      return project!=null&&book.Select(taskId)&&book.SetCommandProject(taskId,project,true);
+    }
     static async Task CheckCommandProjects(ModelService client){
+      CheckProjectToolSelection();
+      CheckLibraryMigration();
+      await CheckTaskMaterialRouting(client);
+      await CheckTaskImageCommands(client);
+      await CheckAutomaticMaterials(client);
+      CheckTaskBriefStore();
+      CheckTaskBriefQueries();
+      await CheckTaskBriefGeneration();
+      await CheckTaskContributors(client);
+      CheckTaskBriefView();
       const string app="dingtalk.exe";
       var original=panel.taskBook;
       var previous=client.TestCodex;
@@ -30,13 +44,12 @@ namespace EeveeIme {
         try{
           panel.taskBook=book;
           book.ConfigureTopics(true,true,true);
-          book.Create("种植计划");
-          string other=book.Snapshot().Active;
+          string pin=book.CreateProject("示例项目");
+          string other=book.CreateProject("种植计划");
           string orchard=Directory.CreateDirectory(Path.Combine(dir,"orchard","client")).FullName;
           File.WriteAllText(Path.Combine(orchard,"Orchard.ts"),"export const trees = 35;");
           book.Bind(other,new[]{orchard},true);
-          book.Create("示例项目");
-          string pin=book.Snapshot().Active;
+          book.EnableProject(other,false);
           DemoAgent(false,(c,s)=>book.Bind(pin,new[]{c,s},true));
           book.ObserveCommand(app,"如何拍夜景");
           await book.Update(true);
@@ -68,13 +81,8 @@ namespace EeveeIme {
             book.Hint(app).Id==photo.Id&&!book.Snapshot().Items.Any(t=>t.Title=="音乐学习"),"Routing: no stray topic when the tool selected a project");
           client.TestCodex=(role,input,image,ct,progress)=>Task.FromResult("可以先练习音程");
           Assert((await panel.TestFollow(app,"我想学音乐")).EndsWith("可以先练习音程")&&client.TestAgent?.Trace.Count==0&&
-            book.Hint(app)?.Title=="音乐学习"&&book.Snapshot().Active==pin,"Routing: no project IO on ordinary conversation, automatic topic still changes");
-          Click("TaskButton");
-          var items=panel.Get<System.Windows.Controls.WrapPanel>("CommandProjectChoices");
-          var item=(System.Windows.Controls.CheckBox)items.Children[0];
-          item.IsChecked=true;
-          item.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-          Click("WorkBack");
+            book.Hint(app)?.Title=="音乐学习"&&!book.Snapshot().Pinned,"Routing: no project IO on ordinary conversation, automatic topic still changes");
+          book.EnableProject(other,true);
           var options=book.ProjectsForCommand(app);
           using(var restored=new TaskBook(dir,null))
             Assert(options.Length==2&&restored.ProjectsForCommand(app).Last().Id==other,"Routing: optional selection survives restart");
@@ -86,14 +94,15 @@ namespace EeveeIme {
             Invoke(agent,"find_files","name","Orchard").Contains("Orchard.ts")&&
             !agent.Call("project_sources",new Dictionary<string,object>{{"project","p1"}},CancellationToken.None).Ok&&
             !Invoke(agent,"find_files","name","BadgeShop").Contains("BadgeShop.ts"),"Routing: cannot cross projects in one tool session");
-          book.SetCommandProject(pin,other,false);
+          book.EnableProject(other,false);
           Assert(!agent.Available&&book.ProjectsForCommand(app).Length==1,"Routing: revoke optional access immediately");
           book.Exclude(app,true);
           Assert(book.ProjectsForCommand(app).Length==0&&(await panel.TestFollow(app,RoutingPrompt)).Contains("未获项目权限"),
             "Routing: excluded application cannot use the pin");
           book.Exclude(app,false);
           book.Select(null);
-          Assert(book.ProjectsForCommand(app).Length==0,"Routing: unpinning suspends access");
+          Assert(book.ProjectsForCommand(app).Single().Id==pin,"Routing: command tools without a pinned task");
+          await CheckLibraryComparison(book,client,pin,other);
         }finally{panel.taskBook=original;client.TestCodex=previous;}
       }
     }
@@ -160,20 +169,18 @@ namespace EeveeIme {
           bool sheet=Environment.GetEnvironmentVariable("EEVEE_SHEET_PROJECT")=="1";
           string other=null;
           if(compare){
-            book.Create("小岛种植");
-            other=book.Snapshot().Active;
+            other=book.CreateProject("小岛种植");
             var dir=Directory.CreateDirectory(Path.Combine(folder,"garden","client")).FullName;
             File.WriteAllText(Path.Combine(dir,"Orchard.ts"),"export const trees = 35;");
             Assert(book.Bind(other,new[]{dir},true),"Alternate isolated sample project");
           }
-          book.Create("春游4");
-          var pin=book.Snapshot().Active;
+          var pin=book.CreateProject("春游4");
           DemoAgent(false,(client,config)=>{
             string[] dirs={client,config,Directory.CreateDirectory(Path.Combine(folder,"spare","client")).FullName,
               Directory.CreateDirectory(Path.Combine(folder,"spare","config")).FullName};
             Assert(book.Bind(pin,dirs,true),"Four authorized sample roots");
           },secondAuthor:follow);
-          if(compare)Assert(book.SetCommandProject(pin,other,true),"Optional second project");
+          if(compare)Assert(book.ProjectsForCommand("dingtalk.exe").Length==2,"Second authorized project");
           book.ObserveCommand("dingtalk.exe","我在学习摄影，想先练习夜景构图");
           await book.Update(true);
           var before=book.Hint("dingtalk.exe");
@@ -200,7 +207,7 @@ namespace EeveeIme {
           if(compare)Assert(answer.Contains("35")&&agent.Trace.Any(t=>t=="read_file"||t=="search_text"),"Code read from the chosen alternative");
           else if(sheet)Assert(answer.Contains("29")&&answer.Contains("B2")&&answer.Contains("BadgePrices"),"Workbook value verified from selected project");
           else Assert(agent.Trace.Contains("git_log")&&answer.Contains("update")&&answer.Contains("initial"),"Both test commits found via git_log");
-          Assert(book.Snapshot().Active==pin&&book.Hint("dingtalk.exe").Id==before.Id,"Pin and conversation remain separate");
+          Assert(!book.Snapshot().Pinned&&book.Hint("dingtalk.exe").Id==before.Id,"Project and conversation remain separate");
           code=0;
         }catch(Exception e){Console.WriteLine(e.ToString());}
         finally{panel.Window.Close();app.Shutdown(code);}

@@ -16,26 +16,38 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.83.26.0")]
+[assembly: AssemblyVersion("2.95.0.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
       try{
         if(args.Length>0&&args[0]=="--task")return PanelApp.RequestTask(args);
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
+        if(args.Length==1&&args[0]=="--task-host"){
+#if CHECK
+          string root=Environment.GetEnvironmentVariable("EEVEE_HOST_CHECK_DIR");
+          if(string.IsNullOrEmpty(root)||!Guid.TryParseExact(Environment.GetEnvironmentVariable("EEVEE_TEST_INSTANCE"),"N",out _))return 5;
+#else
+          string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
+#endif
+          return TaskHost.Run(app,root);
+        }
 #if CHECK
         return Checks.Run(app);
 #else
         if(args.Length==2&&args[0]=="--resume-chat")return PanelApp.ResumeSavedTurn(args[1]);
         bool login=args.Length==1&&args[0]==TerminalLoginLink.Argument;
+        bool terminal=args.Length==1&&args[0]==TerminalLink.Argument;
         bool first,background=login||args.Contains("--ime"),restart=false;
         int code;
         var exe=Assembly.GetExecutingAssembly().Location;
         using(var guard=new Mutex(true,@"Local\EeveeIme_TS_221_B27D",out first))
         using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\EeveeIme_ShowTS_221_B27D")){
+          using var terminalSignal=new EventWaitHandle(false,EventResetMode.AutoReset,TerminalLink.SignalName);
           if(!first){
             if(login)return PanelApp.ForwardTerminalLogin();
-            if(!background)signal.Set();
+            if(terminal)terminalSignal.Set();
+            else if(!background)signal.Set();
             return 0;
           }
           var newFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
@@ -54,6 +66,7 @@ namespace EeveeIme{
           }
           var root=new PanelApp(newFolder,true);
           var handle=ThreadPool.RegisterWaitForSingleObject(signal,(o,t)=>app.Dispatcher.BeginInvoke(new Action(root.Reveal)),null,-1,false);
+          var terminalHandle=ThreadPool.RegisterWaitForSingleObject(terminalSignal,(o,t)=>app.Dispatcher.BeginInvoke(new Action(root.RevealTerminal)),null,-1,false);
           app.MainWindow=root.Window;
           new WindowInteropHelper(root.Window).EnsureHandle();
           root.StartIme();
@@ -66,9 +79,8 @@ namespace EeveeIme{
           };
           root.LastDiscussionClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           LongResultWindow.LastClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
-          root.EffectsChanged+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           deferred.Tick+=(s,e)=>{
-            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||root.RunningEffects||LongResultWindow.InUse)return;
+            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||LongResultWindow.InUse)return;
             deferred.Stop();
             try{
               if(!File.Exists(Path.Combine(Path.GetDirectoryName(exe),"EeveeLive.v1")))return;
@@ -79,9 +91,10 @@ namespace EeveeIme{
               }
             }catch(IOException){}catch(UnauthorizedAccessException){}catch(BadImageFormatException){}
           };
-          if(!background)root.Window.Show();
+          if(terminal)root.RevealTerminal();
+          else if(!background)root.Window.Show();
           code=app.Run();
-          deferred.Stop();handle.Unregister(null);
+          deferred.Stop();handle.Unregister(null);terminalHandle.Unregister(null);
         }
         if(restart)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe,"--ime"){
           WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true
@@ -126,16 +139,17 @@ namespace EeveeIme{
     readonly PanelMotion buddy;
     public PanelApp(string folder,bool enable){
       system=enable;
-      effects=new EffectHub(
 #if CHECK
-        preview:true,
-#endif
-        folder:folder);
+      // Existing isolated panel tests use a local non-rendering fixture.
+      effects=new EffectHub(preview:true,folder:folder);
       effects.CreateNamer=()=>{
         var writer=profile;
         return new FavoriteNaming(writer.Name(),(rules,input,ct)=>service.Chat(writer,rules,input,64,ct,
           canSend:()=>!closing&&writer==profile));
       };
+#else
+      effects=new TaskHostClient();
+#endif
       memory=new MemoryBook(folder);
       owner=new OwnerMemory(folder,enable);
       sites=new SiteMemory(folder);
@@ -145,6 +159,13 @@ namespace EeveeIme{
         Window=(Window)XamlReader.Load(stream);
       Get<Image>("InputBall").Source=EeveeArt.PokeBall;
       keys=Get<TextBox>("Keys");context=Get<TextBox>("Context");newKey=Get<TextBox>("NewKey");newText=Get<TextBox>("NewText");
+      new InternalIme(Window);
+      // Keep the raw spelling box, shortcut recorder, credentials, endpoints
+      // and numeric settings outside of ordinary composition.
+      foreach(var name in new[]{"ShortcutSearch","CodexThreadFilter","CodexSendBody","OwnerNickname","HabitSearch",
+          "WorkTitle","LibraryName","TaskSiteName","GitFilter","GitName","GitQualifier","TopicTitle",
+          "TopicSummary","TopicPreference","NewText"})
+        InternalIme.Allow(Get<TextBox>(name));
       choices=Get<ListBox>("Options");entries=Get<ListBox>("Entries");
       InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();InitSkins();
       if(system)RecentPages.UseCodex(profile.Codex());
@@ -153,10 +174,10 @@ namespace EeveeIme{
       Window.Deactivated+=(s,e)=>commandTarget=null;
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
-      // This hidden window also owns the dispatcher. Neither Alt+F4 on the
-      // panel nor an updater's WM_CLOSE should dispose a live task.
+      // The embedded view is only a client. Closing the panel cannot dispose
+      // tasks running on the host's dispatcher.
       Window.Closing+=(s,e)=>{
-        if(!effects.HasTasks&&!LongResultWindow.InUse)return;
+        if(!LongResultWindow.InUse)return;
         e.Cancel=true;
         if(Window.IsVisible)Window.Dispatcher.BeginInvoke(new Action(()=>{
           if(!closing&&Window.IsVisible)Window.Hide();
@@ -164,7 +185,7 @@ namespace EeveeIme{
       };
       Window.Closed+=(s,e)=>{
         if(system)RecentPages.UseCodex(false);
-        closing=true;effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
+        closing=true;CloseTerminalPage();effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
         PauseGlobalShortcuts();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(gate.Wait(0))engine?.Dispose();
@@ -238,7 +259,7 @@ namespace EeveeIme{
       RegisterStartupShortcuts();
       var menu=new Forms.ContextMenuStrip();
       menu.Items.Add("打开伊布小屋",null,(s,e)=>OpenCenter("HomePage"));
-      var terminal=menu.Items.Add("终端任务中心",null,(s,e)=>effects.Open());
+      var terminal=menu.Items.Add("终端任务中心",null,(s,e)=>RevealTerminal());
       menu.Opening+=(s,e)=>{
         int count=effects.RunningCount;
         terminal.Text=(count>0?"终端任务中心  ·  "+count+" 项运行中":"终端任务中心")+"    "+GlobalHint("Terminal");
@@ -257,9 +278,7 @@ namespace EeveeIme{
           tray.ShowBalloonTip(3500,"EEVEE 仍在运行","长结果仅保留在预览窗口中，请先复制所需内容并关闭预览。",Forms.ToolTipIcon.Info);
           return;
         }
-        if(!effects.HasTasks){Window.Close();return;}
-        effects.Open();
-        tray.ShowBalloonTip(3500,"EEVEE 仍在运行","请先在终端任务中心关闭所有任务，再退出输入法。",Forms.ToolTipIcon.Info);
+        Window.Close();
       });
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
@@ -366,7 +385,7 @@ namespace EeveeIme{
       full=p;
       foreach(string id in new[]{"Initials","Pinyin"}){
         bool active=(id=="Pinyin")==p;
-        B(id).Background=active?Brushes.White:Brushes.Transparent;
+        B(id).Background=active?SkinUI.Card:Brushes.Transparent;
         B(id).Foreground=active?SkinUI.Accent:SkinUI.Muted;
         B(id).FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
       }

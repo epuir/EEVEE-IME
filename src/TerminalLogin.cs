@@ -20,7 +20,7 @@ namespace EeveeIme {
     }
   }
 
-  internal sealed partial class TerminalCenter {
+  internal sealed partial class TerminalCenterView {
     EffectRecord loginTarget;
     void InitLogin(){
       foreach(string key in new[]{"LoginRecord","LoginCurrent"}){
@@ -29,7 +29,7 @@ namespace EeveeIme {
           var favorite=box.Tag as EffectRecord;
           box.IsChecked=favorite?.AtLogin==true;
           if(closed||libraryBusy||updating||loadingRecords||loginTarget!=null||renaming!=null||
-             favorite==null||!box.IsVisible||!box.IsEnabled||WindowState==WindowState.Minimized)return;
+             favorite==null||!box.IsVisible||!box.IsEnabled||!Visible)return;
           if(favorite.AtLogin){SaveLogin(favorite,false);return;}
           loginTarget=favorite;
           Label("LoginTitle").Text=favorite.Title;
@@ -50,7 +50,7 @@ namespace EeveeIme {
       }
       Get<Button>("CancelLogin").Click+=(s,e)=>EndLogin();
       Get<Button>("ConfirmLogin").Click+=(s,e)=>{
-        if(closed||loginTarget==null||!IsVisible||WindowState==WindowState.Minimized)return;
+        if(closed||loginTarget==null||!Visible)return;
         var target=loginTarget;
         EndLogin();
         SaveLogin(target,true);

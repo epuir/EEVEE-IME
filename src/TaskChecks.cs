@@ -77,9 +77,9 @@ namespace EeveeIme {
           int beforeRetiredRequest=requests;
           var refused=await panel.TestIme('t',"jlb","翻译原文",app:"code.exe");
           Assert(refused.StartsWith("!\t")&&requests==beforeRetiredRequest,"Retired requests cannot upload text or work memory");
-          Click("TaskButton");await Task.Delay(90);Snap("task-memory");
+          Click("TaskButton");Click("WorkspaceTasks");await Task.Delay(90);Snap("task-memory");
           Click("WorkBack");await Task.Delay(90);Snap("task-choose");
-          Click("TaskButton");
+          Click("TaskButton");Click("WorkspaceTasks");
           Box("WorkTitle").Text="战斗闪退排查";Click("WorkNew");
           Assert(book.Snapshot().Pinned&&book.Hint("code.exe").Title=="战斗闪退排查"&&!task.Current(),"New task is pinned and cancels stale snapshots");
           outcome="0|另一个任务|无关的内容不能改变固定任务";

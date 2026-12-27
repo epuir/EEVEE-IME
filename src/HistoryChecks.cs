@@ -271,6 +271,7 @@ namespace EeveeIme {
       Assert(GitSimilarity.Keyword("活动八期","活动八其")>0&&GitSimilarity.Keyword("活动820","活动821")==0&&
         GitSimilarity.Keyword("Shop.ts","Other.ts")==0,"Never fuzzy-match identifiers or unrelated filenames");
       await CheckPicker();
+      await CheckTaskReadDialog();
       var git=ProjectGit.Executable();if(git==null)return;
       var root=Directory.CreateDirectory(Path.Combine(folder,"history-demo")).FullName;
       void Run(string args){
@@ -303,7 +304,7 @@ namespace EeveeIme {
         try{
           panel.taskBook=book;book.Enable(true);book.Create("新商店");
           var id=book.Snapshot().Active;
-          Assert(book.Bind(id,new[]{root},true),"Synthetic repository explicitly bound");
+          Assert(LinkSample(book,id,new[]{root},true),"Synthetic repository explicitly bound");
           int calls=0,captures=0;
           byte[] frameBytes=new byte[]{2,3,4};
           client.TestCodex=(sys,input,frame,ct,progress)=>{
@@ -322,7 +323,7 @@ namespace EeveeIme {
           };
           var response=await panel.TestWrite("帮我查 DemoAuthor 最近的 Git 提交记录");
           Assert(response=="+\t已核对"&&calls==1,"Single planning turn for Git inspection");
-          var facts=book.Dialogues.Read(book.Hint("code.exe"),"","","查一下刚才的改动");
+          var facts=book.Dialogues.Read(book.ProjectsForCommand("code.exe").Single(),"","","查一下刚才的改动");
           Assert(facts.Contains("Shop.ts")&&facts.Contains("已核对")&&!facts.Contains("demo-subject")&&
             !facts.Contains(root)&&!facts.Contains("file-content-must-not-be-sent"),"dialogue reuses Git pointers without copying raw tool responses");
           toggle.IsChecked=true;toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -330,7 +331,10 @@ namespace EeveeIme {
           Assert(compared.Contains("已核对")&&calls==2&&captures==1,"File inspection uses a single captured frame");
           book.Select(null);
           await panel.TestWrite("查最近的 Git 提交记录");
-          Assert(calls==2,"Unpinned task cannot query any repository history");
+          Assert(calls==3,"Project Git history is still available after unpinning");
+          book.EnableProjectAccess(false);
+          await panel.TestWrite("查最近的 Git 提交记录");
+          Assert(calls==3,"Library pause blocks repository requests");
         }finally{
           toggle.IsChecked=initial;toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           panel.taskBook=old;client.TestCodex=mock;

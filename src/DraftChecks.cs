@@ -38,7 +38,7 @@ namespace EeveeIme {
           book.Enable(true);book.UseCodex(true);book.Create("世界地图编辑");
           string file=Path.Combine(folder,"SampleMap.ts");
           File.WriteAllText(file,"// 世界地图编辑 为什么 只有提交后才能查到这行代码");
-          Assert(book.Bind(book.Snapshot().Active,new[]{file},false),"Draft: sample project enabled");
+          Assert(LinkSample(book,book.Snapshot().Active,new[]{file},false),"Draft: sample project enabled");
           panel.taskBook=book;
           int calls=0,frames=0,images=0;
           string sent="",role="",partial=null;

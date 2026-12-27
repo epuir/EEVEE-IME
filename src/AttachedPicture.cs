@@ -16,6 +16,15 @@ namespace EeveeIme {
     static readonly string[] pngFormats={"PNG","image/png"};
     internal readonly byte[] Jpeg;
     internal readonly BitmapSource Thumbnail;
+    internal readonly bool SnapshotOnly;
+    // These JPEGs have already been normalized by the snapshot editor.
+    // They go directly to a private summary turn, never into a composer.
+    internal static AttachedPicture ForSnapshot(byte[] jpeg)=>new AttachedPicture(jpeg);
+    AttachedPicture(byte[] jpeg){
+      if(jpeg==null||jpeg.Length<4||jpeg.Length>MaxBytes||jpeg[0]!=255||jpeg[1]!=216||
+        jpeg[jpeg.Length-2]!=255||jpeg[jpeg.Length-1]!=217)throw new BadPicture("保存的图片已损坏");
+      SnapshotOnly=true;Jpeg=jpeg;
+    }
 
     AttachedPicture(byte[] jpeg,int w,int h){
       Jpeg=jpeg;

@@ -31,14 +31,16 @@ namespace EeveeIme {
     readonly Dictionary<string,MotionNames> motions=new Dictionary<string,MotionNames>(StringComparer.OrdinalIgnoreCase);
 
     internal sealed partial class Agent {
-      Dictionary<string,ArtMeta> metadata;
-      readonly Dictionary<string,Item> artwork=new Dictionary<string,Item>();
-      readonly Dictionary<Item,string> artIds=new Dictionary<Item,string>();
-      readonly Dictionary<ProjectLink,Dictionary<string,Item>> assetPaths=new Dictionary<ProjectLink,Dictionary<string,Item>>();
+      sealed partial class ProjectState {
+        internal Dictionary<string,ArtMeta> Metadata;
+        internal readonly Dictionary<string,Item> Artwork=new Dictionary<string,Item>();
+        internal readonly Dictionary<Item,string> ArtIds=new Dictionary<Item,string>();
+        internal readonly Dictionary<ProjectLink,Dictionary<string,Item>> AssetPaths=new Dictionary<ProjectLink,Dictionary<string,Item>>();
+      }
       string ArtId(Item item){
         if(!item.NameOnly)return Id(item);
-        if(!artIds.TryGetValue(item,out string id)){
-          id="a"+(artwork.Count+1);artwork[id]=item;artIds[item]=id;
+        if(!scope.ArtIds.TryGetValue(item,out string id)){
+          id=Handle("a",scope.Artwork.Count+1);scope.Artwork[id]=item;scope.ArtIds[item]=id;
         }
         return id;
       }
@@ -111,11 +113,11 @@ namespace EeveeIme {
         return stamp.Ids=valid.ToArray();
       }
       Dictionary<string,Item> Paths(ProjectLink root,CancellationToken ct){
-        if(assetPaths.TryGetValue(root,out var paths))return paths;
+        if(scope.AssetPaths.TryGetValue(root,out var paths))return paths;
         paths=new Dictionary<string,Item>(StringComparer.OrdinalIgnoreCase);
-        foreach(var item in Catalog(ct).Concat(assets))
+        foreach(var item in Catalog(ct).Concat(scope.Assets))
           if(item.Root==root&&item.Root.Folder)paths[item.Path]=item;
-        return assetPaths[root]=paths;
+        return scope.AssetPaths[root]=paths;
       }
       // Read the narrow family first. Unresolved IDs remain explicitly
       // unresolved instead of falling back to a similarly named resource.
@@ -125,7 +127,7 @@ namespace EeveeIme {
         if(root.Folder&&result.Count>0){
           var options=new ParallelOptions{CancellationToken=ct,MaxDegreeOfParallelism=4};
           Parallel.ForEach(Paths(root,ct).Values,options,item=>{
-            if(!metadata.TryGetValue(item.Path,out var meta))return;
+            if(!scope.Metadata.TryGetValue(item.Path,out var meta))return;
             string ext=Ext(item);
             if(kind=="spine"&&ext!=".skel"&&ext!=".json"||kind=="image"&&!ImageFile(ext)&&ext!=".plist"&&ext!=".pac"&&ext!=".spriteatlas"||kind=="prefab"&&ext!=".prefab")return;
             try{
@@ -169,7 +171,7 @@ namespace EeveeIme {
         string path=RelativeName(item);
         if(!item.Explicit&&path==null)throw new BadInput("资源路径受限。");
         string display=path??Path.GetFileName(item.Path);
-        choiceEvidence.Add(display);Note(item.Source,display);
+        scope.ChoiceEvidence.Add(display);Note(item.Source,display);
         string ext=Ext(item);
         if(ext!=".skel"&&ext!=".json")return Location(item);
         string[] names=null;
@@ -276,11 +278,11 @@ namespace EeveeIme {
         }
         Item item;
         if(file!=""){
-          if((!files.TryGetValue(file,out item)&&!artwork.TryGetValue(file,out item))||(root!=null&&item.Root!=root))
+          if((!scope.Files.TryGetValue(file,out item)&&!scope.Artwork.TryGetValue(file,out item))||(root!=null&&item.Root!=root))
             throw new BadInput("请选择本轮所选来源返回的文件编号。");
         }else{
           string leaf=Path.GetFileName(name);
-          var matches=catalogued.Concat(assets).Where(f=>(root==null||root==f.Root)&&Has(f.Name,leaf)&&
+          var matches=catalogued.Concat(scope.Assets).Where(f=>(root==null||root==f.Root)&&Has(f.Name,leaf)&&
             (Scene(f)||Ext(f)==".skel"||Ext(f)==".json")&&
             (Path.GetFileName(f.Path).Equals(name,StringComparison.OrdinalIgnoreCase)||
              Path.GetFileNameWithoutExtension(f.Path).Equals(name,StringComparison.OrdinalIgnoreCase)||
@@ -318,8 +320,8 @@ namespace EeveeIme {
       object SpineAnimations(Args a,CancellationToken ct){
         var root=Source(a);string name=a.Get("name").Replace('\\','/'),clip=a.Get("animation",true);
         int offset=a.Number("offset"),i=offset,skipped=0;
-        var items=Catalog(ct).Concat(assets).Where(x=>(root==null||root==x.Root)&&
-          (Ext(x)==".skel"||Ext(x)==".json"&&metadata.ContainsKey(x.Path))&&Has(x.Name.Replace('\\','/'),name))
+        var items=Catalog(ct).Concat(scope.Assets).Where(x=>(root==null||root==x.Root)&&
+          (Ext(x)==".skel"||Ext(x)==".json"&&scope.Metadata.ContainsKey(x.Path))&&Has(x.Name.Replace('\\','/'),name))
           .OrderBy(x=>x.Name,StringComparer.OrdinalIgnoreCase).ToArray();
         var timer=Stopwatch.StartNew();var matches=new List<object>();
         while(i<items.Length&&i-offset<1500&&matches.Count<8&&timer.ElapsedMilliseconds<4500){
@@ -328,7 +330,7 @@ namespace EeveeIme {
           try{
             if(RelativeName(item)==null&&!item.Explicit)continue;
             if(Ext(item)==".json"){
-              var stamp=metadata[item.Path];ReadMeta(item,stamp,ct);if(!stamp.Spine)continue;
+              var stamp=scope.Metadata[item.Path];ReadMeta(item,stamp,ct);if(!stamp.Spine)continue;
             }
             var hits=Animations(item,ct).Where(n=>Has(n,clip)).OrderByDescending(n=>n==clip).ToArray();
             if(hits.Length>0)matches.Add(new{resource=Location(item),animations=hits.Take(5),count=hits.Length});

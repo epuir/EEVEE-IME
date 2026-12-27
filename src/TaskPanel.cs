@@ -75,13 +75,15 @@ namespace EeveeIme {
         forgetId=null;
         bool cleared=taskBook.ClearDialogue(id);
         DrawTasks();
-        Label("WorkStatus").Text=cleared?"已清空本任务对话和查证线索，保留摘要及项目绑定。":"清空失败，请检查数据目录。";
+        Label("WorkStatus").Text=cleared?"已清空本任务对话和查证线索，保留摘要及项目关联。":"清空失败，请检查数据目录。";
       });
       On("WorkDelete",()=>{
         var state=taskBook.Snapshot();
         if(state.Active==null)return;
-        if(deleteId!=state.Active){deleteId=state.Active;B("WorkDelete").Content="确认删除";return;}
-        taskBook.Delete(deleteId);TaskChanged();
+        if(state.Items.Any(t=>t.Id==state.Active&&t.Materials.Count>0)){
+          if(!ConfirmTaskMaterialLoss(state.Active))return;
+        }else if(deleteId!=state.Active){deleteId=state.Active;B("WorkDelete").Content="确认删除";return;}
+        taskBook.Delete(state.Active);TaskChanged();
       });
       On("WorkNow",async ()=>{
         B("WorkNow").IsEnabled=false;
@@ -89,7 +91,7 @@ namespace EeveeIme {
         if(!closing)DrawTasks();
       });
       On("WorkAddApp",()=>{
-        var pick=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="允许 EEVEE 在此应用中使用任务记忆"};
+        var pick=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="允许 EEVEE 在此应用中使用项目查询和任务记忆"};
         if(pick.ShowDialog(Window)!=true)return;
         var app=AppScope.FromFile(pick.FileName);
         if(app==null||taskBook.Snapshot().Apps.Contains(app))return;
@@ -107,6 +109,7 @@ namespace EeveeIme {
       TaskBadge();
     }
     void TaskChanged(){
+      CancelProjectDelete();
       forgetId=deleteId=null;pending?.Cancel();CancelExpand();ClearMemory();
       // Invalidate the same-field commit cache on the next native spelling.
 #if !CHECK
@@ -151,7 +154,9 @@ namespace EeveeIme {
         DrawProjects(s,active);DrawTopics(s);
         var enabled=Get<CheckBox>("WorkEnabled");enabled.IsChecked=s.Enabled;
         var expired=active!=null&&!s.Pinned&&DateTime.UtcNow.Ticks-active.Last>TimeSpan.FromMinutes(30).Ticks;
-        Label("WorkCurrent").Text=active==null?"等待工作线索":(s.Pinned?"已固定  ":expired?"已过期  ":"自动  ")+active.Title;
+        var project=s.Projects.Find(p=>p.Id==s.PinnedProject);
+        Label("WorkCurrent").Text=active==null?"等待工作线索":(s.Pinned?"已固定  ":expired?"已过期  ":"自动  ")+active.Title+
+          (project==null?"":"  ·  "+project.Title);
         Label("WorkSummary").Text=active==null?"选择已有任务即可固定，也可以创建一个新任务。":
           string.IsNullOrEmpty(active.Summary)?"暂时按任务名理解输入，"+(s.CodexSummary?"Codex":"本机千问")+" 会根据后续选词补充摘要。":active.Summary;
         Label("WorkDialogue").Text=!s.Enabled||active==null?"启用后，同一任务的指令框可共享对话。":
@@ -165,8 +170,8 @@ namespace EeveeIme {
         var apps=Get<WrapPanel>("WorkApps");apps.Children.Clear();
         foreach(string app in s.Apps)if(!appChoices.Contains(app))appChoices.Add(app);
         foreach(string app in appChoices){
-          var choice=new CheckBox{Content=AppScope.Name(app),ToolTip=app==AppScope.Panel?"EEVEE 独立面板":app,
-            Margin=new Thickness(0,5,17,5),VerticalContentAlignment=VerticalAlignment.Center,IsChecked=s.Apps.Contains(app),MaxWidth=480};
+          var choice=new CheckBox{Content=AppScope.Name(app),ToolTip=s.Excluded.Contains(app)?"此软件已排除。移除排除项后可修改。":app==AppScope.Panel?"EEVEE 独立面板":app,
+            IsEnabled=!s.Excluded.Contains(app),Margin=new Thickness(0,5,17,5),VerticalContentAlignment=VerticalAlignment.Center,IsChecked=s.Apps.Contains(app),MaxWidth=480};
           choice.Click+=(o,e)=>{
             var names=taskBook.Snapshot().Apps.ToList();
             if(choice.IsChecked==true)names.Add(app);else names.Remove(app);
@@ -178,6 +183,7 @@ namespace EeveeIme {
     }
     void CloseTasks(){
       CloseGitNames();
+      CloseBriefs();
       workTimer.Stop();
       taskBook.Changed=null;taskBook.Dispose();taskCodex.Dispose();
     }

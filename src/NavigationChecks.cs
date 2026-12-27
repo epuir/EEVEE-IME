@@ -342,6 +342,41 @@ namespace EeveeIme {
           Assert(memory.Snapshot().Length==1,"Site: cancel clear keeps the address");
           Click("ClearSites");Click("ConfirmClearSites");Click("ManageSites");
           Assert(new SiteMemory(folder).Snapshot().Length==0,"Site: clear from settings removes persisted addresses");
+          {
+            var pages=Enumerable.Range(1,10).Select(i=>"https://example.org/lesson/"+i).Concat(new[]{douban}).ToArray();
+            string ListPages(int n)=>CommandChoice.Tag+"\n"+string.Join("\n",pages.Take(n)
+              .Select((u,i)=>"页面"+(i+1)+" | "+u+CommandChoice.InfoTag+"已核对的入口"))+"\n";
+            var counts=new List<int>();
+            var many=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true,PagedChoices=true,
+              Progress=(packet,rows)=>counts.Add(rows.Length)};
+            client.TestCodex=(role,input,image,token,update)=>{
+              client.TestSearch.NavigationSources(ActionFor("豆瓣"),pages.Select(u=>Hit(u,u==douban?"豆瓣":"教程")).ToArray());
+              update(ListPages(5));update(ListPages(6));update(ListPages(11));
+              return Task.FromResult(ListPages(11));
+            };
+            string wire=await panel.TestAddress("打开豆瓣",null,many);
+            string turn=wire.Split('\t')[1];
+            Assert(counts.SequenceEqual(new[]{5,6,11})&&many.Options.Select(r=>r.Value).SequenceEqual(pages)&&
+              book.Dialogues.PageOptions(turn,"msedge.exe","test-address").Select(p=>p.Url).SequenceEqual(pages)&&
+              SiteNavigation.Prioritize(new CommandChoice(douban),many.Options,true).Length==pages.Length,
+              "Address: streamed additions and homepage prioritization preserve later pages");
+            string prefix="ic\t"+turn+"\t";
+            Assert(new[]{"","00","010","+10","１０","10 ","2730","99999"}.All(bad=>!memory.Receipt("test-address",prefix+bad))&&
+              memory.Receipt("test-address",prefix+"10")&&memory.Begin("打开豆瓣","later")?.Recall==douban,
+              "Site: confirm the global homepage index on page three, reject malformed receipts");
+            memory.Clear();
+            string kept="@"+turn+"0010"+turn+"0005",parent=turn+"#0:"+kept;
+            var replace=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true,PagedChoices=true};
+            Assert(Discussion.ReadParent(ref parent,replace)&&parent==turn&&replace.PageSelection==kept&&replace.ParentChoice<0,
+              "Address: accept checked handles beyond page one on a 0-key refresh");
+            client.TestCodex=(role,input,image,token,update)=>{
+              client.TestSearch.NavigationSources(null,new[]{Page(fresh),Page(old)});
+              return Task.FromResult(CommandChoice.Tag+"\n新网址 | "+fresh+"\n另一项 | "+old);
+            };
+            var changed=await panel.TestAddress("打开豆瓣",null,replace,parent:parent);
+            Assert(changed.Contains(douban)&&replace.Options.Select(p=>p.Value).SequenceEqual(new[]{douban,pages[5],fresh,old}),
+              "Address: retain exact checked URLs from pages three and two in click order");
+          }
           frames.Clear();
           using(var cancelLive=new CancellationTokenSource()){
             var stream=new Discussion{CanChoose=true,StreamChoices=true,Progress=(packet,rows)=>{frames.Add(packet);cancelLive.Cancel();}};

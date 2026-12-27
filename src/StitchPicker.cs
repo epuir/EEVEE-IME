@@ -113,8 +113,7 @@ namespace EeveeIme {
       list=new StackPanel();
       content.Children.Add(list);
       foreach(var row in options??Array.Empty<PageCandidate>()){
-        if(picks.Count==Limit)break;
-        if(row!=null&&PageCandidate.Allowed(row.Url)&&Duplicate(new Uri(row.Url))==null)AddChoice(row);
+        if(row!=null&&PageCandidate.Allowed(row.Url)&&Duplicate(new Uri(row.Url))==null)AddChoice(row,options.Length<=Limit);
       }
       RefreshCount();
     }
@@ -162,13 +161,13 @@ namespace EeveeIme {
       }catch{Error("暂时无法读取这个文件，请重新选择。");}
     }
 
-    void AddChoice(PageCandidate row){
+    void AddChoice(PageCandidate row,bool selected=true){
       var box=PagePickerUI.AddChoice(this,list,row,"PickSite"+(picks.Count+1),changed=>{
         if(changed.IsChecked==true&&picks.Count(item=>item.IsChecked==true)>Limit){
           changed.IsChecked=false;Error(Full);return;
         }
         RefreshCount();
-      });
+      },selected);
       picks.Add(box);
     }
     void AddUrl(){

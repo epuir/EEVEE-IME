@@ -10,13 +10,40 @@ namespace EeveeIme {
   internal static class LongReply {
     internal const string Marker=@"Local\EEVEE.LongReply.";
     internal const string Prefix="i~L\t";
+    internal const string PagedMarker=@"Local\EEVEE.PagedChoices.";
+    internal const string PagedPrefix="i~P\t";
+    // A 2.88 reader can page ordinary choices but still rejects a sixth
+    // script. Negotiate the script format separately during a live upgrade.
+    internal const string ScriptMarker=@"Local\EEVEE.ScriptChoices.";
+    internal const string ScriptPrefix="i~Q\t";
     internal const int Slice=8000;
     internal const int NestedPacket=Writing.PacketLimit+Writing.Limit;
     internal const int MaxPacket=NestedPacket+4;
-    internal static bool Unwrap(ref string wire,out bool enabled){
-      enabled=wire.StartsWith(Prefix,StringComparison.Ordinal);
+    internal static bool HasPrefix(string wire,int offset)=>wire.Length>=offset+Prefix.Length&&
+      (string.CompareOrdinal(wire,offset,Prefix,0,Prefix.Length)==0||
+       string.CompareOrdinal(wire,offset,PagedPrefix,0,PagedPrefix.Length)==0||
+       string.CompareOrdinal(wire,offset,ScriptPrefix,0,ScriptPrefix.Length)==0);
+    internal static bool Unwrap(ref string wire,out bool enabled)=>Unwrap(ref wire,out enabled,out _);
+    internal static bool Unwrap(ref string wire,out bool enabled,out bool paged)=>Unwrap(ref wire,out enabled,out paged,out _);
+    internal static bool Unwrap(ref string wire,out bool enabled,out bool paged,out bool scripts){
+      scripts=wire.StartsWith(ScriptPrefix,StringComparison.Ordinal);
+      paged=scripts||wire.StartsWith(PagedPrefix,StringComparison.Ordinal);
+      enabled=HasPrefix(wire,0);
       if(enabled){
         wire=wire.Substring(Prefix.Length);
+        // Script packets are atomic. This wrapper never enables ~L text
+        // segmentation, changes the host, or authorizes a launch.
+        if(scripts){
+          enabled=false;
+          return wire.Length<=Writing.PacketLimit&&wire.Length>=4&&wire[0]=='i'&&wire[1]=='~'&&
+            "zyVWXY".IndexOf(wire[2])>=0&&wire[3]=='\t';
+        }
+        // Cocos uses the Console-capable transport even for asset search.
+        // Negotiate paged text choices without granting segmented JS frames.
+        if(paged&&(wire.StartsWith("i~z\t",StringComparison.Ordinal)||wire.StartsWith("i~y\t",StringComparison.Ordinal))){
+          enabled=false;
+          return wire.Length<=Writing.PacketLimit;
+        }
         if(!wire.StartsWith("i~n\t",StringComparison.Ordinal)&&
            !wire.StartsWith("i~k\t",StringComparison.Ordinal)&&
            !wire.StartsWith("i~m\t",StringComparison.Ordinal)&&
@@ -70,17 +97,20 @@ namespace EeveeIme {
   internal partial class PanelApp {
 #if CHECK
     internal Action<string,string> TestLongResult=(text,reason)=>{};
+    internal LongResultWindow.Resume TestResume;
 #endif
-    async Task<string> KeepLongResult(string text,string reason,CancellationToken ct,Func<bool> valid=null,bool unverifiedCommand=false){
+    async Task<string> KeepLongResult(string text,string reason,CancellationToken ct,Func<bool> valid=null,bool unverifiedCommand=false,
+      LongResultWindow.Resume resume=null){
       ct.ThrowIfCancellationRequested();
       return await Window.Dispatcher.InvokeAsync(()=>{
         ct.ThrowIfCancellationRequested();
         if(valid!=null&&!valid())return "!\t"+CodexText.Changed;
 #if CHECK
-        if(TestLongResult!=null)TestLongResult(text,reason);
+        if(TestLongResult!=null){TestResume=resume;TestLongResult(text,reason);}
         else
 #endif
-        LongResultWindow.Show(text,reason);
+        LongResultWindow.Show(LongResultWindow.Create(text,reason,resume));
+        if(resume!=null)return "!\t片段已保留，可在长结果预览中继续生成";
         return unverifiedCommand?"!\t原代码已保留在「长结果预览」，仅供复制":"!\t已保留在「长结果预览」，可复制";
       },System.Windows.Threading.DispatcherPriority.Normal,ct);
     }

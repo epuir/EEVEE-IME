@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 namespace EeveeIme {
   // Only Git's structured log output crosses this boundary. Never enumerate .git
   // as project content, parse the config, or put user text on a command line.
-  internal static class ProjectGit {
+  internal static partial class ProjectGit {
     internal sealed class Entry {
       internal string Source,Id,Author,Date,Title,Committed;
       internal long Authored;
@@ -160,9 +160,15 @@ namespace EeveeIme {
       }
       return text.ToString();
     }
-    static string Run(string exe,ProjectLink root,string command,string[] ids,CancellationToken ct,bool index=false){
+    static string Run(string exe,ProjectLink root,string command,string[] ids,CancellationToken ct,bool index=false)=>
+      RunInput(exe,root,command,ids,ct,index,null);
+    static string RunInput(string exe,ProjectLink root,string command,string[] ids,CancellationToken ct,bool index,string literalFile){
       ct.ThrowIfCancellationRequested();
       if(ids!=null&&(ids.Length==0||ids.Any(id=>!objectId.IsMatch(id))))return null;
+      if(literalFile!=null){
+        if(ids==null||!command.StartsWith(Log,StringComparison.Ordinal)||!ContributorPath(literalFile))return null;
+        command="--literal-pathspecs "+command;
+      }
       if(!root.Folder||!ProjectDocuments.Local(root.Path,true))return null;
       string dir=Path.Combine(root.Path,".git");
       // Require the exact bound root. No traversal to a parent or linked gitdir.
@@ -185,7 +191,9 @@ namespace EeveeIme {
           try{
             p.BeginErrorReadLine();
             if(ids!=null){
-              var bytes=Encoding.ASCII.GetBytes(string.Join("\n",ids)+"\n");
+              // Only verified object IDs in the revision list. A path, if
+              // present, follows the stdin separator in literal-path mode.
+              var bytes=Encoding.UTF8.GetBytes(string.Join("\n",ids)+"\n"+(literalFile==null?"":"--\n"+literalFile+"\n"));
               p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
             }
             p.StandardInput.Close();

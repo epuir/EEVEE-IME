@@ -9,7 +9,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 
 namespace EeveeIme {
-  internal sealed partial class TerminalCenter {
+  internal sealed partial class TerminalCenterView {
     // The running job owns the values. Refreshes of the task list must not
     // re-create a slider under the cursor or reset a different task's state.
     ScriptPanel currentPanel;
@@ -33,8 +33,13 @@ namespace EeveeIme {
 
     void ResetParameters(){
       if(!AcceptParameter(currentPanel))return;
-      currentPanel.Reset();
+      hub.ResetParameters(selected,currentPanel);
       ReadParameters();
+    }
+    internal void RefreshValues(){
+      if(closed)return;
+      if(currentPanel!=null&&!currentPanel.Closed)ReadParameters();
+      if(Visible&&page==Page.Current&&!examples)UpdateStatus();
     }
     void ReadParameters(){
       readingParameters=true;
@@ -93,14 +98,14 @@ namespace EeveeIme {
         VerticalAlignment=VerticalAlignment.Center,ToolTip=item.Label};
       AutomationProperties.SetName(slider,item.Label);
       var value=new TextBlock{Margin=new Thickness(8,0,0,0)};
-      value.SetResourceReference(StyleProperty,"Value");
+      value.SetResourceReference(FrameworkElement.StyleProperty,"Value");
       AddParameter(grid,slider,1);
       AddParameter(grid,value,2);
       void DescribeValue()=>value.Text=panel.Value(i).ToString("0.######",CultureInfo.InvariantCulture);
       readParameters+=()=>{slider.Value=panel.Value(i);DescribeValue();};
       slider.ValueChanged+=(s,e)=>{
         if(!slider.IsVisible||!AcceptParameter(panel))return;
-        panel.Set(i,slider.Value);
+        hub.SetParameter(selected,panel,i,slider.Value);
         DescribeValue();
       };
     }
@@ -111,7 +116,7 @@ namespace EeveeIme {
       AutomationProperties.SetName(check,name);
       readParameters+=()=>check.IsChecked=panel.Value(i)!=0;
       check.Click+=(s,e)=>{
-        if(check.IsVisible&&AcceptParameter(panel))panel.Set(i,check.IsChecked==true?1:0);
+        if(check.IsVisible&&AcceptParameter(panel))hub.SetParameter(selected,panel,i,check.IsChecked==true?1:0);
       };
       return check;
     }
@@ -124,7 +129,7 @@ namespace EeveeIme {
       readParameters+=()=>combo.SelectedIndex=(int)panel.Value(i);
       combo.SelectionChanged+=(s,e)=>{
         combo.ToolTip=combo.SelectedItem;
-        if(combo.SelectedIndex>=0&&combo.IsVisible&&AcceptParameter(panel))panel.Set(i,combo.SelectedIndex);
+        if(combo.SelectedIndex>=0&&combo.IsVisible&&AcceptParameter(panel))hub.SetParameter(selected,panel,i,combo.SelectedIndex);
       };
       return combo;
     }
@@ -135,7 +140,7 @@ namespace EeveeIme {
       var button=new Button{Content=new StackPanel{Orientation=Orientation.Horizontal,Children={swatch,text}},
         Padding=new Thickness(10,5,10,5),ToolTip="选择颜色",HorizontalAlignment=HorizontalAlignment.Left,
         VerticalAlignment=VerticalAlignment.Center};
-      button.SetResourceReference(BackgroundProperty,"Wash");
+      button.SetResourceReference(Control.BackgroundProperty,"Wash");
       void ReadTint(){
         int rgb=(int)panel.Value(i);
         text.Text="#"+rgb.ToString("X6");
@@ -148,7 +153,7 @@ namespace EeveeIme {
         var color=ChooseColor(text.Text);
         // The job may have ended while the system picker was open.
         if(color==null||!button.IsVisible||!AcceptParameter(panel))return;
-        panel.Set(i,Convert.ToInt32(color.Substring(1),16));
+        hub.SetParameter(selected,panel,i,Convert.ToInt32(color.Substring(1),16));
         ReadTint();
       };
       return button;

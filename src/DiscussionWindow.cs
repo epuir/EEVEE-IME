@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Windows.Interop;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -89,16 +87,7 @@ namespace EeveeIme {
   }
 
   internal sealed partial class DiscussionWindow {
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool SetProp(IntPtr hwnd,string name,IntPtr data);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr RemoveProp(IntPtr hwnd,string name);
-    const string Composer="EEVEE.Discussion.Input.v1";
     readonly PanelMotion buddy;
-    void MarkInput(){
-      var handle=new WindowInteropHelper(View).Handle;
-      if(handle==IntPtr.Zero)return;
-      if(View.IsActive&&input.IsKeyboardFocused&&input.IsEnabled&&!input.IsReadOnly&&!closed)SetProp(handle,Composer,handle);
-      else RemoveProp(handle,Composer);
-    }
     internal readonly Window View;
     readonly StackPanel turns;
     readonly ScrollViewer history;
@@ -156,6 +145,8 @@ namespace EeveeIme {
         };
       }
       View.SetResourceReference(Window.IconProperty,"SkinIcon");
+      if(Application.Current?.MainWindow?.TryFindResource(typeof(ScrollBar)) is Style scrollStyle)
+        View.Resources[typeof(ScrollBar)]=scrollStyle;
       SetOrigin(first);
       View.StateChanged+=(s,e)=>ReadOnRestore();
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
@@ -178,10 +169,10 @@ namespace EeveeIme {
       Find<Button>("Close").Click+=(s,e)=>View.Close();
       Find<Button>("Minimize").Click+=(s,e)=>View.WindowState=WindowState.Minimized;
       var hint=Find<TextBlock>("Hint");
-      input.IsKeyboardFocusedChanged+=(s,e)=>MarkInput();
-      View.Activated+=(s,e)=>{MarkInput();RefreshEffort();};
-      View.Deactivated+=(s,e)=>MarkInput();
-      View.Closing+=(s,e)=>{closed=true;MarkInput();};
+      new InternalIme(View);
+      InternalIme.Allow(input);
+      View.Activated+=(s,e)=>RefreshEffort();
+      View.Closing+=(s,e)=>closed=true;
       View.PreviewKeyDown+=(s,e)=>{
         if(ViewingPicture){
           if(e.Key==Key.Escape){e.Handled=true;ClosePicture();}
@@ -192,10 +183,10 @@ namespace EeveeIme {
         if(Shortcuts.Match("ChatCancel",e)&&pending!=null){e.Handled=true;pending.Cancel();return;}
         if(pending!=null||activeOptions==null||!activeOptions.IsEnabled||e.IsRepeat)return;
         bool reject=Shortcuts.Match("ChatReject",e);
-        int index=reject?last.Options.Length:ChoiceKeys.Index("ChatPick",last.Options.Length,e);
+        int index=reject?last.Options.Length:ChoiceKeys.Index("ChatPick",Math.Min(CommandChoice.PageSize,last.Options.Length),e);
         if(index<0&&!input.IsKeyboardFocusWithin){
           reject=Shortcuts.Match("Reject",e);
-          index=reject?last.Options.Length:ChoiceKeys.Index("Pick",last.Options.Length,e);
+          index=reject?last.Options.Length:ChoiceKeys.Index("Pick",Math.Min(CommandChoice.PageSize,last.Options.Length),e);
         }
         if(index<0||!reject&&index>=last.Options.Length||index>=activeOptions.Children.Count)return;
         e.Handled=true;
@@ -268,7 +259,7 @@ namespace EeveeIme {
       effort.ToolTip=(effortOverride.HasValue?"当前聊天":"跟随设置")+" · "+label+"。切换仅对本窗口后续消息生效。";
     }
     bool CanContinue=>last.LocalProfile||last.Answer==null||!string.IsNullOrEmpty(last.Id);
-    string OptionHint()=>ChoiceKeys.Labels("ChatPick",last.Options.Length)+(last.ChoosingLink?
+    string OptionHint()=>ChoiceKeys.Labels("ChatPick",Math.Min(CommandChoice.PageSize,last.Options.Length))+(last.ChoosingLink?
       " 复制网址   ·   不会自动打开":" 选择   ·   可修改，"+Shortcuts.Label("ChatSend")+" 发送");
     internal void RefreshShortcutHints(){
       var label=Find<TextBlock>("ChatKeyHint");
@@ -549,7 +540,7 @@ namespace EeveeIme {
         var panel=new StackPanel();
         var heading=new DockPanel{Margin=new Thickness(0,0,0,5)};
         var copy=new Button{Content="复制公式",FontSize=12,Padding=new Thickness(9,3,9,3),
-          Background=Brushes.White,Margin=new Thickness(6,0,0,0)};
+          Background=SkinUI.Card,Margin=new Thickness(6,0,0,0)};
         DockPanel.SetDock(copy,Dock.Right);heading.Children.Add(copy);
         copy.Click+=async(s,e)=>{
           try{Clipboard.SetText(item.Value);copy.Content="已复制";}catch{copy.Content="请重试";}
@@ -646,7 +637,7 @@ namespace EeveeIme {
       if(!mine)ShowFormulas(stack,last);
       if(!mine&&!showFirst)OfferChoices(stack,last);
       if(!mine)OfferPage(stack,last);
-      var card=new Border{Background=mine?SkinUI.Selected:Brushes.White,BorderThickness=new Thickness(1),
+      var card=new Border{Background=mine?SkinUI.Selected:SkinUI.Card,BorderThickness=new Thickness(1),
         BorderBrush=SkinUI.Border,Padding=new Thickness(12,10,12,11),Child=stack,
         CornerRadius=mine?new CornerRadius(14,4,14,14):new CornerRadius(4,14,14,14),
         HorizontalAlignment=mine?HorizontalAlignment.Right:HorizontalAlignment.Stretch,
@@ -671,7 +662,7 @@ namespace EeveeIme {
       var bubble=Message(question,true,docs==null?null:"附件 · "+string.Join("、",docs.Select(f=>f.Name)),images:previous.Pictures);
       using(var request=new CancellationTokenSource()){
         pending=request;pendingQuestion=bubble;draftParent=null;
-        input.Clear();input.IsReadOnly=true;MarkInput();Update();
+        input.Clear();input.IsReadOnly=true;Update();
         Find<ScrollViewer>("Attachments").Visibility=Visibility.Collapsed;
         buddy.Say("我帮你守着","等我抖抖耳朵","让我想想呀");
         notice.Text=previous.Pictures==null&&docs==null&&question.Length<=LongText.InlineChars&&OwnerMemory.IsQuery(question)?"正在查看本机偏好…":"Codex 正在思考…";
@@ -744,7 +735,7 @@ namespace EeveeIme {
           pending=null;pendingQuestion=null;
           if(!closed){
             effortTimer.Visibility=Visibility.Collapsed;effort.Visibility=Visibility.Visible;RefreshEffort();
-            input.IsReadOnly=false;MarkInput();Update();if(View.IsActive)input.Focus();
+            input.IsReadOnly=false;Update();if(View.IsActive)input.Focus();
           }
         }
       }

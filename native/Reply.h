@@ -5,7 +5,7 @@
 // The Cocos client advertises a larger command-card reader. The broker
 // independently checks the caller and identifies the actual Console field.
 namespace ConsoleWire {
-constexpr size_t commandLimit=32000,packetLimit=162000;
+constexpr size_t commandLimit=32000,packetLimit=162000,pagedPacketLimit=1048576;
 inline bool caller(const wstring& path){
   auto name=path.substr(path.find_last_of(L"\\/")+1);
   return !_wcsicmp(name.c_str(),L"CocosCreator.exe")||!_wcsicmp(name.c_str(),L"Cocos Creator.exe");
@@ -21,6 +21,8 @@ constexpr size_t commandLimit=32000,packetLimit=32768,taskPacketLimit=36864;
 // V/W can display a longer script only when it is paired with a launcher.
 // A bare command, including a legacy reply to V/W, must fit commandLimit.
 constexpr size_t taskPreviewLimit=200000,previewPacketLimit=200768,extendedTaskPacketLimit=204096;
+// Only compact previews need tickets. Larger batches use the local chooser.
+constexpr size_t ticketBudget=64;
 inline bool caller(const wstring& path){
   auto name=path.substr(path.find_last_of(L"\\/")+1);
   for(auto host:{L"cmd.exe",L"powershell.exe",L"pwsh.exe",L"WindowsTerminal.exe",
@@ -101,13 +103,13 @@ inline bool launcher(const wstring& value){
 // Unwrap atomically. A corrupt ticket must not degrade into inserting the
 // untrusted preview. The original scalar, edit and choice formats still pass
 // through their normal validation after this boundary check.
-inline bool unwrap(wstring& frame,bool edit,vector<wstring>& launches,bool extendedPreview=false){
+inline bool unwrap(wstring& frame,bool edit,vector<wstring>& launches,bool extendedPreview=false,bool pagedScripts=false){
   if(frame.size()>(extendedPreview?extendedTaskPacketLimit:taskPacketLimit)||frame.rfind(L"~T\t",0)!=0)return false;
   vector<wstring> rows;
   size_t pos=3;
   while(pos<frame.size()&&frame[pos]!=L'\n'){
     auto end=frame.find(L'\t',pos);
-    if(end==wstring::npos||end-pos>512||rows.size()==5)return false;
+    if(end==wstring::npos||end-pos>512||rows.size()>=(extendedPreview&&pagedScripts?ticketBudget:5))return false;
     auto line=frame.substr(pos,end-pos);
     if(!launcher(line)||find(rows.begin(),rows.end(),line)!=rows.end())return false;
     rows.push_back(move(line));
@@ -127,6 +129,28 @@ inline bool unwrap(wstring& frame,bool edit,vector<wstring>& launches,bool exten
 }
 }
 
+// The broker monitors script generation (30 min) inside its 31 min pipe
+// budget. Leave time for the final reply independently of team negotiation.
+constexpr ULONGLONG scriptReplyMs=32ULL*60*1000;
+inline bool codexScriptRequest(const wstring& request,bool codex){
+  return codex&&request.rfind(L"i~",0)==0&&(TerminalWire::extended(request)||ConsoleWire::enabled(request));
+}
+
+// Look at the original request before adding effort or translating V/W to
+// the team's X/Y. Cocos also sends resource searches over the z/y channel.
+inline wchar_t choiceEnvelope(const wstring& request,DWORD pid,bool longText){
+  const bool console=request.rfind(L"i~z\t",0)==0||request.rfind(L"i~y\t",0)==0;
+  auto supported=[&](const wchar_t* marker){
+    auto name=marker+to_wstring(pid);
+    HANDLE event=OpenEventW(SYNCHRONIZE,FALSE,name.c_str());
+    if(!event)return false;
+    CloseHandle(event);return true;
+  };
+  if((console||(TerminalWire::extended(request)&&request[1]==L'~'))&&supported(L"Local\\EEVEE.ScriptChoices."))return L'Q';
+  if((longText||console)&&supported(L"Local\\EEVEE.PagedChoices."))return L'P';
+  return longText?L'L':0;
+}
+
 enum class ReplyKind { Ordinary,Console,Terminal,TerminalEdit,TerminalTask,TerminalTaskEdit,ExtendedTask,ExtendedTaskEdit };
 inline ReplyKind replyKind(const wstring& message){
   if(ConsoleWire::enabled(message))return ReplyKind::Console;
@@ -139,13 +163,14 @@ inline ReplyKind replyKind(const wstring& message){
 // Read one complete reply. A long terminal preview has a separate budget
 // from candidate lists. Never expose a prefix of a command on a short read.
 static int readReply(HANDLE pipe,bool streaming,wstring& result,ReplyKind kind=ReplyKind::Ordinary,
-                     vector<wstring>* launches=nullptr,LongReplyReader* chunks=nullptr){
+                     vector<wstring>* launches=nullptr,LongReplyReader* chunks=nullptr,bool pagedScripts=false){
   bool console=kind==ReplyKind::Console;
   bool extended=kind==ReplyKind::ExtendedTask||kind==ReplyKind::ExtendedTaskEdit;
   bool managed=extended||kind==ReplyKind::TerminalTask||kind==ReplyKind::TerminalTaskEdit;
   bool edit=kind==ReplyKind::TerminalEdit||kind==ReplyKind::TerminalTaskEdit||kind==ReplyKind::ExtendedTaskEdit;
   bool terminal=managed||kind==ReplyKind::Terminal||edit;
-  const DWORD maxBytes=DWORD((console?ConsoleWire::packetLimit:extended?TerminalWire::extendedTaskPacketLimit:managed?TerminalWire::taskPacketLimit:
+  const auto consoleLimit=pagedScripts?ConsoleWire::pagedPacketLimit:ConsoleWire::packetLimit;
+  const DWORD maxBytes=DWORD((console?consoleLimit:extended?TerminalWire::extendedTaskPacketLimit:managed?TerminalWire::taskPacketLimit:
                              terminal?TerminalWire::packetLimit:8192)*sizeof(wchar_t));
   DWORD available=0,first=0,got=0;
   if(!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,&first))return -1;
@@ -162,8 +187,9 @@ static int readReply(HANDLE pipe,bool streaming,wstring& result,ReplyKind kind=R
   }
   bool scripts=frame.rfind(L"~J\t",0)==0;
   if(scripts&&!console)return -1;
+  if(console&&!scripts&&frame.size()>ConsoleWire::packetLimit)return -1;
   if(frame.rfind(L"~T\t",0)==0){
-    if(!managed||!launches||!TerminalWire::unwrap(frame,edit,*launches,extended))return -1;
+    if(!managed||!launches||!TerminalWire::unwrap(frame,edit,*launches,extended,pagedScripts))return -1;
   }else if(terminal){
     if(frame.size()>TerminalWire::packetLimit||!TerminalWire::accepts(frame,edit))return -1;
   }else if(frame.size()>8192&&!scripts&&frame.rfind(L"!E\tR\t",0)!=0)return -1;

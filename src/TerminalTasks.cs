@@ -16,6 +16,9 @@ namespace EeveeIme {
   // context use only the validated originals, never a redeemable ticket.
   internal sealed class TerminalSubmission {
     internal const int MaxPacket=TerminalCommand.Limit+4096;
+    // The launcher cache must hold every item in a single inline batch.
+    // Larger batches stay in the paged preview without creating tickets.
+    internal const int TicketCapacity=64;
     internal bool LargePreview=true;
     // A desktop client that can hand off to the local script chooser.
     // Background and older callers keep their original single-result contract.
@@ -47,9 +50,11 @@ namespace EeveeIme {
     }
   }
   internal partial class PanelApp {
+#if CHECK
     readonly EffectHub effects;
-    internal bool RunningEffects=>effects.Busy;
-    internal event Action EffectsChanged {add=>effects.Changed+=value; remove=>effects.Changed-=value;}
+#else
+    readonly TaskHostClient effects;
+#endif
     sealed class TaskTicket {
       internal string Text;
       internal EffectPlan Plan;
@@ -61,9 +66,10 @@ namespace EeveeIme {
     readonly List<TaskTicket> taskTickets=new List<TaskTicket>();
     Action refreshTerminalHints;
     void WireTerminalCenter(){
-      On("ShowTerminalCenter",effects.Open);
-      On("QuickTerminal",effects.Open);
-      On("HomeTerminal",effects.Open);
+      InitTerminalPage();
+      On("ShowTerminalCenter",OpenTerminalPage);
+      On("QuickTerminal",RevealTerminal);
+      On("HomeTerminal",OpenTerminalPage);
       var nav=B("NavTerminal");
       nav.SetResourceReference(Control.ForegroundProperty,"Muted");
       var dot=new Border{Width=6,Height=6,CornerRadius=new CornerRadius(3),Margin=new Thickness(4,0,0,0)};
@@ -79,12 +85,13 @@ namespace EeveeIme {
         Label("HomeRunningCount").Text=count.ToString();
         string binding=GlobalHint("Terminal");
         effects.CenterShortcut=binding;
+        deskView?.SetShortcut(binding);
         foreach(var entry in entries){
           entry.ToolTip=(count>0?status+" · ":"")+"查看当前任务、最近记录和收藏    "+binding;
           AutomationProperties.SetAcceleratorKey(entry,HotRegistered("Terminal")?binding:"");
           AutomationProperties.SetItemStatus(entry,status);
         }
-        string label=effects.HasTasks?"隐藏面板，终端任务继续运行":"退出 EEVEE 输入法";
+        string label=effects.HasTasks?"退出输入法，终端任务继续运行":"退出 EEVEE 输入法";
         B("Quit").ToolTip=label;
         AutomationProperties.SetName(B("Quit"),label);
       }
@@ -107,12 +114,12 @@ namespace EeveeIme {
     }
     void RememberTicket(TaskTicket ticket){
       taskTickets.RemoveAll(t=>t.Lifetime.Elapsed.TotalMinutes>=30);
-      if(taskTickets.Count>=64)taskTickets.RemoveAt(0);
+      if(taskTickets.Count>=TerminalSubmission.TicketCapacity)taskTickets.RemoveAt(0);
       taskTickets.Add(ticket);
     }
     string[] RegisterPrograms(string terminal,EffectRecord[] rows,CancellationToken ct){
       ct.ThrowIfCancellationRequested();
-      if(closing||rows.Length<1||rows.Length>5||rows.Any(r=>!r.ValidProgram()))throw EffectPlan.Changed();
+      if(closing||rows.Length<1||rows.Length>TerminalSubmission.TicketCapacity||rows.Any(r=>!r.ValidProgram()))throw EffectPlan.Changed();
       var tickets=rows.Select(r=>new TaskTicket{Program=r,Text=Guid.NewGuid().ToString("N")+" run"}).ToArray();
       var launches=tickets.Select(t=>TaskLauncher(terminal,t.Text)).ToArray();
       if(launches.Any(s=>!TerminalCommand.SingleLine(s,512)))throw new InvalidOperationException("任务启动路径过长，请检查安装目录");
@@ -129,7 +136,7 @@ namespace EeveeIme {
       if(!TerminalCommand.SingleLine(launch,limit)||TerminalValidation.Check(terminal,launch,cancellation,out _)!=null)
         throw new InvalidOperationException("任务启动命令超长或格式无效，请检查安装路径");
       RememberTicket(new TaskTicket{Text=text,Plan=plan});
-      effects.RecordGenerated(plan);
+      if(plan.Action!="center")effects.RecordGenerated(plan);
       return launch;
     }
     string RedeemTask(string text,CancellationToken ct,string directory=null){
@@ -139,6 +146,11 @@ namespace EeveeIme {
       if(ct.IsCancellationRequested||closing)return "后台已切换，请重新生成";
       if(ticket.Program!=null)return effects.LaunchReceipt(ticket.Program,directory);
       var plan=ticket.Plan;
+      // Navigation belongs to this panel, even while an older host is
+      // still running effects. Never send an "open" request to that host.
+      if(plan.Action=="center"){RevealTerminal();return null;}
+      // The host verifies the selected task's revision on its own dispatcher.
+#if CHECK
       if(!plan.Current(effects.Snapshot()))return EffectPlan.Changed().Message;
       if(plan.Action=="start"&&plan.After.Music){
         // File picking is local and may outlive the launcher handshake.
@@ -148,6 +160,7 @@ namespace EeveeIme {
         }));
         return null;
       }
+#endif
       return effects.Apply(plan);
     }
     static string TaskPipe(){

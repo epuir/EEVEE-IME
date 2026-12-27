@@ -119,15 +119,20 @@ namespace EeveeIme {
       SiteMemory.Visit site=null;
       string purpose=null,explanation=null,scriptHistory=null;
       bool jsOptions=false;
+      CodexLinkContext linked=null;
+      bool paged=chat?.PagedChoices==true;
+      bool scriptPages=!nativeText||chat?.ScriptChoices==true;
+      TaskHint matchedTopic=null;
+      TaskHint[] inspectedProjects=null;
       string firstId=null,firstRecord=null,firstContext=null;
       CommandChoice[] picks=null,visible=null;
       string visibleWire=null;
       bool page=false;
       PageCandidate[] PageRows(CommandChoice[] rows)=>page?PageCandidate.Capture(rows,search,directHome?.Value??site?.Recall,kept):null;
       CommandChoice[] PageList(CommandChoice[] rows){
-        var ordered=SiteNavigation.Prioritize(search.Home,rows);
+        var ordered=SiteNavigation.Prioritize(search.Home,rows,paged);
         if(!(pinned?.Length>0))return ordered;
-        var joined=ChoiceRefill.Merge(pinned,ordered,true);
+        var joined=ChoiceRefill.Merge(pinned,ordered,true,paged);
         return joined.Length>pinned.Length?joined:null;
       }
       void SetChoices(CommandChoice[] rows){picks=rows?.Length>1?rows:null;}
@@ -137,21 +142,21 @@ namespace EeveeIme {
 #if CHECK
         CodexText.TestTiming?.Invoke("address reply: search="+search.Used+" retry="+search.Retrying+" ask="+(ask!=null)+" options="+(lines?.Length??0)+" body chars="+raw.Length);
 #endif
-        var rows=CommandChoice.Parse(lines,FieldKind.Address,prompt,search);
+        var rows=CommandChoice.Parse(lines,FieldKind.Address,prompt,search,paged:paged);
         if(rows?.Length>0){ask=null;if(pinned?.Length>0)picks=rows;else SetChoices(rows);return rows[0].Value;}
-        if(ask!=null){SetChoices(CommandChoice.Parse(lines,FieldKind.Address,prompt,search,replies:true));return null;}
+        if(ask!=null){SetChoices(CommandChoice.Parse(lines,FieldKind.Address,prompt,search,replies:true,paged:paged));return null;}
         var verified=search.VerifiedLink(raw);
         if(verified!=null)picks=null;
         return verified;
       }
       string Finish(string response,string evidence=null,bool asking=false){
         ct.ThrowIfCancellationRequested();
-        if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(task!=null&&!task.Current()||linked!=null&&!linked.Current)throw new InvalidOperationException(CodexText.Changed);
         // A toolbar discovered from a picture may have started in a task.
         // Keep the navigation conversation out of that task and its field history.
         bool detach=discuss&&field==FieldKind.Address&&task!=null;
         bool links=picks!=null&&field==FieldKind.Address&&!asking;
-        // Keep labels and consequences in shared memory. Five complete
+        // Keep labels and consequences in shared memory. Full-length
         // scripts would overwhelm the history and spill into other prompts.
         string record=jsOptions?"JS 候选\n"+string.Join("\n",picks.Select((p,i)=>(i+1)+". "+p.Label+"  "+p.Intro)):
           picks==null?response:((discuss&&!links||asking)?response+"\n可选回复\n":"候选答案\n")+CommandChoice.Describe(picks);
@@ -168,7 +173,10 @@ namespace EeveeIme {
             pageBatch:changingSites):"";
         if(site!=null&&!asking&&site.Recall==null)
           sites.Offer(site,id,search,picks??new[]{new CommandChoice(response)});
-        if(!detach&&!asking)log.SaveContact(contact,task,id,parent);
+        if(!detach&&!asking){
+          log.SaveContact(contact,task,id,parent);
+          if(matchedTopic!=null&&id.Length>0)book.LearnProjects(appName,matchedTopic,inspectedProjects);
+        }
         if(!asking&&field!=FieldKind.Address)preference?.Complete();
         if(useWork&&!asking&&field!=FieldKind.Address&&id.Length>0&&contact?.Linked!=true&&contact?.Restored!=true)
           book.RememberWorkCommand(task,appName,prompt,workTicket);
@@ -199,7 +207,7 @@ namespace EeveeIme {
           if(discuss)return Discussion.Opened;
         }
         if(jsOptions)return CocosConsole.Encode(id,context,picks);
-        if(picks!=null&&!asking)return CommandChoice.Encode(id,context,picks,chat?.CanDescribe==true);
+        if(picks!=null&&!asking)return CommandChoice.Encode(id,context,picks,chat?.CanDescribe==true,paged);
         if(owner!=null&&id.Length>0)return (asking?"?@\t":"+@\t")+id+"\t"+context+"\t"+response;
         return (asking?"!\t":"+\t")+response;
       }
@@ -311,10 +319,15 @@ namespace EeveeIme {
         bool eligible=terminalOrigin!=null&&nested==null&&writer.Codex()&&
           TerminalCommand.Host(appName,field)!=null&&chat?.Following!=true;
         if(terminalMode==true&&(!eligible||!terminalContext))return "!\t当前终端或设置已变化，请重新打开指令";
-        bool inspecting=eligible&&terminalContext&&TerminalContext.Requested(prompt,terminalMode,manual,out preferError);
+        // A stale client must not bypass local preview, including by falling
+        // back to a screenshot when there is no terminal text to inspect.
+        bool ReviewedOrAutomatic()=>terminalContext&&(!terminalPreview||terminalSnapshot!=null);
+        if(eligible&&terminalPreview&&terminalSnapshot==null)
+          return "!\t请先在系统指令框预览终端文本，再生成";
+        bool inspecting=eligible&&ReviewedOrAutomatic()&&TerminalContext.Requested(prompt,terminalMode,manual,out preferError);
         TerminalExcerpt excerpt=null;
         if(inspecting){
-          bool Enabled()=>!closing&&terminalContext&&writer==profile&&(panelOrigin==null||commandTarget==panelOrigin);
+          bool Enabled()=>!closing&&ReviewedOrAutomatic()&&writer==profile&&(panelOrigin==null||commandTarget==panelOrigin);
           if(terminalSnapshot!=null){
             excerpt=await terminalPreviews.Take(terminalSnapshot,terminalOrigin,writer,appName,ct).ConfigureAwait(false);
             if(!Enabled()||excerpt==null)return "!\t终端预览已过期或分屏已切换，请重新读取";
@@ -343,7 +356,22 @@ namespace EeveeIme {
         Func<bool> beforeSend=manual?(Func<bool>)(()=>profile==writer&&writer.Codex()):null;
         if(parent.Length>0&&!writer.Codex())return "!\t已切换模型，请重新发起指令";
         var projects=writer.Codex()&&!address&&!inspecting?book.ProjectsForCommand(appName):Array.Empty<TaskHint>();
-        var plan=projects.Length==0?null:new TaskBook.CommandPlan();
+        // Project matching and the actual read are separate. No modal wait
+        // under the task-book lock, or on the native input/UI thread.
+        bool ConfirmTask(string projectName,string taskName,Func<bool> current,CancellationToken token){
+          bool Valid()=>!closing&&profile==writer&&!ct.IsCancellationRequested&&current()&&(beforeSend==null||beforeSend());
+          if(!Valid())return false;
+#if CHECK
+          if(TestTaskRead!=null)return TestTaskRead(projectName,taskName,token)&&Valid();
+#endif
+          var decision=Window.Dispatcher.InvokeAsync(()=>TaskReadDialog.Ask(appName,projectName,taskName,Valid,token)).Task.Unwrap();
+          return decision.GetAwaiter().GetResult()&&Valid();
+        }
+        var children=writer.Codex()&&!address&&!inspecting&&!discuss&&nested==null&&chat?.Following!=true
+          ?book.CommandMaterials(appName,ConfirmTask):Array.Empty<TaskHint>();
+        if(task?.Comparison!=null)projects=projects.Where(p=>task.Comparison.Contains(p.Id)).ToArray();
+        if(task?.Comparison!=null)children=children.Where(c=>task.Comparison.Contains(c.Id)).ToArray();
+        var plan=projects.Length==0&&children.Length==0?null:new TaskBook.CommandPlan();
         string instruction=nested!=null?NestedCommand.Rules:writer.Codex()?CommandField.Planner:Writing.InstructionsFor(Writing.Classify(prompt)),content=prompt;
         if(writer.Codex()&&appName!=AppScope.Panel&&(shot==null||address))
           content="来源应用（仅作资料）："+AppScope.Name(appName)+"\n用户指令："+prompt;
@@ -352,7 +380,7 @@ namespace EeveeIme {
           if(!Current())return "!\t"+CodexText.Changed;
           jpeg=await shot.Capture(ct).ConfigureAwait(false);
           ct.ThrowIfCancellationRequested();
-          if(jpeg==null)return "!\t无法截图，未发送。可切换仅文字重试";
+          if(jpeg==null)return "!\t无法截图，未发送。可在设置中关闭截图后重试";
           if(!Current())return "!\t"+CodexText.Changed;
           if(shot.Selection!=null)detail=await Task.Run(()=>shot.Selection.Detail(jpeg),ct).ConfigureAwait(false);
           ct.ThrowIfCancellationRequested();
@@ -366,7 +394,7 @@ namespace EeveeIme {
         }
         if(inspecting){
           var prior=beforeSend;
-          beforeSend=()=>terminalContext&&!closing&&writer==profile&&terminalOrigin.OriginAlive()&&
+          beforeSend=()=>ReviewedOrAutomatic()&&!closing&&writer==profile&&terminalOrigin.OriginAlive()&&
             (panelOrigin==null||commandTarget==panelOrigin)&&(prior==null||prior());
           TerminalContext.Attach(excerpt,ref instruction,ref content);
           if(excerpt==null&&jpeg==null)
@@ -390,25 +418,32 @@ namespace EeveeIme {
           }
         }
         if(!inspecting&&nested==null&&writer.Codex()&&material==null){
-          if(!address&&!DialogueBook.IsSensitive(prompt)&&(jpeg!=null||parent.Length>0)){
+          if(!address&&book.CanRemember(appName)&&!DialogueBook.IsSensitive(prompt)&&(jpeg!=null||parent.Length>0)){
             var scope=projects.Length>0&&parent.Length==0?projects:task?.Files!=null?new[]{task}:Array.Empty<TaskHint>();
             contact=log.BeginContact(appName,owner,jpeg!=null?shot.ConversationWindow:null,parent,scope);
           }
           if(address||parent.Length>0||chat?.Following==true){
-            if(projects.Length==0)book.ObserveCommand(appName,prompt);
+            if(plan==null)book.ObserveCommand(appName,prompt);
             else if(task?.Files==null)plan.Finish=()=>{book.ObserveCommand(appName,prompt);return null;};
           }
           // An explicit history request need not wait for the topic classifier
           // or replace an unrelated conversation in a messaging app.
-          else if(!historyRequest||projects.Length==0){
+          else if(!historyRequest||plan==null){
             task=await book.ResolveCommand(appName,prompt,ct,plan).ConfigureAwait(false);
             if(profile!=writer||beforeSend!=null&&!beforeSend())return "!\t"+CodexText.Changed;
           }
         }
+        if(children.Length>0){
+          var origin=task;
+          projects=projects.Concat(children.Where(c=>parent.Length==0||origin?.Id==c.MaterialTask||
+            origin?.Id==c.MaterialParent||origin?.Comparison!=null)).ToArray();
+        }
         // The optional project list is independent of conversational memory.
         // Never send one project's history to the selector for another one.
         if(projects.Length>1&&task?.Files!=null&&parent.Length==0&&chat?.Following!=true)task=null;
-        bool route=projects.Length>0&&(material==null||parent.Length==0)&&(task?.Files==null||parent.Length==0&&chat?.Following!=true);
+        if(projects.Length>0)book.PreferFor(task,projects);
+        bool resumeProject=projects.Length>1&&task?.Files!=null&&(parent.Length>0||chat?.Following==true);
+        bool route=projects.Length>0&&(resumeProject||task?.Comparison!=null||task?.Files==null&&(material==null||parent.Length==0));
         bool tools=!inspecting&&writer.Codex()&&(route||task?.Files!=null);
         useWork=!inspecting&&workTicket!=0&&writer.Codex()&&nested==null&&!address&&material==null&&
           terminal==null&&!knownConsole&&!historyRequest&&contact?.Explicit!=true&&!DialogueBook.IsSensitive(prompt);
@@ -435,6 +470,10 @@ namespace EeveeIme {
             "普通知识问题不用查项目。仅在与项目有关时调用只读工具。";
           content="本机日期 "+DateTime.Today.ToString("yyyy-MM-dd")+"\n"+(content==prompt?"用户指令："+prompt:content);
           if(route){
+            if(resumeProject){
+              agent.ResumeProject(task);
+              instruction+="\n正在追问上次查证的项目。只在用户明确要求跨项目对比时再选择另一个项目。";
+            }
             agent.AttachProjects(ref instruction,ref content);
             if(useWork&&task==null){
               agent.IncludeSelectedWork=true;
@@ -473,7 +512,7 @@ namespace EeveeIme {
               agent:agent,search:search,detail:detail,documents:material,longCommand:true,codexEffort:level).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if(!ValidNested())return "!\t"+CodexText.Changed;
-            var result=NestedCommand.Reply(text,prompt,search);
+            var result=NestedCommand.Reply(text,prompt,search,paged);
             if(result.Length>Writing.Limit+2&&result.StartsWith("+\t",StringComparison.Ordinal))
               return await KeepLongResult(text,"超过 20 万字，未填回上层。",ct,ValidNested).ConfigureAwait(false);
             return result;
@@ -503,7 +542,7 @@ namespace EeveeIme {
             search.AddressBar(appName,directHome);
             if(changingSites)search.ExcludeDisplayed(log.PreviousPageUrls(parent,appName,owner));
           }
-          string ReadHistory()=>log.Read(task,owner,parent,prompt,n=>referenced=n,q=>search?.IncludePrior(q),automatic,terminal!=null||inspecting,chainOnly:inspecting);
+          string ReadHistory()=>log.Read(task,owner,parent,prompt,n=>referenced=n,q=>search?.IncludePrior(q),automatic,terminal!=null||inspecting,chainOnly:inspecting,selectedChoice:chat?.ParentChoice??0);
           string history;
           try{history=await Task.Run(ReadHistory,ct).ConfigureAwait(false);}
           catch(InvalidOperationException ex)when(automatic&&ex.Message==DialogueBook.Expired){
@@ -524,8 +563,16 @@ namespace EeveeIme {
           var priorCheck=beforeSend;
           beforeSend=()=>profile==writer&&log.FieldValid(visit)&&(task==null||task.Current())&&(priorCheck==null||priorCheck());
         }
+        if(writer.Codex()&&!inspecting&&!address&&!discuss&&chat?.Following!=true&&task!=null&&!DialogueBook.IsSensitive(prompt)){
+          linked=book.CodexContext(appName,task);
+          if(linked!=null){
+            linked.Attach(ref instruction,ref content);
+            var guard=beforeSend;
+            beforeSend=()=>!closing&&profile==writer&&linked.Current&&(guard==null||guard());
+          }
+        }
         if(writer.Codex()&&!tools)
-          instruction+=" 本次没有附带项目资料，不能说已读过仓库。若需要文件依据请说明需在对话任务中固定项目并检查当前软件的允许范围。";
+          instruction+=" 本次没有附带项目资料，不能说已读过仓库。若需要文件依据请提示到工作空间的项目资料库绑定来源，并检查项目开关和当前软件的使用权限。";
         if(terminal==null&&!knownConsole&&(!discuss||address))instruction+=CommandField.Rules(field,appName,jpeg!=null);
         if(chat!=null&&!address&&!knownConsole)instruction+=discuss?Discussion.ChatRules:Discussion.Route;
         if(terminal!=null){
@@ -535,13 +582,18 @@ namespace EeveeIme {
           if(address)instruction+=CommandChoice.Links;
           else{
             instruction+=(discuss?CommandChoice.Common:CommandChoice.Fill)+CommandChoice.Replies;
-            if(!discuss&&agent!=null&&(field==FieldKind.Text&&jpeg!=null||field==FieldKind.Search))instruction+=CommandChoice.ProjectLookup;
+            if(!discuss&&agent!=null&&(field==FieldKind.Text&&jpeg!=null||field==FieldKind.Search)){
+              instruction+=CommandChoice.ProjectLookup;
+              if(route)agent.EnableResourceFocus(ref instruction,ref content);
+            }
             if(jpeg==null||!CommandField.Browser(appName))instruction+=CommandChoice.InfoRules;
             else instruction+="仅在确认是地址栏时，先给地址栏标记，再按以下规则。"+CommandChoice.Links;
           }
         }
         bool allowBoth=terminal==null&&!knownConsole&&chat?.CanChoose==true&&!discuss&&!address;
         if(allowBoth)instruction+=Discussion.CombinedRules+CommandChoice.CountRules+CommandChoice.DirectFirst;
+        if(allowBoth&&route&&children.Length>0&&(field==FieldKind.Search||field==FieldKind.Text))
+          instruction+=CommandChoice.TaskPeople;
         bool sheetHost=SheetCommand.Host(appName)&&(editorOrigin??sheetOrigin)?.SheetWindow()!=false;
         bool sheetReplies=chat?.CanChoose==true&&!address&&sheetHost;
         if(sheetReplies&&discuss)instruction+=CommandChoice.SheetReplies;
@@ -585,7 +637,10 @@ namespace EeveeIme {
             beforeSend=()=>!closing&&writer==profile&&editorOrigin.OriginAlive()&&(valid==null||valid());
           }
         }
-        if(js)instruction+=CocosConsole.Rules(limit,knownConsole);
+        if(js){
+          instruction+=CocosConsole.Rules(limit,knownConsole);
+          if(!scriptPages)instruction+="旧版输入组件的 Console 仅支持一页，最多 "+CommandChoice.PageSize+" 项。";
+        }
         if(js||terminal!=null){
           var valid=beforeSend;
           beforeSend=()=>configuredLimit==CommandLimit&&(!localTerminal||!profile.Codex())&&(valid==null||valid());
@@ -604,13 +659,13 @@ namespace EeveeIme {
             if(string.IsNullOrEmpty(firstId))return;
             visibleWire=initial;
           }else{
-            rows=ChoiceRefill.Merge(visible,rows,true);
+            rows=ChoiceRefill.Merge(visible,rows,true,paged);
             if(rows.Length<=visible.Length)return;
             var updated="候选答案\n"+CommandChoice.Describe(rows);
             if(!log.ExtendChoices(null,firstId,firstRecord,updated,visit,ct,PageRows(rows)))return;
             firstRecord=updated;
             sites.Offer(site,firstId,search,rows);
-            visibleWire=CommandChoice.Encode(firstId,firstContext,rows,chat.CanDescribe);
+            visibleWire=CommandChoice.Encode(firstId,firstContext,rows,chat.CanDescribe,paged);
           }
           visible=chat.Options=rows;
           chat.ChoosingLink=true;
@@ -627,7 +682,7 @@ namespace EeveeIme {
             };
           stream=raw=>{
             ct.ThrowIfCancellationRequested();
-            if(!search.Used||visible?.Length==5||!raw.Contains(CommandChoice.Tag))return;
+            if(!search.Used||!paged&&visible?.Length==CommandChoice.PageSize||!raw.Contains(CommandChoice.Tag))return;
             bool? decision=null;
             if(automatic){
               try{decision=DialogueBook.ReadDecision(ref raw);}
@@ -636,7 +691,7 @@ namespace EeveeIme {
             }
             var lines=CommandChoice.Split(ref raw);
             if(!string.IsNullOrWhiteSpace(raw))return;
-            var rows=CommandChoice.Parse(lines,FieldKind.Address,prompt,search);
+            var rows=CommandChoice.Parse(lines,FieldKind.Address,prompt,search,paged:paged);
             if(rows.Length==0)return;
             if(visible==null&&decision.HasValue){
               continued=decision;
@@ -655,7 +710,10 @@ namespace EeveeIme {
         }
         if(material!=null)material.Attach(ref instruction,ref content,historyChars,chat?.ContextStatus);
         else if(chat?.ContextStatus!=null)chat.ContextStatus("本轮 "+prompt.Length.ToString("N0")+" 字 · 历史 "+historyChars.ToString("N0")+" 字");
-        bool shared=teamStatus==null&&level<=1&&agent==null&&search==null&&material==null&&streamText==null;
+        // Progress controls the transport clock, never permission to start a team.
+        bool scriptProgress=writer.Codex()&&(largeProgram||js)&&stream==null&&streamText==null&&
+          search?.PageTopic==null&&search?.LinkOnly!=true&&search?.NavigationQuery==null;
+        bool shared=!scriptProgress&&level<=1&&agent==null&&search==null&&material==null&&streamText==null;
         if(shared)await smart.WaitAsync(ct).ConfigureAwait(false);
         // Only hold the parsed, pre-rewrite program while preparing a preview.
         // Never recover protocol frames, task tickets or intermediate patches.
@@ -670,9 +728,16 @@ namespace EeveeIme {
           try{
             using(var first=address?CancellationTokenSource.CreateLinkedTokenSource(ct):null){
               first?.CancelAfter(level==4?180000:level==3?90000:28000);
-              Action<int> report=teamStatus==null?null:n=>teamStatus("生成中 · "+n+" 字");
-              answer=await service.Chat(writer,instruction,content,1152,first?.Token??ct,jpeg,onLines:stream,canSend:beforeSend,agent:agent,search:search,detail:detail,documents:material,streamText:streamText,longCommand:longCommand||plainLong||typed,codexEffort:level,teamProgress:report,pictures:pictures).ConfigureAwait(false);
+              Action<int> report=scriptProgress?n=>submission?.TeamProgress?.Invoke("生成中 · "+n+" 字"):null;
+              answer=await service.Chat(writer,instruction,content,1152,first?.Token??ct,jpeg,onLines:stream,canSend:beforeSend,agent:agent,search:search,detail:detail,documents:material,streamText:streamText,longCommand:longCommand||plainLong||typed||scriptProgress,codexEffort:level,teamProgress:report,pictures:pictures,linked:linked).ConfigureAwait(false);
             }
+          }catch(Exception e)when(scriptProgress&&CodexText.GenerationTimedOut(e)){
+            ct.ThrowIfCancellationRequested();
+            var fragment=CodexText.Unfinished(e);
+            if(string.IsNullOrWhiteSpace(fragment))return "!\t"+e.Message;
+            var resume=largeProgram&&!saveScript?ResumeScript(writer,terminal,shellLimit,level,originalPrompt,fragment):null;
+            return await KeepLongResult(fragment,e.Message+"。以下是未完成的内容，未填入或执行。",ct,beforeSend,
+              unverifiedCommand:true,resume:resume).ConfigureAwait(false);
           }catch(Exception e)when((nativeText||typed)&&!string.IsNullOrWhiteSpace(CodexText.Unfinished(e))){
             var partial=CodexText.Unfinished(e);
             if(blender&&(partial.Contains("[[EEVEE_INPUT:BLENDER]]")||BlenderCommand.Source(partial)||BlenderCommand.Modeling(originalPrompt)||BlenderCommand.Repair(originalPrompt)&&BlenderCommand.Source(originalPrompt)))
@@ -685,6 +750,7 @@ namespace EeveeIme {
           }
           ct.ThrowIfCancellationRequested();
           if(task!=null&&!task.Current()||route&&!agent.Available)return "!\t任务已切换，请重新生成";
+          if(agent?.MaterialDeclined==true)return "!\t未授权读取子任务，本次查询已取消";
           if(automatic||contact?.Previous!=null&&!contact.Explicit){
             continued=DialogueBook.ReadDecision(ref answer);
             if(continued==false){
@@ -692,12 +758,30 @@ namespace EeveeIme {
               agent?.DiscardContact();
             }
           }
-          if(route){
+          if(linked?.Used==true){
+            if(!linked.Current)return "!\t"+CodexText.Changed;
+            task=book.CodexResult(appName,agent?.SelectedProjects??Array.Empty<TaskHint>());
+            parent="";
+            visit=log.MoveVisit(visit,task,owner,fieldKey);
+            useWork=false;
+          }else if(route){
             // Do not scan a project catalog merely to validate an ordinary
             // search suggestion. Store tool-derived turns only in that project.
-            var selected=agent.SelectedProject??plan.Finish?.Invoke();
-            if(agent.SelectedProject==null)agent=null;
-            if(selected!=null&&selected.Id!=task?.Id){
+            if(chat?.CanChoose==true&&!discuss&&contact?.Blocked!=true)agent.PrepareLookup(field,answer);
+            bool queried=agent.SelectedProject!=null;
+            TaskHint selected;
+            if(queried){
+              var used=agent.SelectedProjects;
+              selected=book.ProjectResult(appName,task,used);
+              if(task!=null&&(plan.MatchedTask==task.Id||!book.ActiveTopics&&task.Files==null&&task.Comparison==null)){
+                matchedTopic=task;
+                inspectedProjects=used;
+              }
+            }else{
+              agent=null;
+              selected=task?.Comparison==null?plan.Finish?.Invoke():null;
+            }
+            if((queried||selected!=null)&&selected?.Id!=task?.Id){
               task=selected;
               parent="";
               referenced=0;
@@ -762,7 +846,7 @@ namespace EeveeIme {
           // finished, recheck the original target without sending new data.
           bool ReviewCurrent()=>!closing&&!ct.IsCancellationRequested&&
             (panelOrigin==null?beforeSend():profile==writer&&target==panelOrigin&&
-              (!inspecting||terminalContext)&&(shot==null||writingShot&&shot.OriginAlive())&&
+              (!inspecting||ReviewedOrAutomatic())&&(shot==null||writingShot&&shot.OriginAlive())&&
               configuredLimit==CommandLimit&&(task==null||task.Current()));
           async Task<string> RewriteInline(string original){
             ct.ThrowIfCancellationRequested();
@@ -850,7 +934,7 @@ namespace EeveeIme {
             // Keep a single deadline across all rounds. Allow time for the
             // broker to deliver a useful error before the pipe expires.
             using(var work=CancellationTokenSource.CreateLinkedTokenSource(ct)){
-              work.CancelAfter((int)Math.Max(1,880000-requestTime.ElapsedMilliseconds));
+              work.CancelAfter((int)Math.Max(1,CodexText.TerminalCapMs-requestTime.ElapsedMilliseconds));
               try{
 #if CHECK
                 if(TestTeamAsk!=null)
@@ -859,7 +943,7 @@ namespace EeveeIme {
 #endif
                   generated=await TerminalTeam.Generate(proposal,prompt,shellLimit,level,beforeSend,teamStatus,work.Token).ConfigureAwait(false);
               }catch(OperationCanceledException)when(!ct.IsCancellationRequested&&work.IsCancellationRequested){
-                return "!\t协作已接近 15 分钟，未生成不完整的任务。请精简要求后重试";
+                return "!\t协作已满 30 分钟，未生成不完整的任务。请精简要求后重试";
               }
             }
             ct.ThrowIfCancellationRequested();
@@ -913,6 +997,12 @@ namespace EeveeIme {
               (int)((level>=3?295000:99000)-requestTime.ElapsedMilliseconds),ct).ConfigureAwait(false);
             if(!beforeSend())return "!\t"+CodexText.Changed;
             jsOptions=true;picks=result.Rows;explanation=result.Note;purpose=result.Status;
+            if(!scriptPages&&picks.Length>CommandChoice.PageSize){
+              explanation+="\n旧版输入组件只能显示首屏。更新输入组件后重新打开指令框可查看多页候选。";
+              picks=picks.Take(CommandChoice.PageSize).ToArray();
+            }
+            if(nativeText&&scriptPages&&picks.Sum(p=>(long)p.Cost(true))+101>CocosConsole.ChoiceUnits)
+              return await KeepLongResult(answer,"JS 候选总长度超过传输容量，已保留原文，未填入。",ct,beforeSend).ConfigureAwait(false);
             return Finish(picks[0].Value,agent?.Evidence);
           }
           if(knownConsole&&!answer.TrimStart().StartsWith(Discussion.Tag,StringComparison.Ordinal)&&
@@ -923,7 +1013,7 @@ namespace EeveeIme {
             if(inspecting||manual||complete||chat?.CanChoose!=true||rows==null||rows.Length==0||rows.Length>=3)return rows;
             int budget=(int)Math.Min(8500,95000-requestTime.ElapsedMilliseconds);
             var options=await ChoiceRefill.Check(rows,field,appName,purpose,prompt,conversation??explanation,
-              agent,files,search,replies,budget,(role,text,token)=>service.Chat(writer,role,text,600,token,canSend:beforeSend,codexEffort:level),ct).ConfigureAwait(false);
+              agent,files,search,replies,budget,(role,text,token)=>service.Chat(writer,role,text,600,token,canSend:beforeSend,codexEffort:level),ct,paged).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);
             return options;
@@ -933,7 +1023,7 @@ namespace EeveeIme {
                ChoiceRefill.Eligible(rows,prompt,address,95000-(int)requestTime.ElapsedMilliseconds)){
               SetChoices(rows);
               var initial=visibleWire??Finish(rows[0].Value,agent?.Evidence);
-              if(firstId.Length==0||initial.Length>2046)return initial;
+              if(firstId.Length==0||initial.Length>(paged?CommandChoice.PacketUnits:CommandChoice.LegacyUnits))return initial;
               chat.Refill=async ()=>{
                 var all=await Supplement(rows,files).ConfigureAwait(false);
                 if(all.Length<=rows.Length||!beforeSend())return null;
@@ -943,7 +1033,7 @@ namespace EeveeIme {
                 if(!beforeSend())return null;
                 sites.Offer(site,firstId,search,all);
                 chat.Options=all;chat.ChoosingLink=address;
-                return CommandChoice.Encode(firstId,firstContext,all,chat.CanDescribe);
+                return CommandChoice.Encode(firstId,firstContext,all,chat.CanDescribe,paged);
               };
               return initial;
             }
@@ -966,7 +1056,7 @@ namespace EeveeIme {
           string[] choiceLines=null;
           if(writer.Codex())explanation=Discussion.SplitExplanation(ref answer,prompt,allowBoth);
           if(chat!=null&&!address){
-            if(chat.CanChoose)choiceLines=CommandChoice.Split(ref answer);
+            if(chat.CanChoose)choiceLines=CommandChoice.Split(ref answer,programs:reviewPrograms);
             if(answer.Contains(CommandChoice.InfoTag))return "!\t候选简介格式有误，请重试";
             bool routed=Discussion.Extract(ref answer);
             if(sheetReplies&&choiceLines!=null){
@@ -988,7 +1078,7 @@ namespace EeveeIme {
               if(profile!=writer)return "!\t"+CodexText.Changed;
               discuss=true;
               if(answer.StartsWith(CommandField.AskTag,StringComparison.Ordinal))answer=answer.Substring(CommandField.AskTag.Length);
-              var replies=CommandChoice.Parse(choiceLines,field,prompt,search,replies:true);
+              var replies=CommandChoice.Parse(choiceLines,field,prompt,search,replies:true,paged:paged);
               SetChoices(chat.FormulaChoices!=null?replies:await Supplement(replies,replies:true,conversation:answer).ConfigureAwait(false));
               if(picks!=null&&string.IsNullOrWhiteSpace(answer))answer="你更想选哪一个？";
               return Finish(Discussion.CleanReply(answer,prompt),agent?.Evidence);
@@ -998,12 +1088,37 @@ namespace EeveeIme {
           if(terminal!=null){
             if(!beforeSend())return "!\t"+CodexText.Changed;
             if(terminalChoices&&choiceLines?.Length>1&&string.IsNullOrWhiteSpace(answer)){
-              if(reviewPrograms&&TerminalOption.NeedsWindow(choiceLines)){
+              async Task<string> ReviewChoices(){
                 var variants=await TerminalOption.ParseChoices(runShell,choiceLines,shellLimit,beforeSend,ct).ConfigureAwait(false);
                 return await ReviewPrograms(variants,writer,shellLimit,level,ct,beforeSend).ConfigureAwait(false);
               }
-              var commands=await TerminalInline.Choices(runShell,choiceLines,shellLimit,ValidateCommand).ConfigureAwait(false);
+              if(reviewPrograms&&TerminalOption.NeedsWindow(choiceLines,scriptPages))
+                return await ReviewChoices().ConfigureAwait(false);
+              CommandChoice[] commands;
+              try{commands=await TerminalInline.Choices(runShell,choiceLines,shellLimit,ValidateCommand).ConfigureAwait(false);}
+              catch(InvalidOperationException e)when(reviewPrograms&&unverified!=null&&e.Message!=CodexText.Changed&&beforeSend()){
+                // A failed repair must not hide the other candidates. Review
+                // each original separately and keep failed rows non-runnable.
+                unverified=null;
+                return await ReviewChoices().ConfigureAwait(false);
+              }
               if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);
+              if(TerminalOption.NeedsWindow(commands,scriptPages)){
+                if(reviewPrograms){
+                  // A repair can grow past the inline budget. Keep the exact
+                  // checked versions, including the ones on later pages.
+                  var options=new TerminalOption[commands.Length];
+                  for(int i=0;i<commands.Length;i++){
+                    if(!beforeSend())throw new InvalidOperationException(CodexText.Changed);
+                    var item=commands[i];
+                    options[i]=await TerminalOption.Inspect(runShell,item.Value,item.Label,shellLimit,ct).ConfigureAwait(false);
+                  }
+                  return await ReviewPrograms(options,writer,shellLimit,level,ct,beforeSend).ConfigureAwait(false);
+                }
+                // A caller with no interactive preview can still receive a
+                // single full command, never a clipped executable or ticket.
+                commands=new[]{commands[0]};
+              }
               await RegisterCommands(commands).ConfigureAwait(false);
               if(commands.Length==1)return Finish(commands[0].Value,agent?.Evidence);
               picks=commands;
@@ -1027,7 +1142,8 @@ namespace EeveeIme {
           }
           bool exactProject=chat?.CanChoose==true&&agent!=null&&answer.Contains(CommandChoice.Exact);
           if(exactProject){complete=true;answer=answer.Replace(CommandChoice.Exact,"").Trim();}
-          if(explanation!=null||jpeg!=null||field==FieldKind.Search&&agent!=null)purpose=CommandField.ExtractPurpose(ref answer,choiceLines!=null);
+          if(explanation!=null||jpeg!=null||agent!=null&&(field==FieldKind.Search||answer.StartsWith(CommandChoice.PeopleTag,StringComparison.Ordinal)))
+            purpose=CommandField.ExtractPurpose(ref answer,choiceLines!=null);
           if(explanation!=null&&!string.IsNullOrWhiteSpace(answer))
             throw new InvalidOperationException("候选前含有额外文字，未上屏，请重试");
           if(field==FieldKind.Text&&jpeg!=null&&CommandField.Browser(appName)&&answer.TrimStart().StartsWith(CommandField.UrlTag,StringComparison.Ordinal)){
@@ -1108,10 +1224,23 @@ namespace EeveeIme {
             }
             var question=CommandField.Clarification(field,answer);
             if(question!=null){
-              var replies=CommandChoice.Parse(choiceLines,field,prompt,search,replies:true);
+              var replies=CommandChoice.Parse(choiceLines,field,prompt,search,replies:true,paged:paged);
               SetChoices(await Supplement(replies,replies:true,conversation:answer).ConfigureAwait(false));
               if(picks!=null)discuss=true;
               return Finish(question,agent?.Evidence,true);
+            }
+            if(purpose==CommandChoice.PeoplePurpose&&children.Length>0&&chat?.CanChoose==true){
+              var people=agent?.PersonChoices(choiceLines??new[]{answer});
+              if(people==null||people.Length==0)
+                return Finish("没有从获准的资料中核对到姓名。你想查哪份任务单？",agent?.Evidence,true);
+              // Preserve the previous summary fallback for older popups
+              // and any roster larger than the message budget.
+              picks=paged?CommandChoice.Fit(people,true):ProjectContext.Agent.PersonPopup(people);
+              if(people.Length>picks.Length){
+                string roster="相关人员 · "+people.Length+" 位\n"+string.Join("\n",people.Select(p=>p.Value+"　"+p.Intro));
+                explanation=string.IsNullOrWhiteSpace(explanation)?roster:roster+"\n\n"+explanation;
+              }
+              return Finish(people[0].Value,agent.Evidence);
             }
             if(chat?.CanChoose==true&&agent!=null&&ProjectContext.Agent.IsLookup(field,purpose)){
               var terms=choiceLines??new[]{answer};
@@ -1122,11 +1251,11 @@ namespace EeveeIme {
                   discuss=true;
                   return Finish("没能在当前项目中核对这些名称。你想找哪个模块或版本？",agent.Evidence,true);
                 }
-                return await Offer(verified,true).ConfigureAwait(false);
+                return await Offer(CommandChoice.Fit(verified,paged),true).ConfigureAwait(false);
               }
             }
             if(choiceLines!=null){
-              var rows=CommandChoice.Parse(choiceLines,field,prompt,search,scalar:purpose!=null);
+              var rows=CommandChoice.Parse(choiceLines,field,prompt,search,scalar:purpose!=null,paged:paged);
               if(rows.Length==0&&explanation!=null){
                 discuss=true;
                 return Finish(explanation,agent?.Evidence);
@@ -1162,6 +1291,7 @@ namespace EeveeIme {
        }
     }
 #if CHECK
+    internal Func<string,string,CancellationToken,bool> TestTaskRead;
     internal Func<string,GitIdentity.Choice[],CancellationToken,string> TestAuthor;
     internal Func<string,string,CancellationToken,Task<string>> TestWriter;
     internal PublicSearch LastLookup=>service.TestSearch;
@@ -1218,7 +1348,7 @@ namespace EeveeIme {
     static Candidate WritingCandidate(CommandChoice option,int i)=>new Candidate{
       Number=(i+1).ToString(),Text=option.Value,Intro=option.Intro,Kind=option.Label.Length>0?option.Label:"Codex"};
     static string WritingOptionsHint(int count,string scope)=>
-      "按 "+ChoiceKeys.Labels("Pick",count)+" 选择，"+KeyHint("DraftEnter")+" 确认 · "+scope;
+      "按 "+ChoiceKeys.Labels("Pick",Math.Min(count,CommandChoice.PageSize))+" 选择"+(count>CommandChoice.PageSize?"，↑↓ 浏览 "+count+" 项":"")+"，"+KeyHint("DraftEnter")+" 确认 · "+scope;
     async Task AppendWritingChoices(Discussion chat,string scope,CancellationToken ct){
       if(chat?.Refill==null)return;
       var list=(ObservableCollection<Candidate>)choices.ItemsSource;
@@ -1246,7 +1376,7 @@ namespace EeveeIme {
       var origin=target;
       UpdatePanelPictures();
       bool attach=PanelWithShot;
-      bool terminalAware=terminalContext&&profile.Codex()&&origin!=null&&TerminalCommand.Host(origin.App,origin.Field)!=null;
+      bool terminalAware=terminalContext&&!terminalPreview&&profile.Codex()&&origin!=null&&TerminalCommand.Host(origin.App,origin.Field)!=null;
       string generate="按 "+KeyHint("Generate")+" ";
       Label("ModelTip").Text=origin?.Field==FieldKind.Address?"网址模式 · 仅发送文字，确认后填入原窗口。":attach?
         generate+"向 Codex 发送指令、原应用的完整窗口截图和应用名。"+KeyHint("Cancel")+" 取消。":
@@ -1264,7 +1394,7 @@ namespace EeveeIme {
       busy=true;
       UpdatePanelPictures();
       Label("Caption").Text=profile.Codex()?(attach?"Codex 正在结合窗口截图处理…":"Codex 正在处理指令…"):"千问正在创作…";
-      var chat=profile.Codex()?new Discussion{CanChoose=true,StreamChoices=true,ParentChoice=panelParentChoice}:null;
+      var chat=profile.Codex()?new Discussion{CanChoose=true,StreamChoices=true,PagedChoices=true,ScriptChoices=true,ParentChoice=panelParentChoice}:null;
       if(chat!=null&&panelPictures.Count>0)chat.Pictures=panelPictures.ToArray();
       if(manualPictures)PictureShot.IsChecked=false;
       var timer=chat==null?null:StartPanelEffort(chat,ct);

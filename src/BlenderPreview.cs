@@ -127,7 +127,7 @@ namespace EeveeIme {
       DockPanel.SetDock(send,Dock.Right);row.Children.Add(send);
       var feedback=Name("BlenderFeedback",new TextBox{
         AcceptsReturn=true,Height=78,Padding=new Thickness(8,5,8,5),TextWrapping=TextWrapping.Wrap,
-        Background=Brushes.White,Foreground=SkinUI.Ink,BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),
+        Background=SkinUI.Card,Foreground=SkinUI.Ink,CaretBrush=SkinUI.Accent,BorderBrush=SkinUI.Border,BorderThickness=new Thickness(1),
         VerticalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalContentAlignment=VerticalAlignment.Top
       });
       AutomationProperties.SetName(feedback,"Blender 报错或补充要求");row.Children.Add(feedback);
@@ -161,7 +161,7 @@ namespace EeveeIme {
       var lines=new Lines(code);
       editor.Children.Add(new Border{Background=SkinUI.Wash,Child=lines});editor.Children.Add(code);
       main.Children.Add(new Border{CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1),
-        BorderBrush=SkinUI.Border,Background=Brushes.White,Padding=new Thickness(1,8,6,8),Child=editor});
+        BorderBrush=SkinUI.Border,Background=SkinUI.Card,Padding=new Thickness(1,8,6,8),Child=editor});
 
       var history=new List<Draft>();
       if(initial!=draft&&!string.IsNullOrWhiteSpace(initial?.Code))history.Add(initial);

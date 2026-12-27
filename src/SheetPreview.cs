@@ -80,7 +80,7 @@ namespace EeveeIme {
           var label=string.IsNullOrWhiteSpace(labels[i])?"方案 "+(i+1):labels[i].Trim();
           var content=new DockPanel();
           var badge=Label((i+1).ToString(),12,SkinUI.Accent);badge.TextAlignment=TextAlignment.Center;
-          content.Children.Add(new Border{Background=Brushes.White,Width=21,Height=21,CornerRadius=new CornerRadius(6),
+          content.Children.Add(new Border{Background=SkinUI.Card,Width=21,Height=21,CornerRadius=new CornerRadius(6),
             Margin=new Thickness(0,0,7,0),Child=badge});
           content.Children.Add(Label(label,13,SkinUI.Ink));
           var option=new Button{Style=buttonStyle,Content=content,Padding=new Thickness(8,6,8,6),
@@ -112,7 +112,7 @@ namespace EeveeIme {
       Register("CellText",detail);
       AutomationProperties.SetName(detail,"选中单元格原文或公式");
       bar.Children.Add(detail);
-      var display=new Border{Background=Brushes.White,BorderThickness=new Thickness(1),Child=bar,
+      var display=new Border{Background=SkinUI.Card,BorderThickness=new Thickness(1),Child=bar,
         Height=36,Margin=new Thickness(0,0,0,9)};
       display.SetResourceReference(Border.BorderBrushProperty,"HubRule");
       Place(display,Dock.Top);
@@ -325,10 +325,10 @@ namespace EeveeIme {
       var table=new DataGrid{
         IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false,AutoGenerateColumns=false,
         CanUserReorderColumns=false,CanUserSortColumns=false,CanUserResizeRows=false,RowHeight=34,
-        RowHeaderWidth=grid.Rows+row>9999?70:50,ColumnHeaderHeight=32,Background=Brushes.White,Foreground=SkinUI.Ink,
+        RowHeaderWidth=grid.Rows+row>9999?70:50,ColumnHeaderHeight=32,Background=SkinUI.Card,Foreground=SkinUI.Ink,
         BorderThickness=new Thickness(1),EnableColumnVirtualization=true,EnableRowVirtualization=true,
         SelectionUnit=DataGridSelectionUnit.Cell,SelectionMode=DataGridSelectionMode.Single,
-        RowBackground=Brushes.White,AlternatingRowBackground=SkinUI.Wash,ClipboardCopyMode=DataGridClipboardCopyMode.None
+        RowBackground=SkinUI.Card,AlternatingRowBackground=SkinUI.Wash,ClipboardCopyMode=DataGridClipboardCopyMode.None
       };
       AutomationProperties.SetName(table,"待写入的表格");
       table.SetResourceReference(Control.BorderBrushProperty,"HubRule");

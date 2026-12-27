@@ -7,14 +7,14 @@ using System.Threading.Tasks;
 namespace EeveeIme {
   internal partial class PanelApp {
     internal async Task<string> ProbeDiagnostic(WindowShot origin,string prompt,string key,
-        Discussion chat,bool attach=false,bool? mode=null,bool enabled=true,string app="powershell.exe",string snapshot=null){
-      bool setting=terminalContext,screen=writingShot;
+        Discussion chat,bool attach=false,bool? mode=null,bool enabled=true,string app="powershell.exe",string snapshot=null,bool requirePreview=false){
+      bool setting=terminalContext,screen=writingShot,priorPreview=terminalPreview;
       try{
-        terminalContext=enabled;writingShot=attach;
+        terminalContext=enabled;writingShot=attach;terminalPreview=requirePreview;
         return await WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,attach?origin:null,
           appName:app,owner:"diagnostic-test",fieldKey:key,chat:chat,nativeText:true,
           terminalClient:true,terminalOrigin:origin,terminalMode:mode,terminalSnapshot:snapshot);
-      }finally{terminalContext=setting;writingShot=screen;}
+      }finally{terminalContext=setting;writingShot=screen;terminalPreview=priorPreview;}
     }
     internal async Task<string> ProbeTerminalPreview(WindowShot origin){
       bool setting=terminalContext;
@@ -98,12 +98,17 @@ namespace EeveeIme {
         Assert(wire.StartsWith("!\t")&&captures==0&&calls==prior,"Terminal context: a mismatched source application blocks both paths");
         answer="Write-Output 'fixed'";
         var beforeReads=reads;
+        foreach(var oldMode in new bool?[]{null,true,false}){
+          var blocked=await panel.ProbeDiagnostic(source,request,"preview",new Discussion(),attach:true,mode:oldMode,requirePreview:true);
+          Assert(blocked.StartsWith("!\t")&&blocked.Contains("预览")&&reads==beforeReads&&calls==prior&&captures==0,
+            "Terminal preview: no unreviewed read, screenshot or send via a stale command");
+        }
         var preview=(await panel.ProbeTerminalPreview(source)).Split(new[]{'\t'},4);
         Assert(preview.Length==4&&preview[0]=="+"&&preview[2]=="1"&&preview[3].Contains("Get-ChlidItem")&&
           !preview[3].Contains("redaction_test_value")&&reads==beforeReads+1&&calls==prior&&captures==0,
           "Terminal preview: click reads locally and redacts before display, no model or screenshot");
         output="PS C:\\test> echo newer-output\nnewer-output";
-        wire=await panel.ProbeDiagnostic(source,"继续","preview",new Discussion(),attach:true,mode:true,snapshot:preview[1]);
+        wire=await panel.ProbeDiagnostic(source,"继续","preview",new Discussion(),attach:true,mode:true,snapshot:preview[1],requirePreview:true);
         Assert(reads==beforeReads+1&&calls==prior+1&&captures==0&&image==null&&input.Contains("Get-ChlidItem")&&
           !input.Contains("newer-output")&&!input.Contains("redaction_test_value")&&wire.Contains("终端文本"),
           "Terminal preview: submission uses the inspected snapshot even after terminal refresh: "+wire);

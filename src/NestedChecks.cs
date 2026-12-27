@@ -53,7 +53,7 @@ namespace EeveeIme {
       using(var model=new ModelService())
       using(var book=new TaskBook(dir,null)){
         Assert(book.ConfigureTopics(true,true,true)&&book.Apps(new[]{app,"msedge.exe"})&&book.Create(title)&&
-          book.Bind(book.Snapshot().Active,new[]{root},true),"Nested: private project fixture");
+          LinkSample(book,book.Snapshot().Active,new[]{root},true),"Nested: private project fixture");
         var task=book.Hint(app);
         int calls=0,captures=0;bool found=false;
         string sent="",answer="新写法";byte[] jpeg=null;

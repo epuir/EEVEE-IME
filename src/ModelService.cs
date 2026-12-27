@@ -76,11 +76,14 @@ namespace EeveeIme {
     int activeChats;
     // Typing, project commands and address lookups must not wait in the same
     // queue. Warm transports only. Never send a dummy question.
-    CodexText codex,projectWorker,navigationWorker;
+    CodexText codex,projectWorker,navigationWorker,scriptWorker;
     public void UseCodex(bool enabled){
-      CodexText retiring=null,retiringProject=null,retiringNavigation=null;
+      CodexText retiring=null,retiringProject=null,retiringNavigation=null,retiringScript=null;
       lock(sync){
-        if(!enabled||closing){retiring=codex;codex=null;retiringProject=projectWorker;projectWorker=null;retiringNavigation=navigationWorker;navigationWorker=null;}
+        if(!enabled||closing){
+          retiring=codex;codex=null;retiringProject=projectWorker;projectWorker=null;
+          retiringNavigation=navigationWorker;navigationWorker=null;retiringScript=scriptWorker;scriptWorker=null;
+        }
         else if(codex==null){
           codex=new CodexText();
 #if !CHECK
@@ -91,7 +94,7 @@ namespace EeveeIme {
 #endif
         }
       }
-      retiring?.Dispose();retiringProject?.Dispose();retiringNavigation?.Dispose();
+      retiring?.Dispose();retiringProject?.Dispose();retiringNavigation?.Dispose();retiringScript?.Dispose();
     }
     public void Release(){
       lock(sync){
@@ -114,6 +117,7 @@ namespace EeveeIme {
 #if CHECK
     internal Func<string,string,byte[],CancellationToken,Action<string>,Task<string>> TestCodex;
     internal ProjectContext.Agent TestAgent;
+    internal CodexLinkContext TestLinked;
     internal LongText TestDocuments;
     internal AttachedPicture[] TestPictures;
     internal Action<string> TestStream;
@@ -123,14 +127,24 @@ namespace EeveeIme {
       return Task.WhenAll(navigationWorker.Warm(live:true),navigationWorker.Warm());
     }
     internal Func<bool> TestSendGuard;
+    internal Action<int> TestScriptProgress;
+    internal bool TestSingleScript;
+    int testScriptCalls;
 #endif
-    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null){
+    public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null,CodexLinkContext linked=null){
       cancellation.ThrowIfCancellationRequested();
       profile.Validate();
       if(canSend!=null&&!canSend())throw new InvalidOperationException(CodexText.Changed);
       if(profile.Codex()){
 #if CHECK
-        TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestPictures=pictures;TestStream=streamText;
+        TestLinked=linked;TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestPictures=pictures;TestStream=streamText;
+        TestScriptProgress=teamProgress;
+        if(TestSingleScript){
+          if(Interlocked.Increment(ref testScriptCalls)!=1||teamProgress==null||agent!=null||documents!=null||preview!=null||
+             detail!=null||pictures?.Length>0||linked!=null||codexEffort!=4||!longCommand)
+            throw new InvalidOperationException("Unexpected live test context or additional call");
+          search=null;
+        }
         if(search?.LinkOnly==true)TestNavigation=search;
         if(TestCodex!=null)return await TestCodex(instruction,content,preview,cancellation,onLines).ConfigureAwait(false);
 #endif
@@ -140,15 +154,18 @@ namespace EeveeIme {
           if((useNavigationWorker||search?.LinkOnly==true)&&codex!=null){
             if(navigationWorker==null)navigationWorker=new CodexText();
             worker=navigationWorker;
+          }else if(teamProgress!=null&&codex!=null){
+            if(scriptWorker==null)scriptWorker=new CodexText();
+            worker=scriptWorker;
           }else if((codexEffort>1||agent!=null||search!=null||documents!=null||streamText!=null)&&codex!=null){
             if(projectWorker==null)projectWorker=new CodexText();
             worker=projectWorker;
           }else worker=codex;
         }
-        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures).ConfigureAwait(false);
+        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures,linked).ConfigureAwait(false);
         // Only a connection test for a provider that has not been saved yet.
         using(var test=new CodexText())
-          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures).ConfigureAwait(false);
+          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,codexEffort,teamProgress,pictures,linked).ConfigureAwait(false);
       }
       if(pictures?.Length>0)throw new InvalidOperationException("图片附件需要 Codex 模式");
       if(effort!=Thinking.Off&&(profile.Provider!=1||profile.Model!="deepseek-v4-pro"||preview!=null))

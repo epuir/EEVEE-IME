@@ -209,38 +209,8 @@ namespace EeveeIme {
   internal sealed partial class TaskBook {
     internal const int MaxLinks=16;
     ProjectContext project;
+    internal string ProjectReportFor(string id){lock(sync)return catalogId==id?project?.Report:null;}
     internal string ProjectReport{get{lock(sync)return project?.Report;}}
-    internal bool Bind(string id,IEnumerable<string> paths,bool directory){
-      var add=paths.Select(p=>Path.GetFullPath(p).TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-      if(add.Length==0||add.Any(p=>!ProjectDocuments.Local(p,directory)))return false;
-      lock(sync){
-        if(id==null||state.Active!=id||unreadable||closed)return false;
-        var active=state.Items.Find(t=>t.Id==id);
-        if(active==null)return false;
-        var list=active.Files.ToList();
-        foreach(string path in add)if(!list.Any(f=>string.Equals(f.Path,path,StringComparison.OrdinalIgnoreCase)))
-          list.Add(new ProjectLink{Path=path,Folder=directory});
-        if(list.Count>MaxLinks)return false;
-        return Change(s=>{s.Items.Find(t=>t.Id==id).Files=list;s.Pinned=true;s.Latest=null;});
-      }
-    }
-    internal bool Unbind(string id,string path){
-      lock(sync){
-        if(state.Active!=id||id==null)return false;
-        if(!state.Items.Any(t=>t.Id==id&&t.Files.Any(f=>f.Path==path)))return false;
-        if(!Change(s=>{
-          var row=s.Items.Find(t=>t.Id==id);
-          row.Files.RemoveAll(f=>f.Path==path);
-          if(row.Files.Count==0){
-            row.CommandProjects=Array.Empty<string>();
-            row.GitNames.Clear();
-            foreach(var item in s.Items)item.CommandProjects=item.CommandProjects.Where(x=>x!=id).ToArray();
-          }
-        }))return false;
-      }
-      Dialogues.Unbind(id);
-      return true;
-    }
-    internal void RefreshFiles(){lock(sync){project=null;revision++;}}
+    internal void RefreshFiles(){lock(sync){project=null;catalogId=null;revision++;}}
   }
 }

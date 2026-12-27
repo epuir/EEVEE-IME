@@ -23,6 +23,10 @@ namespace EeveeIme {
       // Ignore minified and binary-like lines before looking for credentials.
       return line.Length>8192||sensitive.IsMatch(line);
     }
+    // A reviewed page may be one long paragraph. Apply the same redactions
+    // before paging, without the minified-code heuristic used for files.
+    internal static bool SensitivePageLine(string line)=>line.Length>TaskMaterial.MaxSnapshot||
+      sensitive.IsMatch(line)||DialogueBook.IsSensitive(line);
     internal static bool Skip(string name)=>name.StartsWith(".")||ignored.Contains(name)||privateName.IsMatch(name);
     internal static bool Supported(string path)=>formats.Contains(Path.GetExtension(path))&&!Skip(Path.GetFileName(path));
     internal static bool Local(string path,bool folder)=>LocalEntry(path,folder)&&(folder||Supported(path));

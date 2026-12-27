@@ -21,6 +21,7 @@ namespace EeveeIme{
     bool imeContext=true,imeAuto=true;
     volatile bool writingShot;
     volatile bool terminalContext=true;
+    volatile bool terminalPreview;
     volatile Native.Target commandTarget;
     Thinking imeProThinking;
     const string ImeOptions=@"Software\EEVEE-IME";
@@ -64,11 +65,13 @@ namespace EeveeIme{
       imeHints=enabled;return true;
     }
     void ReadImeOptions(Func<string,object,object> read){
-      SkinUI.Apply(read("SkinId",0) is int id?id:0);
+      SkinUI.Apply(read("SkinId",0) is int id?id:0,read("SkinDark",0) is int dark&&dark==1);
       landing=read("LandingPage",0) is int page&&page>=0&&page<landingPages.Length?page:0;
       commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
       terminalTeams=read("TerminalTeams",0) is int enabled&&enabled==1;
-      terminalContext=read("TerminalContext",1) is int readTerminal&&readTerminal==1;
+      int mode=ReadTerminalMode(read("TerminalContext",1),read("TerminalPreview",0));
+      terminalContext=mode!=2;
+      terminalPreview=mode==1;
       CodexEffort.Default=ReadDefaultEffort(read("CodexEffort",0));
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
@@ -91,24 +94,10 @@ namespace EeveeIme{
         using(var options=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ImeOptions)){
           if(options!=null)ReadImeOptions(options.GetValue);
         }
-      }catch{imeContext=imeAuto=false;}
+      }catch{imeContext=imeAuto=terminalContext=terminalPreview=false;}
 #endif
       InitCommandLength();
-      var diagnostic=Get<CheckBox>("TerminalContext");
-      diagnostic.IsChecked=terminalContext;
-      diagnostic.Click+=(s,e)=>{
-        bool next=diagnostic.IsChecked==true;
-        try{
-#if !CHECK
-          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
-            options.SetValue("TerminalContext",next?1:0);
-#endif
-          terminalContext=next;
-        }catch{
-          diagnostic.IsChecked=terminalContext;
-          Label("ProfileStatus").Text="无法保存终端上下文设置。";
-        }
-      };
+      InitTerminalContext();
       var teams=Get<CheckBox>("TerminalTeams");
       teams.IsChecked=terminalTeams;
       teams.Click+=(s,e)=>{
@@ -168,7 +157,7 @@ namespace EeveeIme{
             options.SetValue("CodexWritingShot",enable?1:0);
 #endif
           writingShot=enable;
-          Label("ProfileStatus").Text=enable?"已开启。生成指令时将随文字发送当前窗口内容。":"已关闭截图。已启用的任务和项目背景仍可使用。";
+          Label("ProfileStatus").Text=enable?"已开启整窗截图。发送终端文本时不附截图。":"已关闭整窗截图。终端文本仍按单独设置处理。";
         }catch{
           shotOption.IsChecked=writingShot;
           Label("ProfileStatus").Text="无法保存自动截图设置。";
@@ -198,6 +187,52 @@ namespace EeveeIme{
       contextOption.Click+=(s,e)=>SaveImeOptions(contextOption.IsChecked==true,imeAuto,true);
       autoOption.Click+=(s,e)=>SaveImeOptions(imeContext,autoOption.IsChecked==true,false);
     }
+    internal static int ReadTerminalMode(object context,object preview)=>
+      context is int enabled&&enabled==1&&preview is int mode&&(mode==0||mode==1)?mode:2;
+    void DescribeTerminalContext(){
+      Label("TerminalContextHint").Text=!terminalContext?"不读取终端文本。开启整窗截图时，截图仍可能包含终端内容。":
+        terminalPreview?"在系统指令框点「预览文本」或按 "+KeyHint("Generate")+" 在本机查看，再点「生成」发送给 Codex。独立面板不读取。":
+        "询问报错或输出时，从终端最近 100 行中提取相关片段发给 Codex。读不到时按截图设置处理。";
+    }
+    void InitTerminalContext(){
+      var picker=Get<ComboBox>("TerminalContext");
+      int Current()=>!terminalContext?2:terminalPreview?1:0;
+      picker.ItemsSource=new[]{"自动判断","先预览","不读取"};
+      picker.SelectedIndex=Current();
+      DescribeTerminalContext();
+      picker.SelectionChanged+=(s,e)=>{
+        int next=picker.SelectedIndex;
+        if(next<0||next==Current())return;
+        bool enabled=next!=2,preview=next==1;
+        void Save(Action<string,int> write){
+          // Never expose automatic reading while moving between off and preview.
+          if(!enabled){
+            write("TerminalContext",0);
+            terminalContext=false;
+          }
+          write("TerminalPreview",preview?1:0);
+          terminalPreview=preview;
+          if(enabled){
+            write("TerminalContext",1);
+            terminalContext=true;
+          }
+        }
+        try{
+#if CHECK
+          Save((name,value)=>TestWriteTerminalOption?.Invoke(name,value));
+#else
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            Save((name,value)=>options.SetValue(name,value,Microsoft.Win32.RegistryValueKind.DWord));
+#endif
+          DescribeTerminalContext();
+        }catch(Exception ex)when(ex is UnauthorizedAccessException||ex is IOException||
+                                 ex is System.Security.SecurityException||ex is InvalidOperationException){
+          if(!terminalContext)terminalPreview=false;
+          picker.SelectedIndex=Current();
+          Label("TerminalContextHint").Text="设置未能完整保存。当前使用「"+picker.SelectedItem+"」。";
+        }
+      };
+    }
     void SaveImeOptions(bool useContext,bool auto,bool reset){
       try{
 #if !CHECK
@@ -223,6 +258,7 @@ namespace EeveeIme{
       providers=Get<ComboBox>("Provider");providers.ItemsSource=ModelProfile.Titles;
       On("ModelMenu",()=>GoHub("SettingsPage"));On("Configure",Settings);On("SettingsBack",SettingsBack);
       On("TestModel",TestConnection);On("SaveModel",ApplyProfile);
+      InitCodexLinks();
       LoadImeOptions();
       service.UseCodex(profile.Codex());
       On("ClearRecall",()=>{
@@ -288,9 +324,11 @@ namespace EeveeIme{
       Get<PasswordBox>("ApiKey").Password=p.Secret??"";
       Get<CheckBox>("Automatic").IsChecked=p.Auto;Get<CheckBox>("Remember").IsChecked=p.Recall;
       editingSettings=false;
-      Show("WritingShot",p.Codex());
       Show("TerminalContextOptions",p.Codex());
       Show("CodexEffortOptions",p.Codex());
+      Show("CodexLinksOptions",p.Codex());
+      B("OpenCodexLinks").IsEnabled=profile.Codex();
+      Label("CodexLinksHint").Text=profile.Codex()?"手动关联本机对话。引用需开启任务记忆，项目任务还需允许项目查询。":"请先保存并启用 Codex，再关联工作空间任务。";
       Show("ApiFields",!p.Extended());Show("LocalInfo",p.Extended());Show("ThinkingOptions",i==1);
       Get<CheckBox>("ImeAuto").Content=p.Codex()?"普通打字和指令草稿停顿后用 Codex 补全，消耗账号额度":"停顿后自动用本机千问补全，未安装时只用快选";
       Label("LocalInfo").Text=p.Codex()?
@@ -301,8 +339,9 @@ namespace EeveeIme{
       Label("ProfileStatus").Text=i==2?"兼容 Chat Completions，可填写 /v1 或完整请求地址。":i==0?"使用 OpenAI API 密钥。保存后才会启用。":"";
     }
     void ProviderUseHint(int i){
+      if(i==4)DescribeTerminalContext();
       Label("DataUse").Text=i==4?
-        "指令补全只发文字，含拼音、已开启的草稿前文和可用的任务摘要。提交时才按开关附当前窗口和焦点局部，可能含聊天和账号。":
+        "指令补全只发文字，含拼音、已开启的草稿前文和可用的任务摘要。提交时按设置附窗口截图或终端文本，可能含聊天和账号。":
         i==3?"补全在本机运行。切换输入框时只清除短期上屏记忆。":
         i==1?KeyHint("Complete")+" 纯文字补全。"+KeyHint("Shot")+" 预览截图，可选 Flash 或 Flash 识图后交给 Pro。图片只发给 Flash，双模型分两次计费。":
         "系统候选条仅在按 "+KeyHint("Complete")+" 时向此服务发送拼音、参考候选和启用的前文。面板补全也使用此服务，可能产生费用。";

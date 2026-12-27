@@ -12,7 +12,9 @@ namespace EeveeIme {
     internal EffectRecord FavoriteFor(EffectState state)=>state==null?null:library.Favorite(Capture(state));
     internal EffectRecord FavoriteFor(EffectRecord row)=>library.Favorite(library.Current(row));
     internal string RenameFavorite(EffectRecord target,string name)=>closed?Missing:library.Rename(target,name);
+#if CHECK
     internal Func<FavoriteNaming> CreateNamer;
+#endif
     internal string Forget(EffectRecord row)=>row==null||row.IsFavorite?"请选择最近记录":library.Forget(row.Id);
     internal string ClearRecent()=>library.Forget(null);
     string PlayerFile(EffectState state){
@@ -38,11 +40,11 @@ namespace EeveeIme {
     }
     const string Missing="记录已更新，请重新选择";
     const string Canceled="已取消选曲";
-    internal string ToggleStar(EffectRecord row){
+    internal string ToggleStar(EffectRecord row,string chosen=null){
       var item=library.Current(row);
       if(closed||item==null||library.Starred(item)!=row.Starred)return Missing;
       if(!row.Starred&&item.NeedsFile){
-        string track=PickTrack();
+        string track=chosen??PickTrack();
         if(track==null)return Canceled;
         if(closed||library.Current(row)==null)return Missing;
         if(!LocalTrack(track)||!File.Exists(track))return "请选择本地音频文件";
@@ -51,7 +53,7 @@ namespace EeveeIme {
       return library.Toggle(item,row.Starred);
     }
     // Reopen the immutable record, never accept a command from the caller.
-    internal string Replay(EffectRecord row,bool atLogin=false){
+    internal string Replay(EffectRecord row,bool atLogin=false,string chosen=null){
       var item=library.Current(row);
       if(closed||item==null)return Missing;
       if(atLogin&&(!row.IsFavorite||library.Favorite(row)?.AtLogin!=true))return Missing;
@@ -62,7 +64,7 @@ namespace EeveeIme {
           return "桌面效果已满，请先在任务中心关闭一个效果";
         if(item.HasPlayer&&(!LocalTrack(track)||!File.Exists(track))){
           if(atLogin)return "找不到收藏的本地音乐文件。";
-          track=PickTrack();
+          track=chosen??PickTrack();
           if(track==null)return Canceled;
           if(closed||library.Current(row)==null)return Missing;
           if(!LocalTrack(track)||!File.Exists(track))return "请选择本地音频文件";

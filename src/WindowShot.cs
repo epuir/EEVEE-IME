@@ -176,7 +176,7 @@ namespace EeveeIme {
     static Button ActionButton(string text,bool primary){
       var style=new Style(typeof(Button),Application.Current.MainWindow?.TryFindResource(typeof(Button)) as Style);
       style.Setters.Add(new Setter(Control.BackgroundProperty,new DynamicResourceExtension(primary?"Accent":"Soft")));
-      style.Setters.Add(new Setter(Control.ForegroundProperty,primary?(object)Brushes.White:new DynamicResourceExtension("Ink")));
+      style.Setters.Add(new Setter(Control.ForegroundProperty,new DynamicResourceExtension(primary?"OnAccent":"Ink")));
       return new Button{Style=style,Content=text,Focusable=false,IsTabStop=false,Padding=new Thickness(14,8,14,8),
         Margin=new Thickness(9,0,0,0),FontSize=14,BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand};
     }

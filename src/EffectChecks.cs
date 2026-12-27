@@ -107,7 +107,6 @@ namespace EeveeIme {
     }
     static void CheckEffectPanelExit(){
       var app=new PanelApp(Path.Combine(folder,"task-exit"),false);
-      var hub=app.TestHub;
       var w=app.Window;
       bool closed=false;
       w.Closed+=(s,e)=>closed=true;
@@ -115,17 +114,13 @@ namespace EeveeIme {
         w.WindowStartupLocation=WindowStartupLocation.Manual;w.Left=-5000;w.Top=-2500;
         w.ShowActivated=false;w.ShowInTaskbar=false;w.PreviewGotKeyboardFocus+=(s,e)=>e.Handled=true;
         w.Show();
-        var plan=EffectPlan.Parse("start stars","CMD",hub.Snapshot());
-        Assert(hub.Apply(plan)==null,"Tasks: isolated backend started an effect");
         w.Close();
-        Assert(!closed&&app.RunningEffects&&hub.Snapshot().Single()==plan.After,
-          "Tasks: closing the input panel cannot terminate a live task or its backend");
+        Assert(closed,"Tasks: the IME may exit independently of the host");
       }finally{
-        if(!closed){hub.CloseAllTasks();w.Close();}
+        if(!closed)w.Close();
       }
-      Assert(closed,"Tasks: backend can exit normally after manual task closure");
     }
-    static void DrawTaskCenter(TerminalCenter view,string name){
+    static void DrawTaskCenter(Window view,string name){
       view.UpdateLayout();
       var frame=new RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,PixelFormats.Pbgra32);
       frame.Render(view);

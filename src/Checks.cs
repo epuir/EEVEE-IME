@@ -15,6 +15,8 @@ using System.Collections.Generic;
 namespace EeveeIme{
   internal partial class PanelApp{
     internal static Func<string,object,object> TestOptions;
+    internal Action<string,int> TestWriteTerminalOption;
+    internal bool TestTerminalReading(bool enabled,bool preview)=>terminalContext==enabled&&terminalPreview==preview;
   }
   internal static partial class Checks{
     static PanelApp panel;
@@ -35,12 +37,12 @@ namespace EeveeIme{
     static void CheckSkins(){
       Assert(SkinCatalog.Count==9&&SkinCatalog.Get(-1)==SkinCatalog.Get(0)&&
         SkinCatalog.Get(9).Buddy==EeveeArt.Buddy,"Skins: invalid ids use the original artwork");
-      PanelApp.TestOptions=(name,fallback)=>name=="SkinId"?7:fallback;
+      PanelApp.TestOptions=(name,fallback)=>name=="SkinId"?7:name=="SkinDark"?1:fallback;
       try{
         var reopened=new PanelApp(Path.Combine(folder,"skin-startup"),false);
         try{
-          Assert(SkinUI.Current.Id==7&&reopened.Get<Image>("EeveeLogo").Source==SkinCatalog.Get(7).Buddy,
-            "Skins: saved skin restored on startup");
+          Assert(SkinUI.Current==SkinCatalog.Get(7,true)&&reopened.Get<Image>("EeveeLogo").Source==SkinCatalog.Get(7).Buddy,
+            "Skins: saved skin and night setting restored together on startup");
         }finally{reopened.Window.Close();}
       }finally{PanelApp.TestOptions=null;SkinUI.Apply(0);}
       Click("NavSkin");
@@ -63,6 +65,7 @@ namespace EeveeIme{
           "Skins: illustration, palette and selection "+skin.Name);
       }
       Snap("skins");
+      CheckNightSkins();
       Click("NavHome");Click("QuickCompose");
       Box("Keys").Text="wo";
       Assert(logo.Source==SkinCatalog.Get(8).Buddy,"Skins: typing keeps selected still illustration");
@@ -95,6 +98,9 @@ namespace EeveeIme{
           Assert(first.Get<ComboBox>("Provider").SelectedIndex==4&&
             first.Get<CheckBox>("Automatic").IsChecked==true&&first.Get<CheckBox>("Remember").IsChecked==true,
             "Fresh profile: Codex is selected with panel completion and context");
+          var terminal=first.Get<ComboBox>("TerminalContext");
+          Assert(terminal.IsVisible&&terminal.SelectedIndex==0&&first.Get<CheckBox>("WritingShot").IsVisible&&
+            first.TestTerminalReading(true,false),"Fresh profile: screenshot and automatic terminal reading share AI settings");
           first.Get<Button>("NavMemory").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           w.UpdateLayout();
           Assert(first.Get<Border>("SiteMemoryCard").IsVisible,"Fresh profile: site settings card loaded");
@@ -118,6 +124,53 @@ namespace EeveeIme{
       values["UseCodex"]=1;
       Start(Path.Combine(folder,"legacy-codex"));
       Assert(Read("CodexWritingShot")==null,"Upgrade: never silently add screenshots to a legacy Codex profile");
+    }
+    static void CheckTerminalSettings(){
+      Assert(PanelApp.ReadTerminalMode(1,0)==0&&PanelApp.ReadTerminalMode(0,0)==2&&
+        PanelApp.ReadTerminalMode(1,2)==2&&PanelApp.ReadTerminalMode(1,"1")==2&&PanelApp.ReadTerminalMode("1",0)==2,
+        "Terminal settings: preserve legacy choices and fail closed on malformed values");
+      var home=Path.Combine(folder,"terminal-settings");
+      var values=new Dictionary<string,int>{{"UseCodex",1},{"CodexWritingShot",0},{"TerminalContext",0},{"TerminalPreview",1}};
+      var previous=PanelApp.TestOptions;
+      PanelApp probe=null;
+      try{
+        PanelApp.TestOptions=(name,fallback)=>values.TryGetValue(name,out var value)?value:fallback;
+        probe=new PanelApp(home,false);
+        var writes=new List<string>();
+        probe.TestWriteTerminalOption=(name,value)=>{values[name]=value;writes.Add(name);};
+        probe.Get<Button>("NavAI").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker=probe.Get<ComboBox>("TerminalContext");
+        var hint=probe.Get<TextBlock>("TerminalContextHint");
+        var shot=probe.Get<CheckBox>("WritingShot");
+        var provider=probe.Get<ComboBox>("Provider");
+        provider.SelectedIndex=0;provider.SelectedIndex=4;
+        Assert(picker.Items.Count==3&&picker.SelectedIndex==2&&probe.TestTerminalReading(false,false)&&
+          shot.IsChecked==false&&writes.Count==0,"Terminal settings: opt-out wins over stale preview and provider changes");
+        picker.SelectedIndex=1;
+        Assert(probe.TestTerminalReading(true,true)&&hint.Text.Contains("预览文本")&&hint.Text.Contains("生成")&&
+          writes.SequenceEqual(new[]{"TerminalPreview","TerminalContext"})&&values["TerminalPreview"]==1&&values["TerminalContext"]==1,
+          "Terminal settings: require local preview before granting text access");
+        probe.Window.Close();
+        probe=new PanelApp(home,false);
+        picker=probe.Get<ComboBox>("TerminalContext");
+        Assert(picker.SelectedIndex==1&&probe.TestTerminalReading(true,true),"Terminal settings: restore preview on restart");
+        writes.Clear();
+        probe.TestWriteTerminalOption=(name,value)=>{values[name]=value;writes.Add(name);};
+        picker.SelectedIndex=2;
+        Assert(writes.SequenceEqual(new[]{"TerminalContext","TerminalPreview"})&&values["TerminalContext"]==0&&
+          values["TerminalPreview"]==0&&probe.TestTerminalReading(false,false),"Terminal settings: revoke access before clearing preview");
+        probe.TestWriteTerminalOption=(name,value)=>{
+          if(name=="TerminalContext")throw new IOException();
+          values[name]=value;
+        };
+        picker.SelectedIndex=1;
+        Assert(picker.SelectedIndex==2&&probe.TestTerminalReading(false,false)&&values["TerminalContext"]==0,
+          "Terminal settings: failed permission write leaves reading disabled");
+        probe.TestWriteTerminalOption=(name,value)=>values[name]=value;
+        picker.SelectedIndex=0;
+        Assert(probe.TestTerminalReading(true,false)&&values["TerminalContext"]==1&&values["TerminalPreview"]==0&&
+          probe.Get<CheckBox>("WritingShot").IsChecked==false,"Terminal settings: automatic mode preserves screenshot opt-out");
+      }finally{probe?.Window.Close();PanelApp.TestOptions=previous;}
     }
     static void CheckShortcuts(){
       var defs=Shortcuts.Defaults();
@@ -202,6 +255,12 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-host")return TaskHostChecks(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-person-live")return TaskPersonLiveProbe(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-brief-live")return TaskBriefLive(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-contributors-live")return TaskContributorLive(app);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="resource-focus-live")return TaskContributorLive(app,true);
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-progress-live")return TerminalProgressLive(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="team"||Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live")
         return TeamProbe(app,Environment.GetEnvironmentVariable("EEVEE_UI")=="team-live");
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="effect-library")return EffectTrackProbe(app);
@@ -333,12 +392,31 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="internal-ime"){
+            CheckInternalIme();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-web"){
+            await CheckTaskWebReader();
+            CheckTaskBriefView();
+            CheckTaskBriefStore();
+            CheckTaskBriefQueries();
+            await CheckTaskBriefGeneration();
+            await CheckTaskContributors(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="pinyin-local"){
             await CheckLocalPinyin();
             w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-login"){
             await CheckTerminalLogin();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-discussion"){
+            await CheckTerminalRevision();await CheckTerminalDiscussion();await CheckEmbeddedDiscussions();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="codex-links"){
+            await CheckCodexThreadApi();await CheckCodexLinksPanel();await CheckCodexBindings();
+            w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-samples"){
             await CheckTerminalSamples();await CheckTerminalPreviewWindow();w.Close();app.Shutdown(0);return;
@@ -375,6 +453,7 @@ namespace EeveeIme{
             w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-context"){
+            CheckTerminalSettings();
             await CheckTerminalContext(panel.TestPictureService());
             w.Close();app.Shutdown(0);return;
           }
@@ -384,9 +463,29 @@ namespace EeveeIme{
             await CheckPanelPictures(panel.TestPictureService());
             w.Close();app.Shutdown(0);return;
           }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="library"){
+            await CheckHub();
+            Click("NavHome");Click("QuickCompose");
+            var service=panel.TestPictureService();
+            void ToggleLibraryShot(bool active){
+              var opt=panel.Get<CheckBox>("WritingShot");
+              opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            ToggleLibraryShot(true);
+            await CheckProjectChoices(service);
+            ToggleLibraryShot(false);
+            await CheckTasks(service);
+            await CheckTopics(service,ToggleLibraryShot);
+            await CheckCommandProjects(service);
+            await CheckContacts(service,ToggleLibraryShot);
+            await CheckProjects(service);
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="skins"){CheckSkins();w.Close();app.Shutdown(0);return;}
           await CheckHub();
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="hub"){w.Close();app.Shutdown(0);return;}
           CheckFirstUse();
+          CheckTerminalSettings();
           CheckSkins();
           CheckLongHistory();
           CheckLongCodex();
@@ -397,6 +496,9 @@ namespace EeveeIme{
           CheckCommandLength();
           CheckEffects();
           CheckEffectLibrary();
+          await CheckTerminalRevision();
+          await CheckTerminalDiscussion();
+          await CheckEmbeddedDiscussions();
           await CheckTerminalLogin();
           await CheckTerminalSamples();
           await CheckFavoriteNames();

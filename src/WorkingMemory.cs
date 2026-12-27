@@ -62,11 +62,11 @@ namespace EeveeIme {
       var stale=new HashSet<string>();
       foreach(var row in before.Items){
         var current=state.Items.Find(x=>x.Id==row.Id);
-        if(current==null||current.Archived||!current.Files.Select(f=>f.Path).SequenceEqual(row.Files.Select(f=>f.Path)))
+        if(current==null||current.Archived||!current.CommandProjects.SequenceEqual(row.CommandProjects))
           stale.Add(row.Id);
       }
       PruneWork(w=>stale.Contains(w.TaskId)||!Allowed(w.App)||
-        !state.Apps.Contains(w.App)&&state.Items.Any(x=>x.Id==w.TaskId&&x.Files.Count>0));
+        !state.Apps.Contains(w.App)&&state.Items.Any(x=>x.Id==w.TaskId&&x.CommandProjects.Length>0));
     }
     static string CleanWork(string text){
       if(string.IsNullOrWhiteSpace(text)||text.Length>720||text.IndexOfAny(new[]{'\n','\r','\t'})>=0)return null;
@@ -76,7 +76,7 @@ namespace EeveeIme {
     void AddWork(string id,string app,string text,string kind,DateTime time,string focus,string batch,long ticket){
       if(ticket==0||ticket!=workVersion||state.WorkPaused||!Allowed(app)||string.IsNullOrEmpty(id))return;
       var row=state.Items.Find(x=>x.Id==id);
-      if(row==null||row.Archived||row.Files.Count>0&&!state.Apps.Contains(app))return;
+      if(row==null||row.Archived||row.CommandProjects.Length>0&&!state.Apps.Contains(app))return;
       var value=CleanWork(text);
       var now=WorkNow();
       if(value==null||time>now||now-time>=TimeSpan.FromMinutes(30))return;
@@ -153,7 +153,7 @@ namespace EeveeIme {
         if(view.Id==null)return view;
         var row=state.Items.Find(t=>t.Id==view.Id);
         view.Title=row.Title;view.Summary=row.Summary;view.Preference=row.Preference??"";
-        view.Projects=row.Files.Select(f=>f.Source).ToArray();
+        view.Projects=state.Projects.Where(p=>Prefers(row,p.Id)).Select(p=>p.Title).ToArray();
         view.Items=work.AsEnumerable().Reverse().Where(w=>w.TaskId==row.Id).Select(w=>w.Copy()).ToArray();
         view.App=view.Items.FirstOrDefault()?.App??"";
         view.Focus=view.Items.FirstOrDefault(w=>w.Focus.Length>0)?.Focus??"";

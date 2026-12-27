@@ -44,24 +44,17 @@ namespace EeveeIme {
     // choice packet. Never split a shell pipeline on "|" or a script on LF.
     internal static async Task<CommandChoice[]> Choices(string host,string[] rows,int limit,
       Func<string,bool,Task<string>> validate){
-      if(rows.Length<2||rows.Length>5)
-        throw new InvalidOperationException("请生成一条完整命令，或 2 至 5 条简短的独立候选");
+      if(rows.Length<2)throw new InvalidOperationException("请生成一条完整命令，或多条独立候选");
       var result=new List<CommandChoice>();
       var seen=new HashSet<string>(StringComparer.Ordinal);
-      int size=0;
       foreach(var row in rows){
         var text=CommandChoice.TakeIntro(row,out var name);
-        if(string.IsNullOrWhiteSpace(name)||!CommandChoice.Clean(name,30)||!TerminalCommand.SingleLine(text,limit))
+        if(string.IsNullOrWhiteSpace(name)||!CommandChoice.Clean(name,30)||!TerminalCommand.SingleLine(text,limit)||
+           row.IndexOf(CommandChoice.InfoTag,StringComparison.Ordinal)!=row.LastIndexOf(CommandChoice.InfoTag,StringComparison.Ordinal))
           throw new InvalidOperationException("请为每条独立命令提供一个简短名称");
         var command=await Prepare(host,TerminalPayload.Read(text,null,limit),limit,validate,null).ConfigureAwait(false);
-        // Older and current native readers accept 1,500 units per ordinary
-        // choice and 2,048 per packet. Keep a full long result on its own
-        // single-command transport instead of clipping or losing the answer.
-        size+=command.Length+name.Length+3;
-        if(command.Length>1500||size>1900){
-          if(result.Count==0)result.Add(new CommandChoice(command,name));
-          break;
-        }
+        // Repairs can increase a command's size. The caller checks the whole
+        // validated batch before issuing any launchers, never just a prefix.
         if(!seen.Add(command))throw new InvalidOperationException("命令候选重复，请重新生成");
         result.Add(new CommandChoice(command,name));
       }

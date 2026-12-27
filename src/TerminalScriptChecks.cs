@@ -19,6 +19,10 @@ namespace EeveeIme {
         PanelApp.UnwrapTerminal(ref previous,out jobs,out wide,out reports)&&jobs&&wide&&!reports&&previous==team&&
         !PanelApp.UnwrapTerminal(ref noStream,out _,out _,out reports)&&!reports,
         "Terminal teams: negotiated stream only, preserving preview, original edit and legacy capabilities");
+      Assert(PanelApp.ScriptPipeMs(true,true,true,true,false)>CodexText.TerminalCapMs&&
+        PanelApp.ScriptPipeMs(true,false,false,true,true)>CodexText.TerminalCapMs&&
+        PanelApp.ScriptPipeMs(false,true,true,true,false)==300000&&PanelApp.ScriptPipeMs(true,true,false,true,false)==300000,
+        "Terminal: negotiated script clocks do not depend on progress frames or change legacy budgets");
       Assert(System.Text.Encoding.Unicode.GetString(PanelApp.TeamFrame("并行生成 1/3 · 1250 字"))=="~\tteam\t并行生成 1/3 · 1250 字"&&
         PanelApp.TeamFrame("")==null&&PanelApp.TeamFrame("生成\n+\t写入")==null&&PanelApp.TeamFrame(new string('长',33))==null,
         "Terminal teams: progress cannot carry extra fields, commands or unbounded output");

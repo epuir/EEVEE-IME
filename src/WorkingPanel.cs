@@ -173,6 +173,7 @@ namespace EeveeIme {
       if(edit){
         var input=new TextBox{Name="WorkingText",Style=(Style)Window.FindResource("field"),Text=item.Text,
           IsUndoEnabled=false,TextWrapping=TextWrapping.Wrap,MaxLength=120};
+        InternalIme.Allow(input);
         AutomationProperties.SetName(input,"纠正这条短期记忆");
         content.Children.Add(input);
         var error=new TextBlock{FontSize=12,Foreground=SkinUI.Accent,TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed};

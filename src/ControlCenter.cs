@@ -23,7 +23,7 @@ namespace EeveeIme {
     };
     static readonly Dictionary<string,string> children=new Dictionary<string,string>{
       {"WorkingPage","短期工作记忆"},{"DictionaryPage","个人词库"},{"ShortcutPage","快捷键"},
-      {"Compose","输入面板"},{"HelpPage","使用帮助"}
+      {"Compose","输入面板"},{"HelpPage","使用帮助"},{"CodexLinksPage","Codex 联通"}
     };
     string settingsOrigin="HomePage",helperOrigin="HomePage",dictOrigin="InputPage",taskOrigin="HomePage",keysOrigin="InputPage";
     bool compactInput;
@@ -46,8 +46,7 @@ namespace EeveeIme {
       foreach(var row in sections){
         if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,14,10,14)});
         AddEntry(row.Name,row.Title,Geometry.Parse(row.Shape),()=>GoHub(row.Page));
-        // The task center opens separately so the current page and draft stay in place.
-        if(row.Name=="NavChat")AddEntry("NavTerminal","终端任务中心",(Geometry)Window.FindResource("TerminalGlyph"),effects.Open);
+        if(row.Name=="NavChat")AddEntry("NavTerminal","终端任务中心",(Geometry)Window.FindResource("TerminalGlyph"),OpenTerminalPage);
       }
       WireTerminalCenter();
       Get<Grid>("BrandArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
@@ -105,7 +104,7 @@ namespace EeveeIme {
       else Page("HelpPage");
     }
     void UpdateCenter(string from,string to){
-      if(to=="SettingsPage")settingsOrigin=from=="Compose"||from=="ChatPage"?from:"HomePage";
+      if(to=="SettingsPage"&&from!="CodexLinksPage")settingsOrigin=from=="Compose"||from=="ChatPage"?from:"HomePage";
       if(to=="DictionaryPage")dictOrigin=from=="Compose"?from:"InputPage";
       if(to=="TasksPage"&&from!="WorkingPage")taskOrigin=from=="Compose"||from=="ChatPage"?from:"HomePage";
       if(to=="ShortcutPage")keysOrigin=from=="HomePage"||from=="Compose"?from:"InputPage";
@@ -128,7 +127,7 @@ namespace EeveeIme {
       }
       Window.Height=Math.Floor(682*scale);
       string selected=to=="WorkingPage"?"MemoryPage":to=="ShortcutPage"||to=="DictionaryPage"?"InputPage":
-        to=="HelpPage"?"GeneralPage":to;
+        to=="HelpPage"?"GeneralPage":to=="CodexLinksPage"?"SettingsPage":to;
       foreach(var row in sections){
         Show(row.Page,row.Page==to);
         var b=B(row.Name);
@@ -142,6 +141,7 @@ namespace EeveeIme {
       }
       foreach(var page in children)Show(page.Key,page.Key==to);
       if(children.TryGetValue(to,out var title))Label("HubTitle").Text=title;
+      UpdateTerminalPage(from,to);
       Show("SettingsBack",to=="SettingsPage"&&settingsOrigin!="HomePage");
       if(from!=to&&Get<FrameworkElement>(to) is ScrollViewer scroll)scroll.ScrollToTop();
       if(to=="HomePage")RefreshHome();

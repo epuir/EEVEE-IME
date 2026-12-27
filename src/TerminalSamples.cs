@@ -37,7 +37,7 @@ namespace EeveeIme {
     }
   }
 
-  internal sealed partial class TerminalCenter {
+  internal sealed partial class TerminalCenterView {
     CancellationTokenSource sampleCheck;
     Window sampleWindow;
     void InitSamples(){
@@ -53,7 +53,6 @@ namespace EeveeIme {
         button.Click+=async(s,e)=>await PreviewSample(sample);
         grid.Children.Add(button);
       }
-      Closed+=(s,e)=>sampleCheck?.Cancel();
     }
     async Task PreviewSample(TerminalSample sample){
       var list=Get<UniformGrid>("SampleList");
@@ -84,7 +83,7 @@ namespace EeveeIme {
             o=>hub.PreviewStarred(o.Record),()=>review.Close(),
             sample.Details+" 停止时请到「当前」点「关闭任务」。");
           review.Title="EEVEE · 示例预览 · "+sample.Title;
-          review.Owner=this;
+          review.Owner=parent;
           review.ShowInTaskbar=false;
 #if CHECK
           review.WindowStartupLocation=WindowStartupLocation.Manual;

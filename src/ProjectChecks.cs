@@ -50,8 +50,8 @@ namespace EeveeIme {
         book.Record("dingtalk.exe","麻烦问下策划新活动商店的兑换表更新好了吗");
         await book.Update(true);
         var id=book.Snapshot().Active;
-        if(id==null||!book.Bind(id,new[]{table},false)){Console.WriteLine(book.Status);return 1;}
-        var hint=book.Hint("excel.exe");
+        if(id==null||!LinkSample(book,id,new[]{table},false)){Console.WriteLine(book.Status);return 1;}
+        var hint=book.TypingHint("excel.exe","");
         Console.WriteLine("Codex task "+hint.Title+" "+hint.Summary);
         string prompt="根据项目表格，紫藤徽章每周限购多少次？只输出数字。",rules=Writing.AnalysisInstruction;
         var extra=await hint.Reference(prompt,null,null,true,CancellationToken.None);
@@ -105,14 +105,16 @@ namespace EeveeIme {
           string id=book.Snapshot().Active;
           Assert(cloud==1&&local==0&&!data.Contains("切换整理")&&data.Contains("活动商店")&&id!=null,
             "Codex summary consumes only eligible post-opt-in text without local inference");
-          Assert(!book.Bind(id,new[]{Path.Combine(root,"secrets.json")},false)&&book.Bind(id,new[]{root},true)&&book.Bind(id,new[]{table,table},false),
+          string pid=book.CreateProject("活动商店");
+          Assert(pid!=null&&book.Select(id)&&book.SetCommandProject(id,pid,true)&&
+            !book.Bind(pid,new[]{Path.Combine(root,"secrets.json")},false)&&book.Bind(pid,new[]{root},true)&&book.Bind(pid,new[]{table,table},false),
             "Task binds a project root and Excel, rejects credential files");
           var state=book.Snapshot();
-          Assert(state.Pinned&&state.Items[0].Files.Count==2,"Bindings are per pinned task and deduplicated");
+          Assert(state.Pinned&&state.Projects[0].Files.Count==2&&state.Items[0].Files.Count==0,"Bindings are deduplicated and stored only in the library");
           Click("TaskButton");await Task.Delay(80);Snap("project-binding");
           Click("WorkBack");
           using(var loaded=new TaskBook(taskDir,null)){
-            Assert(loaded.Snapshot().CodexSummary&&loaded.Snapshot().Items[0].Files.Count==2&&loaded.Hint("code.exe").Files!=null,
+            Assert(loaded.Snapshot().CodexSummary&&loaded.Snapshot().Projects[0].Files.Count==2&&loaded.TypingHint("code.exe","").Files!=null,
               "Encrypted bindings survive reopening");
           }
           await panel.TestWrite("结合资料解释活动商店、奖励表与周一重置兑换次数");
@@ -135,7 +137,7 @@ namespace EeveeIme {
           var first=book.Hint("code.exe");
           book.Create("界面音效");
           await panel.TestWrite("写一句话");
-          Assert(client.TestAgent==null&&!first.Current()&&!sent.Contains("badgeLimit")&&!sent.Contains("紫藤徽章"),"Switch invalidates queued files, no cross-task file access");
+          Assert(client.TestAgent!=null&&client.TestAgent.Trace.Count==0&&!first.Current()&&!sent.Contains("badgeLimit")&&!sent.Contains("紫藤徽章"),"Switch invalidates queued files, no cross-task file access");
           book.Select(id);
           answer="1|活动商店|正在核对新道具";
           book.Record("dingtalk.exe","再检查兑换表的内容");
@@ -143,9 +145,9 @@ namespace EeveeIme {
           Assert(!data.Contains("B2 23")&&!data.Contains("badgeLimit")&&!data.Contains(root),"Background summary omits bound paths and file contents");
           book.Select(null);await book.Update(true);
           book.Record("code.exe","确认新的奖励规则");answer="2|活动商店|核对活动奖励";await book.Update(true);
-          Assert(book.Hint("excel.exe")?.Files==null,"Automatic selection cannot enable project reads");
+          Assert(book.TypingHint("excel.exe","")?.Files==null&&book.ProjectsForCommand("excel.exe").Length==1,"Auto task selection permits commands but never implicit typing reads");
           book.Select(id);
-          Assert(book.Unbind(id,root)&&book.Unbind(id,table)&&File.Exists(table)&&File.Exists(file)&&book.Hint("code.exe").Files==null,
+          Assert(book.Unbind(pid,root)&&book.Unbind(pid,table)&&File.Exists(table)&&File.Exists(file)&&book.TypingHint("code.exe","").Files==null,
             "Unbinding leaves source documents intact");
         }finally{panel.taskBook=old;}
       }

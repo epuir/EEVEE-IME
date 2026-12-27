@@ -30,7 +30,7 @@ namespace EeveeIme {
         };
       }
       On("TopicExclude",()=>{
-        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="停止在此软件中整理和引用任务"};
+        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="停止在此软件中使用项目查询和任务记忆"};
         if(dialog.ShowDialog(Window)==true&&taskBook.Exclude(AppScope.FromFile(dialog.FileName),true))TaskChanged();
       });
       var picker=Get<ComboBox>("TopicPicker");
@@ -48,8 +48,9 @@ namespace EeveeIme {
       On("TopicKeep",()=>ChangeTopic("keep"));
       On("TopicArchive",()=>ChangeTopic("archive"));
       On("TopicDelete",()=>{
-        var row=ChosenTopic;if(row==null||row.Files.Count>0)return;
+        var row=ChosenTopic;if(row==null)return;
         if(topicDelete!=row.Id){topicDelete=row.Id;B("TopicDelete").Content="确认删除";return;}
+        if(!ConfirmTaskMaterialLoss(row.Id))return;
         taskBook.Delete(row.Id);topicSelection=topicEdit=topicDelete=null;TaskChanged();
       });
       On("TopicCorrect",()=>{
@@ -71,17 +72,17 @@ namespace EeveeIme {
     void DescribeTopic(TaskBook.State s){
       var row=ChosenTopic;
       bool valid=row!=null;
-      B("TopicUse").IsEnabled=valid&&row.Files.Count==0;
+      B("TopicUse").IsEnabled=valid;
       B("TopicKeep").IsEnabled=valid&&row.Automatic&&!row.LongTerm;
-      B("TopicArchive").IsEnabled=valid&&row.Files.Count==0&&!row.Archived;
-      B("TopicDelete").IsEnabled=valid&&row.Files.Count==0;
+      B("TopicArchive").IsEnabled=valid&&!row.Archived;
+      B("TopicDelete").IsEnabled=valid;
       B("TopicCorrect").IsEnabled=valid;
       B("TopicDelete").Content=valid&&row.Id==topicDelete?"确认删除":"删除";
       Show("TopicEditBox",valid&&row.Id==topicEdit);
       if(!valid){Label("TopicNote").Text="在任意允许的软件中输入内容后，话题会显示在这里。";return;}
       bool archived=TaskBook.Archived(row,DateTime.UtcNow.Ticks);
-      string status=row.Files.Count!=0?"绑定项目":archived?"已归档":row.LongTerm||!row.Automatic?"长期话题":"近期话题";
-      var refs=s.Items.Where(t=>row.Related.Contains(t.Id)&&!TaskBook.Archived(t,DateTime.UtcNow.Ticks)&&t.Files.Count==0).Select(t=>t.Title);
+      string status=archived?"已归档":row.LongTerm||!row.Automatic?"长期话题":"近期话题";
+      var refs=s.Items.Where(t=>row.Related.Contains(t.Id)&&!TaskBook.Archived(t,DateTime.UtcNow.Ticks)).Select(t=>t.Title);
       Label("TopicNote").Text=status+" · "+(string.IsNullOrEmpty(row.Summary)?"等待更多线索":row.Summary)+
         (row.Preference.Length>0?"\n偏好  "+row.Preference:"")+(s.ShareRelated&&refs.Any()?"\n相关  "+string.Join("、",refs):"");
     }
@@ -93,9 +94,14 @@ namespace EeveeIme {
       Get<CheckBox>("TopicRelated").IsChecked=s.ShareRelated;
       Show("TopicBody",enabled);
       bool all=enabled&&s.AllApps;
-      Label("WorkAppsTitle").Text=all?"可引用固定项目的软件":"允许使用任务记忆的软件";
-      Label("WorkAppsHelp").Text=all?"其他软件可以参与话题归类，但不能读取固定项目的文件和 Git。排除的软件不参与任务记忆。":
-        "按程序名识别。取消勾选后停止在该程序中整理和使用任务，已有摘要保留。";
+      Label("WorkAppsTitle").Text=all?"可查询项目的软件":"允许使用的软件";
+      Label("WorkAppsHelp").Text=all?"仅勾选的软件可查询项目。其他软件仍可参与话题归类。":
+        "任务记忆和项目查询仅在勾选的软件中生效。取消勾选会保留已有记录。";
+      var exclude=Get<WrapPanel>("TopicBlocked");exclude.Children.Clear();
+      foreach(var app in s.Excluded){
+        var button=new Button{Content="已排除 "+AppScope.Name(app)+" ×",ToolTip="恢复 "+app,FontSize=12,Padding=new Thickness(8,4,8,4),Margin=new Thickness(0,3,5,0)};
+        button.Click+=(o,e)=>{taskBook.Exclude(app,false);TaskChanged();};exclude.Children.Add(button);
+      }
       if(!enabled)return;
       var last=s.Items.Find(t=>t.Id==s.Latest);
       Label("TopicNow").Text=!s.Enabled?"话题记忆已暂停":last==null?"等待新话题":"最近话题 · "+last.Title;
@@ -106,11 +112,6 @@ namespace EeveeIme {
         picker.SelectedItem=s.Items.Find(t=>t.Id==(topicEdit??topicSelection))??last??s.Items.FirstOrDefault();
       }
       DescribeTopic(s);
-      var exclude=Get<WrapPanel>("TopicBlocked");exclude.Children.Clear();
-      foreach(var app in s.Excluded){
-        var button=new Button{Content="已排除 "+AppScope.Name(app)+" ×",ToolTip="恢复 "+app,FontSize=12,Padding=new Thickness(8,4,8,4),Margin=new Thickness(0,3,5,0)};
-        button.Click+=(o,e)=>{taskBook.Exclude(app,false);TaskChanged();};exclude.Children.Add(button);
-      }
     }
   }
 }

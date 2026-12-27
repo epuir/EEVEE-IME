@@ -28,6 +28,21 @@ namespace EeveeIme {
         }
         Assert(!next.IsEnabled&&full.ToString()==testText,"Long result: all 200003 units visible through the last page");
       }finally{preview.Close();}
+      int attempts=0;
+      CancellationToken pending=default;
+      var recovery=LongResultWindow.Create("Write-Output '","未完成",(token,report)=>{
+        attempts++;pending=token;report(12);return Task.Delay(5000,token);
+      });
+      recovery.WindowStartupLocation=WindowStartupLocation.Manual;
+      recovery.Left=-5000;recovery.Top=-2500;recovery.ShowInTaskbar=false;
+      try{
+        recovery.Show();recovery.UpdateLayout();
+        var button=(Button)LogicalTreeHelper.FindLogicalNode(recovery,"ResumeScript");
+        Assert(attempts==0&&button.IsVisible,"Long result: no replay before a click");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(attempts==1&&(string)button.Content=="停止","Long result: continuation offers cancellation");
+      }finally{recovery.Close();}
+      Assert(pending.IsCancellationRequested,"Long result: closing cancels only the pending continuation");
       var dir=Path.Combine(folder,"long-ui");
       Directory.CreateDirectory(dir);
       string code="\t<div>\r\n"+new string('字',ChatAttachment.PageSize-9)+"😀\n"+new string('z',9000)+"\r\n\t</div>\n";

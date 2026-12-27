@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 
 namespace EeveeIme {
-  internal sealed partial class TerminalCenter {
+  internal sealed partial class TerminalCenterView {
     EffectRecord renaming;
     FavoriteNaming namer;
     CancellationTokenSource suggestion;

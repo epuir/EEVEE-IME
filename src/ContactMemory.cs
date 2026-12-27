@@ -137,7 +137,9 @@ namespace EeveeIme {
       internal void DiscardContact(){
         if(contact?.Restored!=true)return;
         contact.Restored=false;
-        if(!usedProject&&choices!=null){SelectedProject=null;project=null;}
+        if(!usedProject&&choices!=null){
+          SelectedProject=null;project=null;selection.Clear();visited.Clear();scope=new ProjectState();
+        }
       }
       object ReadContact(Args args){
         if(contact==null||contact.Explicit||contact.Previous==null||checkedContact||!Available)
@@ -150,8 +152,8 @@ namespace EeveeIme {
            project!=null&&project!=previous.Files)throw new BadInput("当前项目不能使用该问答。");
         object history=contact.Read();
         if(history==null)return "这轮问答已不可用，请重新核对。";
-        if(choices!=null)SelectedProject=previous;
-        project=previous.Files;
+        if(choices!=null)ActivateProject(previous);
+        else project=previous.Files;
         contact.Restored=true;
         return new{项目=previous.Title,最近问答=history};
       }

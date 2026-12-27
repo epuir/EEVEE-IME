@@ -60,7 +60,7 @@ namespace EeveeIme {
     internal Action<string> StreamText,ContextStatus;
     internal int? EffortChoice;
     internal Action<int> EffortStatus;
-    internal bool StreamChoices;
+    internal bool StreamChoices,PagedChoices,ScriptChoices;
     internal Func<Task<string>> Refill;
     internal async Task<string> MoreChoices(CancellationToken ct){
       var next=Interlocked.Exchange(ref Refill,null);
@@ -97,19 +97,25 @@ namespace EeveeIme {
       if(id.Length==0)return true;
       if(request?.CanChoose==true&&id.Length>=35&&id.Substring(32,3)=="#0:"){
         var refs=id.Substring(35);
-        if(refs.Length>4*33||refs.Length%33!=0||!Guid.TryParseExact(id.Substring(0,32),"N",out _))return false;
-        for(int i=0;i<refs.Length;i+=33)
-          if(!Guid.TryParseExact(refs.Substring(i,32),"N",out _)||refs[i+32]<'0'||refs[i+32]>'4')return false;
+        if(!PageCandidate.ValidSelection(refs,4)||!request.PagedChoices&&refs.StartsWith("@",StringComparison.Ordinal)||
+           !Guid.TryParseExact(id.Substring(0,32),"N",out _))return false;
         request.PageSelection=refs;
         id=id.Substring(0,34);
       }
-      if(request?.CanChoose==true&&id.Length==34&&id[32]=='#'&&id[33]>='0'&&id[33]<='5'){
-        request.ParentChoice=id[33]=='0'?-1:id[33]-'0';id=id.Substring(0,32);
+      if(request?.CanChoose==true&&id.Length>=34&&id.Length<=(request.ScriptChoices?39:37)&&id[32]=='#'){
+        int index=0;
+        if(id.Length>34&&id[33]=='0')return false;
+        for(int i=33;i<id.Length;i++){
+          if(id[i]<'0'||id[i]>'9')return false;
+          index=index*10+(id[i]-'0');
+        }
+        if(index>(request.ScriptChoices?CocosConsole.ChoiceUnits/4:request.PagedChoices?CommandChoice.MaxRows:CommandChoice.PageSize))return false;
+        request.ParentChoice=index==0?-1:index;id=id.Substring(0,32);
       }
       return Guid.TryParseExact(id,"N",out _);
     }
     internal string Owner,App,FieldKey,TaskId,Title,Id,Question,Answer,Status;
-    internal Discussion Next()=>new Discussion{Force=true,Following=true,CanChoose=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey};
+    internal Discussion Next()=>new Discussion{Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey};
     // The prefix tells us how to dismiss the card, not whether to ask
     // Codex for an answer for the operator. i3/i4 already carry field scope.
     internal static bool Unwrap(ref string message,out Discussion request){
@@ -171,7 +177,7 @@ namespace EeveeIme {
 
   internal partial class PanelApp {
     readonly HashSet<DiscussionWindow> discussions=new HashSet<DiscussionWindow>();
-    internal bool InDiscussion=>discussions.Count!=0||pageWindows.Count!=0||stitchWindows.Count!=0;
+    internal bool InDiscussion=>discussions.Count!=0||pageWindows.Count!=0||stitchWindows.Count!=0||terminalTalk?.Busy==true;
     internal event Action LastDiscussionClosed;
     void CloseDiscussions(){
       foreach(var room in discussions.ToArray())room.View.Close();

@@ -47,12 +47,12 @@ namespace EeveeIme {
       else if(!address&&(left.Length!=0||right.Length!=0))
         content="上层插入位置（仅作参考）"+json.Serialize(new{光标前=left,光标后=right})+"\n"+content;
     }
-    internal static string Reply(string answer,string prompt,PublicSearch search){
+    internal static string Reply(string answer,string prompt,PublicSearch search,bool paged=false){
       var body=(answer??"").Trim();
       var lines=CommandChoice.Split(ref body);
       if(lines!=null){
-        var rows=CommandChoice.Parse(lines,FieldKind.Text,prompt,search);
-        if(rows.Length>1)return CommandChoice.Encode("","子指令",rows,true);
+        var rows=CommandChoice.Parse(lines,FieldKind.Text,prompt,search,paged:paged);
+        if(rows.Length>1)return CommandChoice.Encode("","子指令",rows,true,paged);
         if(rows.Length==0)return "!\t没有可填回的候选，请修改子指令";
         body=rows[0].Value;
       }

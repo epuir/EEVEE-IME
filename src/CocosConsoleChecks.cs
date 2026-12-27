@@ -9,11 +9,11 @@ using System.Windows;
 namespace EeveeIme {
   internal partial class PanelApp {
     internal async Task<string> ConsoleProbe(Discussion request,string prompt,bool? focus,byte[] image,CancellationToken ct,
-        string app="cocoscreator.exe",FieldKind field=FieldKind.Text,bool capable=true,string snapshot=null){
+        string app="cocoscreator.exe",FieldKind field=FieldKind.Text,bool capable=true,string snapshot=null,bool native=false){
       var shot=image==null?null:WindowShot.ForTest(app,()=>true,()=>image,focus);
       if(shot!=null)writingShot=true;
       return await WriteFromPrompt("i\t"+prompt+"\t\ts",ct,shot,appName:app,owner:"512",field:field,fieldKey:"js-demo",
-        chat:request,jsClient:capable,consoleFocus:focus,edit:FieldEdit.For(snapshot,field,true));
+        chat:request,jsClient:capable,consoleFocus:focus,edit:FieldEdit.For(snapshot,field,true),nativeText:native);
     }
   }
   internal static partial class Checks {
@@ -62,6 +62,22 @@ namespace EeveeIme {
           Assert(wire.StartsWith(CocosConsole.Wire)&&wire.Split('\t')[4]==Line(32000,'a')&&req.Options.Length==2&&req.Refill==null&&
             req.Explanation?.Answer==note&&req.Explanation.Alongside&&calls==1&&repairs==0&&rules.Contains(CocosConsole.Tag)&&
             !rules.Contains(CommandField.FocusRules)&&!rules.Contains(CommandChoice.Fill),"JS: candidates and chat stay separate, no refill or competing output tags");
+          var scripts=Enumerable.Range(1,11).Select(i=>Line(32000,(char)('a'+i))).ToArray();
+          raw=string.Join("\n",scripts.Select((s,i)=>Block(s,"方案"+(i+1))))+"\n"+Block(scripts[5])+
+            "\n"+Discussion.ExplainTag+"\n"+note;
+          req=Next();req.PagedChoices=req.ScriptChoices=true;
+          wire=await panel.ConsoleProbe(req,"查看节点有哪些方案",true,null,ct,native:true);
+          var fields=wire.Split('\t');
+          Assert(wire.Length>CocosConsole.ReplyUnits&&PanelApp.FitReply(wire,true,true,scriptChoices:true)==wire&&
+            PanelApp.FitReply(wire,true,true).StartsWith("!\t")&&PanelApp.FitReply(wire,true,scriptChoices:true).StartsWith("!\t")&&
+            req.Options.Select(c=>c.Value).SequenceEqual(scripts)&&fields.Length==36&&fields[18]=="方案6"&&fields[19]==scripts[5]&&
+            fields[34]==scripts[10]&&fields[35]=="只查看当前选区"&&req.Explanation.Answer==note&&calls==2&&repairs==0&&
+            rules.Contains("自主决定数量")&&!rules.Contains("1 到 5 项"),
+            "JS: eleven complete 32000-unit choices with labels, intros and one explanation from one turn");
+          req=Next();req.PagedChoices=true;
+          wire=await panel.ConsoleProbe(req,"查看节点有哪些方案",true,null,ct,native:true);
+          Assert(req.Options.Length==CommandChoice.PageSize&&req.Explanation.Answer.Contains("旧版输入组件")&&
+            wire==PanelApp.FitReply(wire,true,true),"JS: previous text-only paging capability still gets a readable legacy reply");
           raw="[[EEVEE_FIELD:控制台]]\n"+Block("console.log(1 + )");
           fix=TerminalValidation.Patch+"\n1 + )\n1 + 2)";
           req=Next();
@@ -108,7 +124,7 @@ namespace EeveeIme {
           book.Enable(true);book.UseCodex(true);book.Apps(new[]{source});
           Assert(book.Create(Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TASK")),"Console replay: isolated task");
           var roots=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_ROOTS").Split(';');
-          Assert(book.Bind(book.Snapshot().Active,roots,Directory.Exists(roots[0])),"Console replay: isolated project");
+          Assert(LinkSample(book,book.Snapshot().Active,roots,Directory.Exists(roots[0])),"Console replay: isolated project");
           var question=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TEXT");
           byte[] jpg;
           using(var pixels=new System.Drawing.Bitmap(Environment.GetEnvironmentVariable("EEVEE_SAMPLE_IMAGE")))jpg=WindowShot.Encode(pixels);

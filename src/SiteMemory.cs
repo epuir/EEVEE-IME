@@ -92,7 +92,7 @@ namespace EeveeIme {
     // native receipt can arrive before the optional web search completes.
     internal void Offer(Visit visit,string turn,PublicSearch search,CommandChoice[] rows){
       if(visit==null||visit.Recall!=null||search==null||string.IsNullOrEmpty(turn))return;
-      var options=rows.Take(5).Select(c=>Allowed(c.Value,RecentPages.ExcludedHosts)&&
+      var options=rows.Take(CommandChoice.MaxRows).Select(c=>Allowed(c.Value,RecentPages.ExcludedHosts)&&
         search.SiteMatch(visit.Name,c.Value)?c.Value:null).ToArray();
       if(!options.Any(u=>u!=null))return;
       lock(sync){
@@ -102,9 +102,15 @@ namespace EeveeIme {
       }
     }
     internal bool Receipt(string owner,string message){
-      if(message==null||message.Length!=37||!message.StartsWith("ic\t",StringComparison.Ordinal)||
-        message[35]!='\t'||message[36]<'0'||message[36]>'4')return false;
-      return Confirm(owner,message.Substring(3,32),message[36]-'0');
+      if(message==null||message.Length<37||message.Length>40||!message.StartsWith("ic\t",StringComparison.Ordinal)||
+        message[35]!='\t'||message.Length>37&&message[36]=='0')return false;
+      int index=0;
+      for(int i=36;i<message.Length;i++){
+        int digit=message[i]-'0';
+        if(digit<0||digit>9)return false;
+        index=index*10+digit;
+      }
+      return index<CommandChoice.MaxRows&&Confirm(owner,message.Substring(3,32),index);
     }
     internal bool Confirm(string owner,string turn,int index,string inserted=null){
       lock(sync){

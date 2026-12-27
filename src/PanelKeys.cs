@@ -41,7 +41,7 @@ namespace EeveeIme {
       switch(id){
         case HotId:show=ActivateForInput;break;
         case TaskHot:show=OpenTasks;break;
-        case TerminalHot:show=effects.Open;break;
+        case TerminalHot:show=RevealTerminal;break;
         default:return false;
       }
       if(!transferring&&!closing&&recording==null)
@@ -91,8 +91,16 @@ namespace EeveeIme {
 
     void KeyPress(object s,KeyEventArgs e){
       if(RecordShortcut(e)||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
+      if(currentPage=="TerminalPage"){
+        if(!terminalTalk.Active&&Hit("PanelCancel")){
+          e.Handled=true;
+          if(!e.IsRepeat)deskView.Back();
+        }
+        return;
+      }
       if(currentPage=="Compose"&&(panelEffort.IsDropDownOpen||panelEffort.IsKeyboardFocusWithin))return;
-      if(currentPage=="SettingsPage"&&Get<ComboBox>("DefaultCodexEffort").IsDropDownOpen)return;
+      if(currentPage=="SettingsPage"&&(Get<ComboBox>("DefaultCodexEffort").IsDropDownOpen||
+         Get<ComboBox>("TerminalContext").IsDropDownOpen))return;
       bool Hit(string id)=>Shortcuts.Match(id,e);
       if(currentPage=="SkinPage"&&Hit("PanelCancel")){e.Handled=true;CloseSkins();return;}
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
@@ -225,8 +233,8 @@ namespace EeveeIme {
         "按 "+K("Confirm")+" 或 "+ChoiceKeys.Labels("Pick",7)+" 上屏（6、7 为模型原句），"+K("Raw")+" 保留字母，"+K("Cancel")+" 取消。\n"+
         "按 "+K("Language")+" 或点击「中 / 英」切换。Caps Lock 临时直输大写。按 "+K("Command")+" 打开 AI 指令。\n"+
         "选字后按 "+K("Generate")+" 开始创作。"+K("DraftEnter")+" 确认结果，"+K("Cancel")+" 取消。\n"+
-        "终端任务中心  ·  "+GlobalHint("Terminal")+" 打开或恢复已有窗口。\n"+
-        GlobalHint("Tasks")+" 打开工作空间，选择固定任务后可以绑定项目文件或文件夹。\n"+
+        "终端任务中心  ·  "+GlobalHint("Terminal")+" 在控制中心打开任务列表。\n"+
+        GlobalHint("Tasks")+" 打开工作空间，直接添加项目文件或文件夹，无需固定任务。\n"+
         "需要翻译时，在 AI 指令中写明目标语言和原文，例如「把明天见翻译成英文」。提交前请检查截图开关。\n"+
         K("PreviousPage")+" / "+K("NextPage")+" 翻页，系统候选框也可用 "+K("PreviousAlt")+" 和 "+K("NextAlt")+"。\n"+
         "点候选框右上角「设置」或按 "+K("Settings")+" 打开「AI 能力」。快捷键在「输入设置」调整。\n"+

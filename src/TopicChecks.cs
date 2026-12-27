@@ -24,7 +24,7 @@ namespace EeveeIme {
           var project=Directory.CreateDirectory(Path.Combine(folder,"topic-fixture"));
           book.ConfigureTopics(true,true,true);book.Create("图鉴重构");
           var pin=book.Snapshot().Active;
-          Assert(book.Bind(pin,new[]{project.FullName},true),"Topics: preserve existing project");
+          Assert(LinkSample(book,pin,new[]{project.FullName},true),"Topics: preserve existing project");
           book.Record("weixin.exe","我的密码是");
           book.Record("chatgpt.exe","test.");
           book.Record("chatgpt.exe","xyz");
@@ -60,7 +60,7 @@ namespace EeveeIme {
           reply=Group(0,"摄影 入门","选择相机和镜头。");
           await book.Update(true);
           Assert(book.Snapshot().Items.Count==2&&book.Hint("chatgpt.exe")?.Id==photo.Id&&book.Hint("chatgpt.exe").Files==null,"Topics: duplicate title merged and no project in other apps");
-          Assert(book.Hint("cocoscreator.exe")?.Files!=null&&book.Snapshot().Active==pin,"Topics: work editor still has its pinned project");
+          Assert(book.TypingHint("cocoscreator.exe","")?.Files!=null&&book.Snapshot().Active==pin,"Topics: work editor still has its pinned project");
           int before=calls;
           await panel.TestIme('q',"xj",app:"weixin.exe");
           Assert(calls==before&&book.TypingHint("code.exe","摄影入门怎么学").Id==photo.Id,"Topics: typing matches locally");
@@ -121,7 +121,7 @@ namespace EeveeIme {
           book.ConfigureTopics(true,true,true);
           book.Create("春游4活动开发");
           var pin=book.Snapshot().Active;
-          Assert(book.Bind(pin,new[]{project.FullName},true),"Topics: bind test project");
+          Assert(LinkSample(book,pin,new[]{project.FullName},true),"Topics: bind test project");
           book.ObserveCommand("msedge.exe","帮我找摄影入门教程");
           await book.Update(true);
           var photo=book.Hint("weixin.exe");

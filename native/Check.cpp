@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <stdexcept>
+#include <thread>
 #define METHOD(name) HRESULT STDMETHODCALLTYPE name
 #define VERIFY(x) do{HRESULT hr_=(x);if(FAILED(hr_)){printf("FAILED %s : 0x%08lx\n",#x,hr_);return 2;}}while(0)
 
@@ -223,7 +224,7 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   store->replace(L"",0,0);
 
   // Render into a memory DC, without opening a popup or injecting a click.
-  WritingDraft draft;draft.active=draft.codex=draft.editPending=draft.canAttach=draft.editSelection=true;
+  WritingDraft draft;draft.active=draft.codex=draft.editPending=draft.editSelection=true;
   draft.answer=L"待确认";draft.editOriginal=L"冗余";draft.turn=wstring(32,L'a');
   draft.picks.rows={{L"stale",L"option",L"intro",{20,50,180,80}}};
   BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
@@ -242,7 +243,7 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   check(labels.find(L"确认删除")!=wstring::npos&&labels.find(L"取消")!=wstring::npos&&
         labels.find(L"回车")==wstring::npos&&hit(draft.action)==1&&hit(draft.back)==2&&hit(draft.closeBox)==4&&
         IsRectEmpty(&draft.copyBox)&&IsRectEmpty(&draft.follow)&&IsRectEmpty(&draft.chatBox)&&
-        IsRectEmpty(&draft.attachment)&&!draft.canReject()&&!draft.hit(MAKELPARAM(50,60)),
+        IsRectEmpty(&draft.settingsBox)&&!draft.canReject()&&!draft.hit(MAKELPARAM(50,60)),
         "edit preview exposes only explicit confirmation and cancellation");
   draft.editSelection=false;draft.editReplacement=wstring(7999,L'x')+L"尾";
   paint(L"原文已变化，请重新发起");
@@ -396,7 +397,7 @@ static void longReplyChecks(Check check){
 
 // The local test pipe never connects to a real broker. Allocate one full
 // message plus status; a synchronous writer cannot depend on its own reader.
-static bool consolePipeTest(const wstring& payload,bool streaming,bool advertised,bool accept){
+static bool consolePipeTest(const wstring& payload,bool streaming,bool advertised,bool accept,bool paged=false){
   auto name=L"\\\\.\\pipe\\Eevee.Check.JS."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
   HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
     PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,UINT((payload.size()+128)*sizeof(wchar_t)),4096,0,nullptr);
@@ -407,12 +408,43 @@ static bool consolePipeTest(const wstring& payload,bool streaming,bool advertise
   bool ok=reader!=INVALID_HANDLE_VALUE&&(!streaming||SetNamedPipeHandleState(reader,&mode,nullptr,nullptr))&&
     WriteFile(server,payload.data(),size,&sent,nullptr)&&sent==size;
   if(ok){
-    int status=readReply(reader,streaming,out,advertised?ReplyKind::Console:ReplyKind::Ordinary);
+    int status=readReply(reader,streaming,out,advertised?ReplyKind::Console:ReplyKind::Ordinary,nullptr,nullptr,paged);
     ok=accept?status==1&&out==payload:status==-1&&out.empty();
   }
   if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
   CloseHandle(server);
   return ok;
+}
+// Like the broker, keep the pipe buffer small even when the final message
+// is larger. The writer may block until the client drains the whole message.
+static bool consoleLargePipeTest(const wstring& payload){
+  auto name=L"\\\\.\\pipe\\Eevee.Check.LargeJS."+to_wstring(GetCurrentProcessId());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,
+    DWORD(TerminalWire::extendedTaskPacketLimit*sizeof(wchar_t)),4096,0,nullptr);
+  if(server==INVALID_HANDLE_VALUE)return false;
+  HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+  DWORD mode=PIPE_READMODE_MESSAGE;
+  bool ok=reader!=INVALID_HANDLE_VALUE&&SetNamedPipeHandleState(reader,&mode,nullptr,nullptr);
+  if(ok){
+    bool written=false;
+    std::thread worker([&](){
+      DWORD sent=0,bytes=DWORD(payload.size()*sizeof(wchar_t));
+      written=WriteFile(server,payload.data(),bytes,&sent,nullptr)&&sent==bytes;
+    });
+    wstring out;
+    int status=0;
+    auto deadline=GetTickCount64()+5000;
+    while(!status&&GetTickCount64()<deadline){
+      status=readReply(reader,true,out,ReplyKind::Console,nullptr,nullptr,true);
+      if(!status)Sleep(1);
+    }
+    CloseHandle(reader);reader=INVALID_HANDLE_VALUE;
+    worker.join();
+    ok=written&&status==1&&out==payload;
+  }
+  if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
+  CloseHandle(server);return ok;
 }
 template<class Check>
 void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
@@ -427,6 +459,22 @@ void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   wstring value=wstring(31997,L'X')+L"🌟尾",large=prefix;
   for(int i=1;i<=5;i++)
     large+=L"\t样式 "+to_wstring(i)+L"\t"+to_wstring(i)+value.substr(1)+L"\t预览配色";
+  wstring more=large;
+  for(int i=6;i<=11;i++){
+    auto num=to_wstring(i);
+    more+=L"\t样式 "+num+L"\t"+num+value.substr(num.size())+L"\t预览配色 "+num;
+  }
+  check(more.size()>ConsoleWire::packetLimit&&consolePipeTest(more,true,true,true,true)&&
+        consolePipeTest(more,true,true,false)&&consolePipeTest(more,true,false,false,true)&&
+        consolePipeTest(L"!E\tR\told\t"+more,true,true,false,true)&&
+        consolePipeTest(L"~J\t"+wstring(ConsoleWire::pagedPacketLimit,L'x'),true,true,false,true),
+        "only negotiated Console choices can transport eleven full scripts; no edit or size escalation");
+  {
+    wstring batch=more;
+    for(int i=12;i<=32;i++)batch+=L"\tJS\t"+to_wstring(i)+value.substr(2)+L"\t说明";
+    check(batch.size()>TerminalWire::extendedTaskPacketLimit&&consoleLargePipeTest(batch),
+        "large JS reply arrives intact over a smaller message-pipe buffer");
+  }
   for(bool streaming:{false,true}){
     check(consolePipeTest(large,streaming,true,true)&&consolePipeTest(large,streaming,false,false),
       streaming?"full five-script streaming frame is opt-in":"full five-script byte frame is opt-in");
@@ -434,12 +482,18 @@ void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
       consolePipeTest(L"~J\t"+wstring(ConsoleWire::packetLimit,L'x'),streaming,true,false),
       "no extra room for ordinary replies or oversized JS frames");
   }
-  WritingDraft draft;draft.active=draft.codex=draft.canAttach=true;
+  WritingDraft draft;draft.active=draft.codex=true;
   auto read=[&](const wstring& packet){return draft.picks.read(packet,draft.turn,draft.dialogue,true);};
+  {
+    wstring compact=prefix;
+    for(int i=0;i<=CommandChoices::maxRows;i++)compact+=L"\tJS\t"+to_wstring(i)+L"\t序号";
+    check(read(compact)&&draft.picks.choose(CommandChoices::maxRows,draft.answer)&&draft.answer==to_wstring(CommandChoices::maxRows),
+      "small JS choices use the JS frame budget independent of ordinary text rows");
+  }
   check(!draft.picks.read(prefix+shortRow,draft.turn,draft.dialogue)&&read(prefix+shortRow)&&
         draft.picks.rows.size()==1&&draft.picks.preview()&&draft.picks.choose(0,draft.answer)&&
         draft.answer==L"Editor.Selection.getSelected('node')","one complete script is a choice without wrapper text");
-  check(!read(prefix+shortRow+shortRow)&&!read(large+shortRow)&&!read(prefix+L"\tJS\t"+value+L"!\t超长")&&
+  check(!read(prefix+shortRow+shortRow)&&!read(more+shortRow+shortRow)&&!read(prefix+L"\tJS\t"+value+L"!\t超长")&&
         !read(prefix+L"\tJS\tone\nmore\t换行")&&!read(prefix+L"\tJS\tone\u2028two\t换行")&&
         !read(prefix+L"\tJS\tcode\t"+wstring(49,L'i'))&&!read(prefix+L"\tJS\tmissing")&&
         !read(prefix+L"\tJS\t\t空")&&!read(prefix+L"\tJS\tcode\t无效\t额外内容"),
@@ -448,6 +502,15 @@ void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   check(parsed&&draft.answer==L"5"+value.substr(1)&&!draft.picks.choose(5,draft.answer)&&
         draft.answer.size()==32000,"select exact 32000-unit JS without label, intro or newline");
   if(!parsed)return;
+  auto& picks=draft.picks;
+  bool paged=read(more)&&picks.scripts&&picks.pages()==3&&picks.choose(picks.pageTarget(1),draft.answer)&&
+    picks.atSlot(0)==5&&draft.answer==L"6"+value.substr(1)&&picks.rows[5].intro==L"预览配色 6"&&
+    picks.choose(picks.atSlot(4),draft.answer)&&draft.answer==L"10"+value.substr(2)&&
+    picks.choose(picks.wheelTarget(-120),draft.answer)&&picks.current==10&&picks.visible()==1&&
+    picks.atSlot(1)<0&&draft.answer==L"11"+value.substr(2)&&picks.rows.back().intro==L"预览配色 11"&&
+    picks.insertion(draft.answer)==&draft.answer;
+  check(paged,"JS uses the global selection for page keys, numeric slots, wheel, intro and insertion");
+  if(!paged)return;
   int h=draft.height(nullptr,480,96,true);
   BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
   auto screen=GetDC(nullptr);SkinBuffer canvas(screen,480,h);ReleaseDC(nullptr,screen);
@@ -456,10 +519,11 @@ void consoleChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
   auto paint=[&](){draft.draw(canvas,{0,0,480,h},text,font,[](int v){return v;},480,h,false,L"",voice,art,shortcuts);};
   paint();draft.scroll(1000000);paint();
-  auto& row=draft.picks.rows[4];
+  auto& row=draft.picks.rows.back();
   check(draft.maxOffset>0&&draft.offset==draft.maxOffset&&!row.ends.empty()&&row.ends.back()==32000&&
-        draft.hit(MAKELPARAM(65,60))==10&&draft.answer==row.value,
-        "script scroll reaches the last character without changing the chosen value");
+        !IsRectEmpty(&row.hit)&&draft.hit(MAKELPARAM(row.hit.left+4,row.hit.top+4))==10&&draft.answer==row.value&&
+        draft.picks.rows[0].ends.empty()&&!IsRectEmpty(&draft.prevChoiceBox)&&IsRectEmpty(&draft.nextChoiceBox),
+        "last JS page scroll reaches the final character and only wraps the selected script");
   ComPtr<EditCheckSession> session;session.Attach(new EditCheckSession);session->ctx=ctx;
   store->replace(L"old",0,3);
   const auto edit=L"!E\tR\told\t"+draft.answer;
@@ -792,7 +856,7 @@ int ownerBuddyChecks(){
   check(hive.restore(),"temporary owner settings removed");
   return errors?1:0;
 }
-// Optional off-screen preview for --skins <core> <new.bmp> [0..8]. The source is a
+// Optional off-screen preview for --skins <core> <new.bmp> [card 0..9] [palette 0..17]. The source is a
 // synthetic card, never a capture of the desktop or an actual browser.
 static bool saveCard(const wchar_t* path,HDC dc,int height){
   BITMAP bits={};GdiFlush();
@@ -978,7 +1042,68 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   check(generationOnly()&&draft.selectionFrame().empty()&&IsRectEmpty(&draft.clearSitesBox)&&
     draft.answer==L"https://example.org/new","clear returns to generation only without changing the active URL");
   check(!draft.acceptsPictures()&&IsRectEmpty(&draft.addPicture),"address card has no image button");
-  draft={};notice.clear();draft.active=draft.codex=draft.canAttach=true;
+  {
+    auto& rows=draft.picks;
+    wstring six=five+L"\t六\thttps://example.org/6\t第六条简介",eleven=six;
+    for(int n=7;n<=11;n++)eleven+=L"\t第"+to_wstring(n)+L"项\thttps://example.org/"+to_wstring(n)+L"\t说明";
+    if(!rows.read(six,draft.turn,draft.dialogue)||!rows.choose(4,draft.answer)){
+      check(false,"read more than five verified choices");return;
+    }
+    paint();
+    check(rows.paged()&&rows.pages()==2&&rows.visible()==5&&rows.pageTarget(-1)<0&&
+      IsRectEmpty(&draft.prevChoiceBox)&&hit(draft.nextChoiceBox)==WritingDraft::nextChoices&&
+      draft.nextChoiceBox.bottom<=rows.rows[0].hit.top&&rows.relative(1)==5&&toggle(4),
+      "more choices add navigation without changing the first five slots");
+    check(rows.choose(rows.pageTarget(1),draft.answer)&&rows.atSlot(0)==5&&rows.atSlot(1)<0&&
+      rows.rows[rows.current].intro==L"第六条简介"&&rows.relative(1)==0&&rows.relative(-1)==4,
+      "a partially filled page uses its own numbers and global up/down");
+    paint();
+    check(hit(rows.rows[5].hit)==10&&IsRectEmpty(&draft.siteBoxes[1])&&hit(draft.prevChoiceBox)==WritingDraft::prevChoices&&
+      IsRectEmpty(&draft.nextChoiceBox)&&toggle(0)&&draft.answer==L"https://example.org/6"&&
+      draft.addressReceipt(draft.answer)==L"ic\t"+id+L"\t5"&&
+      draft.pageWire(WritingDraft::joinButton)==head+L"@"+id+L"0004"+id+L"0005",
+      "second page checkbox, selection and URL receipt retain global handles");
+    check(rows.extend(eleven,id,draft.answer)&&rows.current==5&&rows.pages()==3&&rows.visible()==5&&
+      rows.choose(rows.atSlot(4),draft.answer)&&draft.answer==L"https://example.org/10",
+      "background results preserve the current page and populate slots");
+    paint(260);
+    check(hit(rows.rows[9].hit)==14&&hit(draft.siteBoxes[4])==24&&rows.rows[9].hit.bottom<=draft.rejectBox.top&&
+      hit(draft.nextChoiceBox)==WritingDraft::nextChoices&&hit(draft.prevChoiceBox)==WritingDraft::prevChoices,
+      "compact second page keeps all row, checkbox and paging targets separate");
+    check(rows.wheelTarget(-60)<0&&rows.wheelTarget(-60)==10&&rows.choose(rows.pageTarget(1),draft.answer),
+      "precision wheel accumulates before advancing");
+    draft.floating=true;paint();
+    check(rows.wheelTarget(-120)<0&&rows.wheelTarget(120)==5&&hit(rows.rows[10].hit)==10&&
+      hit(draft.action)==1&&hit(draft.prevChoiceBox)==WritingDraft::prevChoices&&
+      toggle(0)&&draft.addressReceipt(draft.answer)==L"ic\t"+id+L"\t10"&&
+      draft.pageWire(WritingDraft::generateButton)==L"iw\t"+id+L"\t@"+id+L"0004"+id+L"0005"+id+L"0010",
+      "floating page keeps the absolute double-digit selection without inserting");
+    auto start=head+L"@"+id+L"0000"+id;
+    check(!draft.pageFrame(start+L"0004")&&!draft.pageFrame(start+L"00?7")&&!draft.pageFrame(start+L"2730")&&
+      !draft.pageFrame(start+L"0010"+id+L"0010")&&draft.pageFrame(start+L"2729"),
+      "reject forged, duplicated and noncanonical extended selection handles");
+    draft={};notice.clear();draft.active=draft.codex=draft.attach=true;
+    wstring assets=L"~#\t"+id+L"\t预制体搜索";
+    for(int n=1;n<=11;n++){
+      auto suffix=to_wstring(n);
+      assets+=L"\t候选 "+suffix+L"\tFestivalPage"+suffix+L"\t按名称查找第 "+suffix+L" 个活动页面。";
+    }
+    if(!rows.read(assets,draft.turn,draft.dialogue)||!rows.choose(7,draft.answer)){
+      check(false,"load paged asset candidates");return;
+    }
+    int height=paint();
+    check(labels.find(L"2 / 3")!=wstring::npos&&labels.find(L"3  简介")!=wstring::npos&&
+      labels.find(L"FestivalPage8")!=wstring::npos&&labels.find(L"FestivalPage5")==wstring::npos&&
+      hit(rows.rows[7].hit)==12&&hit(draft.copyBox)==5&&hit(draft.action)==1&&hit(draft.rejectBox)==8,
+      "asset labels, description, selection and actions on the middle page");
+    if(preview&&previewCount==9){
+      ThemeIcon ball;BuddyLayers buddy;
+      ball.draw(canvas.dc,102,px(13),px(11),px(20));
+      buddy.draw(canvas.dc,{},art.left,art.top,art.right-art.left,skin);
+      check(saveCard(preview,canvas.dc,height),"save synthetic paged choices card");
+    }
+  }
+  draft={};notice.clear();draft.active=draft.codex=true;
   draft.append(L"帮我比较这两张图片的配色");
   auto original=paint();
   check(hit(draft.addPicture)==DraftPictures::addButton&&draft.addPicture.right<draft.action.left,
@@ -1013,34 +1138,31 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   auto pictureHeight=paint();
   check(pictureHeight>original&&hit(draft.removePicture[0])==DraftPictures::removeButton&&
     hit(draft.removePicture[1])==DraftPictures::removeButton+1&&draft.removePicture[1].bottom<draft.draftView.top&&
-    hit(draft.attachment)==3&&labels.find(L"不截窗口")!=wstring::npos,"manual pictures with separate remove and capture controls");
+    !draft.applyInputSettings(true,0)&&!draft.attach&&labels.find(L"不截窗口")!=wstring::npos,"reopening settings with manual pictures cannot add a window capture");
   if(preview&&previewCount==3)check(saveCard(preview,canvas.dc,pictureHeight),"save synthetic picture card");
-  draft.attach=true;paint();
-  check(labels.find(L"2 张图片和整窗截图")!=wstring::npos&&draft.pictures.suffix()==suffix,"manual and automatic images can coexist");
+  draft.omitWindow=true;
   draft.previous.pictures=draft.pictures;
   draft.pictures.items.clear();
-  check(draft.pictures.suffix().empty()&&draft.previous.pictures.suffix()==suffix,"follow-up can remove images without changing original preview");
+  check(draft.pictures.suffix().empty()&&draft.previous.pictures.suffix()==suffix&&
+    !draft.applyInputSettings(true,0)&&!draft.attach,"removing a picture does not silently turn window capture back on");
   draft.depth=2;paint();
   check(!draft.acceptsPictures()&&IsRectEmpty(&draft.addPicture),"subcommand cannot inherit manual images");
   auto images=move(draft.previous.pictures);
-  draft={};draft.active=draft.codex=draft.canAttach=draft.attach=true;
+  draft={};draft.active=draft.codex=draft.attach=true;
   draft.append(L"报错了，帮我修一下");
   int withoutTerminal=paint();
-  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"terminal feature disabled");
+  check(!draft.terminalControls()&&draft.terminalSuffix().empty(),"non-terminal field has no terminal mode");
   draft.terminalContext=true;
   int terminalHeight=paint();
-  check(terminalHeight==withoutTerminal+px(WritingDraft::terminalRow)&&draft.terminalSuffix().empty()&&
-    hit(draft.terminalButtons[0])==WritingDraft::terminalButton&&hit(draft.terminalButtons[1])==WritingDraft::terminalButton+1&&
-    hit(draft.terminalButtons[2])==WritingDraft::terminalButton+2&&draft.terminalButtons[2].bottom<draft.draftView.top&&
-    hit(draft.attachment)==3&&labels.find(L"发给 Codex")!=wstring::npos,"terminal choice separate from screenshot");
-  if(preview&&previewCount==4)check(saveCard(preview,canvas.dc,terminalHeight),"save synthetic terminal card");
-  draft.chatOnly=true;draft.attach=false;draft.effort.expanded=true;draft.pictures=move(images);paint();
-  check(labels.find(L"不读终端文本")!=wstring::npos&&draft.effort.options[0].bottom<draft.terminalButtons[0].top&&
-    draft.terminalButtons[0].bottom<draft.removePicture[0].top&&hit(draft.terminalButtons[1])==WritingDraft::terminalButton+1,
-    "automatic terminal mode with pictures and effort selector in chat");
-  draft.terminalMode=1;paint();
-  check(draft.terminalSuffix()==L"\t@term:1"&&draft.pictures.suffix()==suffix&&labels.find(L"最多 100 行")!=wstring::npos,
-    "explicit terminal read with pictures without screenshot");
+  check(hit(draft.settingsBox)==WritingDraft::settingsButton&&draft.effort.chip.right<draft.settingsBox.left&&
+    draft.settingsBox.right<draft.closeBox.left&&draft.settingsBox.bottom<draft.draftView.top&&
+    labels.find(L"\xE713")!=wstring::npos&&(width<480||labels.find(L"设置")!=wstring::npos),
+    "settings, model, close and editor are separate");
+  check(terminalHeight==withoutTerminal&&draft.terminalSuffix().empty()&&
+    labels.find(L"本次读取")==wstring::npos&&labels.find(L"本次不读")==wstring::npos&&
+    labels.find(L"自动判断")==wstring::npos&&labels.find(L"可能附整窗截图")!=wstring::npos&&
+    draft.hit(MAKELPARAM(px(202),px(20)))!=3&&hit(draft.action)==1,
+    "no terminal selector row or screenshot hit area in automatic mode");
   auto terminalShot=[&](int index,int h){
     if(!preview||previewCount!=index)return;
     ThemeIcon ball;BuddyLayers buddy;
@@ -1048,14 +1170,24 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     if(!IsRectEmpty(&art))buddy.draw(canvas.dc,{},art.left,art.top,art.right-art.left,skin);
     check(saveCard(preview,canvas.dc,h),"save synthetic terminal read state");
   };
-  draft.attach=true;draft.effort.expanded=false;draft.chatOnly=false;
+  terminalShot(4,terminalHeight);
+  check(draft.applyInputSettings(false,2)&&!draft.attach&&!draft.previewMode()&&
+    draft.terminalSuffix()==L"\t@term:0"&&paint()==terminalHeight&&draft.body==L"报错了，帮我修一下",
+    "returning from settings updates both permissions and preserves the draft");
+  draft.chatOnly=true;draft.effort.expanded=true;draft.pictures=move(images);draft.applyInputSettings(false,0);paint();
+  check(labels.find(L"仅附所选图片")!=wstring::npos&&draft.effort.options[0].bottom<draft.removePicture[0].top&&
+    draft.removePicture[0].bottom<draft.draftView.top,"pictures and effort selector fit without a terminal row");
+  draft.applyInputSettings(true,1);paint();
+  check(draft.terminalSuffix().empty()&&draft.pictures.suffix()==suffix&&labels.find(L"最多 100 行")!=wstring::npos&&
+    labels.find(L"预览文本")!=wstring::npos&&hit(draft.action)==1&&!draft.showTerminalPanel()&&!draft.attach,
+    "preview mode waits for an explicit local read without exposing a send action");
+  draft.effort.expanded=false;draft.chatOnly=false;
   draft.terminalReading=true;
   int readingHeight=paint();
   check(!draft.terminalReady()&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalToggleBox)&&
-    IsRectEmpty(&draft.terminalRetryBox)&&IsRectEmpty(&draft.attachment)&&draft.attach&&
-    hit(draft.terminalButtons[2])==WritingDraft::terminalButton+2&&
-    labels.find(L"正在读取终端文本")!=wstring::npos&&labels.find(L"本次不截窗口")!=wstring::npos,
-    "read in progress suppresses submission and screenshot without changing either preference");
+    IsRectEmpty(&draft.terminalRetryBox)&&draft.terminalSuffix().empty()&&
+    labels.find(L"正在读取终端文本")!=wstring::npos&&labels.find(L"不截窗口")!=wstring::npos,
+    "read in progress suppresses submission and screenshot");
   terminalShot(6,readingHeight);
   const wstring header=L"+\t"+id+L"\t1\t";
   const wstring excerpt=L"PS C:\\Demo> Get-Content .\\notes.txt\r\nGet-Content : 找不到路径 C:\\Demo\\notes.txt\n"
@@ -1087,16 +1219,15 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   check(!draft.terminalOffset&&IsRectEmpty(&draft.terminalView)&&IsRectEmpty(&draft.terminalToggleBox)&&
     hit(oldToggle)!=WritingDraft::terminalToggle,"child confirmation isolates the terminal preview");
   draft.childPending=false;draft.terminalExpanded=false;paint(520,true);
-  check(labels.find(L"已锁定")!=wstring::npos&&labels.find(L"本次读取")!=wstring::npos&&
-    labels.find(L"生成")==wstring::npos&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalButtons[1])&&
+  check(labels.find(L"本次读取")==wstring::npos&&IsRectEmpty(&draft.action)&&
     IsRectEmpty(&draft.terminalToggleBox)&&IsRectEmpty(&draft.terminalRetryBox)&&hit(draft.back)==2,
-    "generation keeps selected terminal mode visible and locks all read controls");
+    "generation hides all read controls");
   draft.terminalReply(L"!\t未能获取终端文本，请重试");
   int failedHeight=paint();
   check(!draft.terminalReady()&&draft.terminalToken.empty()&&draft.terminalText.empty()&&!draft.terminalMasked&&
-    draft.terminalEnds.empty()&&IsRectEmpty(&draft.action)&&IsRectEmpty(&draft.terminalToggleBox)&&
-    hit(draft.terminalRetryBox)==WritingDraft::terminalRetry&&labels.find(L"未能获取终端文本")!=wstring::npos,
-    "read failure clears the previous result and provides retry plus reason");
+    draft.terminalEnds.empty()&&hit(draft.action)==1&&IsRectEmpty(&draft.terminalToggleBox)&&
+    IsRectEmpty(&draft.terminalRetryBox)&&labels.find(L"重新预览")!=wstring::npos&&labels.find(L"未能获取终端文本")!=wstring::npos,
+    "read failure clears the previous result and provides one retry action plus reason");
   terminalShot(8,failedHeight);
   draft.terminalReply(L"+\t"+id+L"\t0\t"+wstring(7999,L'a')+L'尾');
   draft.terminalExpanded=true;paint();
@@ -1112,28 +1243,30 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
        !draft.terminalText.empty()||draft.terminalExpanded||!draft.terminalEnds.empty())badTerminal=true;
   }
   draft.resetTerminal();
-  check(!badTerminal&&draft.terminalMode==1&&draft.terminalError.empty()&&draft.terminalSuffix()==L"\t@term:1",
-    "invalid excerpts never retain data and reset does not erase the read choice");
-  draft.terminalMode=2;draft.attach=true;paint();
-  check(draft.terminalSuffix()==L"\t@term:0"&&labels.find(L"仍附整窗截图")!=wstring::npos,"terminal opt out keeps screenshot independent");
+  check(!badTerminal&&draft.terminalMode==1&&draft.terminalError.empty()&&draft.terminalSuffix().empty(),
+    "invalid excerpts never retain data or an unreviewed read marker");
+  draft.terminalReply(header+excerpt);draft.pictures.items.clear();
+  check(draft.applyInputSettings(true,2)&&!draft.terminalReady()&&draft.terminalText.empty()&&
+    draft.terminalToken.empty()&&paint()==terminalHeight&&draft.terminalSuffix()==L"\t@term:0"&&
+    labels.find(L"将附整窗截图")!=wstring::npos,"terminal opt out invalidates preview and keeps screenshot independent");
   draft.depth=2;paint();
-  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"nested draft has no terminal mode");
-  draft.depth=1;draft.field=L'u';paint();
-  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty(),"address has no terminal mode");
+  check(!draft.terminalControls()&&draft.terminalSuffix().empty(),"nested draft has no terminal mode");
+  draft.depth=1;draft.field=L'u';draft.applyInputSettings(true,1);paint();
+  check(!draft.attach&&!draft.terminalControls()&&draft.terminalSuffix().empty(),"address has no terminal mode or screenshot");
   draft.field=L'd';draft.chatOnly=false;draft.effort.expanded=false;draft.dialogue=L"终端文本 · 已脱敏";
   draft.answer=L"Get-ChildItem";draft.turn=id;paint();
-  check(IsRectEmpty(&draft.terminalButtons[0])&&draft.terminalSuffix().empty()&&
-    labels.find(L"已读终端文本")!=wstring::npos&&labels.find(L"已附整窗截图")==wstring::npos,
-    "text result does not claim a screenshot");
-  draft={};draft.active=draft.codex=draft.canAttach=true;
+  check(!draft.terminalControls()&&draft.terminalSuffix().empty()&&
+    labels.find(draft.dialogue)!=wstring::npos&&labels.find(L"已附整窗截图")==wstring::npos,
+    "text result reports the source in the footer");
+  draft={};draft.active=draft.codex=true;
   draft.append(L"整理周报");paint();
-  auto oldCapture=draft.attachment;
+  auto oldModel=draft.effort.chip;
   draft.childPending=true;
   int confirmHeight=paint();
   check(labels.find(L"创建第 2 层")!=wstring::npos&&labels.find(L"光标位置")!=wstring::npos&&
     hit(draft.childCreateBox)==WritingDraft::createChild&&hit(draft.childCancelBox)==WritingDraft::cancelChild&&
     hit(draft.childCloseBox)==WritingDraft::cancelChild&&hit(draft.childLessBox)==WritingDraft::literalLess&&
-    !draft.acceptsPictures()&&!draft.draftVisible()&&!hit(oldCapture)&&
+    !draft.acceptsPictures()&&!draft.draftVisible()&&hit(oldModel)!=CommandEffort::toggle&&IsRectEmpty(&draft.settingsBox)&&
     draft.childLessBox.right<draft.childCancelBox.left&&draft.childCancelBox.right<draft.childCreateBox.left&&
     draft.childCreateBox.bottom<confirmHeight,"child confirmation isolates buttons and hides the editor");
   if(preview&&previewCount==5)check(saveCard(preview,canvas.dc,confirmHeight),"save child confirmation card");
@@ -1144,7 +1277,7 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
 // Read the versioned core as a resource file only. All skin writes target
 // the private volatile hive and all painting is off-screen.
 HINSTANCE instance=nullptr;
-int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount){
+int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount,DWORD previewPalette){
   TestShortcutHive hive;
   if(!hive.start())return 2;
   instance=LoadLibraryExW(core,nullptr,LOAD_LIBRARY_AS_DATAFILE);
@@ -1152,12 +1285,24 @@ int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount){
   PopupSkin skin;
   int errors=0;
   auto check=[&](bool ok,const char* name){
-    if(!ok){printf("FAIL skin %lu %s\n",skin.id(),name);++errors;}
+    if(!ok){printf("FAIL skin %lu %s %s\n",skin.id(),skin.dark()?"dark":"light",name);++errors;}
   };
   auto choose=[&](DWORD id){
     return hive.setting(L"SkinId",REG_DWORD,&id,sizeof(id))&&skin.refresh();
   };
-  check(PopupSkin::count==9&&!skin.refresh()&&!skin.id(),"missing setting uses original theme");
+  auto setDark=[&](DWORD value){
+    return hive.setting(L"SkinDark",REG_DWORD,&value,sizeof(value))&&skin.refresh();
+  };
+  check(PopupSkin::count==9&&!skin.refresh()&&!skin.id()&&!skin.dark(),"missing setting uses original theme");
+  {
+    wstring packet=L"~@\t\t资源",id,scope,value;
+    for(int i=0;i<6;++i)packet+=L"\t选项\t"+wstring(1250,L'a'+i);
+    packet+=L"\t最后\t"+wstring(CommandChoices::packetUnits-packet.size()-4,L'z');
+    CommandChoices large;
+    check(large.read(packet,id,scope)&&large.visible()==5&&large.rows.size()==7&&
+      !large.read(packet+L"x",id,scope)&&large.choose(6,value)&&value==packet.substr(packet.rfind(L'\t')+1),
+      "full paged frame accepted, oversized replay does not touch prior candidates");
+  }
   BuddyLayers buddy;ThemeIcon paw;
   vector<vector<DWORD>> rendered;
   SkinBuffer tile(nullptr,96,96);
@@ -1172,44 +1317,66 @@ int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount){
     return vector<DWORD>(pixels,pixels+96*96);
   };
   BuddyMotion burst;burst.tail=9;burst.lid=3;burst.ear=3;burst.nod=6;
-  for(DWORD id=0;id<PopupSkin::count;id++){
+  auto rgb=[](DWORD c){return RGB(c>>16,c>>8,c);};
+  auto luminance=[](COLORREF color){
+    auto linear=[](double c){c/=255.;return c<=.04045?c/12.92:pow((c+.055)/1.055,2.4);};
+    return .2126*linear(GetRValue(color))+.7152*linear(GetGValue(color))+.0722*linear(GetBValue(color));
+  };
+  for(DWORD palette=0;palette<2*PopupSkin::count;palette++){
+    const DWORD id=palette%PopupSkin::count;
+    if(palette==PopupSkin::count)check(choose(0)&&setDark(1)&&skin.dark()&&!skin.id(),"mode-only update");
     if(id)check(choose(id)&&skin.id()==id&&!skin.refresh(),"re-read cached setting");
+    check(skin.dark()==(palette>=PopupSkin::count),"skin change preserves the current mode");
     auto still=portrait({});
-    check(any_of(still.begin(),still.end(),[](DWORD pixel){return (pixel&0xffffff)!=0xffffff;})&&
-          find(rendered.begin(),rendered.end(),still)==rendered.end(),"distinct mascot at same DPI");
     check((portrait(burst)==still)==(id!=0),"only original buddy follows motion");
-    rendered.push_back(move(still));
+    if(skin.dark()){
+      check(id<rendered.size()&&still==rendered[id],"same mascot at night");
+      check(skin.onAccent()==rgb(skin.paper()),"dark badge text on bright accents");
+      for(auto surface:{skin.paper(),skin.wash(),skin.soft(0),skin.selected(0),skin.highlight(0)})
+        for(auto color:{skin.ink(),skin.label(0)})
+          check(luminance(color)+.05>=4.5*(luminance(rgb(surface))+.05),"contrast for night text and accents");
+    }else{
+      check(any_of(still.begin(),still.end(),[](DWORD pixel){return (pixel&0xffffff)!=0xffffff;})&&
+            find(rendered.begin(),rendered.end(),still)==rendered.end(),"distinct mascot at same DPI");
+      rendered.push_back(move(still));
+    }
     check(FindResourceW(instance,MAKEINTRESOURCEW(skin.paw()),RT_GROUP_ICON)!=nullptr,"paw resource");
     tile.panel({0,0,96,96},0,0xffffff);
     paw.draw(tile.dc,skin.paw(),0,0,48);
-    if(id)check(GetPixel(tile.dc,24,30)==skin.label(0),"same-size paw refreshed");
+    if(id||skin.dark())check(GetPixel(tile.dc,24,30)==skin.label(0),"same-size paw refreshed");
     WritingDraft draft;draft.active=draft.codex=true;draft.answer=L"one";
     draft.picks.rows={{L"one"},{L"two"}};
     BuddySpeech voice;ShortcutMap shortcuts;RECT art={};
     SkinBuffer canvas(nullptr,480,320,skin);
     if(!canvas.dc)return 2;
-    auto text=[](const wstring&,auto...){};
+    COLORREF badge=CLR_INVALID;
+    auto text=[&](const wstring& value,int,int,int,int,int,COLORREF color,auto...){
+      if(value==L"1")badge=color;
+    };
     auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
     draft.draw(canvas,{0,0,480,320},text,font,[](int x){return x;},480,320,false,L"",voice,art,shortcuts);
-    auto rgb=[](DWORD c){return RGB(c>>16,c>>8,c);};
-    check(GetPixel(canvas.dc,30,60)==rgb(skin.accent(0xA64B20))&&
+    check(badge==skin.onAccent()&&GetPixel(canvas.dc,30,60)==rgb(skin.accent(0xA64B20))&&
           GetPixel(canvas.dc,80,60)==rgb(skin.selected(0xFFDF9F))&&
           draft.hit(MAKELPARAM(80,60))==10&&draft.answer==L"one","command badge, selection and hit target");
-    pageCardChecks(skin,check,id?nullptr:preview,previewCount);
+    pageCardChecks(skin,check,palette==previewPalette?preview:nullptr,previewCount);
   }
-  check(choose(0)&&!skin.id()&&portrait({})==rendered[0],"return to original");
+  check(choose(MAXDWORD)&&!skin.id()&&skin.dark(),"out-of-range skin preserves dark mode");
+  check(setDark(0)&&!skin.dark()&&!skin.id()&&portrait({})==rendered[0],"return to original");
   check(choose(1)&&choose(MAXDWORD)&&!skin.id(),"out-of-range fallback");
   DWORD invalid=2;
+  check(setDark(1)&&setDark(invalid)&&!skin.dark(),"out-of-range mode fallback");
+  check(setDark(1)&&hive.setting(L"SkinDark",REG_BINARY,&invalid,sizeof(invalid))&&
+        skin.refresh()&&!skin.dark(),"mistyped mode fallback");
   check(choose(1)&&hive.setting(L"SkinId",REG_BINARY,&invalid,sizeof(invalid))&&
         skin.refresh()&&!skin.id(),"mistyped registry fallback");
   check(hive.restore(),"cleanup");
   FreeLibrary(instance);instance=nullptr;
-  printf("%s %lu skin palettes and portraits\n",errors?"FAIL":"OK",PopupSkin::count);
+  printf("%s %lu skin palettes and portraits (light and dark)\n",errors?"FAIL":"OK",PopupSkin::count);
   return errors?1:0;
 }
 template<class Check>
 void effortChecks(Check check){
-  WritingDraft draft;draft.active=draft.codex=draft.canAttach=draft.attach=true;
+  WritingDraft draft;draft.active=draft.codex=draft.attach=true;
   draft.append(L"用原来的方案再检查一下");
   auto& e=draft.effort;
   auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
@@ -1228,10 +1395,13 @@ void effortChecks(Check check){
       return h;
     };
     auto height=paint();
-    check(hit(e.chip)==CommandEffort::toggle&&hit(draft.attachment)==3&&hit(draft.closeBox)==4&&
-          e.chip.left>draft.attachment.right&&e.chip.right<draft.closeBox.left&&
-          (width<480||hit(draft.chatBox)==7&&draft.chatBox.right<draft.attachment.left),
-          "Codex selector leaves chat, capture and close independent");
+    auto settings=draft.settingsBox;
+    check(hit(settings)==WritingDraft::settingsButton&&settings.left>e.chip.right&&
+          settings.right<draft.closeBox.left,"settings is reachable on normal and compact drafts");
+    check(hit(e.chip)==CommandEffort::toggle&&hit(draft.closeBox)==4&&
+          e.chip.right<draft.closeBox.left&&
+          (width<375||hit(draft.chatBox)==7&&draft.chatBox.right<e.chip.left),
+          "Codex selector leaves chat, settings and close independent");
     bool all=true;
     for(int i=0;i<CommandEffort::levels;++i){
       all=all&&e.select(hit(e.chip))&&paint()==height+CommandEffort::rowHeight&&
@@ -1242,7 +1412,7 @@ void effortChecks(Check check){
     const wstring body=L"if\ti3\t测试";
     e.begin(1000);e.advance(3450);paint();
     check(e.frame(body)==L"i~E4\t"+body&&e.frame(body).size()==CommandEffort::headerSize+body.size()&&
-          IsRectEmpty(&e.chip)&&!e.select(CommandEffort::toggle)&&
+          IsRectEmpty(&e.chip)&&!e.select(CommandEffort::toggle)&&hit(settings)==WritingDraft::settingsButton&&
           labels.find(L"Ultra · 2.4 秒")!=wstring::npos,"manual effort is locked and timed after submission");
     e.choice=0;e.begin(5000);
     check(e.receive(L"~\teffort\t2")&&e.receive(L"~\teffort\t3")&&
@@ -1257,12 +1427,24 @@ void effortChecks(Check check){
           EqualRect(&stopBox,&draft.back)&&hit(draft.back)==2&&labels.find(progress)!=wstring::npos&&
           labels.find(L"自动 → High · 1.2 秒")!=wstring::npos&&draft.answer.empty()&&draft.picks.rows.empty(),
           "team progress keeps stop, timer and effort in place without creating candidate text");
+    check(e.advance(1005000)&&e.receiveTeam(L"~\tteam\t生成中 · 47500 字")&&paint()==height&&
+          EqualRect(&stopBox,&draft.back)&&hit(draft.back)==2&&labels.find(L"生成中 · 47500 字")!=wstring::npos&&
+          labels.find(L"自动 → High · 1000.0 秒")!=wstring::npos&&draft.answer.empty()&&draft.picks.rows.empty(),
+          "long single script progress preserves elapsed time and stop without exposing a partial candidate");
     e.begin(7000);
     check(e.progress.empty(),"next request clears team status");
     e.running=false;
     draft.codex=false;paint();
-    check(IsRectEmpty(&e.chip)&&!e.receive(L"~\teffort\t4")&&!e.receiveTeam(L"~\tteam\t完成"),"local model and idle drafts ignore effort status");
+    check(IsRectEmpty(&e.chip)&&hit(settings)==WritingDraft::settingsButton&&
+          !e.receive(L"~\teffort\t4")&&!e.receiveTeam(L"~\tteam\t完成"),"local model keeps settings and ignores effort status");
     draft.codex=true;
+    draft.turn=wstring(32,L'a');draft.answer=L"result";paint();
+    check(hit(settings)==WritingDraft::settingsButton&&hit(draft.follow)==6&&
+          (width<480||hit(draft.chatBox)==7&&draft.follow.right<draft.chatBox.left&&draft.chatBox.right<settings.left),
+          "settings remains available with follow-up and chat on a result");
+    draft.floating=true;paint();
+    check(hit(settings)==WritingDraft::settingsButton&&hit(draft.closeBox)==4,"floating result retains separate settings and close");
+    draft.turn.clear();draft.answer.clear();draft.floating=false;
   }
 }
 template<class Check>
@@ -1445,13 +1627,27 @@ int run(int argc,wchar_t** argv){
     draftCaretChecks(check);
     return errors?1:0;
   }
-  if(argc>=3&&argc<=5&&!wcscmp(argv[1],L"--skins")){
-    if(argc==5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'8'))return 1;
-    return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc==5?argv[4][0]-L'0':2);
+  if(argc>=3&&argc<=6&&!wcscmp(argv[1],L"--skins")){
+    if(argc>=5&&(wcslen(argv[4])!=1||argv[4][0]<L'0'||argv[4][0]>L'9'))return 1;
+    wchar_t* end=nullptr;
+    DWORD palette=argc==6?wcstoul(argv[5],&end,10):0;
+    if(argc==6&&(!*argv[5]||*end||palette>=2*PopupSkin::count))return 1;
+    return skinChecks(argv[2],argc>=4?argv[3]:nullptr,argc>=5?argv[4][0]-L'0':2,palette);
   }
   if(!wcscmp(argv[1],L"--owner-buddy"))return ownerBuddyChecks();
   if(!wcscmp(argv[1],L"--live-mode"))return installed(true,true);
   if(!wcscmp(argv[1],L"--installed")||!wcscmp(argv[1],L"--live"))return installed(!wcscmp(argv[1],L"--live"));
+  const bool chatInput=argc==3&&!wcscmp(argv[2],L"chatinput");
+  TestShortcutHive chatProfile;
+  if(chatInput){
+    // Only the disposable helper-shaped host and its own bridge may participate.
+    // Never let an installed profile's shortcuts or cloud settings influence this test.
+    auto dir=wstring(argv[1]).substr(0,wstring(argv[1]).find_last_of(L"\\/")+1);
+    if(dir.empty()||_wcsicmp(modulePath(nullptr).c_str(),(dir+L"EEVEE-IME.exe").c_str())||
+       GetFileAttributesW((dir+L"test-only.flag").c_str())==INVALID_FILE_ATTRIBUTES)return 15;
+    DWORD off=0;
+    if(!chatProfile.start(false)||!chatProfile.setting(L"AutoLocal",REG_DWORD,&off,sizeof(off)))return 2;
+  }
   auto mod=LoadLibraryW(argv[1]);if(!mod)return 2;
   auto get=(HRESULT(__stdcall*)(REFCLSID,REFIID,void**))GetProcAddress(mod,"DllGetClassObject");
   auto ready=(HRESULT(__stdcall*)())GetProcAddress(mod,"DllCanUnloadNow");
@@ -1808,13 +2004,36 @@ int run(int argc,wchar_t** argv){
     mgr->Deactivate();
     return result;
   }
+  if(argc==3&&!wcscmp(argv[2],L"card-settings")){
+    // Opt-in live integration test. Exercise just the private TSF store and its
+    // card. Never submit the draft, request a screenshot, or press Generate.
+    auto before=store->text;
+    keys->OnSetFocus(TRUE);
+    check(less()&&key('8'),"open a numeric draft in the private store");
+    pump(90);
+    auto card=candidateWindow();
+    check(card&&GetPropW(card,WritingWindows::card),"find command card");
+    if(card&&GetPropW(card,WritingWindows::card)){
+      RECT bounds={};GetClientRect(card,&bounds);
+      int dpi=GetDpiForWindow(card);
+      auto point=MAKELPARAM(bounds.right-MulDiv(59,dpi,96),MulDiv(20,dpi,96));
+      SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,point);
+      SendMessageW(card,WM_LBUTTONUP,0,point);
+      pump(1200);
+      check(IsWindowVisible(card)&&store->text==before,"settings preserves a populated draft without committing text");
+      SendMessageW(card,WM_CLOSE,0,0);
+    }
+    tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
+    mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
+    return errors?1:0;
+  }
   if(argc==3&&!wcscmp(argv[2],L"command-smoke")){
     // Use the loaded text service and a private text store, without requesting
     // desktop focus, submitting an instruction, or sending keys to other apps.
     // Exercise the actual reader on a local disposable pipe. Nothing is
     // submitted to the broker, the desktop or a real shell.
     const wstring wire=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\techo "+wstring(7994,L'x')+L"尾";
-    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false,ReplyKind kind=ReplyKind::Ordinary,bool reject=false){
+    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false,ReplyKind kind=ReplyKind::Ordinary,bool reject=false,bool paged=false){
       auto name=L"\\\\.\\pipe\\Eevee.Check.Reply."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
       HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,UINT((payload.size()+128)*sizeof(wchar_t)),4096,0,nullptr);
@@ -1836,7 +2055,7 @@ int run(int argc,wchar_t** argv){
       if(ok){
         out.clear();
         vector<wstring> launches;
-        int status=readReply(reader,streaming,out,kind,&launches);
+        int status=readReply(reader,streaming,out,kind,&launches,nullptr,paged);
         wstring prefix;
         if(!launches.empty()){
           prefix=L"~T\t";
@@ -1858,6 +2077,11 @@ int run(int argc,wchar_t** argv){
           TerminalWire::caller(L"WindowsTerminal.exe")&&TerminalWire::caller(L"conhost.exe")&&
           !TerminalWire::caller(L"notcmd.exe")&&!TerminalWire::caller(L"powershell.exe.old")&&
           !TerminalWire::caller(L"CocosCreator.exe"),"only exact terminal hosts opt in to long commands");
+    check(scriptReplyMs>31ULL*60*1000&&codexScriptRequest(L"i~V\ti3\t",true)&&codexScriptRequest(L"i~W\ti3\t",true)&&
+          codexScriptRequest(L"i~y\ti3\t",true)&&codexScriptRequest(L"i~z\ti3\t",true)&&
+          !codexScriptRequest(L"i~k\ti3\t",true)&&!codexScriptRequest(L"i~n\ti3\t",true)&&
+          !codexScriptRequest(L"iV\ti3\t",false)&&!codexScriptRequest(L"i~V\ti3\t",false),
+          "Codex terminal and Cocos replies outlive the broker pipe with or without team progress");
     {
       const auto pid=GetCurrentProcessId();
       const auto name=L"Local\\EEVEE.TeamProgress."+to_wstring(pid);
@@ -1867,6 +2091,19 @@ int run(int argc,wchar_t** argv){
             "only streamed managed terminal clients negotiate team progress");
       if(marker)CloseHandle(marker);
       check(!TerminalWire::teamHeader(L"i~V\ti3\t",pid),"older broker keeps V/W without retrying the command");
+      auto ordinary=CreateEventW(nullptr,TRUE,FALSE,(L"Local\\EEVEE.PagedChoices."+to_wstring(pid)).c_str());
+      check(ordinary&&choiceEnvelope(L"i~z\t",pid,false)==L'P'&&!choiceEnvelope(L"i~W\t",pid,false),
+        "an older broker still supports paged Cocos resource searches without script paging");
+      auto scripts=CreateEventW(nullptr,TRUE,FALSE,(L"Local\\EEVEE.ScriptChoices."+to_wstring(pid)).c_str());
+      check(scripts&&choiceEnvelope(L"i~z\t",pid,false)==L'Q'&&choiceEnvelope(L"i~y\t",pid,false)==L'Q'&&
+        choiceEnvelope(L"i~V\t",pid,false)==L'Q'&&choiceEnvelope(L"i~W\t",pid,false)==L'Q'&&
+        choiceEnvelope(L"i~k\t",pid,true)==L'P'&&!choiceEnvelope(L"i~U\t",pid,false)&&
+        !choiceEnvelope(L"iz\t",pid,false)&&!choiceEnvelope(L"iV\t",pid,false),
+        "script paging requires the negotiated marker and streamed Console or extended terminal request");
+      if(scripts)CloseHandle(scripts);
+      if(ordinary)CloseHandle(ordinary);
+      check(!choiceEnvelope(L"i~z\t",pid,false)&&choiceEnvelope(L"i~m\t",pid,true)==L'L',
+        "no choice markers preserves earlier transports");
     }
     const auto command=L"echo "+wstring(31992,L'x')+L"🌟尾";
     const auto linked=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\t"+command;
@@ -1890,6 +2127,36 @@ int run(int argc,wchar_t** argv){
           "only the selected command can insert its own launch ticket");
     tasks.launches.pop_back();
     check(!tasks.insertion(preview),"mismatched ticket count never falls back to the original script");
+    {
+      wstring headers=L"~T\t",body=L"~#\t"+wstring(32,L'b')+L"\t命令";
+      vector<wstring> tokens;
+      for(int i=1;i<=65;i++){
+        tokens.push_back(L"& '"+helperPath()+L"' --task "+wstring(30,L'0')+to_wstring(i+10)+L" run");
+        headers+=tokens.back()+L"\t";
+        body+=L"\t命令\techo "+to_wstring(i)+L"\t简介 "+to_wstring(i);
+        if(i==11){
+          auto frame=headers+L"\n"+body;
+          check(replyTest(true,frame,false,ReplyKind::ExtendedTask,false,true)&&
+                replyTest(true,frame,false,ReplyKind::ExtendedTaskEdit,false,true)&&
+                replyTest(true,frame,false,ReplyKind::ExtendedTask,true)&&
+                replyTest(true,frame,false,ReplyKind::TerminalTask,true,true)&&
+                replyTest(true,frame+L"\t名称\techo 12\t说明",false,ReplyKind::ExtendedTask,true,true),
+                "only negotiated managed V/W pair each paged preview with a separate ticket");
+          vector<wstring> launches;
+          bool ok=TerminalWire::unwrap(frame,false,launches,true,true)&&launches==tokens&&
+            tasks.read(frame,taskTurn,taskScope)&&tasks.pages()==3;
+          tasks.launches=move(launches);
+          check(ok&&tasks.choose(tasks.pageTarget(1),preview)&&tasks.choose(tasks.atSlot(0),preview)&&
+            preview==L"echo 6"&&tasks.rows[5].intro==L"简介 6"&&tasks.insertion(preview)==&tasks.launches[5]&&
+            tasks.choose(tasks.relative(-1),preview)&&!tasks.insertion(L"echo 6")&&
+            tasks.choose(tasks.wheelTarget(-240),preview)&&tasks.current==10&&preview==L"echo 11"&&
+            tasks.insertion(preview)==&tasks.launches[10]&&tasks.atSlot(1)<0,
+            "cross-page terminal copy uses the exact preview and insertion uses only its matching launcher");
+        }
+        if(i==64||i==65)check(replyTest(true,headers+L"\n"+body,false,ReplyKind::ExtendedTask,i==65,true),
+          i==64?"entire inline ticket budget is usable":"reject ticket overflow atomically");
+      }
+    }
     for(bool stream:{false,true}){
       auto simple=replyKind(stream?L"i~p\t":L"ip\t"),editing=replyKind(stream?L"i~u\t":L"iu\t");
       auto task=replyKind(stream?L"i~P\t":L"iP\t"),taskEdit=replyKind(stream?L"i~U\t":L"iU\t");
@@ -1959,26 +2226,39 @@ int run(int argc,wchar_t** argv){
     mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
     return errors?1:0;
   }
-  if(argc==3&&!wcscmp(argv[2],L"chatinput")){
-    // Test a disposable helper-shaped host. Only this synthetic document
-    // receives keys. Never start another helper or generate a model query.
-    if(_wcsicmp(modulePath(nullptr).c_str(),(wstring(argv[1]).substr(0,wstring(argv[1]).find_last_of(L"\\/")+1)+L"EEVEE-IME.exe").c_str())||
-       GetFileAttributesW(L"test-only.flag")==INVALID_FILE_ATTRIBUTES)return 15;
-    auto host=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 聊天测试",WS_POPUP|WS_CAPTION|WS_VISIBLE,40,80,240,70,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
+  if(chatInput){
+    // Send keys directly to the isolated TSF sink. Move focus only between
+    // this thread's private controls, without requesting desktop activation.
+    constexpr auto marker=L"EEVEE.Discussion.Input.v1";
+    auto host=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 讨论输入测试",WS_POPUP,40,80,240,70,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
     if(!host)return 9;
+    auto other=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,host,nullptr,GetModuleHandle(nullptr),nullptr);
+    if(!other){DestroyWindow(host);return 9;}
     SetActiveWindow(host);SetFocus(host);pump(50);
     store->hwnd=host;
-    check(!key('N'),"settings and helper controls bypass composition");
-    auto opt=SetPropW(host,L"EEVEE.Discussion.Input.v1",host);
-    printf("chat fixture: active=%d focused=%d marker=%d\n",GetActiveWindow()==host,GetFocus()==host,
-           GetPropW(host,L"EEVEE.Discussion.Input.v1")==host);
-    const bool nKey=key('N'),hKey=key('H');
-    printf("chat fixture: n=%d h=%d popup=%d\n",nKey,hKey,candidateWindow()!=nullptr);
-    check(opt&&nKey&&hKey&&candidateWindow(),
-          "editable chat composer accepts pinyin and opens candidates");
-    check(key(VK_ESCAPE)&&!candidateWindow(),"escape clears only the pinyin");
-    RemovePropW(host,L"EEVEE.Discussion.Input.v1");
-    check(!key('N')&&store->text.empty(),"read-only chat and other controls remain untouched");
+    BYTE saved[256]={},neutral[256]={};
+    if(!GetKeyboardState(saved)||!SetKeyboardState(neutral)){DestroyWindow(host);return 9;}
+    check(GetActiveWindow()==host&&GetFocus()==host,"isolated editor owns the helper focus");
+    check(!key('W')&&!candidateWindow(),"unmarked controls bypass composition");
+    check(SetPropW(host,marker,host)&&type(L"ww")&&candidateWindow()&&store->text.empty(),
+          "ww opens candidates in a marked task discussion without leaking raw letters");
+    check(key(VK_ESCAPE)&&!candidateWindow()&&store->text.empty(),"escape cancels only the spelling");
+    check(!less()&&!candidateWindow(),"internal editors never open a recursive command");
+    check(type(L"ww")&&candidateWindow()&&RemovePropW(host,marker)==host&&
+          !key(VK_SPACE)&&!candidateWindow()&&store->text.empty(),
+          "revoking a marker on the same HWND prevents a stale commit");
+    check(SetPropW(host,marker,host)&&type(L"ww")&&candidateWindow(),"restoring the marker re-enables pinyin");
+    SetFocus(other);
+    check(GetFocus()==other&&!key('W')&&!candidateWindow()&&store->text.empty(),
+          "a different focused control cannot inherit the marked window's composition");
+    SetFocus(host);
+    check(type(L"ww")&&candidateWindow()&&SUCCEEDED(keys->OnSetFocus(FALSE))&&
+          !candidateWindow()&&store->text.empty(),"TSF focus loss clears a pending spelling without inserting text");
+    check(SUCCEEDED(keys->OnSetFocus(TRUE))&&type(L"nh")&&candidateWindow()&&key('1')&&
+          store->text==L"你好"&&!candidateWindow(),"after refocus select a built-in candidate in the private document");
+    RemovePropW(host,marker);
+    check(!key('N')&&store->text==L"你好","read-only and other controls stay untouched");
+    SetKeyboardState(saved);
     DestroyWindow(host);tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
     mgr->SetFocus(nullptr);doc->Pop(TF_POPF_ALL);ctx.Reset();doc.Reset();mgr->Deactivate();
     return errors?1:0;

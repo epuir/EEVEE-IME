@@ -25,6 +25,12 @@ namespace EeveeIme {
       input=(command&&ShareSelections?"短期工作记忆（按时间从早到晚）":"短期工作摘要（最新在前）")+data+"\n"+input;
     }
     internal string Related="";
+    internal bool ProjectPreferred,LegacyHistory,MaterialPinned;
+    internal string MaterialParent,MaterialTask;
+    // A match in the menu has a title, never file handles. Only the first
+    // explicit project_sources call may replace it with a readable hint.
+    internal Func<CancellationToken,TaskHint> UnlockMaterial;
+    internal string[] Comparison;
     internal string Brief=>Summary.Length<=180?Summary:Summary.Substring(0,180);
     internal readonly Func<bool> Current;
     internal readonly ProjectContext Files;
@@ -70,7 +76,15 @@ namespace EeveeIme {
       public string Id,Title,Summary;
       public List<ProjectLink> Files=new List<ProjectLink>();
       public List<GitBinding> GitNames=new List<GitBinding>();
-      public string[] CommandProjects=Array.Empty<string>();
+      // Files and Git identities belong to a project. Each separate task binding
+      // below is scoped to one project as well. Links alone never grant access.
+      public List<TaskMaterial> Materials=new List<TaskMaterial>();
+      // Stored on the owning task, never shared by name, URL or an inferred topic.
+      public string[] AutoReadProjects=Array.Empty<string>();
+      public string[] AutoBriefProjects=Array.Empty<string>();
+      public string[] CommandProjects=Array.Empty<string>(),SuggestedProjects=Array.Empty<string>(),IgnoredProjects=Array.Empty<string>();
+      public bool AvailableForCommands;
+      public string LegacyProjectId;
       public long Last;
       public bool Automatic,LongTerm,Archived;
       public int Days;
@@ -83,9 +97,13 @@ namespace EeveeIme {
       public bool Topics,AllApps,ShareRelated;
       public string Latest;
       public string[] Excluded=Array.Empty<string>();
-      public string Active;
+      public string Active,PinnedProject;
       public string[] Apps=WorkApps.ToArray();
       public List<Entry> Items=new List<Entry>();
+      public List<Entry> Projects=new List<Entry>();
+      public List<CodexBinding> CodexLinks=new List<CodexBinding>();
+      public bool ProjectAccess=true;
+      public int LibraryVersion;
     }
     readonly object sync=new object();
     readonly string path;
@@ -93,7 +111,7 @@ namespace EeveeIme {
     readonly Func<string,string,CancellationToken,Task<string>> infer,cloudInfer;
     readonly List<Fragment> pending=new List<Fragment>();
     sealed class Fragment {public string App,Text;public bool Command;public DateTime Time,First;public long WorkTicket;}
-    State state=new State();
+    State state=new State{LibraryVersion=1};
     CancellationTokenSource running;
     long revision;
     bool closed,unreadable;
@@ -104,44 +122,82 @@ namespace EeveeIme {
     static bool Safe(string value,int limit)=>!string.IsNullOrWhiteSpace(value)&&value.Length<=limit&&
       !value.Any(c=>char.IsControl(c)||char.IsSurrogate(c))&&!sensitive.IsMatch(value);
     static JavaScriptSerializer Json()=>new JavaScriptSerializer{MaxJsonLength=524288,RecursionLimit=9};
-    static State Clone(State s)=>Json().Deserialize<State>(Json().Serialize(s));
+    // Keep the original 1 MB task budget plus a separate 1 MB allowance for
+    // task materials. Serialize before checking size so a full library does
+    // not throw and disable a previously healthy task store.
+    const int StoreBytes=2090000; // Also fits empty AutoBriefProjects on 192 legacy project/task rows.
+    static JavaScriptSerializer StoreJson()=>new JavaScriptSerializer{MaxJsonLength=StoreBytes,RecursionLimit=9};
+    static State Clone(State s)=>StoreJson().Deserialize<State>(StoreJson().Serialize(s));
     public TaskBook(string directory,Func<string,string,CancellationToken,Task<string>> local,Func<string,string,CancellationToken,Task<string>> cloud=null){
       Dialogues=new DialogueBook(directory);
       path=Path.Combine(directory,FileName);infer=local;cloudInfer=cloud;
       if(!File.Exists(path))return;
       try{
-        if(new FileInfo(path).Length>1048576)throw new InvalidDataException();
-        var plain=ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser);
-        var s=Json().Deserialize<State>(Encoding.UTF8.GetString(plain));
+        if(new FileInfo(path).Length>2097152)throw new InvalidDataException();
+        var stored=File.ReadAllBytes(path);
+        indexVersion=IndexVersion(stored);
+        var plain=ProtectedData.Unprotect(stored,null,DataProtectionScope.CurrentUser);
+        if(plain.Length>StoreBytes)throw new InvalidDataException();
+        var s=StoreJson().Deserialize<State>(Encoding.UTF8.GetString(plain));
         if(s.Items.Count>MaxTopics||s.Items.Any(t=>!Safe(t.Title,32)||string.IsNullOrEmpty(t.Id)||t.Summary==null||
           t.Summary.Length>0&&!Safe(t.Summary,2000))||s.Apps.Any(a=>!ValidApp(a)))throw new InvalidDataException();
         if(s.Excluded==null)s.Excluded=Array.Empty<string>();
-        foreach(var entry in s.Items){
+        if(s.Projects==null||s.Projects.Count>MaxTopics||s.LibraryVersion<0||s.LibraryVersion>4)throw new InvalidDataException();
+        var ids=new HashSet<string>();
+        foreach(var entry in s.Items.Concat(s.Projects)){
+          if(entry==null||!Guid.TryParseExact(entry.Id,"N",out _)||!ids.Add(entry.Id)||!Safe(entry.Title,32))throw new InvalidDataException();
+          entry.SuggestedProjects=entry.SuggestedProjects??Array.Empty<string>();
+          entry.IgnoredProjects=entry.IgnoredProjects??Array.Empty<string>();
           entry.Sources=entry.Sources??Array.Empty<string>();
           entry.CommandProjects=entry.CommandProjects??Array.Empty<string>();
           entry.Related=entry.Related??Array.Empty<string>();
           entry.Preference=entry.Preference??"";
           if(entry.Preference.Length>0&&!Safe(entry.Preference,100))throw new InvalidDataException();
           if(entry.Files==null)entry.Files=new List<ProjectLink>();
+          if(entry.Materials==null)entry.Materials=new List<TaskMaterial>();
           if(entry.GitNames==null)entry.GitNames=new List<GitBinding>();
           if(entry.Files.Count==0)entry.GitNames.Clear();
           entry.GitNames.RemoveAll(b=>b==null||!b.Valid());
           if(entry.Files.Count>MaxLinks||entry.Files.Any(f=>string.IsNullOrEmpty(f.Path)||f.Path.Length>255))throw new InvalidDataException();
         }
+        if(s.LibraryVersion==0)MigrateLibrary(s);
+        if(s.Items.Any(t=>t.Files.Count!=0||t.GitNames.Count!=0))throw new InvalidDataException();
+        ValidateMaterials(s);
+        PruneAutoReads(s);
+        PruneCodexLinks(s);
         state=s;
       }catch{unreadable=true;problem="无法读取任务记忆，已停止使用。原文件保留。";}
     }
     static bool ValidApp(string app)=>app==AppScope.Panel||app!=null&&app==AppScope.FromFile(app);
-    bool Save(State next){
+    bool Save(State next,bool preserveState=false){
       if(unreadable||closed)return false;
       var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
       try{
+        // A version-one helper would silently discard bindings on its next
+        // save. Upgrade only once a user has actually opted into them.
+        if(next.LibraryVersion<2&&(next.PinnedProject!=null||next.Items.Any(t=>t.Materials.Count!=0)))next.LibraryVersion=2;
+        if(next.LibraryVersion<3&&PictureIds(next).Any())next.LibraryVersion=3;
+        PruneCodexLinks(next);
+        if(next.CodexLinks.Count!=0)next.LibraryVersion=4;
+        var removed=state.LibraryVersion<3?Array.Empty<string>():PictureIds(state).Except(PictureIds(next)).ToArray();
+        var oldBriefs=BriefFiles(state).Except(BriefFiles(next)).ToArray();
         Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var bytes=Encoding.UTF8.GetBytes(Json().Serialize(next));
-        File.WriteAllBytes(tmp,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
+        var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer{MaxJsonLength=int.MaxValue,RecursionLimit=9}.Serialize(next));
+        if(bytes.Length>StoreBytes){problem="资料库已满，请减少项目来源或历史记录。";return false;}
+        var stored=ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser);
+        var version=IndexVersion(stored);
+        File.WriteAllBytes(tmp,stored);
         if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
-        state=next;problem=null;return true;
-      }catch{problem="任务未能保存，已暂停。请检查数据目录。";state.Enabled=false;Reset();ClearAllWork();return false;}
+        state=next;indexVersion=version;problem=null;
+        // Includes task/project deletion, unlinking and clearing a snapshot.
+        RetryPictureDeletes();
+        foreach(string id in removed)DeleteTaskPicture(id);
+        DeleteBriefs(oldBriefs);
+        return true;
+      }catch{
+        if(preserveState){problem="子任务资料未能保存，已保留原有内容。";return false;}
+        problem="任务未能保存，已暂停。请检查数据目录。";state.Enabled=false;state.ProjectAccess=false;Reset();ClearAllWork();return false;
+      }
       finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
     }
     public State Snapshot(){lock(sync)return Clone(state);}
@@ -151,6 +207,7 @@ namespace EeveeIme {
     }
     bool Allowed(string app)=>!closed&&state.Enabled&&app!=null&&!state.Excluded.Contains(app)&&
       (TopicMode?ValidApp(app)&&(state.AllApps||state.Apps.Contains(app)):state.Apps.Contains(app));
+    internal bool CanRemember(string app){lock(sync)return Allowed(app);}
     public TaskHint Hint(string app){
       lock(sync){
         if(!Allowed(app))return null;
@@ -159,14 +216,28 @@ namespace EeveeIme {
         long n=revision;
         long version=workVersion;
         bool Current(){lock(sync)return revision==n&&workVersion==version&&Allowed(app)&&Active()?.Id==item.Id;}
-        if(state.Pinned&&item.Files.Count>0&&project==null)project=new ProjectContext(item.Files);
-        return WithWork(new TaskHint(item.Title,item.Summary,Current,state.Pinned?project:null,item.Id,state.Apps.Where(Allowed).ToArray(),state.CodexSummary));
+        var hint=new TaskHint(item.Title,item.Summary,Current,null,item.Id,state.Apps.Where(Allowed).ToArray(),state.CodexSummary);
+        return WithWork(HistoryScope(hint,item,app));
       }
     }
     void Reset(){
-      project=null;revision++;pending.Clear();manualTopic=null;routes.Clear();turns.Clear();retry=default(DateTime);
+      project=null;catalogId=null;comparisons.Clear();revision++;pending.Clear();manualTopic=null;routes.Clear();turns.Clear();retry=default(DateTime);
       running?.Cancel();topicSettings.Cancel();topicSettings.Dispose();
       if(!closed)topicSettings=new CancellationTokenSource();
+    }
+    // Library edits revoke outstanding tool snapshots, but don't discard
+    // pending typing, the current topic, or unrelated per-app routes.
+    bool ChangeLibrary(Action<State> update,bool checkMaterials=false){
+      lock(sync){
+        if(unreadable||closed)return false;
+        var next=Clone(state);
+        update(next);
+        PruneAutoReads(next);
+        if(checkMaterials&&!FitsMaterials(next)){problem="子任务资料已满，请移除不需要的资料或清除网页快照。";return false;}
+        if(!Save(next,preserveState:checkMaterials))return false;
+        project=null;catalogId=null;revision++;comparisons.Clear();
+        return true;
+      }
     }
     bool Change(Action<State> update){
       lock(sync){
@@ -180,21 +251,25 @@ namespace EeveeIme {
     public bool UseCodex(bool value)=>Change(s=>s.CodexSummary=value);
     public bool Enable(bool enabled)=>Change(s=>s.Enabled=enabled);
     public bool Apps(IEnumerable<string> apps)=>Change(s=>s.Apps=apps.Where(ValidApp).Distinct().Take(40).ToArray());
-    public bool Select(string id)=>Change(s=>{
-      s.Pinned=id!=null&&s.Items.Any(t=>t.Id==id);
-      if(s.Pinned){s.Active=id;s.Items.Find(t=>t.Id==id).Archived=false;}
-      else s.Active=null;
-      s.Latest=null;
-    });
+    public bool Select(string id){
+      lock(sync){
+        if(id!=null&&!state.Items.Any(t=>t.Id==id))return false;
+        return Change(s=>{
+          s.Pinned=id!=null;s.Active=id;s.Latest=null;s.PinnedProject=null;
+          if(s.Pinned)s.Items.Find(t=>t.Id==id).Archived=false;
+        });
+      }
+    }
     public bool Delete(string id){
+      // A stale task selection must never be able to erase a project's log.
+      lock(sync)if(!state.Items.Any(t=>t.Id==id))return false;
       bool saved=Change(s=>{
         s.Items.RemoveAll(t=>t.Id==id);
         if(s.Latest==id)s.Latest=null;
         foreach(var t in s.Items){
           t.Related=t.Related.Where(x=>x!=id).ToArray();
-          t.CommandProjects=t.CommandProjects.Where(x=>x!=id).ToArray();
         }
-        if(s.Active==id){s.Active=null;s.Pinned=false;}
+        if(s.Active==id){s.Active=null;s.Pinned=false;s.PinnedProject=null;}
       });
       if(saved)Dialogues.Clear(id);
       return saved;
@@ -207,13 +282,18 @@ namespace EeveeIme {
       }
       return Dialogues.Clear(id);
     }
+    // Both creation paths validate against the same snapshot under sync.
+    Entry NewTask(string title){
+      title=title?.Trim();
+      if(!Safe(title,32)||state.Items.Count>=MaxTopics||state.Items.Any(t=>t.Title==title))return null;
+      return new Entry{Id=Guid.NewGuid().ToString("N"),Title=title,Summary="",Last=DateTime.UtcNow.Ticks};
+    }
     public bool Create(string title){
-      title=title.Trim();
       lock(sync){
-        if(!Safe(title,32)||state.Items.Count>=MaxTopics||state.Items.Any(t=>t.Title==title))return false;
-        return Change(s=>{
-          s.Active=Guid.NewGuid().ToString("N");s.Pinned=true;s.Latest=null;
-          s.Items.Insert(0,new Entry{Id=s.Active,Title=title,Summary="",Last=DateTime.UtcNow.Ticks});
+        var task=NewTask(title);
+        return task!=null&&Change(s=>{
+          s.Active=task.Id;s.Pinned=true;s.Latest=null;s.PinnedProject=null;
+          s.Items.Insert(0,task);
         });
       }
     }
@@ -330,6 +410,6 @@ namespace EeveeIme {
         Changed?.Invoke();
       }
     }
-    public void Dispose(){lock(sync){if(!closed){closed=true;Reset();ClearAllWork();}}}
+    public void Dispose(){lock(sync){if(!closed){closed=true;Reset();ClearAllWork();RetryPictureDeletes();DeleteBriefs(Array.Empty<string>());}}}
   }
 }

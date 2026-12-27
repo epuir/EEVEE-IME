@@ -280,7 +280,7 @@ namespace EeveeIme {
               }
               received|=s.StartsWith("互发接口约定");parallel|=s.StartsWith("并行编写");review|=s.StartsWith("复核模块");
             }};
-            using(var stop=new CancellationTokenSource(900000)){
+            using(var stop=new CancellationTokenSource(CodexText.TerminalCapMs+60000)){
               bool lan=Environment.GetEnvironmentVariable("EEVEE_TEAM_CASE")=="lan";
               var reply=await panel.ProbeTeam(delivery,stop.Token,lan);
               var rows=panel.TestHub.Recent();

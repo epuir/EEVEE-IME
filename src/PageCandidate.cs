@@ -31,10 +31,11 @@ namespace EeveeIme {
     // for this turn by the built-in directory or the confirmed address book.
     internal static PageCandidate[] Capture(CommandChoice[] rows,PublicSearch search,string localHome=null,PageCandidate[] pinned=null){
       var found=new List<PageCandidate>();
-      for(int i=0;i<rows.Length&&i<5;i++){
+      var seen=new HashSet<string>(StringComparer.Ordinal);
+      for(int i=0;i<rows.Length&&i<CommandChoice.MaxRows;i++){
         var row=rows[i];
         string url=row.Value;
-        if(!Allowed(url)||found.Any(p=>p.Url==url))continue;
+        if(!Allowed(url)||!seen.Add(url))continue;
         // An explicitly kept prefix is backed by the prior immutable row,
         // never by model text or arbitrary URLs from a request.
         if(pinned!=null&&i<pinned.Length&&pinned[i].Url==url){
@@ -47,6 +48,37 @@ namespace EeveeIme {
         found.Add(new PageCandidate(label,url,intro,i));
       }
       return found.ToArray();
+    }
+
+    // Each checkbox refers to its original absolute index, even after changing
+    // pages. Keep the old one-digit encoding for selections from page one.
+    internal static bool ValidSelection(string selection,int max,int min=0)=>
+      ReadSelection(selection,max,min,out _);
+    internal static bool ReadSelection(string selection,int max,int min,out KeyValuePair<string,int>[] refs){
+      refs=null;
+      if(selection==null)return false;
+      bool wide=selection.StartsWith("@",StringComparison.Ordinal);
+      int start=wide?1:0,width=wide?36:33,count=(selection.Length-start)/width;
+      if(count<min||count>max||selection.Length!=start+count*width)return false;
+      var rows=new KeyValuePair<string,int>[count];
+      bool beyondFirst=false;
+      for(int i=0;i<count;i++){
+        int pos=start+i*width;
+        string id=selection.Substring(pos,32);
+        if(!Guid.TryParseExact(id,"N",out var turn)||turn.ToString("N")!=id)return false;
+        int index=0;
+        for(int offset=32;offset<width;offset++){
+          int digit=selection[pos+offset]-'0';
+          if(digit<0||digit>9)return false;
+          index=index*10+digit;
+        }
+        if(index>=CommandChoice.MaxRows||rows.Take(i).Any(r=>r.Key==id&&r.Value==index))return false;
+        if(index>=5)beyondFirst=true;
+        rows[i]=new KeyValuePair<string,int>(id,index);
+      }
+      if(wide!=beyondFirst)return false;
+      refs=rows;
+      return true;
     }
   }
 
@@ -70,7 +102,7 @@ namespace EeveeIme {
         var row=isolated[i];
         if(row.Id!=id)continue;
         if(row.PageApp!=app||row.App!=owner||row.PageRows==null||row.Asking||row.Contact||
-          row.PageRows.Any(p=>p==null||p.Index<0||p.Index>4))yield break;
+          row.PageRows.Any(p=>p==null||p.Index<0||p.Index>=CommandChoice.MaxRows))yield break;
         yield return row;
         if(!row.PageBatch||string.IsNullOrEmpty(row.PageParent)||row.PageParent!=row.Parent)yield break;
         id=row.PageParent;
@@ -87,16 +119,14 @@ namespace EeveeIme {
     // Each record names a broker-issued lower-case turn id and one original
     // card index. An unavailable row invalidates the entire selection.
     internal PageCandidate[] ChosenPages(string id,string app,string owner,string selection){
-      const int width=33;
-      if(string.IsNullOrEmpty(selection)||selection.Length>5*width||selection.Length%width!=0)return null;
+      if(!PageCandidate.ReadSelection(selection,5,1,out var refs))return null;
       lock(io){
         var batches=PageBatches(id,app,owner).ToDictionary(row=>row.Id,StringComparer.Ordinal);
-        var chosen=new PageCandidate[selection.Length/width];
+        var chosen=new PageCandidate[refs.Length];
         var seen=new HashSet<string>(StringComparer.Ordinal);
         for(int i=0;i<chosen.Length;i++){
-          string turn=selection.Substring(i*width,32);
-          int index=selection[i*width+32]-'0';
-          if(index<0||index>4||!batches.TryGetValue(turn,out var row))return null;
+          int index=refs[i].Value;
+          if(!batches.TryGetValue(refs[i].Key,out var row))return null;
           var page=Array.Find(row.PageRows,p=>p.Index==index);
           if(page==null||!PageCandidate.Allowed(page.Url)||!seen.Add(page.Url))return null;
           chosen[i]=page;

@@ -5,11 +5,14 @@ namespace EeveeIme {
   // New generated visuals use one declarative header. The manager never
   // evaluates a control definition or reparents another process's windows.
   internal static class ScriptPanelPolicy {
-    internal const string Rules=
+    const string Visuals=
       "\n自定义持续视觉效果有可调参数时，默认把设置放进伊布终端任务中心。用户不用专门要求。保留实际画面、交互和预览，不另建设置窗、托盘或独立滑杆面板。"+
-      "用户明确要求独立设置窗、纯命令行输出、不要控件，或程序本身就是普通应用时按原需求，不套用此协议。内置效果继续用内置任务协议。"+
-      "带调节功能时只给一份完整 PowerShell 正文，不生成协作计划或候选，不包装成 cmd 或 powershell.exe。CMD 来源也使用 "+TerminalCommand.ScriptTag+
-      " 标注 PowerShell。若需 Shell 标记放在它之前。正文必须以此格式的 PowerShell 块注释开头，#> 后直接接代码，例如 "+
+      "用户明确要求独立设置窗、纯命令行输出、不要控件，或程序本身就是普通应用时按原需求，不套用此协议。内置效果继续用内置任务协议。";
+    internal const string Rules=Visuals+
+      "带调节功能时，每个独立方案都给完整 PowerShell 正文和自己的调节声明，不生成协作计划，不包装成 cmd 或 powershell.exe。多方案按终端候选格式逐行输出。CMD 来源每条都使用 "+TerminalCommand.ScriptTag+
+      " 标注 PowerShell。若需 Shell 标记放在它之前。"+Declaration;
+    internal const string RevisionRules=Visuals+"参数面板使用原生 PowerShell。"+Declaration;
+    const string Declaration="正文必须以此格式的 PowerShell 块注释开头，#> 后直接接代码，例如 "+
       "<#EeveePanel:range|灵敏度|0|255|1|100;toggle|彩虹|1;color|描边色|#00CCFF;choice|模式|0|柔和|清晰#> "+
       "只声明效果实际使用的 1 至 16 项，用英文分号、竖线分隔。标签简短、不重复。range 依次是名称、下限、上限、步长、对齐的默认值，支持小数。"+
       "toggle 用 0 或 1，color 用 #RRGGBB，choice 用从 0 开始的默认序号、2 至 12 个选项。"+

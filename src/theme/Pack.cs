@@ -32,16 +32,21 @@ namespace EeveeIme {
     }
     static void WriteSkins(StreamWriter rc){
       using(var header=new StreamWriter("Skins.inc",false,System.Text.Encoding.ASCII)){
-        for(int i=0;i<SkinCatalog.Count;i++){
-          var skin=SkinCatalog.Get(i);
-          if(skin.Id!=i)throw new InvalidDataException("Skin ids must match the resource index");
+        // PopupSkin indexes the day palettes first, followed by the same ids at night.
+        foreach(bool dark in new[]{false,true})for(int i=0;i<SkinCatalog.Count;i++){
+          var skin=SkinCatalog.Get(i,dark);
+          if(skin.Id!=i||skin.Dark!=dark)throw new InvalidDataException("Skin id and mode must match the resource index");
           var colors=new[]{skin.Ink,skin.Accent,skin.Paper,skin.Wash,skin.Soft,skin.Border,skin.Selected,skin.Highlight};
           header.WriteLine("{"+string.Join(",",Array.ConvertAll(colors,c=>$"0x{c.R:X2}{c.G:X2}{c.B:X2}"))+"},");
-          if(i==0)continue; // The default mascot uses its existing layers.
-          Pack("Skin"+i,skin.Buddy,32,48,64,80,96,116,128,145,160,174,192,203,232,256);
-          rc.WriteLine((200+i)+" ICON \"../tmp/theme/Skin"+i+".ico\"");
-          Pack("Paw"+i,EeveeArt.PawFor(skin.Accent),12,14,16,18,20,22,24,28,32,36,40,48);
-          rc.WriteLine((210+i)+" ICON \"../tmp/theme/Paw"+i+".ico\"");
+          // Both modes share portraits and the default mascot's animated layers.
+          if(!dark){
+            if(i==0)continue;
+            Pack("Skin"+i,skin.Buddy,32,48,64,80,96,116,128,145,160,174,192,203,232,256);
+            rc.WriteLine((200+i)+" ICON \"../tmp/theme/Skin"+i+".ico\"");
+          }
+          var paw=(dark?"DarkPaw":"Paw")+i;
+          Pack(paw,EeveeArt.PawFor(skin.Accent),12,14,16,18,20,22,24,28,32,36,40,48);
+          rc.WriteLine(((dark?220:210)+i)+" ICON \"../tmp/theme/"+paw+".ico\"");
         }
       }
     }

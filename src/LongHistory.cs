@@ -106,7 +106,7 @@ namespace EeveeIme {
         row.Document=Guid.NewGuid().ToString("N");
         row.ShortQuestion=Summary(row,question,false);
         row.ShortAnswer=Summary(row,answer,true);
-        if(task==null)row.Original=new Lazy<KeyValuePair<string,string>>(()=>new KeyValuePair<string,string>(question,answer));
+        if(task==null||task.Comparison!=null)row.Original=new Lazy<KeyValuePair<string,string>>(()=>new KeyValuePair<string,string>(question,answer));
       }
       int size=rows.Sum(t=>t.Units>0?t.Units:t.ShortQuestion.Length+t.ShortAnswer.Length);
       int capacity=task==null?100:Stored;
@@ -116,6 +116,12 @@ namespace EeveeIme {
         rows.RemoveAt(0);
       }
       ct.ThrowIfCancellationRequested();
+      if(task?.Comparison!=null){
+        if(!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(comparisonLogs.Count>=32&&!comparisonLogs.ContainsKey(task.Id))comparisonLogs.Remove(comparisonLogs.Keys.First());
+        comparisonLogs[task.Id]=rows;
+        return;
+      }
       if(task==null){
         isolated.Clear();
         isolated.AddRange(rows);

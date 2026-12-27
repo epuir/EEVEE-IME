@@ -37,6 +37,10 @@ namespace EeveeIme {
     // writes directly to the pipe, even if several parts finish together.
     internal static byte[] TeamFrame(string text)=>TerminalCommand.SingleLine(text,32)?
       Encoding.Unicode.GetBytes("~\tteam\t"+text):null;
+    // Large V/W requests still have the sliding clock if progress negotiation
+    // fails. Only the X/Y variant may write intermediate status messages.
+    internal static int ScriptPipeMs(bool codex,bool terminal,bool large,bool effort,bool console)=>
+      codex&&(terminal&&large&&effort||console)?CodexText.TerminalCapMs+60000:300000;
     // z/y add long JavaScript cards to the existing k/m transports. A
     // reported capability alone never identifies a Cocos process or field.
     internal static bool UnwrapConsole(ref string message){
@@ -49,8 +53,8 @@ namespace EeveeIme {
     // contains only fixed-width turn/index handles, never caller-supplied URLs.
     const string InvalidPageSelection="!\t所选网页不可用，请回到网址候选重新勾选";
     internal string OpenPageRequest(string message,string appName,string owner){
-      const int header=3+32,width=32+1;
-      if(message==null||message.Length<header||message.Length>header+1+5*width||
+      const int header=3+32;
+      if(message==null||message.Length<header||message.Length>header+2+5*36||
          !(message.StartsWith("iw\t",StringComparison.Ordinal)||message.StartsWith("iZ\t",StringComparison.Ordinal)))
         return InvalidPageSelection;
       var id=message.Substring(3,32);
@@ -58,14 +62,14 @@ namespace EeveeIme {
       bool stitch=message[1]=='Z';
       string selection=null;
       if(message.Length>header){
-        int length=message.Length-header-1;
-        if(message[header]!='\t'||length<(stitch?2:1)*width||length%width!=0)return InvalidPageSelection;
+        if(message[header]!='\t')return InvalidPageSelection;
         // ChosenPages validates every handle, including its original row index.
         selection=message.Substring(header+1);
+        if(!PageCandidate.ValidSelection(selection,5,stitch?2:1))return InvalidPageSelection;
       }
       return stitch?StartStitch(id,appName,owner,selection):StartPage(id,appName,owner,selection);
     }
-    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false,bool managed=false){
+    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false,bool managed=false,bool scriptChoices=false){
       bool script=result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal);
       if(script&&!console)return "!\t当前输入组件不支持 JS 候选，请关闭指令框后重试";
       if(terminal&&wide&&(result.StartsWith("+\t",StringComparison.Ordinal)||result.StartsWith("+@\t",StringComparison.Ordinal)||
@@ -79,7 +83,7 @@ namespace EeveeIme {
           result:"!\t命令格式或长度超出预览范围，未截断";
       }
       bool extended=console&&(script||result.StartsWith("!E\tR\t",StringComparison.Ordinal));
-      if(result.Length<=(extended?CocosConsole.ReplyUnits:wide?ReplyUnits:2048))return result;
+      if(result.Length<=(script&&scriptChoices?CocosConsole.ChoiceUnits:extended?CocosConsole.ReplyUnits:wide?ReplyUnits:2048))return result;
       return wide?"!\t结果超出预览容量，未截断，请转聊天":"!\t当前窗口仍使用旧版输入法，未截断。请关闭指令框后重试";
     }
     string pipeName;
@@ -105,7 +109,7 @@ namespace EeveeIme {
         }
       }catch{return 6;}
     }
-    EventWaitHandle teamCapability,longReplyCapability;
+    EventWaitHandle teamCapability,longReplyCapability,pagedCapability,scriptCapability;
     internal void StartIme(){
       // The marker advertises only the wire format for this broker PID.
       // Older clients keep V/W, and a new client can still use an old broker.
@@ -117,11 +121,19 @@ namespace EeveeIme {
       catch(UnauthorizedAccessException){}
       catch(WaitHandleCannotBeOpenedException){}
       catch(IOException){}
+      try{pagedCapability=new EventWaitHandle(false,EventResetMode.ManualReset,LongReply.PagedMarker+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
+      try{scriptCapability=new EventWaitHandle(false,EventResetMode.ManualReset,LongReply.ScriptMarker+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
       pipeName="EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId;
       Task.Run(()=>AcceptRequests(stopPipes.Token,false));
       Task.Run(()=>AcceptRequests(stopPipes.Token,true));
     }
-    void StopIme(){stopPipes.Cancel();teamCapability?.Dispose();longReplyCapability?.Dispose();}
+    void StopIme(){stopPipes.Cancel();teamCapability?.Dispose();longReplyCapability?.Dispose();pagedCapability?.Dispose();scriptCapability?.Dispose();}
     async Task AcceptRequests(CancellationToken stop,bool chat){
       string name=chat?"EeveeIme.Qwen4.Chat."+Process.GetCurrentProcess().SessionId:pipeName;
       var capacity=chat?new SemaphoreSlim(2,2):clients;
@@ -173,8 +185,8 @@ namespace EeveeIme {
           }
           if(n<6||n%2!=0||!channel.IsMessageComplete)return;
           var message=Encoding.Unicode.GetString(bytes,0,n);
-          if(message.Length>Writing.PacketLimit&&!message.StartsWith(LongReply.Prefix,StringComparison.Ordinal)&&
-             !(message.StartsWith("i~E",StringComparison.Ordinal)&&message.IndexOf(LongReply.Prefix,StringComparison.Ordinal)==5))return;
+          if(message.Length>Writing.PacketLimit&&!LongReply.HasPrefix(message,0)&&
+             !(message.StartsWith("i~E",StringComparison.Ordinal)&&LongReply.HasPrefix(message,5)))return;
           // A chat transfer has an exact turn ID, while --task includes a verb.
           if(message.StartsWith("it\t",StringComparison.Ordinal)&&
              !(message.Length>=35&&Guid.TryParseExact(message.Substring(3,32),"N",out _)&&
@@ -213,7 +225,7 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
-          if(message.Length==37&&message.StartsWith("ic\t",StringComparison.Ordinal)&&
+          if(message.Length>=37&&message.Length<=40&&message.StartsWith("ic\t",StringComparison.Ordinal)&&
              Guid.TryParseExact(message.Substring(3,32),"N",out _)){
             var pid=AppScope.CallerId(channel);
             if(pid!=0)sites.Receipt(pid.ToString(),message);
@@ -249,7 +261,7 @@ namespace EeveeIme {
             return;
           }
           if(!CodexEffort.Unwrap(ref message,out var requestedEffort))return;
-          if(!LongReply.Unwrap(ref message,out var longText))return;
+          if(!LongReply.Unwrap(ref message,out var longText,out var paged,out var scriptChoices))return;
           if(!NestedCommand.Unwrap(ref message,out var nested))return;
           // Only k clients can read a long single-command preview. An old
           // core can still be loaded while a floating card keeps it busy.
@@ -267,6 +279,8 @@ namespace EeveeIme {
           else if(streamCommand)message=message.Remove(1,1);
           bool supportsChat=Discussion.Unwrap(ref message,out var chat);
           if(streamCommand&&chat!=null)chat.StreamChoices=true;
+          if(chat!=null)chat.PagedChoices=chat.Force||paged&&(wideStream||nested!=null);
+          if(chat!=null)chat.ScriptChoices=scriptChoices&&wideStream;
           bool positioned=message.StartsWith("i4+\t",StringComparison.Ordinal);
           bool scoped=positioned||message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
           if(requestedEffort.HasValue){
@@ -332,11 +346,13 @@ namespace EeveeIme {
             var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview,Interactive=interactive}:null;
             Action endProgress=null;
             bool reports=terminalClient&&teamClient&&profile.Codex();
-            if(terminalClient){
-              int pipeMs=reports?900000:300000;
+            jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
+            // Leave time for validation and delivery after the generation cap.
+            if(terminalClient||jsClient&&profile.Codex()){
+              int pipeMs=ScriptPipeMs(profile.Codex(),terminalClient,largePreview,requestedEffort.HasValue,jsClient);
               var clock=Stopwatch.StartNew();
               timeout.CancelAfter(pipeMs);
-              submission.RemainingMs=()=>pipeMs-(int)clock.ElapsedMilliseconds-5000;
+              if(submission!=null)submission.RemainingMs=()=>pipeMs-(int)clock.ElapsedMilliseconds-5000;
             }
             if(reports){
               var gate=new object();
@@ -361,7 +377,6 @@ namespace EeveeIme {
                 }
               };
             }
-            jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
             string result;
@@ -378,7 +393,7 @@ namespace EeveeIme {
             }finally{endProgress?.Invoke();}
             if(chat!=null)chat.EffortStatus=null;
             if(nested==null)result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
-            if(streamCommand&&chat?.Refill!=null&&result.Length<=2046){
+            if(streamCommand&&chat?.Refill!=null&&result.Length<=(chat.PagedChoices?CommandChoice.PacketUnits:CommandChoice.LegacyUnits)){
               var first=Encoding.Unicode.GetBytes("~\t"+result);
               await channel.WriteAsync(first,0,first.Length,timeout.Token).ConfigureAwait(false);
               // ObserveClose cancels the optional request on commit, edit or Esc.
@@ -398,7 +413,7 @@ namespace EeveeIme {
                 }
               }
             }
-            var preview=FitReply(result,wide||nested!=null,jsClient,terminalClient,largePreview&&submission?.Launchers!=null);
+            var preview=FitReply(result,wide||nested!=null,jsClient,terminalClient,largePreview&&submission?.Launchers!=null,chat?.ScriptChoices==true);
             if(submission?.Launchers!=null)preview=supportsPrograms?submission.Frame(preview):
               "!\t命令已存到任务中心「最近」，请重开指令框使用新版预览";
             var responseBytes=Encoding.Unicode.GetBytes(preview);

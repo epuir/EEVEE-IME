@@ -18,8 +18,8 @@ namespace EeveeIme {
       var initial=PageCandidate.Capture(new[]{first},search);
       var more=PageCandidate.Capture(new[]{first,new CommandChoice(a+"/invented"),second,first},search);
       Assert(more.Length==2&&more[0].Label=="课程 A"&&more[0].Intro=="按章节浏览"&&more[1].Url==b&&
-        PageCandidate.Capture(urls.Select(url=>new CommandChoice(url)).ToArray(),search).Length==5,
-        "Page options: displayed and verified URLs only, exact order, unique and bounded");
+        PageCandidate.Capture(urls.Select(url=>new CommandChoice(url)).ToArray(),search).Length==urls.Length,
+        "Page options: displayed and verified URLs only, exact order and unique rows across pages");
       var home=SiteNavigation.Direct("打开 B 站");
       Assert(PageCandidate.Capture(new[]{home,first},null,home.Value).Single().Url==home.Value&&
         PageCandidate.Capture(new[]{first},null,a).Length==0&&PageCandidate.Capture(new[]{home},search).Length==0,
@@ -74,6 +74,24 @@ namespace EeveeIme {
       Assert(log.PreviousPageUrls(last,app,owner).SequenceEqual(new[]{urls[4],b,urls[2],a,urls[3],urls[5]})&&
         log.PageOptions(last,app,owner).Length==2,
         "Page selection: prior URL exclusions stay distinct from the current card");
+      var resources=Enumerable.Range(1,12).Select(i=>"https://example.org/course/"+i).ToArray();
+      search.NavigationSources(null,resources.Select(u=>new Dictionary<string,object>{{"type","text_result"},{"url",u}}));
+      var numbered=resources.Select(u=>new CommandChoice(u)).ToArray();
+      numbered[1]=new CommandChoice(filtered);
+      string wide=Batch(last,PageCandidate.Capture(numbered,search));
+      string refs="@"+wide+"0010"+id+"0002"+wide+"0005"+wide+"0000";
+      var list=log.ChosenPages(wide,app,owner,refs);
+      Assert(PageCandidate.ValidSelection("",4)&&PageCandidate.ValidSelection(refs,4)&&
+        !PageCandidate.ValidSelection(refs+wide+"0003",4)&&PageCandidate.ValidSelection(refs+wide+"0003",5)&&
+        list!=null&&list.Select(p=>p.Url).SequenceEqual(new[]{resources[10],b,resources[5],resources[0]})&&
+        list.Select(p=>p.Index).SequenceEqual(new[]{10,2,5,0})&&log.PageOptions(wide,app,owner).Length==11,
+        "Page selection: preserve global indices and checked order across three pages, exclusions and prior batches");
+      Assert(new[]{"@","@"+wide+"0000","@"+wide+"５000","@"+wide+"005","@"+wide+"0005"+wide+"0005",
+        "@"+wide+"2730","@"+wide+"9999","@"+wide+"-001",refs+wide+"0003"+wide+"0004"}
+        .All(s=>!PageCandidate.ValidSelection(s,5))&&log.ChosenPages(wide,app,owner,refs+wide+"0001")==null&&
+        log.ChosenPages(wide,app,owner,"@"+wide+"0012")==null&&log.ChosenPages(last,app,owner,refs)==null&&
+        log.ChosenPages(wide,app,"other",refs)==null,
+        "Page selection: reject malformed, unissued, filtered or wrong-owner expanded handles");
       var other=Batch(id,initial);
       var follow=Batch(last,initial,change:false);
       var manual=Batch(last,new[]{new PageCandidate("导入",a)});

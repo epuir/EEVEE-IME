@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -30,6 +31,8 @@ namespace EeveeIme {
         FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14,Foreground=SkinUI.Ink
       };
       NameScope.SetNameScope(dialog,new NameScope());
+      if(Application.Current?.MainWindow?.TryFindResource(typeof(ScrollBar)) is Style scrollStyle)
+        dialog.Resources[typeof(ScrollBar)]=scrollStyle;
       InputMethod.SetIsInputMethodEnabled(dialog,false);
       var main=new DockPanel{Margin=new Thickness(18,14,18,14)};
       dialog.Content=main;
@@ -140,7 +143,7 @@ namespace EeveeIme {
         body.FontSize=Math.Min(28,Math.Max(11,body.FontSize+Math.Sign(e.Delta)));
         e.Handled=true;
       };
-      main.Children.Add(new Border{CornerRadius=new CornerRadius(9),Background=Brushes.White,
+      main.Children.Add(new Border{CornerRadius=new CornerRadius(9),Background=SkinUI.Card,
         Padding=new Thickness(10,8,6,8),BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border,
         Margin=new Thickness(0,0,0,10),Child=body});
       copy.Click+=(s,e)=>{

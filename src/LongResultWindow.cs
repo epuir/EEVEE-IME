@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -20,7 +23,8 @@ namespace EeveeIme {
       return end;
     }
 
-    internal static Window Create(string text,string reason){
+    internal delegate Task Resume(CancellationToken token,Action<int> progress);
+    internal static Window Create(string text,string reason,Resume resume=null){
       if(string.IsNullOrEmpty(text))throw new ArgumentException(nameof(text));
       var breaks=new List<int>{0};
       for(int at=0;at<text.Length;)breaks.Add(at=PageEnd(text,at));
@@ -33,6 +37,8 @@ namespace EeveeIme {
         Foreground=SkinUI.Ink,FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14
       };
       InputMethod.SetIsInputMethodEnabled(window,false);
+      if(Application.Current?.MainWindow?.TryFindResource(typeof(ScrollBar)) is Style scrollStyle)
+        window.Resources[typeof(ScrollBar)]=scrollStyle;
       var main=new DockPanel{Margin=new Thickness(18,14,18,14)};
       window.Content=main;
       void DockAt(UIElement child,Dock dock){
@@ -61,6 +67,38 @@ namespace EeveeIme {
       count.FontWeight=FontWeights.SemiBold;
       title.Children.Add(count);
       title.Children.Add(Label(reason,13,SkinUI.Muted));
+      if(resume!=null){
+        var bar=new DockPanel{Margin=new Thickness(0,0,0,12)};
+        DockAt(bar,Dock.Top);
+        var button=ActionButton("继续生成");
+        button.Name="ResumeScript";
+        DockPanel.SetDock(button,Dock.Right);
+        bar.Children.Add(button);
+        var hint=Label("继续时只将原指令和这里的片段发给 Codex，重新生成完整脚本供检查。",13,SkinUI.Muted);
+        bar.Children.Add(hint);
+        CancellationTokenSource active=null;
+        window.Closed+=(s,e)=>active?.Cancel();
+        button.Click+=async (s,e)=>{
+          if(active!=null){active.Cancel();return;}
+          using(var run=new CancellationTokenSource()){
+            active=run;
+            button.Content="停止";
+            var started=System.Diagnostics.Stopwatch.StartNew();
+            int size=0;
+            var clock=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+            void Update()=>hint.Text="正在生成完整脚本 · "+(int)started.Elapsed.TotalSeconds+" 秒"+
+              (size>0?" · "+size.ToString("N0")+" 字":"");
+            clock.Tick+=(sender,args)=>Update();
+            Update();clock.Start();
+            try{
+              await resume(run.Token,n=>Interlocked.Exchange(ref size,n));
+              hint.Text="新结果已在脚本预览中打开，请检查后再使用。";
+            }catch(OperationCanceledException){hint.Text="已停止，本页片段仍可复制。";}
+             catch(Exception ex){hint.Text=CodexText.GenerationTimedOut(ex)?ex.Message:"未能生成完整脚本，原片段仍可复制。";}
+             finally{clock.Stop();active=null;button.Content="继续生成";}
+          }
+        };
+      }
 
       var footer=new DockPanel{Margin=new Thickness(0,12,0,0)};
       DockAt(footer,Dock.Bottom);
@@ -90,7 +128,7 @@ namespace EeveeIme {
         VerticalScrollBarVisibility=ScrollBarVisibility.Auto
       };
       AutomationProperties.SetName(box,"长结果正文");
-      main.Children.Add(new Border{CornerRadius=new CornerRadius(9),Background=Brushes.White,
+      main.Children.Add(new Border{CornerRadius=new CornerRadius(9),Background=SkinUI.Card,
         Padding=new Thickness(10,8,6,8),BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border,Child=box});
       int page=0;
       previous.Name="PreviousPage";next.Name="NextPage";box.Name="PreviewText";

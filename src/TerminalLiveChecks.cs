@@ -28,6 +28,55 @@ namespace EeveeIme {
   }
 
   internal static partial class Checks {
+    // Exercise the single-writer path on an isolated profile. One request,
+    // no images, project tools, search, repair requests, insertion or launch.
+    static int TerminalProgressLive(System.Windows.Application app){
+      if(Environment.GetEnvironmentVariable("EEVEE_REAL")!="1")return 4;
+      app.Dispatcher.BeginInvoke(new Action(async ()=>{
+        int code=1,turns=0,items=0,reports=0;
+        var timer=Stopwatch.StartNew();
+        try{
+          PanelApp.TestOptions=(name,fallback)=>name=="UseCodex"?1:name=="CommandLimit"?200000:fallback;
+          panel=new PanelApp(folder,false);
+          var client=new ModelService{TestSingleScript=true};
+          panel.TestService(client);
+          client.UseCodex(true);
+          TerminalOption[] options=null;
+          panel.TestTerminalOptions=rows=>options=rows;
+          panel.TestScriptChoice=item=>TerminalChoice.Cancel;
+          panel.TestLongResult=(text,why)=>Console.WriteLine("unfinished="+text.Length);
+          CodexText.TestTiming=phase=>{
+            if(phase=="turn/start")Interlocked.Increment(ref turns);
+            if(phase=="item/completed reasoning")Interlocked.Increment(ref items);
+          };
+          var delivery=new TerminalSubmission{Interactive=true,TeamProgress=s=>Interlocked.Increment(ref reports)};
+          var chat=new Discussion{CanChoose=true,CanDescribe=true,EffortChoice=4,ScriptChoices=true,PagedChoices=true};
+          using(var stop=new CancellationTokenSource(CodexText.TerminalCapMs+60000)){
+            var reply=await panel.TerminalTurn("powershell.exe","帮我实现裸眼3d的效果","",delivery,chat,stop.Token);
+            var recent=panel.TestHub.Recent();
+            int checkedCount=0,units=0;
+            foreach(var item in options??Array.Empty<TerminalOption>()){
+              units+=item.Text.Length;
+              if(item.Ready&&TerminalValidation.Check(item.Host,item.Text,stop.Token,out var scope)==null&&scope!=null)checkedCount++;
+            }
+            foreach(var item in recent){
+              if(item.Executed)throw new InvalidOperationException();
+              units+=item.Command.Length;
+              if(TerminalValidation.Check(item.Origin,item.Command,stop.Token,out var scope)==null&&scope!=null)checkedCount++;
+            }
+            int count=(options?.Length??0)+recent.Length;
+            Console.WriteLine("candidates="+count+" checked="+checkedCount+" units="+units+" timeout="+reply.Contains("超时")+" active="+panel.TestHub.HasTasks);
+            if(turns==1&&reports>0&&count>0&&count==checkedCount&&!panel.TestHub.HasTasks)code=0;
+          }
+        }catch(Exception e){Console.WriteLine(e.GetType().Name);}
+        finally{
+          Console.WriteLine("ms="+timer.ElapsedMilliseconds+" turns="+turns+" items="+items+" progress="+reports+" exit="+code);
+          CodexText.TestTiming=null;PanelApp.TestOptions=null;panel?.Window.Close();app.Shutdown(code);
+        }
+      }));
+      return app.Run();
+    }
+
     static int TerminalLiveProbe(System.Windows.Application app){
       var mode=Environment.GetEnvironmentVariable("EEVEE_TERMINAL_HISTORY")??"0";
       if(Environment.GetEnvironmentVariable("EEVEE_UI")!="terminal-live"||

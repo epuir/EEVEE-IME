@@ -48,7 +48,7 @@ namespace EeveeIme {
     internal static bool IsHome(string url)=>url!=null&&url.Length<=240&&
       Regex.IsMatch(url,@"\Ahttps://[a-zA-Z0-9.-]+/?\z")&&PublicSearch.PublicUrl(url);
 
-    internal static CommandChoice[] Prioritize(CommandChoice home,CommandChoice[] rows){
+    internal static CommandChoice[] Prioritize(CommandChoice home,CommandChoice[] rows,bool paged=false){
       if(home==null)return rows;
       var host=new Uri(home.Value).Host;
       string Bare(string name)=>name.StartsWith("www.",StringComparison.Ordinal)?name.Substring(4):name;
@@ -63,7 +63,7 @@ namespace EeveeIme {
           alternatives.Add(new CommandChoice(row.Value,source,row.Intro));
         }else alternatives.Add(row);
       }
-      return ChoiceRefill.Merge(new[]{home},alternatives.ToArray(),true);
+      return ChoiceRefill.Merge(new[]{home},alternatives.ToArray(),true,paged);
     }
   }
 }

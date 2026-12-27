@@ -236,6 +236,18 @@ namespace EeveeIme {
         if(next.Recent.Count>Keep)next.Recent.RemoveRange(Keep,next.Recent.Count-Keep);
       });
     }
+    // Iterating the oldest visible item must not evict the very version
+    // selected as the starting point. Leave favorites and login untouched.
+    internal string AddRevision(EffectRecord revision,string originalId){
+      if(revision==null||revision.Id==originalId||data.Recent.Concat(data.Stars).Any(r=>r.Id==revision.Id))
+        return "这个版本已保存，请在最近记录中查看";
+      return Save(next=>{
+        var copy=revision.Copy();
+        copy.UtcTicks=DateTime.UtcNow.Ticks;
+        next.Recent.Insert(0,copy);
+        if(next.Recent.Count>Keep)next.Recent.RemoveAt(next.Recent.FindLastIndex(r=>r.Id!=originalId));
+      });
+    }
     internal void Executed(string id,string file,string directory=null){
       if(id==null||!data.Recent.Any(r=>r.Id==id))return;
       Save(next=>{

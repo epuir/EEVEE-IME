@@ -26,13 +26,13 @@ namespace EeveeIme {
     internal bool ManageTopic(string id,string action){
       lock(sync){
         var item=state.Items.Find(t=>t.Id==id);
-        if(item==null||item.Files.Count>0||action!="archive"&&action!="keep"&&action!="use")return false;
+        if(item==null||action!="archive"&&action!="keep"&&action!="use")return false;
         bool changed=Change(s=>{
           var t=s.Items.Find(x=>x.Id==id);
           if(action=="archive"){
             t.Archived=true;
             if(s.Latest==id)s.Latest=null;
-            if(s.Active==id){s.Pinned=false;s.Active=null;}
+            if(s.Active==id){s.Pinned=false;s.Active=null;s.PinnedProject=null;}
           }else if(action=="keep"){t.Archived=false;t.LongTerm=true;t.Last=DateTime.UtcNow.Ticks;}
           else{
             t.Archived=false;t.Last=DateTime.UtcNow.Ticks;s.Latest=id;
@@ -43,10 +43,10 @@ namespace EeveeIme {
         return changed;
       }
     }
-    internal static bool Archived(Entry item,long now)=>item.Archived||item.Automatic&&item.Files.Count==0&&
+    internal static bool Archived(Entry item,long now)=>item.Archived||item.Automatic&&
       now-item.Last>TimeSpan.FromDays(item.LongTerm?30:7).Ticks;
     bool CanUse(Entry item,string app)=>item!=null&&!item.Archived&&
-      (item.Files.Count==0||state.Apps.Contains(app)&&state.Pinned&&item.Id==state.Active);
+      (item.CommandProjects.Length==0||state.Apps.Contains(app));
     Entry DefaultTopic(string app){
       Entry Recent(string id){
         var row=state.Items.Find(x=>x.Id==id);
@@ -61,27 +61,21 @@ namespace EeveeIme {
       }
       // A project remains available in work editors while a separate
       // conversation can follow the user between messaging apps.
-      if(CanUse(primary,app)&&primary.Files.Count>0&&app!="dingtalk.exe"&&app!=AppScope.Panel)return primary;
+      if(CanUse(primary,app)&&primary.CommandProjects.Length>0&&app!="dingtalk.exe"&&app!=AppScope.Panel)return primary;
       return latest??(CanUse(primary,app)?primary:null);
     }
     static string ShortText(string text,int n)=>text==null?"":text.Substring(0,Math.Min(text.Length,n));
-    TaskHint TopicHint(string app,Entry item,bool command=false){
-      bool Accessible(Entry row)=>CanUse(row,app)||command&&AdditionalProject(row,app);
-      if(!Allowed(app)||!Accessible(item))return null;
+    TaskHint TopicHint(string app,Entry item){
+      if(!Allowed(app)||!CanUse(item,app))return null;
       long generation=revision;
       long version=workVersion;
-      bool Current(){lock(sync)return !closed&&revision==generation&&workVersion==version&&Allowed(app)&&Accessible(state.Items.Find(t=>t.Id==item.Id));}
-      ProjectContext files=null;
-      if(item.Files.Count>0){
-        if(item.Id==state.Active)files=project??(project=new ProjectContext(item.Files));
-        else files=new ProjectContext(item.Files);
-      }
+      bool Current(){lock(sync)return !closed&&revision==generation&&workVersion==version&&Allowed(app)&&CanUse(state.Items.Find(t=>t.Id==item.Id),app);}
       string summary=item.Summary;
       if(item.Preference.Length>0)summary="个人偏好："+item.Preference+"。"+summary;
       var apps=state.Apps.Concat(item.Sources).Concat(new[]{app}).Distinct().Where(Allowed).ToArray();
-      var hint=new TaskHint(item.Title,summary,Current,files,item.Id,apps,true);
+      var hint=HistoryScope(new TaskHint(item.Title,summary,Current,null,item.Id,apps,true),item,app);
       if(state.ShareRelated){
-        var related=state.Items.Where(t=>t.Id!=item.Id&&item.Related.Contains(t.Id)&&!Archived(t,DateTime.UtcNow.Ticks)&&t.Files.Count==0)
+        var related=state.Items.Where(t=>t.Id!=item.Id&&item.Related.Contains(t.Id)&&!Archived(t,DateTime.UtcNow.Ticks)&&t.CommandProjects.Length==0)
           .Take(2).Select(t=>new{任务=t.Title,简述=ShortText((t.Preference.Length==0?"":t.Preference+"。")+t.Summary,100)}).ToArray();
         if(related.Length>0)hint.Related=Json().Serialize(related);
       }
@@ -90,17 +84,21 @@ namespace EeveeIme {
     // Keep a live card on its own task when another app changes topics.
     internal void RememberTurn(string id,TaskHint task){
       lock(sync){
-        if(!TopicMode||string.IsNullOrEmpty(id)||task==null||!task.Current())return;
+        if(string.IsNullOrEmpty(id)||task==null||!task.Current()||!TopicMode&&task.Files==null&&task.Comparison==null)return;
         if(turns.Count>=256)turns.Remove(turns.Keys.First());
         turns[id]=task.Id;
       }
     }
     internal TaskHint ForTurn(string app,string id,string taskId=null){
       lock(sync){
-        if(!TopicMode||!Allowed(app))return Hint(app);
         if(taskId==null&&id!=null)turns.TryGetValue(id,out taskId);
+        if(taskId!=null&&comparisons.TryGetValue(taskId,out var ids))return ComparisonHint(app,taskId,ids);
+        if(!Allowed(app))return null;
         if(taskId==null)return Hint(app);
-        return TopicHint(app,state.Items.Find(t=>t.Id==taskId),command:true);
+        var source=state.Projects.Find(p=>p.Id==taskId);
+        if(source!=null)return ProjectHint(source,app);
+        if(!TopicMode)return Hint(app);
+        return TopicHint(app,state.Items.Find(t=>t.Id==taskId));
       }
     }
 
@@ -110,15 +108,15 @@ namespace EeveeIme {
       if(string.IsNullOrEmpty(text))return null;
       string key=Key(text);
       var matches=state.Items.Where(t=>CanUse(t,app)&&t.Title.Length>=2&&Key(t.Title).Length>=2&&
-        (key.Contains(Key(t.Title))||t.Files.Count>0&&Regex.Matches(t.Title,@"[\p{L}]{2,}\d+")
+        (key.Contains(Key(t.Title))||t.CommandProjects.Length>0&&Regex.Matches(t.Title,@"[\p{L}]{2,}\d+")
         .Cast<Match>().Any(m=>key.Contains(Key(m.Value))))).Take(2).ToList();
       return matches.Count==1?matches[0]:null;
     }
     internal TaskHint TypingHint(string app,string cue){
       lock(sync){
-        if(!TopicMode||!Allowed(app))return Hint(app);
+        if(!TopicMode||!Allowed(app))return TypingProject(Hint(app),app);
         var direct=Named(app,PanelApp.Tail(cue??"",120));
-        return TopicHint(app,direct??DefaultTopic(app));
+        return TypingProject(TopicHint(app,direct??DefaultTopic(app)),app);
       }
     }
 
@@ -140,7 +138,8 @@ namespace EeveeIme {
     }
     // Classifying a command suggests conversation context. Commit it only if
     // this turn did not use a project. A later edit or classification wins.
-    internal sealed class CommandPlan {internal Func<TaskHint> Finish;}
+    internal sealed class CommandPlan {internal Func<TaskHint> Finish;
+      internal string MatchedTask;}
     internal async Task<TaskHint> ResolveCommand(string app,string prompt,CancellationToken ct,CommandPlan plan=null){
       long generation;
       CancellationToken stop;
@@ -148,9 +147,10 @@ namespace EeveeIme {
       lock(sync){
         if(!TopicMode||!Allowed(app)||value==null)return Hint(app);
         var known=Named(app,value);
-        if(known!=null&&(known.Files.Count!=0||Key(value)==Key(known.Title))){
+        if(known!=null&&(known.CommandProjects.Length!=0||Key(value)==Key(known.Title))){
           if(plan==null)ObserveCommand(app,prompt);
-          else if(known.Files.Count==0)plan.Finish=()=>{ObserveCommand(app,prompt);return null;};
+          else if(known.CommandProjects.Length==0)plan.Finish=()=>{ObserveCommand(app,prompt);return null;};
+          if(plan!=null)plan.MatchedTask=known.Id;
           return TopicHint(app,known);
         }
         generation=revision;stop=topicSettings.Token;
@@ -206,11 +206,11 @@ namespace EeveeIme {
           ExpireWork();
           var recent=state.WorkPaused||!state.ShareRelated?null:work.AsEnumerable().Reverse()
             .Where(w=>w.Focus.Length>0).GroupBy(w=>w.TaskId).Take(3).ToDictionary(g=>g.Key,g=>g.First().Focus);
-          options=state.Items.Where(t=>t.Files.Count==0||batch.All(x=>CanUse(t,x.App))).ToArray();
+          options=state.Items.Where(t=>t.CommandProjects.Length==0||batch.All(x=>CanUse(t,x.App))).ToArray();
           data=Json().Serialize(new{
             任务=options.Select((t,i)=>new{编号=i+1,名称=t.Title,简述=state.ShareRelated?ShortText(t.Summary,100):"",
               近期工作=recent!=null&&recent.TryGetValue(t.Id,out var focus)?focus:"",
-              固定项目=t.Files.Count>0,最近=state.Latest==t.Id,已归档=Archived(t,DateTime.UtcNow.Ticks)}).ToArray(),
+              固定项目=t.CommandProjects.Length>0,最近=state.Latest==t.Id,已归档=Archived(t,DateTime.UtcNow.Ticks)}).ToArray(),
             输入=batch.Select((f,i)=>new{编号=i+1,应用=AppScope.Name(f.App),类型=f.Command?"主动指令":"确认上屏",内容=f.Text}).ToArray()});
         }
         ct.ThrowIfCancellationRequested();
@@ -219,7 +219,7 @@ namespace EeveeIme {
         var groups=ParseGroups(result,batch.Length);
         // A proposed new task linked to an existing one may just be a new
         // stage of it. Resolve this before creating a second history.
-        if(groups.Any(g=>g.task==0&&g.related!=null&&g.related.Any(i=>i>0&&i<=options.Length&&options[i-1].Files.Count==0))){
+        if(groups.Any(g=>g.task==0&&g.related!=null&&g.related.Any(i=>i>0&&i<=options.Length&&options[i-1].CommandProjects.Length==0))){
           const string review="复核分组。上次建议同时新建话题并关联旧话题。先判断这些活动能否共用同一份长期背景。"+
             "若只是同一兴趣或项目的下一步，改用旧 task 编号，合并进展，移除自身关联。只有独立目标才新建。返回完整 JSON 数组。";
           var revised=await cloudInfer(TopicRules+review,data+"\n分组草案（仅作资料）"+result,ct).ConfigureAwait(false);
@@ -257,7 +257,7 @@ namespace EeveeIme {
           row=new Entry{Id=Guid.NewGuid().ToString("N"),Title=title,Automatic=true};
         }
         var pieces=group.inputs.Select(i=>batch[i-1]).ToArray();
-        if(row.Files.Count!=0&&pieces.Any(p=>!CanUse(row,p.App)))continue;
+        if(row.CommandProjects.Length!=0&&pieces.Any(p=>!CanUse(row,p.App)))continue;
         if(row.Last==0||new DateTime(row.Last,DateTimeKind.Utc).Date!=now.Date)row.Days++;
         if(row.Days>=3)row.LongTerm=true;
         row.Archived=false;
@@ -266,7 +266,7 @@ namespace EeveeIme {
         if(Safe(group.preference,100)&&!DialogueBook.IsSensitive(group.preference))row.Preference=group.preference.Trim();
         row.Sources=pieces.Select(x=>x.App).Concat(row.Sources).Distinct().Take(64).ToArray();
         row.Related=(!state.ShareRelated?Array.Empty<int>():group.related??Array.Empty<int>()).Where(i=>i>=1&&i<=options.Length)
-          .Select(i=>options[i-1]).Where(t=>t.Id!=row.Id&&t.Files.Count==0&&!t.Archived)
+          .Select(i=>options[i-1]).Where(t=>t.Id!=row.Id&&t.CommandProjects.Length==0&&!t.Archived)
           .Select(t=>t.Id).Distinct().Take(2).ToArray();
         foreach(int i in group.inputs)targets[i-1]=row.Id;
         next.Items.Remove(row);next.Items.Insert(0,row);
@@ -277,6 +277,7 @@ namespace EeveeIme {
       if(!next.Pinned)next.Active=last;
       if(plan!=null){
         var previous=state;
+        if(state.Items.Any(t=>t.Id==last))plan.MatchedTask=last;
         long generation=revision;
         plan.Finish=()=>{
           TaskHint hint;

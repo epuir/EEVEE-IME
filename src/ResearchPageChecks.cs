@@ -210,6 +210,40 @@ namespace EeveeIme {
             window=null;
           }
           Assert(!panel.InDiscussion,"Page: closing each checked combination releases its own window");
+          {
+            string[] many=Enumerable.Range(1,11).Select(i=>"https://example.org/price/"+i).ToArray();
+            var search=PublicSearch.For(topic);
+            search.AddressBar(app);
+            search.NavigationSources(null,many.Select(u=>new Dictionary<string,object>{{"type","text_result"},{"url",u}}));
+            var rows=PageCandidate.Capture(many.Select(u=>new CommandChoice(u)).ToArray(),search);
+            string card=log.Complete(null,app,owner,"",topic,"preview",null,CancellationToken.None,page:true,pageRows:rows);
+            string selected="@"+card+"0010"+card+"0005";
+            string create="iw\t"+card,combine="iZ\t"+card;
+            try{
+              Assert(Request(create+"\t"+selected)=="ok"&&Request(combine+"\t"+selected)=="ok"&&
+                Checked(panel.TestPageWindow(card,selected),"PagePick",many[10],many[5])&&
+                Checked((StitchPicker)panel.TestStitchWindow(card,selected).Content,"PickSite",many[10],many[5])&&calls==3,
+                "Page: both actions resolve checked rows on later pages in the exact selected order");
+              Assert(Request(create)=="ok"&&Request(combine)=="ok","Page: open complete URL lists before choosing");
+              window=panel.TestPageWindow(card);
+              var expandedPicker=(StitchPicker)panel.TestStitchWindow(card).Content;
+              CheckBox Site(int n)=>(CheckBox)expandedPicker.FindName("PickSite"+n);
+              Assert(Pick(11).IsChecked==false&&Site(11).IsChecked==false,
+                "Page: unfiltered lists show every option, without implicitly picking an arbitrary subset");
+              Pick(11).IsChecked=Site(11).IsChecked=true;
+              for(int i=1;i<=4;i++)Pick(i).IsChecked=Site(i).IsChecked=true;
+              Site(5).IsChecked=true;
+              Assert(!Pick(5).IsEnabled&&Site(5).IsChecked==false&&Site(11).IsChecked==true&&
+                Pick(11).IsChecked==true&&Action("MergePages").IsEnabled&&calls==3,
+                "Page: later rows remain usable while the five-site simultaneous selection limit is enforced");
+            }finally{
+              panel.TestPageWindow(card)?.Close();
+              panel.TestPageWindow(card,selected)?.Close();
+              panel.TestStitchWindow(card)?.Close();
+              panel.TestStitchWindow(card,selected)?.Close();
+              window=null;
+            }
+          }
         }finally{
           window?.Close();
           chat?.Close();

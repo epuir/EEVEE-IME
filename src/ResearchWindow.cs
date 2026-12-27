@@ -11,6 +11,7 @@ using System.Windows.Media;
 
 namespace EeveeIme {
   internal sealed class ResearchWindow:Window {
+    const int Limit=5;
     readonly string topic;
     readonly PageCandidate[] options;
     readonly CheckBox[] picks;
@@ -27,7 +28,7 @@ namespace EeveeIme {
     internal ResearchWindow(string topic,PageCandidate[] options,Func<PageCandidate[],CancellationToken,Task<ResearchPage>> build){
       this.topic=topic;
       this.build=build;
-      this.options=(options??Array.Empty<PageCandidate>()).Take(5).ToArray();
+      this.options=(options??Array.Empty<PageCandidate>()).ToArray();
       picks=new CheckBox[this.options.Length];
       NameScope.SetNameScope(this,new NameScope());
       Title="EEVEE · AI 生成网页";
@@ -74,10 +75,10 @@ namespace EeveeIme {
       tools.Children.Add(commands);
       count=new TextBlock{FontWeight=FontWeights.SemiBold,FontSize=13,Foreground=SkinUI.Accent,VerticalAlignment=VerticalAlignment.Center};
       tools.Children.Add(count);
-      all=Add(commands,"SelectAllPages","全选",()=>SelectAll(true),compact:true);
+      all=Add(commands,"SelectAllPages",picks.Length>Limit?"选前 5 项":"全选",()=>SelectAll(true),compact:true);
       clear=Add(commands,"ClearPages","清空",()=>SelectAll(false),compact:true);
       for(int i=0;i<picks.Length;i++)
-        picks[i]=PagePickerUI.AddChoice(this,picker,this.options[i],"PagePick"+(i+1),box=>UpdateCount());
+        picks[i]=PagePickerUI.AddChoice(this,picker,this.options[i],"PagePick"+(i+1),box=>UpdateCount(),picks.Length<=Limit);
       progress=new ProgressBar{Height=4,BorderThickness=new Thickness(0),Background=SkinUI.Wash,
         Foreground=SkinUI.Accent,Margin=new Thickness(0,0,0,12)};
       stack.Children.Add(progress);
@@ -103,13 +104,16 @@ namespace EeveeIme {
       return button;
     }
     void SelectAll(bool value){
-      foreach(var box in picks)box.IsChecked=value;
+      foreach(var box in picks.Skip(Limit))box.IsChecked=false;
+      foreach(var box in picks.Take(Limit))box.IsChecked=value;
     }
     void UpdateCount(){
       int n=picks.Count(box=>box.IsChecked==true);
-      count.Text="已选 "+n+" / "+picks.Length+" 篇";
-      all.IsEnabled=n<picks.Length;
-      clear.IsEnabled=merge.IsEnabled=n>0;
+      count.Text="已选 "+n+(picks.Length>Limit?" 篇 · 最多 5 篇":" / "+picks.Length+" 篇");
+      foreach(var box in picks)box.IsEnabled=n<Limit||box.IsChecked==true;
+      all.IsEnabled=picks.Take(Limit).Any(box=>box.IsChecked!=true);
+      clear.IsEnabled=n>0;
+      merge.IsEnabled=n>0&&n<=Limit;
       merge.Content="AI 生成（"+n+"）";
     }
     void Display(){
@@ -136,7 +140,7 @@ namespace EeveeIme {
     }
     void Merge(){
       var selected=options.Where((row,i)=>picks[i].IsChecked==true).ToArray();
-      if(selected.Length>0)Generate(selected);
+      if(selected.Length>0&&selected.Length<=Limit)Generate(selected);
     }
     void OpenPage(){
       try{Result.Open();if(picks.Length==0)Close();}
@@ -179,7 +183,7 @@ namespace EeveeIme {
       parent.Children.Add(button);
       return button;
     }
-    internal static CheckBox AddChoice(FrameworkElement scope,Panel parent,PageCandidate row,string name,Action<CheckBox> changed){
+    internal static CheckBox AddChoice(FrameworkElement scope,Panel parent,PageCandidate row,string name,Action<CheckBox> changed,bool selected=true){
       string label=row.Label;
       if(string.IsNullOrWhiteSpace(label)||label==row.Url)
         label=Uri.TryCreate(row.Url,UriKind.Absolute,out var uri)?uri.Host:row.Url;
@@ -191,7 +195,7 @@ namespace EeveeIme {
       lines.Children.Add(heading);
       lines.Children.Add(new TextBlock{Text=row.Url,FontSize=12,Foreground=SkinUI.Muted,Margin=new Thickness(0,2,0,0),
         FlowDirection=FlowDirection.LeftToRight,TextTrimming=TextTrimming.CharacterEllipsis});
-      var box=new CheckBox{Name=name,Content=lines,IsChecked=true,Tag=row,
+      var box=new CheckBox{Name=name,Content=lines,IsChecked=selected,Tag=row,
         HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center,
         Style=Application.Current?.MainWindow?.TryFindResource(typeof(CheckBox)) as Style,
         ToolTip=new TextBlock{Text=label+"\n"+row.Url+(string.IsNullOrWhiteSpace(row.Intro)?"":"\n"+row.Intro),
@@ -199,7 +203,7 @@ namespace EeveeIme {
       AutomationProperties.SetName(box,label+" "+row.Url);
       scope.RegisterName(name,box);
       var tile=new Border{Child=box,Margin=new Thickness(0,5,0,0),Padding=new Thickness(11,0,0,0),
-        CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border,Background=SkinUI.Wash};
+        CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border,Background=selected?SkinUI.Wash:SkinUI.Paper};
       box.Checked+=(s,e)=>{tile.Background=SkinUI.Wash;changed(box);};
       box.Unchecked+=(s,e)=>{tile.Background=SkinUI.Paper;changed(box);};
       parent.Children.Add(tile);

@@ -13,19 +13,19 @@ namespace EeveeIme {
     GitBinding[] gitRows=Array.Empty<GitBinding>();
     string[] gitAccounts=Array.Empty<string>();
     bool gitUpdating,gitRemoving;
-    void InitGitNames(){
-      On("GitManage",()=>{
-        if(gitProject!=null){CloseGitNames();return;}
-        var state=taskBook.Snapshot();
-        var active=state.Items.Find(t=>t.Id==state.Active);
-        if(!state.Pinned||active==null||active.Files.Count==0)return;
+    void OpenGitNames(TaskBook.State state,TaskBook.Entry active){
+      if(active.Files.Count==0)return;
+      if(gitProject!=active.Id){
+        if(gitProject!=null)CloseGitNames();
         gitProject=active.Id;gitPaths=GitSources(state,active);
-        Show("GitNameEditor",true);B("GitManage").Content="收起";
         DrawGitNames(state,active);
         EditGitName(null);
         _=LoadGitAuthors(state,active);
-        Get<FrameworkElement>("GitNameEditor").BringIntoView();
-      });
+      }
+      Get<FrameworkElement>("GitNamesSection").BringIntoView();
+    }
+    void InitGitNames(){
+      On("GitManage",()=>{string id=gitProject;CloseGitNames();RevealProject(id);});
       Get<TextBox>("GitFilter").TextChanged+=(o,e)=>{if(gitProject!=null)FilterGitNames();};
       Get<ListBox>("GitNameRows").SelectionChanged+=(o,e)=>{
         if(!gitUpdating)EditGitName(Get<ListBox>("GitNameRows").SelectedItem as GitBinding);
@@ -55,14 +55,14 @@ namespace EeveeIme {
         SaveGitName(next);
       });
     }
-    static string GitSources(TaskBook.State state,TaskBook.Entry row)=>state.Enabled+"|"+string.Join("|",row.Files.Select(f=>f.Path));
+    static string GitSources(TaskBook.State state,TaskBook.Entry row)=>state.ProjectAccess+"|"+row.AvailableForCommands+"|"+string.Join("|",row.Files.Select(f=>f.Path));
     void DrawGitNames(TaskBook.State state,TaskBook.Entry active){
-      bool show=state.Pinned&&active!=null&&(active.Files.Any(f=>f.Folder)||active.GitNames.Count!=0);
-      Show("GitNamesSection",show);
-      if(gitProject!=null&&(!show||active.Id!=gitProject||gitPaths!=GitSources(state,active)))CloseGitNames();
-      if(!show)return;
-      Label("GitNameCount").Text=active.GitNames.Count+" 条绑定";
       if(gitProject==null)return;
+      if(active==null||active.Id!=gitProject||gitPaths!=GitSources(state,active)){CloseGitNames();return;}
+      Show("GitNamesSection",true);Show("GitNameEditor",true);
+      Label("GitProjectTitle").Text="钉钉姓名与 Git 账号 · "+active.Title;
+      Label("GitProjectTitle").ToolTip=active.Title;
+      Label("GitNameCount").Text=active.GitNames.Count+" 条绑定";
       gitRows=active.GitNames.OrderBy(n=>n.Name).ThenBy(n=>n.Qualifier).ToArray();
       FilterGitNames();
     }
@@ -81,7 +81,7 @@ namespace EeveeIme {
     }
     async Task LoadGitAuthors(TaskBook.State state,TaskBook.Entry row){
       B("GitSave").IsEnabled=false;
-      if(!state.Enabled){Label("GitNameNote").Text="任务记忆已暂停，未读取仓库。";return;}
+      if(!state.ProjectAccess||!row.AvailableForCommands){Label("GitNameNote").Text="项目查询已关闭，未读取仓库。";return;}
       Label("GitNameNote").Text="正在读取本地 Git 作者…";
       using(var load=new CancellationTokenSource(TimeSpan.FromSeconds(25))){
         gitLoad=load;
@@ -125,7 +125,7 @@ namespace EeveeIme {
       Get<ListBox>("GitNameRows").ItemsSource=null;
       Get<ComboBox>("GitAccount").ItemsSource=null;
       EditGitName(null);
-      B("GitManage").Content="管理";Show("GitNameEditor",false);
+      Show("GitNamesSection",false);Show("GitNameEditor",false);
     }
   }
 }

@@ -31,6 +31,9 @@ namespace EeveeIme {
         "Sheet chat: preserve 8192 units, discard duplicates, malformed, external and oversized formulas");
       Assert(CommandChoice.Parse(new[]{longOne},FieldKind.Text,"",null,true).Length==0,
         "Sheet chat: ordinary reply and wire limits are unchanged");
+      var choices=Enumerable.Range(1,11).Select(i=>i+". =SUM(B1:B"+i+")").ToArray();
+      Assert(CommandChoice.SheetFormulas(ref choices,out _).Length==11&&choices.Length==0,
+        "Sheet chat: retain distinct verified formula alternatives beyond the first five");
       string answer=Discussion.Tag+"推荐第一款。\n"+CommandChoice.Tag+"\n"+wrapped+"\n"+second;
       var previous=model.TestCodex;
       string sent=null;

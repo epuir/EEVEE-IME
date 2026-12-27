@@ -100,7 +100,7 @@ namespace EeveeIme{
     void ShowShortcutStatus(string text,bool error=false){
       var status=Label("ShortcutStatus");
       status.Text=text;
-      status.Foreground=error?Brushes.Firebrick:SkinUI.Muted;
+      status.Foreground=error?SkinUI.Danger:SkinUI.Muted;
     }
     void UpdateBindings(string notice=null){
       foreach(var a in Shortcuts.All){

@@ -11,17 +11,28 @@ class PopupSkin {
   DWORD index=0;
   static COLORREF text(DWORD c){return RGB(c>>16,c>>8,c);}
 public:
-  static constexpr DWORD count=_countof(colors);
+  // The palette index includes the mode. Portrait ids and stored SkinId do not.
+  static constexpr DWORD count=_countof(colors)/2;
+  static_assert(count&&_countof(colors)==2*count,"Rebuild both skin palettes with Pack.ps1");
   bool refresh(){
-    DWORD value=0,size=sizeof(value);
-    if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"SkinId",RRF_RT_REG_DWORD,
-                    nullptr,&value,&size)!=ERROR_SUCCESS||value>=count)value=0;
+    auto read=[](LPCWSTR key){
+      DWORD value=0,size=sizeof(value);
+      return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",key,RRF_RT_REG_DWORD,
+                          nullptr,&value,&size)==ERROR_SUCCESS?value:0ul;
+    };
+    DWORD value=read(L"SkinId");
+    if(value>=count)value=0;
+    if(read(L"SkinDark")==1)value+=count;
     bool changed=index!=value;
     index=value;
     return changed;
   }
-  DWORD id()const{return index;}
-  int paw()const{return index?210+int(index):103;}
+  DWORD id()const{return index%count;}
+  bool dark()const{return index>=count;}
+  int paw()const{return dark()?220+int(id()):index?210+int(id()):103;}
+  COLORREF onAccent(COLORREF light=RGB(255,255,255))const{return dark()?text(colors[index].paper):light;}
+  COLORREF errorText(COLORREF light)const{return dark()?RGB(255,161,148):light;}
+  COLORREF successText(COLORREF light)const{return dark()?RGB(144,229,172):light;}
   // Preserve the original theme's distinct shades, including in edit previews.
   COLORREF ink(COLORREF classic=RGB(73,43,32))const{return index?text(colors[index].ink):classic;}
   COLORREF label(COLORREF classic)const{return index?text(colors[index].accent):classic;}

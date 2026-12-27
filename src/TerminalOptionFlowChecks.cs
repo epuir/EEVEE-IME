@@ -23,9 +23,9 @@ namespace EeveeIme {
       };
       const string prefix="$value='",suffix="末尾'; if($value.EndsWith('末尾')){exit 41};exit 42";
       string Program(int size)=>prefix+new string('伊',size-prefix.Length-suffix.Length)+suffix;
-      async Task<string> Request(string result,TerminalSubmission submission){
+      async Task<string> Request(string result,TerminalSubmission submission,bool pages=true){
         response=result;items=null;
-        var chat=new Discussion{CanChoose=true,CanDescribe=true};
+        var chat=new Discussion{CanChoose=true,CanDescribe=true,PagedChoices=pages,ScriptChoices=pages};
         var wire=await panel.TerminalTurn("powershell.exe","给出不同的输出方案","",submission,chat);
         if(wire==TerminalOption.Previewed){
           Assert(await panel.DeliverChat(chat,wire,CancellationToken.None)==Discussion.Opened&&
@@ -78,6 +78,33 @@ namespace EeveeIme {
         var small=new TerminalSubmission{Interactive=true};
         wire=await Request(CommandChoice.Tag+"\n"+Plan("Write-Output 10","十")+"\n"+Plan("Write-Output 11","十一"),small);
         Assert(items==null&&small.Launchers?.Length==2,"Options: short choices still use inline launchers");
+        string Batch(int count,Func<int,string> generate)=>CommandChoice.Tag+"\n"+string.Join("\n",
+          Enumerable.Range(1,count).Select(i=>Plan(generate(i),"做法"+i)));
+        string Short(int i)=>"Write-Output "+i;
+        var inline=new TerminalSubmission{Interactive=true};
+        var packet=Batch(12,Short);
+        wire=await Request(packet,inline);
+        var fields=wire.Split('\t');
+        Assert(items==null&&fields.Length==27&&fields[13]=="做法6"&&fields[14]==Short(6)&&fields[26]==Short(12)&&
+          inline.Launchers.Length==12&&inline.Launchers.Distinct().Count()==12&&inline.Frame(wire).EndsWith("\n"+wire)&&
+          rules.Contains("自主决定数量")&&!rules.Contains("最多 5 个")&&!panel.TestHub.HasTasks,
+          "Options: all twelve named commands have distinct tickets in the same order");
+        wire=await Request(packet,new TerminalSubmission{Interactive=true},pages:false);
+        Assert(wire==TerminalOption.Previewed&&items?.Length==12&&items[5].Text==Short(6),
+          "Options: old clients receive the entire batch in the paged local preview");
+        wire=await Request(Batch(12,i=>i==6?broken:i==12?maximum:Short(i)),new TerminalSubmission{Interactive=true});
+        Assert(wire==TerminalOption.Previewed&&items?.Length==12&&!items[5].Ready&&items[5].Record==null&&
+          items[6].Ready&&items[6].Text==Short(7)&&items[11].Text==maximum&&items[11].Ready,
+          "Options: invalid second-page command and intact 200000-unit last choice stay distinct");
+        int beyond=TerminalSubmission.TicketCapacity+1;
+        wire=await Request(Batch(beyond,Short),new TerminalSubmission{Interactive=true});
+        Assert(wire==TerminalOption.Previewed&&items?.Length==beyond&&items.Last().Text==Short(beyond)&&!panel.TestHub.HasTasks,
+          "Options: larger batches do not exhaust the ticket cache or discard the tail");
+        var checkedRows=await TerminalInline.Choices("Windows PowerShell",
+          Enumerable.Range(1,8).Select(i=>Plan(Short(i),"候选"+i)).ToArray(),TerminalCommand.Limit,
+          (s,ps)=>Task.FromResult(s==Short(6)?sample:s));
+        Assert(checkedRows.Length==8&&checkedRows[5].Value==sample&&checkedRows.Last().Value==Short(8)&&TerminalOption.NeedsWindow(checkedRows),
+          "Options: a correction growing past the inline budget preserves all other options");
       }finally{client.TestCodex=prior;panel.TestTerminalOptions=old;}
     }
   }

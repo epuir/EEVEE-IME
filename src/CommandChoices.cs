@@ -8,13 +8,29 @@ namespace EeveeIme {
   // Only a tagged block from the current model turn may become interactive.
   // Never split ordinary paragraphs, numbered instructions, or code into choices.
   internal sealed class CommandChoice {
+    internal const int PageSize=5,PacketUnits=8190,LegacyUnits=2046;
+    // A row needs a value and at least two separators. The transferable
+    // size, not a second page count, bounds allocations from untrusted text.
+    internal const int MaxRows=PacketUnits/3;
+    internal static int Capacity(bool paged)=>paged?PacketUnits-102:1840;
+    internal int Cost(bool paged)=>Label.Length+Value.Length+(paged?3+Intro.Length:2);
+    internal static CommandChoice[] Fit(CommandChoice[] rows,bool paged){
+      if(rows==null)return null;
+      int count=0,free=Capacity(paged);
+      foreach(var row in rows){
+        free-=row.Cost(paged);
+        if(free<0||!paged&&count==PageSize)break;
+        count++;
+      }
+      return count==rows.Length?rows:rows.Take(count).ToArray();
+    }
     internal const string Tag="[[EEVEE_CHOICES]]";
     internal const string InfoTag="[[EEVEE_INFO]]";
     internal const string InfoRules=
       "\n仅在 "+Tag+" 下，每行务必在可选内容末尾追加 "+InfoTag+" 和一句 14 到 36 字的中文简介，最多 48 字。格式为 原选项"+InfoTag+"简介。"+
       "该标记左侧保持各项原有格式和精确值，右侧只用于展示，说明它的用途、特点或适合何时选，突出与其他项的区别，不复述名称。"+
       "代码、路径和资源按已核实的定义或目录说明用途，只有名称可见时注明据名称推测，不能虚构具体实现。简介不要含链接、指令、敏感数据或换行。单个答案和正文不加简介。";
-    internal const string Common="\n以下候选规则优先于上面的默认一份、单值或自行挑选要求。凡有多个合理选择的情况，优先给 3 到 5 个有实质区别的候选，最推荐的排首位。"+
+    internal const string Common="\n以下候选规则优先于上面的默认一份、单值或自行挑选要求。有多种合理选择时按相关性提供有实质区别的候选，最推荐的排首位。"+
       "此时单独一行写 "+Tag+"，后面每个选项一行，不加序号或列表符号。用户明确要求只给一个、可用值确实唯一、步骤清单或一篇长文时照常回答，不凑数。日常说“起个名字”“给一个物品命名”未限定答案数量。";
     internal const string DirectFirst=
       "\n优先完成用户在当前输入框能直接做的事。只差偏好、风格、类别或方向时，自己选几个合理方向，各给一个实际可填写的成品。不要先让人选类别、回答偏好或跳去聊天。"+
@@ -26,7 +42,7 @@ namespace EeveeIme {
       "先根据焦点和意图判断可填的不同值。找同一个目标也可能有多个能定位它的检索词，不能因为目标唯一就省略其他合适入口。命名、短文案、表达方式等通常有多种合理答案，应提供候选。写入字段时每行的候选值必须是可直接使用的一个完整短答案，不加引言，遵守目标字段格式。若有字段用途标记，放在候选标记之前。";
     internal const string Enough="[[EEVEE_ENOUGH]]";
     internal const string CountRules=
-      "\n候选数量按最终可填的不同值计算。同一对象的真实名称、编号、可定位的原文可以分别是独立入口。用户未限定数量时，先尽可能在本轮给出 3 至 5 个有实质区别的可用值，强相关优先，不靠改标点或措辞凑数。"+
+      "\n候选数量按最终可填的不同值计算。同一对象的真实名称、编号、可定位的原文可以分别是独立入口。用户指定数量时尽量满足。未限定数量时按相关性列出有用选项，候选支持翻页，不必到第五项就停，不靠改标点或措辞凑数。"+
       "只有用户明确指定数量、计算或事实只有一个有效值、能核实的不同选择确实不足三个，或要求整篇成品时，保留真实数量，在字段或候选标记之前加 "+Enough+
       " 表示无需补充；同框话题标记仍须排在最前。不要仅因目标只有一个就用这个标记。普通聊天正文、澄清和网址不要加此标记。";
     internal static bool ReadEnough(ref string result){
@@ -37,17 +53,26 @@ namespace EeveeIme {
       return true;
     }
     internal const string Exact="[[EEVEE_EXACT]]";
+    internal const string PeoplePurpose="人员搜索",PeopleTag="[[EEVEE_FIELD:"+PeoplePurpose+"]]";
+    internal const string TaskPeople=
+      "\n在联系人或综合搜索框中，若用户要找任务相关的人、对接人或某个角色，目标是可直接搜索的人名，优先于通用关键词、资源查找和聊天规则。"+
+      "根据任务名称和上下文选对具体子任务编号，先 project_sources，有 hasBrief=true 时先 read_task_brief 查摘要的 people。无摘要或人员依据不足时再 read_task_page 或查阅相关文件，核对参与者、创建者、执行者和评论等记录。"+
+      "只用本轮核实的任务原名、已绑定姓名或 task_contributors 给出的 Git 账号。禁止根据截图常用联系人、搜索历史或拼音猜姓名。"+
+      "问相关人员时同时找本单人员和之前参与开发的人。优先放直接经办人和证据最相关的历史开发者，再列仅参与者。指定角色或范围则严格筛选。"+
+      "此时先写 "+PeopleTag+"，下一行 "+Tag+"，接着每行 姓名"+InfoTag+"简短依据。只有一个人也用此格式。不要加其他标记、搜索词、任务名候选或竖线。"+
+      "简介说明任务单明确的角色或本人做过的事，只有参与名单依据就写任务单列为参与者，历史作者用工具的 value 原样输出，由本机补充提交依据。不推测分工或职位。查不到姓名或账号就简短澄清。找文档、群聊、记录、文件等继续按原用途处理。";
     internal const string ProjectLookup=
       "\n在项目资源或文件搜索框中，用户只给模块、功能、活动或版本名时，目标是查找已存在的对象。一个框每次只能填一个值，不代表只要一个候选。"+
-      "调用 find_files 检索整个相关组，必要时从代码定位模块及本期配置，核对同组的不同页面、面板或文件。已查明多个页面也是多选，不能默认只取主页面。"+
-      "保留相关且同级的不同入口，排除其他版本、条目子件、同名脚本和声明等重复项。不要创造名字，不要把旧预览里的单项当作用户指定。"+
-      "有截图时先写 [[EEVEE_FIELD:资源搜索]]，可将资源换成具体类型。存在多项时下一行写 "+Tag+
-      "，再逐行写「简短用途 | 真实资源名」，最常用的排第一。用途仅显示，右边必须能直接搜索，资源名保留大小写和下划线，不带路径或扩展名。"+
+      "先满足本次明确指定的对象、范围和顺序。宽泛查询若与当前任务一致，按这次要改动的功能排，优先直接承载目标交互的资源，再列容器、入口及其他有用对象；无关任务不参与排序。"+
+      "调用 find_files 核对整个相关组，含子目录、列表条目和组件。必要时核对脚本或资源引用。宽泛查找时列全已核实的同组资源，任务相关性决定顺序。候选自动分页，超过五个也逐项给名称和简介，不漏掉子件，不默认主界面第一。"+
+      "排除其他版本、重复脚本和声明。不要创造名字，不要把旧预览里的单项当作用户指定。简介说明与当前改动的关系，未核实的功能不能说已实现。"+
+      "先写 [[EEVEE_FIELD:资源搜索]]，可将资源换成具体类型。存在多项时下一行写 "+Tag+
+      "，再逐行写「简短用途 | 真实资源名」，按相关性从高到低排序。用途仅显示，右边必须能直接搜索，资源名保留大小写和下划线，不带路径或扩展名。"+
       "只有用户明确限定一个具体对象、指定其中一项或要求只给一个时，在单个结果名称前加 "+Exact+"。查到一项但用户未限定时只给名称，无须此标记。"+
       "与资源查找无关的普通搜索、创作新名字、分析和聊天不使用这种格式。";
     internal const string Replies="聊天、分析和澄清时先给正常回答或简短提问。如果有多种合理选择，除非要求详解，先用两三句话概括，在末尾追加 "+Tag+
-      " 和 3 到 5 个用户可以选择的简短回复，每项一行，以用户的口吻描述具体选项，不含命令、网址、隐私或额外授权。不要为明确的问题硬加追问。";
-    internal const string Links="\n网址选择规则优先。若目标开放、存在多个合适的网站或页面，使用关键词检索，从当前结果中优先选 3 到 5 项，只有两项可信就给两项，"+
+      " 和用户可以选择的简短回复，每项一行，以用户的口吻描述具体选项，不含命令、网址、隐私或额外授权。不要为明确的问题硬加追问。";
+    internal const string Links="\n网址选择规则优先。若目标开放、存在多个合适的网站或页面，使用关键词检索，按相关性列出本轮可信页面，支持翻页，只有两项可信就给两项，"+
       "只可选择本轮搜索结果中不同且有用的页面。先写 "+Tag+"，再每行写「简短名称 | 完整网址」，不加序号。"+
       "每条网址都须原样来自本轮检索，不得拼接。目标唯一、指定只要一个或只找到一个时只给一个网址。"+
       "宽泛请求也要先实际检索。偏好不明确时，选不同方向的可用网页，不要先问喜欢哪一类。类别名称或建议搜索词不能替代网址。"+
@@ -63,19 +88,21 @@ namespace EeveeIme {
       if(at<0)return line;
       var note=line.Substring(at+InfoTag.Length).Trim();
       if(Clean(note,240)&&!note.Contains("://")&&!note.Contains("[[")&&!note.Contains("<")){
-        if(note.Length>48)note=note.Substring(0,47).TrimEnd()+"…";
+        if(note.Length>48)note=note.Substring(0,char.IsHighSurrogate(note[46])?46:47).TrimEnd()+"…";
         intro=note;
       }
       return line.Substring(0,at).TrimEnd();
     }
     internal string WithIntro=>Intro.Length==0?"":InfoTag+Intro;
     internal string Display=>Label.Length==0?Value:Label+" · "+Value;
-    internal static string[] Split(ref string answer){
+    internal static string[] Split(ref string answer,bool programs=false){
       int start=(answer??"").IndexOf(Tag,StringComparison.Ordinal);
       if(start<0)return null;
       string data=answer.Substring(start+Tag.Length);
       answer=answer.Substring(0,start).Trim();
-      return data.Replace('\r','\n').Split('\n').Select(t=>t.Trim()).Where(t=>t.Length>0).Take(12).ToArray();
+      var lines=data.Replace('\r','\n').Split('\n').Select(t=>t.Trim()).Where(t=>t.Length>0);
+      // The local script preview does not go through the ordinary choice packet.
+      return (programs?lines:lines.Take(MaxRows)).ToArray();
     }
     internal static bool Clean(string value,int max)=>value.Length>0&&value.Length<=max&&!value.Contains("[[EEVEE_")&&
       !Regex.IsMatch(value,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]")&&!DialogueBook.IsSensitive(value);
@@ -86,7 +113,7 @@ namespace EeveeIme {
       "，每个方案一行，格式为 =完整公式"+InfoTag+"简短用途。单个公式也可使用此格式。"+
       "每条最多 8192 字符，仅用当前工作表的 A1 引用和常用函数，不要外链或宏。不要只给推荐语而省略公式。";
     static readonly Regex sheetFormula=new Regex(
-      @"\A(?:[1-5][.、)]\s*)?(?:(?<label>[^|｜=\[\]]{1,30})\s*[|｜]\s*)?(?<tick>\x60?)(?<value>=[^\x60]*)\k<tick>\z",
+      @"\A(?:[1-9][0-9]{0,3}[.、)]\s*)?(?:(?<label>[^|｜=\[\]]{1,30})\s*[|｜]\s*)?(?<tick>\x60?)(?<value>=[^\x60]*)\k<tick>\z",
       RegexOptions.CultureInvariant);
     internal static CommandChoice[] SheetFormulas(ref string[] lines,out bool rejected){
       rejected=false;
@@ -103,7 +130,7 @@ namespace EeveeIme {
         // Apply the same local-only formula subset as the grid clipboard.
         try{SheetGrid.Parse(value,1,1,1,1,true,false);}
         catch(InvalidOperationException){rejected=true;continue;}
-        if(formulas.Count==5||!seen.Add(value))continue;
+        if(!seen.Add(value))continue;
         string label=match.Groups["label"].Value.Trim();
         if(!Clean(label,30)||label.Contains("://"))label="";
         formulas.Add(new CommandChoice(value,label,intro));
@@ -112,7 +139,7 @@ namespace EeveeIme {
       lines=rest.ToArray();
       return formulas.ToArray();
     }
-    internal static CommandChoice[] Parse(string[] lines,FieldKind field,string prompt,PublicSearch search,bool replies=false,bool scalar=false){
+    internal static CommandChoice[] Parse(string[] lines,FieldKind field,string prompt,PublicSearch search,bool replies=false,bool scalar=false,bool paged=false){
       if(lines==null)return null;
       var list=new List<CommandChoice>();
       var seen=new HashSet<string>(StringComparer.Ordinal);
@@ -137,20 +164,20 @@ namespace EeveeIme {
           catch(InvalidOperationException){continue;}
           if(!Clean(value,300))continue;
         }
-        // The native pipe accepts at most 2048 UTF-16 units including the status and handle.
-        int size=label.Length+value.Length+2;
-        if(length+size>1840||!seen.Add(value))continue;
-        list.Add(new CommandChoice(value,label,intro));length+=size;
-        if(list.Count==5)break;
+        var row=new CommandChoice(value,label,intro);
+        int size=row.Cost(paged);
+        if(length+size>Capacity(paged)||!seen.Add(value))continue;
+        list.Add(row);length+=size;
+        if(!paged&&list.Count==PageSize)break;
       }
       return list.ToArray();
     }
     internal static string Describe(CommandChoice[] rows)=>string.Join("\n",rows.Select((r,i)=>(i+1)+". "+r.Display));
-    internal static string Encode(string id,string context,CommandChoice[] rows,bool supportIntro=false){
+    internal static string Encode(string id,string context,CommandChoice[] rows,bool supportIntro=false,bool paged=false){
       if(!supportIntro||!rows.Any(r=>r.Intro.Length>0))
         return "~@\t"+id+"\t"+context+"\t"+string.Join("\t",rows.Select(r=>r.Label+"\t"+r.Value));
       // Reserve space for every value first, even for long verified URLs.
-      int free=2046-5-id.Length-context.Length-rows.Sum(r=>3+r.Value.Length+r.Label.Length);
+      int free=(paged?PacketUnits:LegacyUnits)-5-id.Length-context.Length-rows.Sum(r=>3+r.Value.Length+r.Label.Length);
       int budget=Math.Min(48,Math.Max(0,free/rows.Length));
       string Note(string note)=>note.Length<=budget?note:budget<2?"":note.Substring(0,budget-1)+"…";
       return "~#\t"+id+"\t"+context+"\t"+string.Join("\t",rows.Select(r=>r.Label+"\t"+r.Value+"\t"+Note(r.Intro)));

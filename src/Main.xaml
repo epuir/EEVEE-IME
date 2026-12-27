@@ -22,7 +22,7 @@
    </Setter.Value></Setter>
   </Style>
   <Style x:Key="primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="Background" Value="{DynamicResource Accent}"/><Setter Property="Foreground" Value="White"/><Setter Property="Padding" Value="17,9"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Background" Value="{DynamicResource Accent}"/><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/><Setter Property="Padding" Value="17,9"/><Setter Property="FontWeight" Value="SemiBold"/>
   </Style>
   <Style x:Key="icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="15"/><Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/><Setter Property="Padding" Value="1"/>
@@ -30,7 +30,8 @@
   <Style TargetType="TextBox">
    <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="{DynamicResource Accent}"/><Setter Property="SelectionBrush" Value="{DynamicResource Highlight}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-    <Border x:Name="box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+    <!-- TextBoxBase already applies Padding to PART_ContentHost. -->
+    <Border x:Name="box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
      <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
     </Border>
     <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger></ControlTemplate.Triggers>
@@ -41,6 +42,7 @@
   </Style>
   <Style x:Key="label" TargetType="TextBlock"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
   <Style x:Key="listRow" TargetType="ListBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
     <Border Background="Transparent" Padding="0,1">
@@ -118,7 +120,7 @@
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
     <DockPanel Background="Transparent">
      <Border x:Name="mark" Height="16" Width="16" BorderThickness="1" CornerRadius="5" VerticalAlignment="Center" Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" Margin="0,0,7,0">
-      <Path x:Name="tick" Stroke="#FFFFFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M0,4 L3,7 9,0" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Hidden"/>
+      <Path x:Name="tick" Stroke="{DynamicResource OnAccent}" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M0,4 L3,7 9,0" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Hidden"/>
      </Border>
      <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
     </DockPanel>
@@ -133,7 +135,7 @@
   <ControlTemplate x:Key="SkinCard" TargetType="Button">
    <Border Name="tile" CornerRadius="15" BorderBrush="{Binding Line}" BorderThickness="1" Background="{Binding Surface}">
     <Grid>
-     <Ellipse HorizontalAlignment="Center" Width="85" Height="85" Margin="0,6,0,0" VerticalAlignment="Top" Fill="White" Opacity=".74"/>
+     <Ellipse HorizontalAlignment="Center" Width="85" Height="85" Margin="0,6,0,0" VerticalAlignment="Top" Fill="{Binding Glow}" Opacity=".74"/>
      <Image Source="{Binding Buddy}" Height="88" Width="88" Margin="0,5,0,0" VerticalAlignment="Top"/>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8">
       <TextBlock Text="{Binding Name}" Foreground="{Binding TextColor}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -142,7 +144,7 @@
       </Border>
      </StackPanel>
      <Border Name="check" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Hidden" Background="{Binding Tint}" Margin="0,8,8,0" Width="21" Height="21" CornerRadius="11">
-      <Path Stroke="White" StrokeThickness="2" Data="M1,5 L4.5,8.5 L11,1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Path Stroke="{DynamicResource OnAccent}" StrokeThickness="2" Data="M1,5 L4.5,8.5 L11,1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
      </Border>
      <Rectangle Name="focus" Stroke="{Binding Tint}" StrokeDashArray="3,2" RadiusX="11" RadiusY="11" Margin="3" Visibility="Hidden"/>
     </Grid>
@@ -164,15 +166,23 @@
    <Setter Property="Height" Value="1"/><Setter Property="Background" Value="{DynamicResource HubRule}"/><Setter Property="Margin" Value="0,12"/>
   </Style>
   <Style x:Key="HubCard" TargetType="Border">
-   <Setter Property="Background" Value="White"/><Setter Property="Padding" Value="16"/><Setter Property="CornerRadius" Value="14"/>
+   <Setter Property="Background" Value="{DynamicResource Card}"/><Setter Property="Padding" Value="16"/><Setter Property="CornerRadius" Value="14"/>
    <Setter Property="BorderBrush" Value="{DynamicResource HubRule}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,0,14"/>
   </Style>
   <Style x:Key="HubCaption" TargetType="TextBlock">
    <Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
   </Style>
+  <PathGeometry x:Key="FolderOutline" Figures="M2,5 Q2,3 4,3 H8 L11,6 H20 Q22,6 22,8 V18 Q22,20 20,20 H4 Q2,20 2,18 Z M2,9 H22"/>
+  <PathGeometry x:Key="FileOutline" Figures="M5,2 H14 L19,7 V22 H5 Z M14,2 V7 H19 M8,12 H16 M8,16 H14"/>
+  <Style x:Key="LibraryAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Foreground" Value="{DynamicResource Accent}"/><Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="8,4"/>
+  </Style>
+  <Style x:Key="LibrarySection" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
   <Style x:Key="HubAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Padding" Value="18,14"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource HubRule}"/><Setter Property="Background" Value="White"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource HubRule}"/><Setter Property="Background" Value="{DynamicResource Card}"/>
    <Setter Property="Template"><Setter.Value>
     <ControlTemplate TargetType="Button">
      <Border x:Name="tile" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="{TemplateBinding Padding}">
@@ -188,7 +198,7 @@
   </Style>
  </Window.Resources>
  <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
- <Border x:Name="HubSurface" Width="844" Height="656" Background="White" BorderThickness="1" BorderBrush="{DynamicResource HubRule}" CornerRadius="18" Margin="13">
+ <Border x:Name="HubSurface" Width="844" Height="656" Background="{DynamicResource HubCanvas}" BorderThickness="1" BorderBrush="{DynamicResource HubRule}" CornerRadius="18" Margin="13">
   <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="3" Color="#23283E" Opacity=".16"/></Border.Effect>
   <Grid>
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -228,6 +238,7 @@
    <Grid x:Name="TitleArea" Background="Transparent" Margin="24,0,16,0">
     <TextBlock Name="HubTitle" VerticalAlignment="Center" FontSize="21" FontWeight="Bold" Text="伊布小屋"/>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+     <StackPanel x:Name="DeskActions" Orientation="Horizontal" Visibility="Collapsed"/>
      <Button x:Name="QuickCompose" Padding="12,6" Margin="0,0,8,0" BorderBrush="{DynamicResource HubRule}">
       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE765;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="输入面板" FontSize="13"/></StackPanel>
      </Button>
@@ -240,6 +251,20 @@
      <Button x:Name="Quit" Style="{StaticResource icon}" ToolTip="退出EEVEE输入法" Content="&#xE8BB;" AutomationProperties.Name="退出EEVEE输入法"/>
     </StackPanel>
    </Grid>
+   <Grid x:Name="TerminalPage" Grid.Row="1" Visibility="Collapsed" Margin="24,0,24,18">
+    <Grid x:Name="TerminalList">
+     <ContentControl x:Name="DeskContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+     <Border x:Name="DeskWaiting" CornerRadius="14" Background="{DynamicResource Wash}" Visibility="Collapsed">
+      <StackPanel Width="390" VerticalAlignment="Center">
+       <Path Data="{StaticResource TerminalGlyph}" Stroke="{DynamicResource Accent}" StrokeThickness="1.6" Stretch="Uniform" Width="38" Height="38" HorizontalAlignment="Center"/>
+       <TextBlock Name="DeskWaitTitle" Text="正在连接任务中心" FontWeight="Bold" FontSize="18" Margin="0,16,0,8" TextAlignment="Center"/>
+       <TextBlock Name="DeskWaitMessage" TextWrapping="Wrap" TextAlignment="Center" LineHeight="24" Foreground="{DynamicResource Muted}"/>
+       <Button Name="DeskRetry" Content="重新连接" HorizontalAlignment="Center" Margin="0,20,0,0" Padding="16,7"/>
+      </StackPanel>
+     </Border>
+    </Grid>
+    <ContentControl Name="DeskConversation" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
+   </Grid>
    <ScrollViewer Grid.Row="1" x:Name="ChatPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="24,0,24,18">
     <StackPanel x:Name="ChatHub"/>
    </ScrollViewer>
@@ -248,9 +273,9 @@
     <Border CornerRadius="18" Background="{DynamicResource HubSky}">
      <Grid>
       <Canvas Width="612" Height="216" Clip="M18,0 H594 Q612,0 612,18 V198 Q612,216 594,216 H18 Q0,216 0,198 V18 Q0,0 18,0Z" IsHitTestVisible="False">
-       <Ellipse Width="146" Height="146" Canvas.Left="401" Canvas.Top="25" Fill="White" Opacity=".47"/>
-       <Ellipse Width="174" Height="174" Canvas.Left="387" Canvas.Top="11" Stroke="White" StrokeThickness="1.3" Opacity=".74"/>
-       <Path Fill="White" Opacity=".72" Data="M306 79 Q305 68 320 68 C324 47 355 43 360 65 Q374 64 376 79 Z M535 47 Q536 39 545 39 C549 23 570 23 574 37 Q586 36 587 47 Z"/>
+       <Ellipse Width="146" Height="146" Canvas.Left="401" Canvas.Top="25" Fill="{DynamicResource HubCloud}" Opacity=".47"/>
+       <Ellipse Width="174" Height="174" Canvas.Left="387" Canvas.Top="11" Stroke="{DynamicResource HubCloud}" StrokeThickness="1.3" Opacity=".74"/>
+       <Path Fill="{DynamicResource HubCloud}" Opacity=".72" Data="M306 79 Q305 68 320 68 C324 47 355 43 360 65 Q374 64 376 79 Z M535 47 Q536 39 545 39 C549 23 570 23 574 37 Q586 36 587 47 Z"/>
        <Path Fill="{DynamicResource Line}" Opacity=".32" Data="M150 216 Q259 204 333 141 Q385 100 439 137 Q539 170 612 103 V216Z"/>
        <Path Fill="{DynamicResource Paper}" Opacity=".76" Data="M0 188 Q100 167 264 191 Q381 209 489 154 Q562 132 612 152 V216 H0Z"/>
        <Path Fill="{DynamicResource Accent}" Opacity=".17" Data="M202 216 C319 208 343 156 450 161 Q532 166 612 135 V216Z"/>
@@ -488,11 +513,36 @@
     <StackPanel>
      <DockPanel Margin="6,1,6,8">
       <Button DockPanel.Dock="Right" x:Name="SkinBack" Content="回到小屋" Foreground="{DynamicResource Accent}" Padding="12,6"/>
+      <ToggleButton DockPanel.Dock="Right" x:Name="SkinNight" Margin="0,0,12,0" Cursor="Hand" Foreground="{DynamicResource Ink}"
+                    AutomationProperties.Name="黑夜模式" ToolTip="为所有皮肤切换日间和黑夜配色，自动保存">
+       <ToggleButton.Template>
+        <ControlTemplate TargetType="ToggleButton">
+         <Border x:Name="mode" Background="{DynamicResource Wash}" BorderThickness="1" BorderBrush="{DynamicResource HubRule}" CornerRadius="10" Padding="11,6">
+          <StackPanel Orientation="Horizontal">
+           <Path Width="15" Height="15" Stretch="Uniform" VerticalAlignment="Center" Fill="{DynamicResource Accent}"
+                 Data="M10,1 A8.5,8.5 0 1 0 19,12 A7.1,7.1 0 0 1 10,1 Z M15,2 L15.9,4.1 L18,5 L15.9,5.9 L15,8 L14.1,5.9 L12,5 L14.1,4.1 Z"/>
+           <TextBlock Text="黑夜模式" FontSize="13" Margin="7,0,10,0" VerticalAlignment="Center"/>
+           <Border x:Name="track" Width="34" Height="18" CornerRadius="9" VerticalAlignment="Center" Background="{DynamicResource Muted}">
+            <Ellipse x:Name="knob" Width="12" Height="12" Margin="3,0" HorizontalAlignment="Left" Fill="{DynamicResource Paper}"/>
+           </Border>
+          </StackPanel>
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+           <Setter TargetName="track" Property="Background" Value="{DynamicResource Accent}"/>
+           <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+          </Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="mode" Property="Background" Value="{DynamicResource Soft}"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="mode" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </ToggleButton.Template>
+      </ToggleButton>
       <TextBlock Text="主题皮肤" VerticalAlignment="Center" Style="{StaticResource HubCaption}"/>
       <TextBlock x:Name="SkinStatus" Margin="14,2,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Accent}" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
      </DockPanel>
      <UniformGrid x:Name="SkinCards" Columns="3" KeyboardNavigation.DirectionalNavigation="Contained"/>
-     <TextBlock Text="点选后自动保存，候选框、AI 指令、聊天和面板一起换装。" Margin="6,8,6,0" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap"/>
+     <TextBlock Text="切换皮肤会保留日夜模式。候选框、AI 指令、聊天和面板同步换装。" Margin="6,8,6,0" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap"/>
     </StackPanel>
    </ScrollViewer>
    <ScrollViewer Grid.Row="1" x:Name="SettingsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="24,0,24,18">
@@ -533,6 +583,10 @@
      <Border Style="{StaticResource HubCard}">
       <StackPanel>
        <DockPanel><TextBlock Text="修改后自动保存" DockPanel.Dock="Right" Style="{StaticResource label}"/><TextBlock Text="系统补全与指令" Style="{StaticResource HubCaption}"/></DockPanel>
+       <DockPanel x:Name="CodexLinksOptions" Visibility="Collapsed" Margin="0,10,0,0">
+        <Button x:Name="OpenCodexLinks" DockPanel.Dock="Right" Width="118" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" Content="Codex 联通  ›" AutomationProperties.Name="Codex 联通"/>
+        <TextBlock x:Name="CodexLinksHint" Style="{StaticResource label}" TextWrapping="Wrap"/>
+       </DockPanel>
        <DockPanel x:Name="CodexEffortOptions" Margin="0,12,0,2" Visibility="Collapsed">
         <ComboBox DockPanel.Dock="Right" x:Name="DefaultCodexEffort" Margin="14,0,0,0" Width="118" Height="34" VerticalAlignment="Center" AutomationProperties.Name="AI 指令和聊天默认推理强度"/>
         <StackPanel>
@@ -541,11 +595,21 @@
         </StackPanel>
        </DockPanel>
        <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,12,0,0"/>
-       <CheckBox x:Name="WritingShot" Content="提交 AI 指令时，向 Codex 附上当前应用的完整窗口截图" VerticalContentAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed"/>
        <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对 deepseek-v4-pro 生效。截图补全在预览中单独选择，自动快选不变。">
         <TextBlock x:Name="ThinkingShortcut" Text="DeepSeek Pro 纯文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
         <ComboBox x:Name="ImeProThinking" Width="126" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
        </WrapPanel>
+       <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed">
+        <Border Style="{StaticResource HubLine}"/>
+        <CheckBox x:Name="WritingShot" Content="提交 AI 指令时，向 Codex 附上当前应用的完整窗口截图" VerticalContentAlignment="Center"/>
+        <DockPanel Margin="0,12,0,0">
+         <ComboBox x:Name="TerminalContext" DockPanel.Dock="Right" Width="118" Height="34" Margin="14,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="AI 指令读取终端文本"/>
+         <StackPanel>
+          <TextBlock Text="终端文本" FontWeight="SemiBold"/>
+          <TextBlock x:Name="TerminalContextHint" Style="{StaticResource label}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+         </StackPanel>
+        </DockPanel>
+       </StackPanel>
        <Border Style="{StaticResource HubLine}"/>
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="82"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -554,10 +618,6 @@
         <TextBlock Grid.Column="2" x:Name="CommandLengthHint" VerticalAlignment="Center" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
         <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 200000 个字符"/>
        </Grid>
-       <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed" Margin="0,12,0,0">
-        <CheckBox x:Name="TerminalContext" VerticalContentAlignment="Center" Content="终端上下文 · 问报错或输出时，将当前终端文本发给 Codex"/>
-        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="仅在提交终端指令时提取最近 100 行内的相关片段。读不到文本时，按本次截图开关处理。终端记录可能包含敏感信息。"/>
-       </StackPanel>
        <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂终端任务自动分给 2～3 个 Codex 智能体" ToolTip="智能体会交换接口约定并复核合并结果。只生成一份脚本供你确认，不自动运行。"/>
        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="默认由单个智能体生成。手动开启后，复杂任务可协作完成，会额外消耗额度。"/>
        <Border Style="{StaticResource HubLine}"/>
@@ -569,6 +629,141 @@
      </Border>
     </StackPanel>
    </ScrollViewer>
+   <Grid Grid.Row="1" x:Name="CodexLinksPage" Visibility="Collapsed" Margin="24,0,24,20">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,12" LastChildFill="False" Height="36">
+     <Button x:Name="CodexLinksBack" Content="‹  返回 AI 能力" Foreground="{DynamicResource Accent}" FontSize="13" Padding="6,5"/>
+     <Button x:Name="AddCodexLink" DockPanel.Dock="Right" Style="{StaticResource primary}" Padding="15,6" Content="＋ 添加联通" ToolTip="列出本机 Codex 对话，选择要关联的工作任务"/>
+    </DockPanel>
+    <TextBlock Grid.Row="1" x:Name="CodexLinkStatus" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Accent}" FontSize="13" Margin="4,0,0,10" TextWrapping="Wrap"/>
+    <ScrollViewer x:Name="CodexLinksHome" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel>
+      <Border Background="{DynamicResource Wash}" Padding="16,13" CornerRadius="12" Margin="0,0,0,16">
+       <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+        <TextBlock Text="Codex  →  EEVEE" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,2,16,0"/>
+        <TextBlock Grid.Column="1" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Text="开启任务记忆后，仅在获准的软件中为当前任务提交 AI 指令时，才会向 OpenAI 发送对话标题和按需读取的近期文字。项目任务还需允许该软件查询项目。"/>
+        <TextBlock Grid.Row="1" Text="EEVEE  →  Codex" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,10,16,0"/>
+        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0" Text="逐条预览并确认发送任务摘要，作为指定对话的上下文。"/>
+       </Grid>
+      </Border>
+      <StackPanel x:Name="CodexLinksEmpty" Margin="12,46,12,0" HorizontalAlignment="Center">
+       <Border Background="{DynamicResource Soft}" CornerRadius="28" Width="56" Height="56" HorizontalAlignment="Center">
+        <Path Stroke="{DynamicResource Accent}" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="2" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M10,15 L18,7 M11,7 L15,3 A6,6 0 0 1 24,12 L20,16 M17,15 L13,19 A6,6 0 0 1 4,10 L8,6"/>
+       </Border>
+       <TextBlock x:Name="CodexEmptyTitle" Style="{StaticResource HubCaption}" TextAlignment="Center" Margin="0,16,0,7"/>
+       <TextBlock x:Name="CodexEmptyHelp" Style="{StaticResource label}" TextAlignment="Center" TextWrapping="Wrap"/>
+       <Button x:Name="CodexGoTasks" Content="前往工作空间  ›" HorizontalAlignment="Center" Margin="0,12,0,0" Foreground="{DynamicResource Accent}"/>
+      </StackPanel>
+      <ItemsControl x:Name="CodexLinkCards">
+       <ItemsControl.ItemTemplate><DataTemplate>
+        <Border Style="{StaticResource HubCard}" Padding="16,12">
+         <StackPanel>
+          <DockPanel>
+           <Border Background="{DynamicResource Soft}" Padding="9,3" CornerRadius="8" DockPanel.Dock="Right" Margin="8,0,0,0">
+            <TextBlock Text="{Binding State}" Style="{StaticResource label}"/>
+           </Border>
+           <TextBlock Text="{Binding TaskTitle}" ToolTip="{Binding TaskTitle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Style="{StaticResource HubCaption}"/>
+          </DockPanel>
+          <Border Style="{StaticResource HubLine}" Margin="0,10"/>
+          <DockPanel>
+           <TextBlock Text="{Binding ShortId}" ToolTip="{Binding FullId}" Style="{StaticResource label}" DockPanel.Dock="Right" Margin="10,0,0,0"/>
+           <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+          </DockPanel>
+          <TextBlock Text="{Binding Folder}" ToolTip="{Binding Folder}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" Style="{StaticResource label}"/>
+          <DockPanel Margin="0,10,0,0" LastChildFill="False">
+           <Button x:Name="PreviewCodexLink" Tag="{Binding Link}" Content="预览并发送摘要" Style="{StaticResource LibraryAction}" Background="{DynamicResource Soft}" Padding="12,6" IsEnabled="{Binding CanSend}"/>
+           <Button DockPanel.Dock="Right" x:Name="RemoveCodexLink" Tag="{Binding Link}" Content="解除联通" FontSize="13" Foreground="{DynamicResource Muted}" ToolTip="仅移除这条关联，已发送的内容仍可能保留"/>
+           <Button DockPanel.Dock="Right" x:Name="PauseCodexLink" Tag="{Binding Link}" Content="{Binding PauseText}" Style="{StaticResource LibraryAction}"/>
+          </DockPanel>
+         </StackPanel>
+        </Border>
+       </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="2" x:Name="CodexLinkPicker" Style="{StaticResource HubCard}" Margin="0" Visibility="Collapsed">
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel>
+       <DockPanel>
+        <TextBlock Text="EEVEE 任务" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <Grid>
+         <ComboBox x:Name="CodexLinkTask" Height="36" MaxDropDownHeight="232" AutomationProperties.Name="选择工作空间任务">
+          <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" ToolTip="{Binding}" MaxWidth="415" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
+         </ComboBox>
+         <TextBlock x:Name="CodexChooseTask" Text="选择任务与所属项目" Style="{StaticResource label}" Margin="12,0,0,0" IsHitTestVisible="False"/>
+        </Grid>
+       </DockPanel>
+       <Border Style="{StaticResource HubLine}"/>
+       <DockPanel Margin="0,0,0,7">
+        <Button DockPanel.Dock="Right" x:Name="MoreCodexThreads" Content="加载更多" Style="{StaticResource LibraryAction}"/>
+        <TextBlock Text="本机 Codex 对话" VerticalAlignment="Center" FontWeight="SemiBold"/>
+        <TextBlock x:Name="CodexThreadCount" Style="{StaticResource label}" Margin="12,0,0,0" AutomationProperties.LiveSetting="Polite"/>
+       </DockPanel>
+       <Grid Margin="0,0,0,6">
+        <TextBox x:Name="CodexThreadFilter" Style="{StaticResource field}" Padding="10,3" Height="34" MaxLength="160" IsUndoEnabled="False" AutomationProperties.Name="筛选已加载的对话"/>
+        <TextBlock x:Name="CodexFilterHint" Text="按标题、文件夹或 ID 筛选已加载的对话" Style="{StaticResource label}" Margin="12,0,0,0" IsHitTestVisible="False"/>
+       </Grid>
+      </StackPanel>
+      <ListBox Grid.Row="1" x:Name="CodexThreadList" AutomationProperties.Name="本机 Codex 对话" VirtualizingPanel.ScrollUnit="Pixel">
+       <ListBox.ItemTemplate><DataTemplate>
+        <StackPanel Margin="0,2">
+         <DockPanel>
+          <TextBlock Text="{Binding ShortId}" ToolTip="{Binding FullId}" DockPanel.Dock="Right" Style="{StaticResource label}" Margin="10,0,0,0"/>
+          <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+         </DockPanel>
+         <DockPanel Margin="0,3,0,0">
+          <TextBlock Text="{Binding When}" DockPanel.Dock="Right" Style="{StaticResource label}" Margin="10,0,0,0"/>
+          <TextBlock Text="{Binding Folder}" ToolTip="{Binding Folder}" TextTrimming="CharacterEllipsis" Style="{StaticResource label}"/>
+         </DockPanel>
+        </StackPanel>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+      <StackPanel Grid.Row="2">
+       <Border Style="{StaticResource HubLine}" Margin="0,8"/>
+       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Text="开启任务记忆后，仅在允许的软件中为当前任务提交 AI 指令时，EEVEE 才会将对话标题和按需读取的近期文字发给 OpenAI。项目任务还需授权该软件查询项目。若关联多个项目，请先在对应项目下「打开并固定」。"/>
+       <DockPanel Margin="0,10,0,0">
+        <Button DockPanel.Dock="Right" x:Name="ConfirmCodexLink" Content="确认联通" Style="{StaticResource primary}" Padding="16,7"/>
+        <Button DockPanel.Dock="Right" x:Name="CancelCodexLink" Content="取消" Margin="10,0"/>
+        <TextBlock x:Name="CodexSelectedId" DockPanel.Dock="Right" Style="{StaticResource label}" Margin="8,0,0,0"/>
+        <TextBlock x:Name="CodexSelectedTitle" Style="{StaticResource label}" TextTrimming="CharacterEllipsis"/>
+       </DockPanel>
+      </StackPanel>
+     </Grid>
+    </Border>
+    <Border Grid.Row="2" x:Name="CodexSendPanel" Style="{StaticResource HubCard}" Margin="0" Visibility="Collapsed">
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel>
+       <TextBlock Text="发送到 Codex 对话" Style="{StaticResource HubCaption}"/>
+       <Border Background="{DynamicResource Wash}" CornerRadius="10" Margin="0,10,0,16" Padding="12,10">
+        <StackPanel>
+         <TextBlock x:Name="CodexSendTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+         <TextBlock x:Name="CodexSendFolder" Style="{StaticResource label}" Margin="0,4,0,3" TextTrimming="CharacterEllipsis"/>
+         <TextBlock x:Name="CodexSendId" Style="{StaticResource label}"/>
+        </StackPanel>
+       </Border>
+       <DockPanel Margin="0,0,0,8">
+        <TextBlock x:Name="CodexSendCount" Style="{StaticResource label}" DockPanel.Dock="Right" Margin="12,0,0,0"/>
+        <TextBlock x:Name="CodexSendTask" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+       </DockPanel>
+      </StackPanel>
+      <Grid Grid.Row="1">
+       <TextBox x:Name="CodexSendBody" Style="{StaticResource field}" MaxLength="3000" Padding="10,8" AcceptsReturn="True" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" AutomationProperties.Name="发送前编辑任务摘要"/>
+       <TextBlock x:Name="CodexSendHint" Text="暂无摘要，可以在这里填写要发送的内容。" Style="{StaticResource label}" Margin="12,10,0,0" VerticalAlignment="Top" IsHitTestVisible="False"/>
+      </Grid>
+      <StackPanel Grid.Row="2">
+       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,10,0,12" Text="请检查敏感信息，等 Codex 对话空闲后再发送。框内文字将作为隐藏上下文，不会新增可见消息或触发模型回复。可能需要重新打开对话才会生效。Codex 可能保留这段内容，解除联通也不会撤回。"/>
+       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="CancelCodexSend" Content="取消" Margin="0,0,10,0"/>
+        <Button x:Name="ConfirmCodexSend" Content="确认发送" Style="{StaticResource primary}" Padding="16,7"/>
+       </StackPanel>
+      </StackPanel>
+     </Grid>
+    </Border>
+   </Grid>
    <ScrollViewer Grid.Row="1" x:Name="InputPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="24,0,24,18">
     <StackPanel>
      <Border Style="{StaticResource HubCard}">
@@ -676,7 +871,7 @@
            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
            <WrapPanel VerticalAlignment="Center">
             <Button x:Name="ForgetOwnerLearned" Content="忘记学习记录" FontSize="13" Padding="6,5" ToolTip="保留你设定的称呼、语气和篇幅。"/>
-            <Button x:Name="ClearOwner" Content="清空并关闭" FontSize="13" Padding="6,5" Foreground="#A53C28" AutomationProperties.Name="清空并关闭主人记忆"/>
+            <Button x:Name="ClearOwner" Content="清空并关闭" FontSize="13" Padding="6,5" Foreground="{DynamicResource Danger}" AutomationProperties.Name="清空并关闭主人记忆"/>
            </WrapPanel>
            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="RevertOwner" Content="撤销更改" FontSize="13" Padding="8,6" Margin="0,0,5,0"/>
@@ -732,7 +927,7 @@
            <TextBlock x:Name="HabitCount" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Muted}"/>
            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
             <Button x:Name="ForgetHabit" Content="忘记选中项" FontSize="13" Foreground="{DynamicResource Accent}" IsEnabled="False"/>
-            <Button x:Name="EraseHabits" Content="清空长期记忆" FontSize="13" Foreground="#A53C28" IsEnabled="False"/>
+            <Button x:Name="EraseHabits" Content="清空长期记忆" FontSize="13" Foreground="{DynamicResource Danger}" IsEnabled="False"/>
            </StackPanel>
           </Grid>
          </StackPanel>
@@ -779,12 +974,12 @@
           </Border>
           <StackPanel x:Name="SiteActions" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
            <Button x:Name="ForgetSite" Content="忘记选中项" FontSize="13" Foreground="{DynamicResource Accent}" IsEnabled="False" AutomationProperties.Name="忘记选中的官网"/>
-           <Button x:Name="ClearSites" Content="清空官网记忆" FontSize="13" Foreground="#A53C28" IsEnabled="False"/>
+           <Button x:Name="ClearSites" Content="清空官网记忆" FontSize="13" Foreground="{DynamicResource Danger}" IsEnabled="False"/>
           </StackPanel>
           <Grid x:Name="SiteClearPrompt" Visibility="Collapsed" Margin="0,6,0,0">
            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
            <TextBlock Text="清空所有官网记忆？此操作无法撤销。" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
-           <Button x:Name="ConfirmClearSites" Grid.Column="1" Content="确认清空" Foreground="#A53C28" Background="{DynamicResource Soft}" FontSize="13" AutomationProperties.Name="确认清空官网记忆"/>
+           <Button x:Name="ConfirmClearSites" Grid.Column="1" Content="确认清空" Foreground="{DynamicResource Danger}" Background="{DynamicResource Soft}" FontSize="13" AutomationProperties.Name="确认清空官网记忆"/>
            <Button x:Name="CancelClearSites" Grid.Column="2" Content="取消" Foreground="{DynamicResource Accent}" FontSize="13" Margin="5,0,0,0" AutomationProperties.Name="取消清空官网记忆"/>
           </Grid>
          </StackPanel>
@@ -945,16 +1140,20 @@
      <DockPanel>
       <Button x:Name="WorkBack" DockPanel.Dock="Right" Content="返回" Foreground="{DynamicResource Accent}" Padding="11,5"/>
       <Button x:Name="WorkingTasks" DockPanel.Dock="Right" Content="伊布记忆" Padding="11,5" Margin="0,0,6,0" Foreground="{DynamicResource Accent}"/>
-      <CheckBox x:Name="WorkEnabled" Content="启用跨软件任务记忆" VerticalAlignment="Center" FontWeight="SemiBold"/>
+      <StackPanel Orientation="Horizontal">
+       <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="在允许的软件中，Codex 可按需查询已启用的项目。关闭后保留本地资料库。"/>
+       <CheckBox x:Name="WorkEnabled" Content="跨软件任务记忆" Margin="18,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="整理并引用最近的任务。此开关不影响项目查询。"/>
+      </StackPanel>
      </DockPanel>
      <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,10,0,12" AutomationProperties.Name="工作空间分区">
-      <Button x:Name="WorkspaceProjects" Content="任务与项目" Style="{StaticResource WorkspaceTab}"/>
+      <Button x:Name="WorkspaceProjects" Content="项目资料库" Style="{StaticResource WorkspaceTab}"/>
+      <Button x:Name="WorkspaceTasks" Content="任务记忆" Style="{StaticResource WorkspaceTab}" Margin="6,0,0,0"/>
       <Button x:Name="WorkspaceTopics" Content="自动话题" Style="{StaticResource WorkspaceTab}" Margin="6,0"/>
-      <Button x:Name="WorkspaceScope" Content="使用范围" Style="{StaticResource WorkspaceTab}"/>
+      <Button x:Name="WorkspaceScope" Content="使用权限" Style="{StaticResource WorkspaceTab}"/>
      </StackPanel>
      <ScrollViewer Grid.Row="2" x:Name="WorkspaceBody" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Grid>
-       <StackPanel x:Name="WorkspaceProjectPane">
+       <StackPanel x:Name="WorkspaceTaskPane" Visibility="Collapsed">
         <Border Style="{StaticResource HubCard}" Padding="16,14">
          <StackPanel>
           <Grid>
@@ -964,7 +1163,7 @@
           </Grid>
           <Grid Margin="0,8,0,0">
            <TextBlock x:Name="WorkCurrent" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource Accent}" Margin="0,0,96,0" TextTrimming="CharacterEllipsis"/>
-           <Button x:Name="WorkDelete" Content="删除任务" Padding="8,4" Foreground="#9F432A" FontSize="13" HorizontalAlignment="Right"/>
+           <Button x:Name="WorkDelete" Content="删除任务" Padding="8,4" Foreground="{DynamicResource Danger}" FontSize="13" HorizontalAlignment="Right"/>
           </Grid>
           <ScrollViewer MaxHeight="69" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,3">
            <TextBlock x:Name="WorkSummary" LineHeight="23" TextWrapping="Wrap"/>
@@ -972,7 +1171,7 @@
           <Grid Margin="0,5,0,0">
            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
            <TextBlock x:Name="WorkDialogue" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12" LineHeight="18" VerticalAlignment="Center"/>
-           <Button Grid.Column="1" x:Name="WorkForget" Content="清空对话" Padding="8,4" Margin="8,0,0,0" Foreground="#9F432A" FontSize="13"/>
+           <Button Grid.Column="1" x:Name="WorkForget" Content="清空对话" Padding="8,4" Margin="8,0,0,0" Foreground="{DynamicResource Danger}" FontSize="13"/>
           </Grid>
           <Border Style="{StaticResource HubLine}" Margin="0,10"/>
           <Grid>
@@ -985,94 +1184,248 @@
           </Grid>
          </StackPanel>
         </Border>
-        <Border Style="{StaticResource HubCard}" Padding="16,14">
+        <Border x:Name="OtherCommandProjects" Style="{StaticResource HubCard}" Visibility="Collapsed">
+         <StackPanel>
+          <TextBlock Text="关联项目（可选）" Style="{StaticResource HubCaption}"/>
+          <TextBlock Text="关联提示 Codex 优先查询的项目，仍须软件授权。固定任务只手动关联一个项目时，普通补全也可引用文件片段。取消勾选可解除关联，删除任务仍保留项目。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,6,0,3"/>
+          <WrapPanel x:Name="CommandProjectChoices"/>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+       <StackPanel x:Name="WorkspaceProjectPane">
+        <DockPanel Margin="1,0,0,9">
+         <Button x:Name="LibraryNew" DockPanel.Dock="Right" Content="＋ 新建项目" Style="{StaticResource primary}" Padding="13,6" FontSize="13"/>
+         <TextBlock x:Name="LibraryTitle" Text="我的项目" Style="{StaticResource HubCaption}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <Border x:Name="LibraryEmpty" Style="{StaticResource HubCard}">
+         <StackPanel>
+          <TextBlock Text="添加第一份资料" Style="{StaticResource HubCaption}"/>
+          <TextBlock Text="选择文件或文件夹即可创建项目，无需先建任务。支持代码、配表和文档。" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" LineHeight="20" Margin="0,5,0,9"/>
+          <StackPanel Orientation="Horizontal">
+           <Button x:Name="ProjectAddFile" Content="＋ 文件" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}"/>
+           <Button x:Name="ProjectAddFolder" Content="＋ 文件夹" Background="{DynamicResource Wash}" Margin="8,0,0,0" Foreground="{DynamicResource Accent}"/>
+          </StackPanel>
+         </StackPanel>
+        </Border>
+        <Border x:Name="LibraryEditor" Style="{StaticResource HubCard}" Visibility="Collapsed" Padding="14,12">
+         <StackPanel>
+          <TextBlock x:Name="LibraryPending" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,8"/>
+          <Grid>
+           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <TextBox x:Name="LibraryName" Style="{StaticResource field}" Padding="9,3" MinHeight="35" MaxLength="32" AutomationProperties.Name="{Binding ElementName=LibraryPending, Path=Text}"/>
+           <TextBlock x:Name="LibraryHint" Margin="11,0,0,0" Foreground="{DynamicResource Muted}" FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False">
+            <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding ElementName=LibraryName, Path=Text}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+           </TextBlock>
+           <Button x:Name="LibraryCancel" Grid.Column="1" Content="取消" Padding="11,6" Margin="6,0,0,0" FontSize="13"/>
+           <Button x:Name="LibrarySave" Grid.Column="2" Content="创建项目" Style="{StaticResource primary}" Margin="6,0,0,0" Padding="13,6" FontSize="13"/>
+          </Grid>
+          <TextBlock x:Name="LibraryTaskNote" Margin="0,8,0,0" TextWrapping="Wrap" Style="{StaticResource label}" Visibility="Collapsed"/>
+          <ScrollViewer x:Name="LinkResults" MaxHeight="178" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+           <StackPanel>
+            <TextBlock x:Name="LinkEmpty" Style="{StaticResource label}" Margin="0,8,0,0"/>
+            <ItemsControl x:Name="LinkChoices" AutomationProperties.Name="可关联的已有任务">
+             <ItemsControl.ItemTemplate>
+              <DataTemplate>
+               <Button x:Name="ChooseTask" HorizontalContentAlignment="Stretch" ToolTip="{Binding Title}" Padding="8,6" Margin="0,3,0,0" Background="{DynamicResource Paper}">
+                <DockPanel>
+                 <TextBlock DockPanel.Dock="Right" Text="{Binding LinkLabel}" Foreground="{DynamicResource Accent}" Margin="12,0,0,0" FontSize="13"/>
+                 <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" Style="{StaticResource label}" Margin="6,0,0,0"/>
+                 <TextBlock Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+               </Button>
+              </DataTemplate>
+             </ItemsControl.ItemTemplate>
+            </ItemsControl>
+           </StackPanel>
+          </ScrollViewer>
+         </StackPanel>
+        </Border>
+        <Border x:Name="MaterialEditor" Style="{StaticResource HubCard}" Visibility="Collapsed" Padding="14,12">
+         <StackPanel>
+          <DockPanel>
+           <Button x:Name="MaterialCancel" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="取消"/>
+           <TextBlock x:Name="MaterialTitle" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          </DockPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+           <Button x:Name="TaskAddFile" Content="＋ 文件" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}"/>
+           <Button x:Name="TaskAddFolder" Content="＋ 文件夹" Background="{DynamicResource Wash}" Margin="8,0,0,0" Foreground="{DynamicResource Accent}"/>
+           <TextBlock Text="文件、文件夹和网页合计最多 16 项" Style="{StaticResource label}" Margin="12,0,0,0"/>
+          </StackPanel>
+          <Border Style="{StaticResource HubLine}" Margin="0,10"/>
+          <Grid>
+           <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+           <TextBlock Text="网页名称（选填）" Style="{StaticResource label}" Margin="0,0,0,5"/>
+           <TextBlock Grid.Column="1" Text="网址（含 http:// 或 https://）" Style="{StaticResource label}" Margin="0,0,0,5"/>
+           <TextBox x:Name="TaskSiteName" Grid.Row="1" Style="{StaticResource field}" Padding="9,3" MinHeight="35" Margin="0,0,8,0" MaxLength="64" AutomationProperties.Name="网页名称（选填）"/>
+           <TextBox x:Name="TaskSiteUrl" Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Padding="9,3" MinHeight="35" AutomationProperties.Name="完整网址"/>
+           <Button x:Name="TaskSiteSave" Grid.Row="1" Grid.Column="2" Content="绑定网页" Style="{StaticResource primary}" Margin="8,0,0,0" Padding="13,6" FontSize="13"/>
+          </Grid>
+          <TextBlock Text="绑定网页只保存链接。打开后可预览正文、勾选图片，确认后加密保存在本机。AI 指令可自动匹配子任务，首次自动读取前会询问。授权或手动固定后，相关资料和图片会按需发给 OpenAI。" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0"/>
+         </StackPanel>
+        </Border>
+        <DockPanel x:Name="LibraryNotice" Visibility="Collapsed" Margin="2,0,0,10">
+         <Button x:Name="LibraryConfirm" DockPanel.Dock="Right" Visibility="Collapsed" Content="确认删除" FontSize="13" Foreground="{DynamicResource OnAccent}" Background="{DynamicResource Danger}" Padding="10,5" Margin="8,0,0,0" VerticalAlignment="Center"/>
+         <Button x:Name="LibraryKeep" DockPanel.Dock="Right" Visibility="Collapsed" Content="取消" FontSize="13" Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" Padding="10,5" Margin="8,0,0,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="LibraryMessage" Foreground="{DynamicResource Danger}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" LineHeight="19" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <Border x:Name="GitNamesSection" Margin="0,0,0,12" Padding="11,8" Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="9" Visibility="Collapsed">
          <StackPanel>
           <Grid>
-           <TextBlock Text="项目资料" Style="{StaticResource HubCaption}" VerticalAlignment="Center"/>
-           <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-            <Button x:Name="ProjectAddFile" Content="＋ 文件" Padding="11,5" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}" FontSize="13"/>
-            <Button x:Name="ProjectAddFolder" Content="＋ 文件夹" Padding="11,5" Margin="8,0,0,0" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}" FontSize="13"/>
+           <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="GitProjectTitle" TextTrimming="CharacterEllipsis" MaxWidth="360" VerticalAlignment="Center" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+            <TextBlock x:Name="GitNameCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource Muted}" FontSize="12"/>
            </StackPanel>
+           <Button x:Name="GitManage" HorizontalAlignment="Right" Content="收起" Padding="13,4" FontSize="13" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}"/>
           </Grid>
-          <Grid x:Name="ProjectRow" Margin="0,8,0,0" Visibility="Collapsed">
-           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-           <ComboBox x:Name="ProjectPicker" Padding="8,4" Height="32" MaxDropDownHeight="175" VerticalContentAlignment="Center" FontSize="13" AutomationProperties.Name="当前任务绑定的文件及文件夹">
-            <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" ToolTip="{Binding Path}" MaxWidth="325" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
-           </ComboBox>
-           <Button x:Name="ProjectRefresh" Grid.Column="1" Content="刷新" Padding="10,4" Foreground="{DynamicResource Accent}" FontSize="13"/>
-           <Button x:Name="ProjectRemove" Grid.Column="2" Content="解除绑定" Padding="8,4" Foreground="#9F432A" FontSize="13"/>
-          </Grid>
-          <TextBlock x:Name="ProjectNote" FontSize="12" Foreground="{DynamicResource Muted}" LineHeight="18" Margin="0,6,0,0" TextWrapping="Wrap"/>
-          <Border x:Name="GitNamesSection" Margin="0,8,0,3" Padding="11,8" Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="9" Visibility="Collapsed">
-           <StackPanel>
+          <StackPanel x:Name="GitNameEditor" Visibility="Collapsed" Margin="0,5,0,1">
+           <TextBlock Text="手选确认后记在本项目，重启后仍可用。名单仅保存在本机。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,8"/>
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid>
-             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="钉钉姓名与 Git 账号" VerticalAlignment="Center" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
-              <TextBlock x:Name="GitNameCount" VerticalAlignment="Center" Margin="10,0,0,0" Foreground="{DynamicResource Muted}" FontSize="12"/>
-             </StackPanel>
-             <Button x:Name="GitManage" HorizontalAlignment="Right" Content="管理" Padding="13,4" FontSize="13" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}"/>
+             <TextBox x:Name="GitFilter" Padding="9,4" Height="30" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" AutomationProperties.Name="查找已绑定的钉钉姓名或 Git 账号"/>
+             <TextBlock Text="搜索已绑定的姓名或账号" FontSize="12" Margin="10,0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding ElementName=GitFilter, Path=Text}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+             </TextBlock>
             </Grid>
-            <StackPanel x:Name="GitNameEditor" Visibility="Collapsed" Margin="0,5,0,1">
-             <TextBlock Text="手选确认后记在本项目，重启后仍可用。名单仅保存在本机。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,0,0,8"/>
-             <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="GitNew" Content="＋ 新增" Grid.Column="1" Padding="10,4" FontSize="13" Foreground="{DynamicResource Accent}"/>
+           </Grid>
+           <ListBox x:Name="GitNameRows" Margin="0,5,0,3" MaxHeight="133" FontSize="13" AutomationProperties.Name="当前项目已保存的姓名和账号">
+            <ListBox.ItemTemplate>
+             <DataTemplate>
               <Grid>
-               <TextBox x:Name="GitFilter" Padding="9,4" Height="30" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" AutomationProperties.Name="查找已绑定的钉钉姓名或 Git 账号"/>
-               <TextBlock Text="搜索已绑定的姓名或账号" FontSize="12" Margin="10,0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" IsHitTestVisible="False">
-                <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding ElementName=GitFilter, Path=Text}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-               </TextBlock>
+               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+               <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                <TextBlock Text="{Binding Qualifier}" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Qualifier}">
+                 <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding Qualifier}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+                </TextBlock>
+               </StackPanel>
+               <TextBlock Grid.Column="1" Text="→" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+               <TextBlock Grid.Column="2" Text="{Binding Account}" ToolTip="{Binding Account}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
               </Grid>
-              <Button x:Name="GitNew" Content="＋ 新增" Grid.Column="1" Padding="10,4" FontSize="13" Foreground="{DynamicResource Accent}"/>
-             </Grid>
-             <ListBox x:Name="GitNameRows" Margin="0,5,0,3" MaxHeight="133" FontSize="13" AutomationProperties.Name="当前项目已保存的姓名和账号">
-              <ListBox.ItemTemplate>
-               <DataTemplate>
-                <Grid>
-                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-                  <TextBlock Text="{Binding Qualifier}" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Qualifier}">
-                   <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding Qualifier}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-                  </TextBlock>
-                 </StackPanel>
-                 <TextBlock Grid.Column="1" Text="→" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
-                 <TextBlock Grid.Column="2" Text="{Binding Account}" ToolTip="{Binding Account}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                </Grid>
-               </DataTemplate>
-              </ListBox.ItemTemplate>
-             </ListBox>
-             <TextBlock x:Name="GitEmpty" Text="尚无绑定，可手动添加或在查提交时选人。" FontSize="12" Foreground="{DynamicResource Muted}" Margin="4,6,0,9"/>
-             <Grid Margin="0,4,0,0">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="1.65*"/></Grid.ColumnDefinitions>
-              <StackPanel Margin="0,0,7,0">
-               <TextBlock Text="钉钉姓名" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
-               <TextBox x:Name="GitName" MaxLength="48" Height="32" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="7,3" AutomationProperties.Name="钉钉显示姓名"/>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Margin="0,0,7,0">
-               <TextBlock Text="单位或标识（选填）" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
-               <TextBox x:Name="GitQualifier" Height="32" MaxLength="100" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="7,3" AutomationProperties.Name="区分同名的单位或账号标识"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-               <TextBlock Text="Git 作者" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
-               <ComboBox x:Name="GitAccount" FontSize="13" IsEditable="True" Height="32" MaxDropDownHeight="175" Padding="7,4" VerticalContentAlignment="Center" AutomationProperties.Name="输入或选择仓库里的 Git 作者"/>
-              </StackPanel>
-             </Grid>
-             <Grid Margin="0,9,0,0">
-              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <TextBlock x:Name="GitNameNote" Foreground="{DynamicResource Muted}" FontSize="12" LineHeight="17" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,5,0"/>
-              <Button x:Name="GitRemove" Grid.Column="1" Content="删除" FontSize="13" Foreground="#A4371C" Padding="8,6" Visibility="Collapsed"/>
-              <Button x:Name="GitSave" Grid.Column="2" Content="添加绑定" Style="{StaticResource primary}" Padding="13,6" FontSize="13" Margin="5,0,0,0"/>
-             </Grid>
+             </DataTemplate>
+            </ListBox.ItemTemplate>
+           </ListBox>
+           <TextBlock x:Name="GitEmpty" Text="尚无绑定，可手动添加或在查提交时选人。" FontSize="12" Foreground="{DynamicResource Muted}" Margin="4,6,0,9"/>
+           <Grid Margin="0,4,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="1.65*"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,7,0">
+             <TextBlock Text="钉钉姓名" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
+             <TextBox x:Name="GitName" MaxLength="48" Height="32" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="7,3" AutomationProperties.Name="钉钉显示姓名"/>
             </StackPanel>
-           </StackPanel>
-          </Border>
-          <StackPanel x:Name="OtherCommandProjects" Visibility="Collapsed" Margin="0,7,0,4">
-           <TextBlock Text="指令还可选择的项目" FontSize="13" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
-           <TextBlock Text="只在允许的软件中生效。Codex 每次选一个项目查证，项目问答分别保存。普通打字仍用原来的任务。" FontSize="12" Foreground="{DynamicResource Muted}" LineHeight="18" TextWrapping="Wrap" Margin="0,3,0,1"/>
-           <WrapPanel x:Name="CommandProjectChoices"/>
+            <StackPanel Grid.Column="1" Margin="0,0,7,0">
+             <TextBlock Text="单位或标识（选填）" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
+             <TextBox x:Name="GitQualifier" Height="32" MaxLength="100" FontSize="13" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="7,3" AutomationProperties.Name="区分同名的单位或账号标识"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+             <TextBlock Text="Git 作者" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,0,0,5"/>
+             <ComboBox x:Name="GitAccount" FontSize="13" IsEditable="True" Height="32" MaxDropDownHeight="175" Padding="7,4" VerticalContentAlignment="Center" AutomationProperties.Name="输入或选择仓库里的 Git 作者"/>
+            </StackPanel>
+           </Grid>
+           <Grid Margin="0,9,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="GitNameNote" Foreground="{DynamicResource Muted}" FontSize="12" LineHeight="17" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,5,0"/>
+            <Button x:Name="GitRemove" Grid.Column="1" Content="删除" FontSize="13" Foreground="{DynamicResource Danger}" Padding="8,6" Visibility="Collapsed"/>
+            <Button x:Name="GitSave" Grid.Column="2" Content="添加绑定" Style="{StaticResource primary}" Padding="13,6" FontSize="13" Margin="5,0,0,0"/>
+           </Grid>
           </StackPanel>
-          <TextBlock Text="固定项目可与自动话题并用。Codex 会收到可选项目名和来源标签。查证时，相关原文、提交记录和代码差异会发给 OpenAI。普通补全只参考文件片段。选择「自动识别任务」可暂停项目访问。" FontSize="12" LineHeight="18" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
          </StackPanel>
+        </Border>
+        <ItemsControl x:Name="LibraryCards" AutomationProperties.Name="全部项目及其资料和子任务">
+         <ItemsControl.ItemTemplate>
+          <DataTemplate>
+           <Border Style="{StaticResource HubCard}" Padding="14,10,12,9" Margin="0,0,0,11">
+            <StackPanel>
+             <DockPanel>
+              <Button x:Name="LibraryDelete" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="删除" Foreground="{DynamicResource Danger}" ToolTip="删除项目，保留文件和任务"/>
+              <Button x:Name="LibraryRename" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="改名"/>
+              <CheckBox x:Name="LibraryEnabled" DockPanel.Dock="Right" Margin="12,0,10,0" FontSize="13" Content="允许查询" IsChecked="{Binding Allowed,Mode=OneWay}" VerticalAlignment="Center" ToolTip="只修改此项目的查询权限"/>
+              <Border Background="{DynamicResource Wash}" Width="30" Height="30" CornerRadius="8" Margin="0,0,9,0">
+               <Path Data="{StaticResource FolderOutline}" Width="18" Height="16" Stretch="Uniform" Stroke="{DynamicResource Accent}" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+              </Border>
+              <TextBlock x:Name="ProjectTitle" Style="{StaticResource HubCaption}" Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+             </DockPanel>
+             <TextBlock Text="{Binding Status}" Visibility="{Binding ShowStatus}" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+             <DockPanel Margin="0,7,0,0">
+              <Button x:Name="AddFolder" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="＋ 文件夹"/>
+              <Button x:Name="AddFile" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="＋ 文件"/>
+              <Button x:Name="ProjectRefresh" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowRefresh}" Content="刷新"/>
+              <Button x:Name="ProjectGit" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowGit}" Content="{Binding GitCaption}" ToolTip="管理本项目的钉钉姓名与 Git 账号"/>
+              <TextBlock Style="{StaticResource LibrarySection}" Text="{Binding SourceCount}"/>
+             </DockPanel>
+             <ItemsControl x:Name="ProjectSources" ItemsSource="{Binding Sources}">
+              <ItemsControl.ItemTemplate>
+               <DataTemplate>
+                <DockPanel Background="{DynamicResource Paper}" Margin="0,2,0,0" ToolTip="{Binding FullPath}">
+                 <Button x:Name="ProjectRemove" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Foreground="{DynamicResource Muted}" Content="解除绑定" ToolTip="只解除此来源，不删除原文件"/>
+                 <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource Accent}" StrokeThickness="1.25" StrokeLineJoin="Round" Margin="9,0,8,0" VerticalAlignment="Center">
+                  <Path.Style>
+                   <Style TargetType="Path">
+                    <Setter Property="Data" Value="{StaticResource FileOutline}"/>
+                    <Style.Triggers><DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter Property="Data" Value="{StaticResource FolderOutline}"/></DataTrigger></Style.Triggers>
+                   </Style>
+                  </Path.Style>
+                 </Path>
+                 <TextBlock x:Name="SourceTitle" Text="{Binding Title}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding FullPath}"/>
+                </DockPanel>
+               </DataTemplate>
+              </ItemsControl.ItemTemplate>
+             </ItemsControl>
+             <Border Style="{StaticResource HubLine}" Margin="0,7,0,4"/>
+             <DockPanel>
+              <Button x:Name="LinkProjectTask" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="关联已有"/>
+              <Button x:Name="NewProjectTask" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="＋ 新建"/>
+              <TextBlock Style="{StaticResource LibrarySection}" Text="{Binding TaskCount}"/>
+             </DockPanel>
+             <ItemsControl x:Name="ProjectTasks" ItemsSource="{Binding Tasks}">
+              <ItemsControl.ItemTemplate>
+               <DataTemplate>
+                <StackPanel Margin="0,2,0,0">
+                 <DockPanel>
+                  <Button x:Name="UnlinkProjectTask" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Foreground="{DynamicResource Muted}" Content="解除关联" ToolTip="保留任务和对话，清除此项目下的子任务资料绑定和快照"/>
+                  <Button x:Name="OpenProjectTask" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="{Binding OpenLabel}" ToolTip="打开并固定此项目下的子任务，供 AI 指令按需查询资料"/>
+                  <Button x:Name="BindMaterials" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Background="{DynamicResource Wash}" Content="绑定资料" ToolTip="为此子任务添加文件、文件夹或网页"/>
+                  <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8BD;" Foreground="{DynamicResource Accent}" Margin="9,0,8,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="ChildBadge" DockPanel.Dock="Right" Style="{StaticResource label}" Text="{Binding Badge}" Foreground="{DynamicResource Accent}" Margin="6,0,8,0"/>
+                  <TextBlock x:Name="ChildTitle" Text="{Binding Title}" ToolTip="{Binding Title}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                 </DockPanel>
+                 <StackPanel Orientation="Horizontal" Visibility="{Binding ShowRead}" Margin="32,1,0,2">
+                  <TextBlock x:Name="ChildReadStatus" Text="{Binding ReadStatus}" Style="{StaticResource label}" VerticalAlignment="Center"/>
+                  <Button x:Name="RevokeAutoRead" Style="{StaticResource LibraryAction}" Content="撤销授权" Visibility="{Binding ShowRevoke}" Margin="8,0,0,0" ToolTip="下次自动读取需重新确认。手动固定不受影响。"/>
+                 </StackPanel>
+                 <ItemsControl x:Name="ChildMaterials" ItemsSource="{Binding Materials}" Margin="16,0,0,0" AutomationProperties.Name="子任务资料">
+                  <ItemsControl.ItemTemplate>
+                   <DataTemplate>
+                    <Border BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Line}" Padding="12,2,0,2">
+                     <DockPanel ToolTip="{Binding Location}">
+                      <Button x:Name="RemoveMaterial" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Foreground="{DynamicResource Muted}" Content="解绑"/>
+                      <Button x:Name="ClearSnapshot" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowClear}" Content="清除快照"/>
+                      <Button x:Name="OpenTaskSite" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowOpen}" Content="打开网页"/>
+                      <Button x:Name="ViewTaskSnapshot" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowClear}" Content="{Binding ViewCaption}" ToolTip="打开任务概览、原文与图片。查看已保存的摘要不再调用 Codex。"/>
+                      <Border Background="{DynamicResource Paper}" CornerRadius="5" VerticalAlignment="Center" Width="50" Padding="0,3" Margin="0,0,9,0">
+                       <TextBlock Text="{Binding Kind}" Style="{StaticResource label}" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                      </Border>
+                      <StackPanel VerticalAlignment="Center">
+                       <TextBlock x:Name="MaterialLabel" Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding Location}"/>
+                       <TextBlock x:Name="MaterialStamp" Text="{Binding Stamp}" Style="{StaticResource label}" Visibility="{Binding ShowOpen}" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                     </DockPanel>
+                    </Border>
+                   </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                 </ItemsControl>
+                </StackPanel>
+               </DataTemplate>
+              </ItemsControl.ItemTemplate>
+             </ItemsControl>
+            </StackPanel>
+           </Border>
+          </DataTemplate>
+         </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Border Background="{DynamicResource Wash}" CornerRadius="11" Padding="14,11">
+         <TextBlock x:Name="LibraryHelp" Text="在允许的软件中使用 AI 指令时，项目名、来源标签和子任务名会发给 OpenAI 做匹配，无需固定。首次自动读取子任务资料前会询问。查询时按需发送快照摘要、原文、图片、Git 记录或代码差异。新项目默认允许查询，可单独关闭。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}"/>
         </Border>
        </StackPanel>
        <StackPanel x:Name="WorkspaceTopicPane" Visibility="Collapsed">
@@ -1085,11 +1438,8 @@
           <TextBlock Text="启用后，EEVEE 会将已确认的选词和主动提交的指令发给 OpenAI 归类，消耗 Codex 额度。普通打字不截图，地址栏只用指令文字。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,8,0,0"/>
           <StackPanel x:Name="TopicBody">
            <Border Style="{StaticResource HubLine}"/>
-           <Grid>
-            <CheckBox x:Name="TopicAll" Content="所有软件和网页" VerticalContentAlignment="Center"/>
-            <Button x:Name="TopicExclude" Content="＋ 排除软件" HorizontalAlignment="Right" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}" Padding="10,4" FontSize="13"/>
-           </Grid>
-           <WrapPanel x:Name="TopicBlocked" Margin="0,3,0,0"/>
+           <CheckBox x:Name="TopicAll" Content="归类所有未排除软件和网页的话题" VerticalContentAlignment="Center"/>
+           <TextBlock Text="此选项不会扩大项目查询权限。" Style="{StaticResource label}" Margin="23,5,0,0"/>
            <Border Style="{StaticResource HubLine}"/>
            <TextBlock x:Name="TopicNow" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis"/>
            <ComboBox x:Name="TopicPicker" Height="34" Padding="9,5" VerticalContentAlignment="Center" AutomationProperties.Name="查看近期和归档的话题"/>
@@ -1101,7 +1451,7 @@
             <Button x:Name="TopicKeep" Content="长期保留" Margin="6,0,0,0" Padding="9,5" FontSize="13"/>
             <Button x:Name="TopicArchive" Content="归档" Margin="6,0,0,0" Padding="9,5" FontSize="13"/>
             <Button x:Name="TopicCorrect" Content="修正" Margin="6,0,0,0" Padding="9,5" FontSize="13"/>
-            <Button x:Name="TopicDelete" Content="删除" Margin="6,0,0,0" Foreground="#9F432A" Padding="9,5" FontSize="13"/>
+            <Button x:Name="TopicDelete" Content="删除" Margin="6,0,0,0" Foreground="{DynamicResource Danger}" Padding="9,5" FontSize="13"/>
            </WrapPanel>
            <StackPanel x:Name="TopicEditBox" Visibility="Collapsed">
             <TextBox x:Name="TopicTitle" Style="{StaticResource field}" Margin="0,6,0,0" MaxLength="32" AutomationProperties.Name="话题名"/>
@@ -1128,17 +1478,23 @@
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
           <Grid>
-           <TextBlock x:Name="WorkAppsTitle" Text="允许使用任务记忆的软件" VerticalAlignment="Center" Style="{StaticResource HubCaption}"/>
+           <TextBlock x:Name="WorkAppsTitle" Text="允许使用的软件" VerticalAlignment="Center" Style="{StaticResource HubCaption}"/>
            <Button x:Name="WorkAddApp" FontSize="13" Content="＋ 添加软件" Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" HorizontalAlignment="Right" Padding="10,5"/>
           </Grid>
           <WrapPanel x:Name="WorkApps" Margin="0,10,0,6"/>
           <TextBlock x:Name="WorkAppsHelp" TextWrapping="Wrap" Style="{StaticResource label}" LineHeight="19"/>
+          <Border Style="{StaticResource HubLine}"/>
+          <DockPanel>
+           <Button x:Name="TopicExclude" DockPanel.Dock="Right" Content="＋ 排除软件" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}" Padding="10,4" FontSize="13"/>
+           <TextBlock Text="排除的软件不参与任务记忆和项目查询。" Style="{StaticResource label}" TextWrapping="Wrap"/>
+          </DockPanel>
+          <WrapPanel x:Name="TopicBlocked" Margin="0,3,0,0"/>
          </StackPanel>
         </Border>
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
           <TextBlock Text="数据与隐私" Style="{StaticResource HubCaption}"/>
-          <TextBlock Text="任务名、摘要、绑定路径和任务问答在本机加密保存。补全时参考摘要，指令可共享历史问答。解绑会移除关联的项目问答。暂停任务记忆会停止整理和文件引用。" FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,8,0,0"/>
+          <TextBlock Text="任务、项目路径、Git 账号绑定和问答在本机加密保存。关闭任务记忆可暂停整理和引用任务。如需停用项目资料，请单独关闭「项目查询」。" FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,8,0,0"/>
          </StackPanel>
         </Border>
        </StackPanel>
@@ -1156,7 +1512,7 @@
      <StackPanel Grid.Column="2"><TextBlock Text="完整表达" Margin="1,0,0,6" Style="{StaticResource label}"/><TextBox x:Name="NewText" MaxLength="240" Style="{StaticResource field}" AutomationProperties.Name="完整表达"/></StackPanel>
     </Grid>
     <Grid Margin="0,12,0,10">
-     <Button x:Name="Delete" HorizontalAlignment="Left" Content="删除选中项" Foreground="#A63925" IsEnabled="False"/>
+     <Button x:Name="Delete" HorizontalAlignment="Left" Content="删除选中项" Foreground="{DynamicResource Danger}" IsEnabled="False"/>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="NewEntry" Content="清空" Margin="0,0,6,0"/><Button x:Name="Save" Style="{StaticResource primary}" Content="保存词条"/></StackPanel>
     </Grid>
     <Border Height="1" Background="{DynamicResource Line}" Margin="0,5"/>
@@ -1174,7 +1530,7 @@
    <Border Name="HubFooter" Grid.Row="2" CornerRadius="0,0,17,0" Background="{DynamicResource HubSide}" Padding="20,11">
     <Grid>
      <TextBlock Text="在其他应用里唤起" x:Name="Note" FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" VerticalAlignment="Center" MaxWidth="350" HorizontalAlignment="Left"/>
-     <Border Background="White" HorizontalAlignment="Right" BorderBrush="{DynamicResource Line}" CornerRadius="5" BorderThickness="1" Padding="7,3"><TextBlock x:Name="Shortcut" FontFamily="Segoe UI" FontWeight="SemiBold" Text="" FontSize="12" Foreground="{DynamicResource Accent}"/></Border>
+     <Border Background="{DynamicResource Card}" HorizontalAlignment="Right" BorderBrush="{DynamicResource Line}" CornerRadius="5" BorderThickness="1" Padding="7,3"><TextBlock x:Name="Shortcut" FontFamily="Segoe UI" FontWeight="SemiBold" Text="" FontSize="12" Foreground="{DynamicResource Accent}"/></Border>
     </Grid>
    </Border>
    </Grid>

@@ -5,15 +5,17 @@ using System.Windows.Input;
 
 namespace EeveeIme {
   internal partial class PanelApp {
+    System.Action OpenTaskMemory;
     void InitHubWorkspace(){
-      var tabs=new[]{B("WorkspaceProjects"),B("WorkspaceTopics"),B("WorkspaceScope")};
-      var panes=new[]{"WorkspaceProjectPane","WorkspaceTopicPane","WorkspaceScopePane"};
+      var tabs=new[]{B("WorkspaceProjects"),B("WorkspaceTasks"),B("WorkspaceTopics"),B("WorkspaceScope")};
+      var panes=new[]{"WorkspaceProjectPane","WorkspaceTaskPane","WorkspaceTopicPane","WorkspaceScopePane"};
       var body=Get<ScrollViewer>("WorkspaceBody");
       int selected=-1;
       void Select(int next){
         if(next==selected)return;
         // Switching sections should keep drafts, but never leave a hidden
         // destructive action armed when the user comes back to the section.
+        CancelProjectDelete();
         if(deleteId!=null){deleteId=null;B("WorkDelete").Content="删除任务";}
         if(forgetId!=null){forgetId=null;B("WorkForget").Content="清空对话";}
         if(topicDelete!=null){topicDelete=null;B("TopicDelete").Content="删除";}
@@ -27,6 +29,7 @@ namespace EeveeIme {
           AutomationProperties.SetItemStatus(tabs[i],active?"已选择":"");
           Show(panes[i],active);
         }
+        Show("WorkStatus",next!=0);
         body.ScrollToTop();
       }
       for(int i=0;i<tabs.Length;i++){
@@ -42,8 +45,11 @@ namespace EeveeIme {
       }
       Select(0);
       Get<ScrollViewer>("TasksPage").IsVisibleChanged+=(s,e)=>{
-        if((bool)e.NewValue&&topicEdit==null){Select(0);body.ScrollToTop();}
+        if(!(bool)e.NewValue){CancelProjectDelete();return;}
+        if(topicEdit==null){Select(0);body.ScrollToTop();}
       };
+      OpenTaskMemory=()=>Select(1);
+      On("WorkingManage",OpenTaskMemory);
       On("TopicCorrect",()=>{
         if(!Visible("WorkspaceTopicPane")||!Visible("TopicEditBox"))return;
         Get<TextBox>("TopicTitle").Focus();

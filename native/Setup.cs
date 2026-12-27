@@ -13,7 +13,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.83.26.0")]
+[assembly:AssemblyVersion("2.95.0.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -47,7 +47,11 @@ static class Setup {
         foreach(var p in Process.GetProcessesByName("EEVEE-IME")){
             try{
                 if(p.SessionId==Process.GetCurrentProcess().SessionId&&
-                   String.Equals(p.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase))return p;
+                   String.Equals(p.MainModule.FileName,app,StringComparison.OrdinalIgnoreCase)){
+                    if(System.Threading.EventWaitHandle.TryOpenExisting(@"Local\EEVEE.TerminalHost."+p.Id,out var marker))
+                        marker.Dispose();
+                    else return p;
+                }
             }catch{}
             p.Dispose();
         }

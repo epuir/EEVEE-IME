@@ -83,7 +83,7 @@ namespace EeveeIme {
         Func<TerminalOption,string> run,Func<TerminalOption,string> favorite,
         Func<TerminalOption,bool> isFavorite,Action openCenter,
         Action<string> copyText,Func<Window,TerminalOption,string,bool> confirm,string sampleHint=null){
-      if(choices==null||choices.Count<1||choices.Count>5)throw new ArgumentException(nameof(choices));
+      if(choices==null||choices.Count<1)throw new ArgumentException(nameof(choices));
       var work=SystemParameters.WorkArea;
       double width=Math.Min(880,work.Width-20),height=Math.Min(684,work.Height-20);
       var window=new Window{
@@ -93,6 +93,8 @@ namespace EeveeIme {
         Foreground=SkinUI.Ink,FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14
       };
       window.SetResourceReference(Window.IconProperty,"SkinIcon");
+      foreach(var type in new[]{typeof(ComboBox),typeof(ComboBoxItem),typeof(ScrollBar)})
+        if(Application.Current?.MainWindow?.TryFindResource(type) is Style style)window.Resources[type]=style;
       InputMethod.SetIsInputMethodEnabled(window,false);
       NameScope.SetNameScope(window,new NameScope());
       void Register(string name,FrameworkElement element){
@@ -117,23 +119,42 @@ namespace EeveeIme {
       var title=Label("",18,SkinUI.Ink);title.FontWeight=FontWeights.SemiBold;
       headings.Children.Add(title);
       var summary=Label("",13,SkinUI.Accent);Register("ScriptSummary",summary);headings.Children.Add(summary);
-      var strip=new UniformGrid{Columns=choices.Count,Rows=1,Margin=new Thickness(-3,0,-3,9)};
-      if(choices.Count>1)Place(strip,Dock.Top);
-      var options=new Button[choices.Count];
+      // Keep one global selection, with the same page-local keys as the IME.
+      // The script body has its own, independent page per revision.
+      const int pageSize=CommandChoice.PageSize;
+      int pageCount=(choices.Count-1)/pageSize+1;
+      var selector=new StackPanel{Background=Brushes.Transparent};
+      if(choices.Count>1)Place(selector,Dock.Top);
+      var pager=new DockPanel{Margin=new Thickness(0,0,0,6)};
+      if(pageCount>1)selector.Children.Add(pager);
+      var arrows=new StackPanel{Orientation=Orientation.Horizontal};
+      DockPanel.SetDock(arrows,Dock.Right);pager.Children.Add(arrows);
+      var back=Add(arrows,"PreviousOptions","上一页");var forward=Add(arrows,"NextOptions","下一页");
+      back.Padding=forward.Padding=new Thickness(10,4,10,4);
+      back.ToolTip="上一页方案 (PgUp)";forward.ToolTip="下一页方案 (PgDn)";
+      var position=Label("",13,SkinUI.Accent);Register("OptionPosition",position);
+      pager.Children.Add(position);
+      var hints=Label("1–5 选择  ·  ↑↓ 切换  ·  PgUp / PgDn 翻页",12,SkinUI.Muted);
+      hints.Margin=new Thickness(14,0,0,0);hints.ToolTip=hints.Text;pager.Children.Add(hints);
+      var options=new Button[Math.Min(choices.Count,pageSize)];
+      var labels=new TextBlock[options.Length];
+      var strip=new UniformGrid{Columns=options.Length,Rows=1,Margin=new Thickness(-3,0,-3,9)};
+      selector.Children.Add(strip);
       var entries=new Choice[choices.Count];
       for(int i=0;i<choices.Count;i++){
         var option=choices[i];
         var caption=Caption(option.Name,i+1);
         entries[i]=new Choice{Label=caption};entries[i].History.Add(new Revision(option));
+      }
+      for(int i=0;i<options.Length;i++){
         var content=new DockPanel();
         var badge=Label((i+1).ToString(),12,SkinUI.Accent);badge.TextAlignment=TextAlignment.Center;
-        content.Children.Add(new Border{Background=Brushes.White,Width=21,Height=21,
+        content.Children.Add(new Border{Background=SkinUI.Card,Width=21,Height=21,
           CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,6,0),Child=badge});
-        content.Children.Add(Label(caption,13,SkinUI.Ink));
-        var choice=Add(strip,"ScriptOption"+(i+1),caption);
+        labels[i]=Label("",13,SkinUI.Ink);content.Children.Add(labels[i]);
+        var choice=Add(strip,"ScriptOption"+(i+1),"");
         choice.Content=content;choice.Margin=new Thickness(3,0,3,0);choice.Padding=new Thickness(8,6,8,6);
-        choice.ToolTip=caption+"  ·  按 "+(i+1)+" 切换";
-        AutomationProperties.SetName(choice,"方案 "+(i+1)+" "+caption);options[i]=choice;
+        options[i]=choice;
       }
       var tools=new DockPanel{Margin=new Thickness(0,0,0,6)};Place(tools,Dock.Top);
       var history=new ComboBox{MinWidth=118,Margin=new Thickness(0,2,10,2),Padding=new Thickness(8,4,8,4),
@@ -141,7 +162,8 @@ namespace EeveeIme {
       AutomationProperties.SetName(history,"脚本版本");
       Register("ScriptVersion",history);tools.Children.Add(history);
       var nav=new StackPanel{Orientation=Orientation.Horizontal};DockPanel.SetDock(nav,Dock.Right);tools.Children.Add(nav);
-      var previous=Add(nav,"PreviousPage","上一页");var next=Add(nav,"NextPage","下一页");
+      var previous=Add(nav,"PreviousPage",pageCount>1?"上页正文":"上一页");
+      var next=Add(nav,"NextPage",pageCount>1?"下页正文":"下一页");
       previous.Padding=next.Padding=new Thickness(10,5,10,5);
       var location=Label("",13,SkinUI.Muted);tools.Children.Add(location);
       var footer=new StackPanel{Margin=new Thickness(0,9,0,0)};Place(footer,Dock.Bottom);
@@ -166,9 +188,10 @@ namespace EeveeIme {
         VerticalScrollBarVisibility=ScrollBarVisibility.Auto
       };
       Register("PreviewText",box);AutomationProperties.SetName(box,"脚本正文");
-      main.Children.Add(new Border{Background=Brushes.White,Child=box,CornerRadius=new CornerRadius(9),
+      main.Children.Add(new Border{Background=SkinUI.Card,Child=box,CornerRadius=new CornerRadius(9),
         Padding=new Thickness(10,8,6,8),BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border});
       int index=0;
+      int First()=>index/pageSize*pageSize;
       Choice current=entries[0];
       TerminalOption Item()=>current.Current.Item;
       bool changing=false,closed=false,confirming=false;
@@ -186,7 +209,7 @@ namespace EeveeIme {
         box.Text=version.Item.Text.Substring(offsets[page],offsets[page+1]-offsets[page]);
         box.Select(0,0);box.ScrollToHome();selection.IsEnabled=false;
         previous.IsEnabled=page>0;next.IsEnabled=page+2<offsets.Count;
-        location.Text="第 "+(page+1)+" / "+(offsets.Count-1)+" 页  ·  "+
+        location.Text="正文第 "+(page+1)+" / "+(offsets.Count-1)+" 页  ·  "+
           (offsets[page]+1).ToString("N0")+" – "+offsets[page+1].ToString("N0");
         location.ToolTip=location.Text;
       }
@@ -194,7 +217,8 @@ namespace EeveeIme {
         var item=Item();
         bool idle=Idle(),saved=item.Ready&&isFavorite(item);
         history.IsEnabled=idle&&current.History.Count>1;
-        strip.IsEnabled=idle;
+        selector.IsEnabled=idle;
+        back.IsEnabled=index>=pageSize;forward.IsEnabled=First()+pageSize<entries.Length;
         launch.IsEnabled=idle&&item.Ready;
         star.IsEnabled=idle&&item.Ready&&!saved;star.Content=saved?"已收藏":"收藏";
         fix.Content=pending==null?"一键修复":"取消修复";
@@ -213,13 +237,23 @@ namespace EeveeIme {
         }
         history.SelectedIndex=version;
         history.Visibility=current.History.Count>1?Visibility.Visible:Visibility.Collapsed;
+        position.Text="方案 "+(index+1)+" / "+entries.Length+"  ·  第 "+(index/pageSize+1)+" / "+pageCount+" 页";
+        bool refocus=strip.IsKeyboardFocusWithin;
         for(int i=0;i<options.Length;i++){
           var button=options[i];
-          button.Background=i==index?SkinUI.Selected:SkinUI.Soft;
-          button.BorderBrush=i==index?SkinUI.Accent:Brushes.Transparent;
-          button.FontWeight=i==index?FontWeights.SemiBold:FontWeights.Normal;
-          AutomationProperties.SetItemStatus(button,i==index?"已选中":"");
+          int target=First()+i;
+          button.Visibility=target<entries.Length?Visibility.Visible:Visibility.Collapsed;
+          if(target>=entries.Length)continue;
+          string caption=entries[target].Label;
+          labels[i].Text=caption;
+          button.ToolTip=caption+"  ·  按 "+(i+1)+" 切换";
+          AutomationProperties.SetName(button,"方案 "+(target+1)+" "+caption);
+          button.Background=target==index?SkinUI.Selected:SkinUI.Soft;
+          button.BorderBrush=target==index?SkinUI.Accent:Brushes.Transparent;
+          button.FontWeight=target==index?FontWeights.SemiBold:FontWeights.Normal;
+          AutomationProperties.SetItemStatus(button,target==index?"已选中":"");
         }
+        if(refocus)options[index%pageSize].Focus();
         title.Text="终端脚本预览  ·  "+current.Label;title.ToolTip=current.Label;
         summary.Text=item.Host+"  ·  "+item.Text.Length.ToString("N0")+" 个字符  ·  "+(item.Ready?"已通过校验":"校验未通过");
         DisplayPage(current.Current.Page);
@@ -227,16 +261,38 @@ namespace EeveeIme {
         Refresh();
         changing=false;
       }
-      for(int i=0;i<options.Length;i++){
-        int target=i;
-        options[i].Click+=(s,e)=>Select(target,entries[target].Version);
+      void Choose(int target){
+        if(target<0||target>=entries.Length||target==index)return;
+        Select(target,entries[target].Version);
       }
+      for(int i=0;i<options.Length;i++){
+        int slot=i;
+        options[i].Click+=(s,e)=>Choose(First()+slot);
+      }
+      back.Click+=(s,e)=>Choose(First()-pageSize);
+      forward.Click+=(s,e)=>Choose(First()+pageSize);
+      int wheel=0;
+      selector.PreviewMouseWheel+=(s,e)=>{
+        if(!Idle()||pageCount<=1||Keyboard.Modifiers!=ModifierKeys.None)return;
+        wheel+=e.Delta;
+        int delta=wheel/Mouse.MouseWheelDeltaForOneLine;
+        wheel%=Mouse.MouseWheelDeltaForOneLine;
+        int target=Math.Max(0,Math.Min(pageCount-1,index/pageSize-delta));
+        if(target!=index/pageSize)Choose(target*pageSize);
+        e.Handled=true;
+      };
       history.SelectionChanged+=(s,e)=>{if(!changing&&history.SelectedIndex>=0)Select(index,history.SelectedIndex);};
       window.PreviewKeyDown+=(s,e)=>{
-        if(!Idle()||Keyboard.Modifiers!=ModifierKeys.None||history.IsDropDownOpen)return;
+        if(!Idle()||entries.Length<2||Keyboard.Modifiers!=ModifierKeys.None||history.IsDropDownOpen||
+           history.IsKeyboardFocusWithin||box.IsKeyboardFocusWithin||e.OriginalSource==history||e.OriginalSource==box)return;
         int key=(int)e.Key;
         int n=key>=(int)Key.NumPad1&&key<=(int)Key.NumPad5?key-(int)Key.NumPad1:key-(int)Key.D1;
-        if(n>=0&&n<entries.Length){Select(n,entries[n].Version);e.Handled=true;}
+        if(n>=0&&n<pageSize)Choose(First()+n);
+        else if(pageCount>1&&(e.Key==Key.PageUp||e.Key==Key.PageDown))Choose(First()+(e.Key==Key.PageUp?-pageSize:pageSize));
+        else if(e.Key==Key.Left||e.Key==Key.Up)Choose(index>0?index-1:entries.Length-1);
+        else if(e.Key==Key.Right||e.Key==Key.Down)Choose((index+1)%entries.Length);
+        else return;
+        e.Handled=true;
       };
       previous.Click+=(s,e)=>DisplayPage(current.Current.Page-1);
       next.Click+=(s,e)=>DisplayPage(current.Current.Page+1);

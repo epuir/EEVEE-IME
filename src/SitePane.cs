@@ -66,13 +66,15 @@ namespace EeveeIme {
       body.Children.Add(new TextBlock{Text=message,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(22),
         Foreground=SkinUI.Muted,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
     }
+    internal static void EnsureLoader(){
+      if(configured)return;
+      CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runtime"));
+      configured=true;
+    }
     async void Start(){
       if(view!=null||disposed)return;
       try{
-        if(!configured){
-          CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runtime"));
-          configured=true;
-        }
+        EnsureLoader();
         if((File.GetAttributes(Path.GetDirectoryName(directory))&FileAttributes.ReparsePoint)!=0)throw new IOException();
         Directory.CreateDirectory(directory);
         if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new IOException();

@@ -112,7 +112,7 @@ struct WritingDraft {
   bool replacing=false,hasParentText=false;
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
-  bool active=false,codex=false,canAttach=false,attach=false;
+  bool active=false,codex=false,omitWindow=false,attach=false;
   bool directInput=false; // Each command starts in pinyin, independent of the host.
   DraftPictures pictures;
   bool choosingPictures=false;
@@ -120,14 +120,14 @@ struct WritingDraft {
     return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
   }
   RECT addPicture={},removePicture[DraftPictures::limit]={};
-  // Follow-ups keep the choice, never the snapshot. Only the broker reads
-  // the terminal. Send its opaque reference, not the preview, with a draft.
-  static constexpr int terminalButton=220,terminalToggle=223,terminalRetry=224;
-  static constexpr int terminalRow=35,terminalInfoRow=33,terminalPanel=118;
+  // The AI settings own both preferences. Only the broker reads the terminal.
+  // Send its single-use opaque reference, never the preview, with a draft.
+  static constexpr int terminalToggle=223,terminalRetry=224;
+  static constexpr int terminalInfoRow=33,terminalPanel=118;
   static constexpr size_t terminalLimit=8000;
   bool terminalContext=false;
   int terminalMode=0;
-  RECT terminalButtons[3]={},terminalToggleBox={},terminalRetryBox={},terminalView={};
+  RECT terminalToggleBox={},terminalRetryBox={},terminalView={};
   bool terminalReading=false,terminalMasked=false,terminalExpanded=false;
   wstring terminalText,terminalError,terminalToken;
   int terminalOffset=0,terminalMaxOffset=0,terminalWidth=0,terminalLine=0;
@@ -167,13 +167,24 @@ struct WritingDraft {
   bool terminalControls()const{
     return terminalContext&&active&&codex&&!nested()&&field==L'd'&&!navigation&&!editPending&&answer.empty();
   }
+  bool previewMode()const{return terminalControls()&&terminalMode==1;}
+  bool showTerminalPanel()const{
+    return previewMode()&&(terminalReading||terminalReady()||!terminalError.empty());
+  }
   bool showTerminalText()const{
-    return terminalMode==1&&terminalExpanded&&!floating&&terminalReady();
+    return previewMode()&&terminalExpanded&&!floating&&terminalReady();
+  }
+  bool applyInputSettings(bool screen,int mode){
+    bool next=screen&&active&&codex&&!navigation&&field!=L'u'&&!omitWindow&&pictures.empty();
+    if(!terminalControls())mode=0;
+    if(next==attach&&mode==terminalMode)return false;
+    if(mode!=terminalMode)resetTerminal();
+    attach=next;terminalMode=mode;return true;
   }
   wstring terminalSuffix()const{
     if(!terminalControls()||!terminalMode)return {};
-    if(terminalMode==1&&terminalToken.size()==32)return L"\t@term:1:"+terminalToken;
-    return terminalMode==1?L"\t@term:1":L"\t@term:0";
+    if(terminalMode==2)return L"\t@term:0";
+    return terminalReady()?L"\t@term:1:"+terminalToken:wstring();
   }
   CommandEffort effort;
   wchar_t field=L'd'; // TSF purpose only, never the field value or URL
@@ -238,7 +249,7 @@ struct WritingDraft {
        turn.size()!=32||!turnAt(turn,0)||!addressValue(answer))return -1;
     if(picks.rows.empty())return 0;
     int i=picks.current;
-    return i>=0&&i<5&&i<int(picks.rows.size())&&picks.rows[i].value==answer?i:-1;
+    return i>=0&&i<int(picks.rows.size())&&picks.rows[i].value==answer?i:-1;
   }
   wstring addressReceipt(const wstring& value)const{
     int index=navigation&&value==answer?addressRow():-1;
@@ -249,6 +260,8 @@ struct WritingDraft {
   // address frame. This shortcut never grants permission to edit the host.
   // Both actions are mouse only. Candidate hits occupy 10 through 14.
   static constexpr int generateButton=9,joinButton=15,pageRow=38;
+  static constexpr int prevChoices=16,nextChoices=17,pagerHeight=34;
+  RECT prevChoiceBox={},nextChoiceBox={},choiceArea={};
   static constexpr int maxSites=5,siteButton=20,clearSitesButton=25;
   struct Site {wstring turn,value;int index;};
   vector<Site> selection;
@@ -258,13 +271,22 @@ struct WritingDraft {
   static bool pageFrame(const wstring& wire){
     if((wire.rfind(L"iZ\t",0)!=0&&wire.rfind(L"iw\t",0)!=0)||!turnAt(wire,3))return false;
     if(wire.size()==35)return true; // older clients selected in the helper
-    if(wire[35]!=L'\t'||wire.size()<(wire[1]==L'Z'?102u:69u)||
-       wire.size()>36+33*maxSites||(wire.size()-36)%33)return false;
-    for(size_t i=36;i<wire.size();i+=33){
-      if(!turnAt(wire,i)||wire[i+32]<L'0'||wire[i+32]>L'4')return false;
-      for(size_t j=36;j<i;j+=33)if(!wire.compare(i,33,wire,j,33))return false;
+    if(wire[35]!=L'\t'||wire.size()<=36)return false;
+    bool wide=wire[36]==L'@',required=false;
+    size_t start=wide?37:36,stride=wide?36:33,count=(wire.size()-start)/stride;
+    if(count<(wire[1]==L'Z'?2u:1u)||count>maxSites||(wire.size()-start)%stride)return false;
+    for(size_t i=start;i<wire.size();i+=stride){
+      if(!turnAt(wire,i))return false;
+      int index=0;
+      for(size_t n=i+32;n<i+stride;++n){
+        if(wire[n]<L'0'||wire[n]>L'9')return false;
+        index=index*10+wire[n]-L'0';
+      }
+      if(index>=CommandChoices::maxRows)return false;
+      if(index>=maxSites)required=true;
+      for(size_t j=start;j<i;j+=stride)if(!wire.compare(i,stride,wire,j,stride))return false;
     }
-    return true;
+    return required==wide;
   }
   bool canMakePage()const{
     return (navigation||dialogue.rfind(L"网址 · ",0)==0)&&
@@ -275,9 +297,9 @@ struct WritingDraft {
   bool siteChecked(const wstring& url)const{
     return any_of(selection.begin(),selection.end(),[&](const Site& site){return site.value==url;});
   }
-  bool toggleSite(int index){
-    if(!pageRequest.empty()||!canMakePage()||index<0||index>=maxSites||
-       index>=(picks.rows.empty()?1:int(picks.rows.size())))return false;
+  bool toggleSite(int slot){
+    int index=picks.rows.empty()?(slot==0?0:-1):picks.atSlot(slot);
+    if(!pageRequest.empty()||!canMakePage()||index<0)return false;
     const auto& url=picks.rows.empty()?answer:picks.rows[index].value;
     if(!addressValue(url))return false;
     auto it=find_if(selection.begin(),selection.end(),[&](const Site& site){return site.value==url;});
@@ -288,10 +310,13 @@ struct WritingDraft {
   }
   wstring selectionFrame()const{
     if(selection.size()>maxSites)return {};
-    wstring refs;
+    bool wide=any_of(selection.begin(),selection.end(),[](const Site& site){return site.index>=maxSites;});
+    wstring refs=wide?L"@":L"";
     for(const auto& site:selection){
-      if(site.turn.size()!=32||!turnAt(site.turn,0)||site.index<0||site.index>=maxSites)return {};
-      refs+=site.turn;refs+=wchar_t(L'0'+site.index);
+      if(site.turn.size()!=32||!turnAt(site.turn,0)||site.index<0||site.index>=CommandChoices::maxRows)return {};
+      refs+=site.turn;
+      if(wide)refs+=to_wstring(10000+site.index).substr(1);
+      else refs+=wchar_t(L'0'+site.index);
     }
     return refs;
   }
@@ -325,7 +350,8 @@ struct WritingDraft {
   bool chatOnly=false;
   bool following()const{return !previous.answer.empty();}
   int offset=0,maxOffset=0,step=0,pressed=0;
-  RECT action={},back={},attachment={},closeBox={},copyBox={};
+  static constexpr int settingsButton=225;
+  RECT action={},back={},settingsBox={},closeBox={},copyBox={};
   bool floating=false,parked=false,moving=false,positioned=false,dragged=false;
   POINT position={},grab={};
   bool copy(HWND owner,bool selectionOnly=false)const{
@@ -411,19 +437,21 @@ struct WritingDraft {
       PtInRect(&childLessBox,pt)?literalLess:0;
     if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:
       !editLaunch.empty()&&PtInRect(&copyBox,pt)?5:0;
+    if(PtInRect(&settingsBox,pt))return settingsButton;
     if(acceptsPictures()){
       if(PtInRect(&addPicture,pt))return DraftPictures::addButton;
       for(int i=0;i<int(pictures.items.size());++i)
         if(PtInRect(&removePicture[i],pt))return DraftPictures::removeButton+i;
     }
-    if(terminalControls()&&!floating){
-      for(int i=0;i<3;++i)if(PtInRect(&terminalButtons[i],pt))return terminalButton+i;
-      if(terminalMode==1&&!terminalReading){
-        if(terminalReady()&&PtInRect(&terminalToggleBox,pt))return terminalToggle;
-        if(PtInRect(&terminalRetryBox,pt))return terminalRetry;
-      }
+    if(previewMode()&&!floating&&!terminalReading){
+      if(terminalReady()&&PtInRect(&terminalToggleBox,pt))return terminalToggle;
+      if(PtInRect(&terminalRetryBox,pt))return terminalRetry;
     }
     if(codex&&answer.empty()&&!floating)if(int choice=effort.hit(pt))return choice;
+    if(picks.paged()){
+      if(PtInRect(&prevChoiceBox,pt))return prevChoices;
+      if(PtInRect(&nextChoiceBox,pt))return nextChoices;
+    }
     if(pageRequest.empty()){
       for(int i=0;i<maxSites;i++)if(PtInRect(&siteBoxes[i],pt)&&canMakePage())return siteButton+i;
       if(!selection.empty()&&PtInRect(&clearSitesBox,pt)&&canMakePage())return clearSitesButton;
@@ -433,7 +461,7 @@ struct WritingDraft {
     if(canReject()&&PtInRect(&rejectBox,pt))return 8;
     int row=picks.rowAt(pt);
     if(row>=0)return 10+row;
-    return PtInRect(&closeBox,pt)?4:PtInRect(&chatBox,pt)?7:PtInRect(&follow,pt)?6:PtInRect(&copyBox,pt)?5:PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&attachment,pt)?3:0;
+    return PtInRect(&closeBox,pt)?4:PtInRect(&chatBox,pt)?7:PtInRect(&follow,pt)?6:PtInRect(&copyBox,pt)?5:PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:0;
   }
   void scroll(int amount){
     offset=max(0,min(maxOffset,offset+amount));
@@ -670,12 +698,10 @@ struct WritingDraft {
     }
     const bool pages=canMakePage();
     int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
-    if(!picks.rows.empty())return extra+94+36*int(picks.rows.size())+(picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
+    if(!picks.rows.empty())return extra+94+36*picks.visible()+(picks.paged()?pagerHeight:0)+
+      (picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
     if(answer.empty()){
-      if(terminalControls()){
-        extra+=terminalRow;
-        if(terminalMode==1)extra+=terminalInfoRow+(showTerminalText()?terminalPanel:0);
-      }
+      if(showTerminalPanel())extra+=terminalInfoRow+(showTerminalText()?terminalPanel:0);
       return extra+(!pictures.empty()&&acceptsPictures()?58:0)+
         (body.size()>38?216:154)+(effort.expanded?CommandEffort::rowHeight:0);
     }
@@ -694,8 +720,9 @@ struct WritingDraft {
   void drawEdit(SkinBuffer& canvas,Text text,Font font,Px px,int width,int height,const wstring& notice){
     const bool removing=editReplacement.empty();
     const auto& skin=canvas.skin;
-    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),red=RGB(153,53,32),green=RGB(53,95,50);
-    follow=chatBox=copyBox=attachment=rejectBox=action=back={};
+    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),
+                   red=skin.errorText(RGB(153,53,32)),green=skin.successText(RGB(53,95,50));
+    follow=chatBox=copyBox=rejectBox=action=back={};
     text(removing?L"删除预览":L"替换预览",40,0,width-40,42,16,ink,700);
     if(width>=300){
       canvas.panel({px(120),px(8),px(228),px(34)},px(9),skin.soft(0xF6E9D6));
@@ -752,7 +779,8 @@ struct WritingDraft {
     if(visible&&!editFailed){
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),floating?skin.accent(0x8C582E):removing?0xAC4128:skin.accent(0x9D471F));
-      text(floating?L"回原窗口":removing?L"确认删除":L"确认替换",width-122,y,width-12,33,14,RGB(255,255,255),600,true);
+      text(floating?L"回原窗口":removing?L"确认删除":L"确认替换",width-122,y,width-12,33,14,
+           removing&&!floating?RGB(255,255,255):skin.onAccent(),600,true);
     }
     int cancelAt=width-(IsRectEmpty(&action)?86:204);
     back={px(cancelAt),px(y),px(cancelAt+74),px(y+33)};
@@ -789,7 +817,7 @@ struct WritingDraft {
     auto button=[&](RECT& box,int x,int right,const wstring& label,bool primary=false){
       box={px(x),px(y),px(right),px(y+33)};
       canvas.panel(box,px(9),primary?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
-      text(label,x+3,y,right-3,33,14,primary?RGB(255,255,255):ink,primary?600:500,true);
+      text(label,x+3,y,right-3,33,14,primary?skin.onAccent():ink,primary?600:500,true);
     };
     auto caption=[&](const wchar_t* title,Shortcut id,int span){
       auto key=shortcuts.label(id);
@@ -845,21 +873,6 @@ struct WritingDraft {
     const auto& skin=canvas.skin;
     const auto accent=skin.label(RGB(142,65,28)),muted=skin.label(RGB(123,82,54));
     const bool locked=waiting||floating;
-    text(locked?L"已锁定":L"终端文本",17,top,83,28,13,locked?RGB(94,99,101):muted,600);
-    const wchar_t* choices[]={L"自动判断",L"本次读取",L"本次不读"};
-    int span=width-99;
-    for(int i=0;i<3;++i){
-      int left=87+i*span/3,right=87+(i+1)*span/3-3;
-      RECT area={px(left),px(top),px(right),px(top+28)};
-      if(!locked)terminalButtons[i]=area;
-      bool selected=i==terminalMode;
-      DWORD fill=locked?(selected?0x6B7074:0xEBEDEC):(selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
-      canvas.panel(area,px(8),fill);
-      text(choices[i],left,top,right,28,width>=355?13:11,
-           selected?RGB(255,255,255):locked?RGB(94,99,101):skin.ink(),selected?700:500,true);
-    }
-    top+=terminalRow;
-    if(terminalMode!=1)return top;
     const bool ok=terminalReady();
     int right=width-12;
     auto button=[&](RECT& box,const wchar_t* label,int size){
@@ -869,9 +882,9 @@ struct WritingDraft {
       text(label,left,top,right,26,12,accent,600,true);
       right=left-6;
     };
-    if(!locked&&!terminalReading){
+    if(!locked&&ok){
       button(terminalRetryBox,L"重新读取",72);
-      if(ok)button(terminalToggleBox,terminalExpanded?L"收起":L"预览",54);
+      button(terminalToggleBox,terminalExpanded?L"收起":L"预览",54);
     }
     wstring status;
     if(ok){
@@ -885,7 +898,7 @@ struct WritingDraft {
     }else if(waiting)status=L"正在处理终端文本…";
     else if(terminalReading)status=L"正在读取终端文本…";
     else status=terminalError.empty()?L"请重新读取终端文本":terminalError;
-    text(status,17,top,right,26,13,ok||terminalReading||waiting?muted:RGB(161,57,30),500);
+    text(status,17,top,right,26,13,ok||terminalReading||waiting?muted:skin.errorText(RGB(161,57,30)),500);
     top+=terminalInfoRow;
     if(!locked&&showTerminalText()){
       // Let the panel shrink before the editor on small work areas.
@@ -907,13 +920,14 @@ struct WritingDraft {
     HDC dc=canvas.dc;
     const bool ready=!answer.empty();
     const bool enteringDraft=IsRectEmpty(&draftView);
-    draftView=generateBox=joinBox=clearSitesBox=addPicture={};
+    draftView=generateBox=joinBox=clearSitesBox=addPicture=settingsBox={};
+    prevChoiceBox=nextChoiceBox=choiceArea={};
     for(auto& box:removePicture)box={};
     terminalToggleBox=terminalRetryBox=terminalView={};
-    for(auto& box:terminalButtons)box={};
     for(auto& box:siteBoxes)box={};
     const auto& skin=canvas.skin;
-    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),accent=skin.label(RGB(142,65,28)),green=RGB(64,98,49);
+    const COLORREF ink=skin.ink(),muted=skin.label(RGB(123,82,54)),accent=skin.label(RGB(142,65,28)),
+                   green=skin.successText(RGB(64,98,49));
     canvas.panel(rect,0,skin.border());
     RECT inner=rect;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
     canvas.panel(inner,px(12),skin.paper(),skin.wash());
@@ -921,12 +935,12 @@ struct WritingDraft {
     if(childPending){art={};drawChildPrompt(canvas,text,px,width,height,shortcuts);return;}
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
     const bool chooseEffort=codex&&!waiting&&!ready&&!floating;
-    const auto source=ready&&dialogue.rfind(L"终端文本",0)==0?L"已读终端文本":
-      ready&&dialogue.rfind(L"终端截图",0)==0?L"已附终端截图":
-      ready&&dialogue.rfind(L"未读到终端",0)==0?L"未读到终端":nullptr;
-    const bool showCapture=canAttach||source;
-    const int shift=chooseEffort?23:0;
-    int titleEnd=width-(showCapture?265:132)-shift;
+    // Anchor Settings next to Close, including during generation and preview.
+    // Allocate the other controls from the right so their hit areas never overlap.
+    const bool iconOnly=width<448,shortModel=width<375;
+    const int settingsRight=width-42,settingsLeft=settingsRight-(iconOnly?30:56);
+    const int modelRight=settingsLeft-8,modelLeft=modelRight-(chooseEffort?(shortModel?62:98):(shortModel?52:76));
+    const int titleEnd=modelLeft-8;
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
       auto level=L"第 "+to_wstring(depth)+L" 层";
@@ -938,45 +952,33 @@ struct WritingDraft {
       }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
     }else text(picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
-    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&width>=(showCapture?480:355)&&
+    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&titleEnd>=(ready?206:160)&&
                      (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
-    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&width>=(showCapture?464:340)){
-      int x=offer?109:119,r=offer?153:191;
+    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&titleEnd>=150){
+      int x=109,r=offer?150:min(191,titleEnd);
       follow={px(x),px(8),px(r),px(34)};
       canvas.panel(follow,px(9),skin.selected(0xFCE4BA));
-      text(offer?L"追问":L"＋ 追问",x,8,r,26,13,accent,600,true);
+      text(r-x<58?L"追问":L"＋ 追问",x,8,r,26,13,accent,600,true);
     }
     if(offer){
-      int x=ready?159:110,r=ready?215:184;
+      int x=ready?156:110,r=ready?206:min(184,titleEnd);
       chatBox={px(x),px(8),px(r),px(34)};
       canvas.panel(chatBox,px(9),chatOnly?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
-      text(ready?L"转聊天":chatOnly?L"✓ 聊天":L"聊天",x,8,r,26,13,chatOnly?RGB(255,255,255):accent,600,true);
+      text(ready?L"转聊天":chatOnly?L"✓ 聊天":L"聊天",x,8,r,26,13,chatOnly?skin.onAccent():accent,600,true);
     }
     closeBox={px(width-38),px(5),px(width-6),px(36)};
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
-    attachment={};
-    if(showCapture){
-      const int end=width-shift;
-      RECT area={px(end-257),px(8),px(end-131),px(33)};
-      const bool terminalOnly=terminalControls()&&terminalMode==1;
-      bool editable=!terminalOnly&&!navigation&&!waiting&&!ready&&!floating;
-      if(editable)attachment=area;
-      canvas.panel(area,px(9),attach&&!terminalOnly?skin.selected(0xFCE4BA):skin.soft(0xF1EDE5));
-      if(editable){
-        canvas.panel({px(end-249),px(13),px(end-223),px(28)},px(8),attach?skin.accent(0xB75920):0x9B9289);
-        int pos=end-(attach?236:247);
-        canvas.panel({px(pos),px(15),px(pos+11),px(26)},px(6),0xFFFFFF);
-      }
-      text(terminalOnly?L"本次不截窗口":source?source:attach?(ready?L"已附整窗截图":L"附整窗截图"):pictures.empty()&&!terminalControls()?L"仅文字":L"不截窗口",
-           end-(editable?219:257),8,end-131,25,12,attach&&!terminalOnly?accent:muted,600,true);
-    }
-    RECT model={px(width-123-shift),px(8),px(width-41),px(33)};
-    canvas.panel(model,px(9),0xEAF0DF);
+    settingsBox={px(settingsLeft),px(8),px(settingsRight),px(34)};
+    canvas.panel(settingsBox,px(9),pressed==settingsButton?skin.selected(0xFCE4BA):skin.soft(0xF6E9D6));
+    text(L"\xE713",settingsLeft+(iconOnly?0:3),8,iconOnly?settingsRight:settingsLeft+23,26,14,accent,400,true,L"Segoe MDL2 Assets");
+    if(!iconOnly)text(L"设置",settingsLeft+23,8,settingsRight-3,26,12,accent,600,true);
+    RECT model={px(modelLeft),px(8),px(modelRight),px(34)};
+    canvas.panel(model,px(9),skin.dark()?0x1B382E:0xEAF0DF);
     effort.chip=chooseEffort?model:RECT{};
     if(chooseEffort){
-      text(wstring(L"Codex  ")+CommandEffort::label(effort.choice),width-144,8,width-58,25,12,green,600,true);
-      text(effort.expanded?L"\uE70E":L"\uE70D",width-60,8,width-44,25,10,green,500,true,L"Segoe MDL2 Assets");
-    }else text(codex?L"Codex 云端":L"本机千问",width-123,8,width-41,25,12,green,600,true);
+      text(wstring(shortModel?L"":L"Codex  ")+CommandEffort::label(effort.choice),modelLeft+2,8,modelRight-16,26,12,green,600,true);
+      text(effort.expanded?L"\uE70E":L"\uE70D",modelRight-17,8,modelRight-3,26,10,green,500,true,L"Segoe MDL2 Assets");
+    }else text(codex?(shortModel?L"Codex":L"Codex 云端"):L"本机千问",modelLeft,8,modelRight,26,12,green,600,true);
     int top=44,base=height-50;
     // Paint a disclosure row inside the no-activate card. A native popup
     // menu would steal the host editor's focus in some TSF applications.
@@ -991,11 +993,11 @@ struct WritingDraft {
         bool selected=i==effort.choice;
         canvas.panel(box,px(8),selected?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
         text(CommandEffort::label(i),left,top,right,28,width>=355?13:11,
-             selected?RGB(255,255,255):ink,selected?700:500,true);
+             selected?skin.onAccent():ink,selected?700:500,true);
       }
       top+=CommandEffort::rowHeight;
     }
-    if(terminalControls())top=drawTerminal(canvas,text,font,px,width,top,base,waiting);
+    if(showTerminalPanel())top=drawTerminal(canvas,text,font,px,width,top,base,waiting);
     if(!pictures.empty()&&acceptsPictures()){
       int cell=min(86,(width-24)/int(pictures.items.size()));
       for(int i=0;i<int(pictures.items.size());++i){
@@ -1012,9 +1014,32 @@ struct WritingDraft {
     }
     const bool pages=canMakePage();
     rejectBox={};
+    const int slotsShown=picks.visible();
+    if(picks.paged()){
+      const bool shortCard=base-top<slotsShown*36+pagerHeight+(pages?pageRow:0)+(canReject()?36:0);
+      const int h=shortCard?24:pagerHeight,buttonHeight=h-5,y=top+1;
+      // Keep page controls above the list so a short last page doesn't move
+      // the controls away from the pointer. The footer stays free for status.
+      const int right=width-12,bw=width<400?59:67,mid=width<400?62:76,left=right-bw*2-mid;
+      auto pageButton=[&](int x,int delta,RECT& target,const wchar_t* title){
+        bool available=picks.pageTarget(delta)>=0;
+        RECT r={px(x),px(y),px(x+bw),px(y+buttonHeight)};
+        if(available)target=r;
+        canvas.panel(r,px(8),available?skin.soft(0xF6E9D6):skin.wash(0xFFF6E7));
+        text(title,x,y,x+bw,buttonHeight,12,available?accent:muted,available?600:400,true);
+      };
+      pageButton(left,-1,prevChoiceBox,L"‹ 上一页");
+      pageButton(right-bw,1,nextChoiceBox,L"下一页 ›");
+      text(to_wstring(picks.current/CommandChoices::perPage+1)+L" / "+to_wstring(picks.pages()),
+           left+bw,y,right-bw,buttonHeight,13,ink,600,true);
+      wstring keys=shortcuts.label(Shortcut::PreviousPage)+L" / "+shortcuts.label(Shortcut::NextPage);
+      text(L"共 "+to_wstring(picks.rows.size())+L" 项   "+(left>=232&&keys.size()<=14?keys:L"滚轮")+L" 翻页",
+           16,y,left-4,buttonHeight,12,muted,400);
+      top+=h;
+    }
     // Keep the two toolbar rows in place while checking URLs. The join
     // action takes half of the generation row only once there are two.
-    bool compact=pages&&base-36-pageRow<top+(picks.rows.empty()?42:18*int(picks.rows.size()));
+    bool compact=pages&&base-36-pageRow<top+(picks.rows.empty()?42:18*slotsShown);
     int barHeight=compact?24:30;
     if(pages){
       base-=compact?30:pageRow;
@@ -1026,7 +1051,7 @@ struct WritingDraft {
           RECT join={px(left),px(y),px(middle-4),px(y+h)};
           if(!pending)joinBox=join;
           canvas.panel(join,px(9),pending?skin.soft(0xF6E9D6):skin.accent(0x9D471F));
-          text(joining?L"正在打开…":L"拼接原网页",left,y,middle-4,h,14,pending?muted:RGB(255,255,255),600,true);
+          text(joining?L"正在打开…":L"拼接原网页",left,y,middle-4,h,14,pending?muted:skin.onAccent(),600,true);
           left=middle+4;
         }
         RECT generate={px(left),px(y),px(width-12),px(y+h)};
@@ -1066,7 +1091,7 @@ struct WritingDraft {
       }
     }
     // On short monitors, reserve all five number targets before the preview.
-    const int rowStep=pages&&!picks.rows.empty()?clamp((base-top)/int(picks.rows.size()),14,36):36;
+    const int rowStep=(pages||picks.paged())&&slotsShown?clamp((base-top)/slotsShown,10,36):36;
     const int rowHeight=rowStep-(rowStep<18?1:2),badge=min(22,rowHeight),badgeTop=(rowHeight-badge)/2;
     auto checkbox=[&](int index,const wstring& url,int y,int h){
       if(index>=maxSites||!addressValue(url))return;
@@ -1075,13 +1100,13 @@ struct WritingDraft {
       if(pageRequest.empty())siteBoxes[index]={px(12),px(y),px(44),px(y+h)};
       canvas.panel({px(x),px(t),px(x+side),px(t+side)},px(5),
         checked?skin.accent(0x9D471F):skin.border(0xC88F59));
-      if(checked)text(L"✓",x,t-1,x+side,side+1,side-2,RGB(255,255,255),700,true,L"Segoe UI Symbol");
+      if(checked)text(L"✓",x,t-1,x+side,side+1,side-2,skin.onAccent(),700,true,L"Segoe UI Symbol");
       else canvas.panel({px(x+1),px(t+1),px(x+side-1),px(t+side-1)},px(4),skin.paper(0xFFFEFB));
     };
     int num=pages?48:19;
-    for(int i=0;i<int(picks.rows.size());i++){
-      auto& row=picks.rows[i];
-      const bool chosen=picks.current==i;
+    for(int i=0;i<slotsShown;i++){
+      auto& row=picks.rows[picks.first()+i];
+      const bool chosen=picks.slot()==i;
       int y=top+i*rowStep;
       row.hit={px(12),px(y),px(width-12),px(y+rowHeight)};
       canvas.panel(row.hit,px(9),chosen?skin.selected(0xFFDF9F):skin.wash(0xFFF6E7));
@@ -1090,7 +1115,7 @@ struct WritingDraft {
         row.hit.left=px(44);
       }
       canvas.panel({px(num),px(y+badgeTop),px(num+22),px(y+badgeTop+badge)},px(7),chosen?skin.accent(0xA64B20):skin.soft(0xF5E5D2));
-      text(to_wstring(i+1),num,y+badgeTop,num+22,badge,13,chosen?RGB(255,255,255):accent,600,true);
+      text(to_wstring(i+1),num,y+badgeTop,num+22,badge,13,chosen?skin.onAccent():accent,600,true);
       if(picks.scripts){
         text(row.label.empty()?L"命令 "+to_wstring(i+1):row.label,51,y,width-123,34,15,ink,chosen?600:400);
         text(L"JS · "+to_wstring(row.value.size())+L" 字符",width-118,y,width-18,34,12,muted,500,true);
@@ -1103,7 +1128,10 @@ struct WritingDraft {
       }
       text(row.value,x,y,width-22,rowHeight,row.label.empty()?15:13,chosen?ink:muted,chosen?600:400);
     }
-    if(!picks.rows.empty())top+=rowStep*int(picks.rows.size())+4;
+    if(!picks.rows.empty()){
+      top+=rowStep*slotsShown+4;
+      choiceArea={px(12),px(44),px(width-12),px(top)};
+    }
     // A fixed-height speech row leaves the number keys, hit boxes and
     // answer viewport independent of the length of the current reaction.
     art={};
@@ -1127,7 +1155,7 @@ struct WritingDraft {
       companion(12,y+8,62);
       bubble(84,y,width-12,h);
       canvas.panel({px(95),px(y+6),px(154),px(y+28)},px(7),skin.soft(0xFCEBD1));
-      text(to_wstring(picks.current+1)+L"  简介",95,y+6,154,22,13,accent,600,true);
+      text(to_wstring(picks.slot()+1)+L"  简介",95,y+6,154,22,13,accent,600,true);
       if(voice.enabled)text(voice.line,164,y+5,width-22,24,13,muted,400);
       auto face=font(14,400);auto old=SelectObject(dc,face);
       SetTextColor(dc,ink);
@@ -1147,7 +1175,7 @@ struct WritingDraft {
       text(voice.line,84,base+12,right-9,34,14,ink,400);
     }
     bool empty=body.empty()&&spelling.empty();
-    if(picks.rows.empty()||(picks.preview()&&(!pages||base-top>=42))){
+    if(picks.rows.empty()||(picks.preview()&&((!pages&&!picks.paged())||base-top>=42))){
       canvas.panel({px(12),px(top),px(width-12),px(base)},px(9),skin.border(0xF2E1CA));
       canvas.panel({px(13),px(top+1),px(width-13),px(base-1)},px(8),skin.paper(0xFFFEFB));
       RECT viewport={px(24),px(top+10),px(width-29),px(base-10)};
@@ -1173,7 +1201,7 @@ struct WritingDraft {
       const bool cached=ready&&(((terminalPreview||answer.size()>512)&&picks.rows.empty())||picks.managed());
       if(cached||picks.scripts||(draft&&!empty)){
         auto face=picks.scripts?CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas"):font(16,400);
-        auto old=SelectObject(dc,face);SetTextColor(dc,RGB(57,56,65));
+        auto old=SelectObject(dc,face);SetTextColor(dc,skin.dark()?ink:RGB(57,56,65));
         int line=max(1,px(picks.scripts?20:22)),wrap=viewport.right-viewport.left-(draft?stroke:0);
         if(draft){
           measureDraft(dc,wrap,line,waiting,editable);
@@ -1266,8 +1294,8 @@ struct WritingDraft {
       else if(picks.managed())hint=L"仅填入启动命令，不自动执行";
       else if(!turn.empty())hint=dialogue;
       if(!picks.rows.empty()){
-        auto slots=shortcuts.picks(unsigned(picks.rows.size()));
-        if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.current));
+        auto slots=shortcuts.picks(unsigned(slotsShown));
+        if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.slot()));
         if(nested())hint=slots+L" 选择   "+esc+L" 返回上层";
         else if(picks.managed())hint=slots+L" 选择 · 仅填启动命令";
         else hint=picks.scripts?slots+L" 选择 · 仅填入，不执行":slots+L" 选择   "+key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 切换";
@@ -1299,9 +1327,12 @@ struct WritingDraft {
       hint=waiting?L"后台生成中 · 可切换软件":!ready?L"草稿已保留 · 回原窗口继续":nested()?L"回原窗口后可填回上层":L"可拖动标题栏 · 回原窗口上屏";
     if(!nested()&&navigation&&!ready&&waiting)
       hint=previous.changingSites?L"正在换一批 · 已选 "+to_wstring(selection.size())+L" 个网址":L"地址栏 · 仅文字 · 正在查找并核对网址…";
-    if(!waiting&&!floating&&terminalControls()&&terminalMode==1&&!terminalReady()){
-      canvas.panel({px(width-122),px(y),px(width-12),px(y+33)},px(9),0xEBEDEC);
-      text(terminalReading?L"读取中…":L"等待读取",width-122,y,width-12,33,14,RGB(94,99,101),600,true);
+    if(!waiting&&!floating&&previewMode()&&!terminalReady()){
+      RECT button={px(width-122),px(y),px(width-12),px(y+33)};
+      if(!terminalReading)action=button;
+      canvas.panel(button,px(9),terminalReading?(skin.dark()?skin.soft(0):0xEBEDEC):skin.selected(0xFFE1A4));
+      text(terminalReading?L"读取中…":terminalError.empty()?L"预览文本":L"重新预览",width-122,y,width-12,33,14,
+           terminalReading?(skin.dark()?muted:RGB(94,99,101)):skin.ink(accent),600,true);
     }else if(!waiting){
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
@@ -1346,15 +1377,14 @@ struct WritingDraft {
           hint=key(Shortcut::Paste)+(attach?L" 粘图或拖入 · 当前附整窗截图":L" 粘图或拖入 · 当前不截图");
       }
       if(terminalControls()&&!waiting&&!floating){
-        if(terminalMode==2||(!terminalMode&&!pictures.empty()))
-          hint=attach?L"不读文本 · 仍附整窗截图":pictures.empty()?L"本次不读终端文本":L"已附图片 · 不读终端文本";
-        else if(terminalMode==1){
-          if(terminalReading)hint=L"本地预览 · 最多 100 行";
-          else if(!terminalReady()&&!terminalError.empty())hint=L"请重读或切换模式";
-          else if(terminalExpanded&&terminalMaxOffset)hint=L"滚轮查看 · 提交时发送";
-          else hint=L"发给 Codex · 最多 100 行";
-        }
-        else hint=left-start>=228?L"问报错或输出时发给 Codex · 最多 100 行":L"按需发给 Codex · 最多 100 行";
+        if(terminalMode==1){
+          if(terminalReading)hint=L"本机预览 · 不截窗口";
+          else if(!terminalError.empty())hint=L"可在设置中改为不读取";
+          else if(!terminalReady())hint=L"先预览，再发送 · 最多 100 行";
+          else hint=pictures.empty()?L"生成时发送预览文本":L"生成时发送预览文本和图片";
+        }else if(!pictures.empty())hint=L"仅附所选图片";
+        else if(terminalMode==2)hint=attach?L"将附整窗截图":L"仅文字";
+        else hint=attach?L"按需读终端 · 可能附整窗截图":L"按需读终端 · 不截窗口";
       }
       if(directInput&&!waiting&&!ready&&!floating&&!terminalControls())hint=L"英文直输 · "+key(Shortcut::Language)+L" 切换拼音";
       text(notice.empty()?hint:notice,start,y,left,33,12,notice.empty()?muted:accent);

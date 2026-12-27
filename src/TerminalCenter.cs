@@ -14,9 +14,45 @@ using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 namespace EeveeIme {
-  internal sealed partial class TerminalCenter : Window, Forms.IWin32Window {
+#if CHECK
+  // Isolated tests use their own HWND to exercise the page with a test hub.
+  internal sealed class TerminalCenter : Window {
+    readonly TerminalCenterView view;
+    internal void SetShortcut(string binding)=>view.SetShortcut(binding);
+    internal TerminalCenter(EffectHub hub){
+      new InternalIme(this);
+      Title="EEVEE · 终端任务中心";
+      WindowStartupLocation=WindowStartupLocation.CenterScreen;
+      var work=SystemParameters.WorkArea;
+      Width=Math.Min(688,work.Width-16);MinWidth=Math.Min(628,Width);
+      Height=Math.Min(522,work.Height-16);MinHeight=Math.Min(356,Height);
+      Background=SkinUI.Paper;Foreground=SkinUI.Ink;UseLayoutRounding=true;
+      FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
+      SetResourceReference(IconProperty,"SkinIcon");
+      // Main.xaml owns the controls' skins. Share only styles, never its visual tree.
+      foreach(var key in new object[]{typeof(Button),"primary",typeof(ListBox),typeof(CheckBox),
+                                      typeof(ComboBox),typeof(ComboBoxItem),typeof(ScrollBar)}){
+        if(Application.Current?.MainWindow?.TryFindResource(key) is Style style)Resources[key]=style;
+      }
+      var desk=new TerminalDesk(hub);
+      view=new TerminalCenterView(desk,this);
+      desk.ParametersChanged=view.RefreshValues;
+      // Some fixtures deliver synthetic strokes to their window directly.
+      KeyDown+=(s,e)=>{if(e.OriginalSource==this)view.HandleKey(s,e);};
+      Closed+=(s,e)=>desk.Dispose();
+      view.ReturnRequested+=Close;
+      NameScope.SetNameScope(this,NameScope.GetNameScope(view.EmbeddedView));
+      Content=view.EmbeddedView;
+    }
+  }
+#endif
+
+  internal sealed partial class TerminalCenterView : Forms.IWin32Window {
     enum Page { Current, Recent, Favorites }
-    readonly EffectHub hub;
+    readonly TerminalDesk hub;
+    readonly Window parent;
+    internal Grid EmbeddedView{get;}
+    internal event Action ReturnRequested;
     readonly ListBox tasks,records;
     readonly ComboBox audio;
     readonly CheckBox pile;
@@ -28,8 +64,9 @@ namespace EeveeIme {
     string activeCount;
     Slider dragging;
     bool updating,examples,closed,loadingRecords,libraryBusy,confirmClear;
-    IntPtr Forms.IWin32Window.Handle=>new WindowInteropHelper(this).Handle;
-    T Get<T>(string name) where T:FrameworkElement=>(T)FindName(name);
+    bool Visible=>EmbeddedView.IsVisible&&parent.WindowState!=WindowState.Minimized;
+    IntPtr Forms.IWin32Window.Handle=>new WindowInteropHelper(parent).Handle;
+    T Get<T>(string name) where T:FrameworkElement=>(T)EmbeddedView.FindName(name);
     TextBlock Label(string name)=>Get<TextBlock>(name);
 
     internal void SetShortcut(string binding){
@@ -37,29 +74,16 @@ namespace EeveeIme {
       hint.Text=binding;
       hint.ToolTip="打开终端任务中心  ·  "+binding+"\n在「输入设置 → 快捷键 → 全局快捷键」中修改";
     }
-    internal TerminalCenter(EffectHub hub){
+    internal TerminalCenterView(TerminalDesk hub,Window parent){
       this.hub=hub;
-      Title="EEVEE · 终端任务中心";
-      WindowStartupLocation=WindowStartupLocation.CenterScreen;
-      var work=SystemParameters.WorkArea;
-      Width=Math.Min(688,work.Width-16);MinWidth=Math.Min(628,Width);
-      Height=Math.Min(522,work.Height-16);MinHeight=Math.Min(356,Height);
-      Background=SkinUI.Paper;Foreground=SkinUI.Ink;UseLayoutRounding=true;
-      FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
-      SetResourceReference(IconProperty,"SkinIcon");
-      InputMethod.SetIsInputMethodEnabled(this,false);
-      // Main.xaml owns the controls' skins. Share only styles, never its visual tree.
-      foreach(var key in new object[]{typeof(Button),"primary",typeof(ListBox),typeof(CheckBox),
-                                      typeof(ComboBox),typeof(ComboBoxItem),typeof(ScrollBar)}){
-        if(Application.Current?.MainWindow?.TryFindResource(key) is Style style)Resources[key]=style;
-      }
+      this.parent=parent;
       using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TerminalCenter.xaml")){
-        var view=(Grid)XamlReader.Load(stream);
-        NameScope.SetNameScope(this,NameScope.GetNameScope(view));
-        row=(DataTemplate)view.Resources["TaskRow"];
-        recordRow=(DataTemplate)view.Resources["RecordRow"];
-        Content=view;
+        EmbeddedView=(Grid)XamlReader.Load(stream);
+        row=(DataTemplate)EmbeddedView.Resources["TaskRow"];
+        recordRow=(DataTemplate)EmbeddedView.Resources["RecordRow"];
       }
+      InputMethod.SetIsInputMethodEnabled(EmbeddedView,false);
+      InternalIme.Allow(Get<TextBox>("FavoriteName"));
       SetShortcut(hub.CenterShortcut);
       tasks=Get<ListBox>("Tasks");audio=Get<ComboBox>("Audio");pile=Get<CheckBox>("Pile");
       tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
@@ -85,6 +109,12 @@ namespace EeveeIme {
         if(record!=null)LibraryAction(()=>hub.ToggleStar(record));
       };
       Get<Button>("Replay").Click+=(s,e)=>Replay(record);
+      Get<Button>("DiscussRecord").Click+=(s,e)=>{
+        if(record!=null&&page!=Page.Current)LibraryAction(()=>hub.Discuss(record));
+      };
+      Get<Button>("DiscussCurrent").Click+=(s,e)=>{
+        if(selected!=null&&page==Page.Current&&!examples&&!updating)LibraryAction(()=>hub.Discuss(selected));
+      };
       Get<Button>("CopyRecord").Click+=(s,e)=>CopyCommand(record?.Command);
       Get<Button>("CopyCurrent").Click+=(s,e)=>CopyCommand(selected?.Command);
       Get<Button>("ResetParameters").Click+=(s,e)=>ResetParameters();
@@ -103,7 +133,7 @@ namespace EeveeIme {
       };
       clear.LostKeyboardFocus+=(s,e)=>CancelClear();
       // A second click must not launch another copy or operate on the next row.
-      PreviewMouseLeftButtonDown+=(s,e)=>{
+      EmbeddedView.PreviewMouseLeftButtonDown+=(s,e)=>{
         if(renaming!=null||loginTarget!=null)return;
         if(e.ClickCount==2&&e.OriginalSource is TextBlock title&&
            (title.Name=="RowTitle"||title.Name=="TaskTitle"||title.Name=="RecordTitle")){
@@ -114,7 +144,7 @@ namespace EeveeIme {
         if(e.ClickCount>1&&!Get<TextBox>("CurrentCommand").IsMouseOver&&!Get<TextBox>("RecordCommand").IsMouseOver)
           e.Handled=true;
       };
-      PreviewKeyDown+=(s,e)=>{
+      EmbeddedView.PreviewKeyDown+=(s,e)=>{
         if(e.IsRepeat&&(e.Key==Key.Enter||e.Key==Key.Space)&&Keyboard.Modifiers==ModifierKeys.None&&
            Keyboard.FocusedElement is Button)e.Handled=true;
       };
@@ -134,35 +164,52 @@ namespace EeveeIme {
       // Scrolling past a focused picker should not enable audio capture.
       audio.PreviewMouseWheel+=ScrollPastChoice;
       foreach(string key in new[]{"Speed","Density","Wind","Sensitivity"})WireSlider(key);
-      KeyDown+=(s,e)=>{
-        if(loginTarget!=null){
-          if(e.Key==Key.Escape){e.Handled=true;EndLogin();}
-          return;
-        }
-        if(renaming!=null){
-          if(e.Key==Key.Escape){e.Handled=true;EndRename();}
-          return;
-        }
-        if(e.Key==Key.F2&&Keyboard.Modifiers==ModifierKeys.None&&!examples){
-          e.Handled=true;BeginRename();return;
-        }
-        if(e.Key!=Key.Escape||Keyboard.Modifiers!=ModifierKeys.None||audio.IsDropDownOpen)return;
-        e.Handled=true;
-        if(confirmClear)CancelClear();
-        else if(examples){examples=false;ShowPage();}else Close();
-      };
+      EmbeddedView.KeyDown+=HandleKey;
       meter.Tick+=(s,e)=>UpdateStatus();
-      IsVisibleChanged+=(s,e)=>UpdateMeter();
-      StateChanged+=(s,e)=>UpdateMeter();
-      Closed+=(s,e)=>{closed=true;EndLogin();EndRename();hub.Changed-=RefreshTasks;hub.LibraryChanged-=RefreshLibrary;meter.Stop();};
+      EmbeddedView.IsVisibleChanged+=(s,e)=>UpdateMeter();
+      parent.StateChanged+=OnStateChanged;
+      parent.Closed+=OnClosed;
       RefreshTasks();
       SwitchTo(Page.Current);
       hub.Changed+=RefreshTasks;
       hub.LibraryChanged+=RefreshLibrary;
     }
 
-    bool CanCloseTasks()=>!closed&&!updating&&page==Page.Current&&!examples&&selected!=null&&
-      IsVisible&&WindowState!=WindowState.Minimized;
+    void OnStateChanged(object sender,EventArgs e)=>UpdateMeter();
+    void OnClosed(object sender,EventArgs e)=>Close();
+    internal void Close(){
+      if(closed)return;
+      closed=true;
+      parent.Closed-=OnClosed;
+      parent.StateChanged-=OnStateChanged;
+      EmbeddedView.KeyDown-=HandleKey;
+      hub.Changed-=RefreshTasks;
+      hub.LibraryChanged-=RefreshLibrary;
+      meter.Stop();
+      sampleCheck?.Cancel();
+      sampleWindow?.Close();
+      EndLogin();
+      EndRename();
+    }
+    internal void HandleKey(object sender,KeyEventArgs e){
+      if(closed||Keyboard.Modifiers!=ModifierKeys.None)return;
+      if(e.Key==Key.F2&&loginTarget==null&&renaming==null&&!examples){
+        e.Handled=true;BeginRename();return;
+      }
+      if(e.Key!=Key.Escape||audio.IsDropDownOpen)return;
+      e.Handled=true;
+      if(!e.IsRepeat)Back();
+    }
+    internal void Back(){
+      if(closed)return;
+      if(loginTarget!=null)EndLogin();
+      else if(renaming!=null)EndRename();
+      else if(confirmClear)CancelClear();
+      else if(audio.IsDropDownOpen)audio.IsDropDownOpen=false;
+      else if(examples){examples=false;ShowPage();}
+      else ReturnRequested?.Invoke();
+    }
+    bool CanCloseTasks()=>!closed&&!updating&&page==Page.Current&&!examples&&selected!=null&&Visible;
 
     void Run(EffectState target,string action){
       if(closed||updating||target==null||target.Script)return;
@@ -363,12 +410,21 @@ namespace EeveeIme {
       }
       foreach(Page tab in Enum.GetValues(typeof(Page))){
         var button=Get<Button>(tab+"Tab");
-        button.Background=tab==page?Brushes.White:Brushes.Transparent;
+        button.Background=tab==page?SkinUI.Card:Brushes.Transparent;
         button.Foreground=tab==page?SkinUI.Accent:SkinUI.Muted;
         button.FontWeight=tab==page?FontWeights.SemiBold:FontWeights.Normal;
       }
       if(page==Page.Current)ShowPage();
       else RefreshLibrary();
+    }
+    internal void SelectRevision(string id){
+      if(closed||loginTarget!=null||renaming!=null)return;
+      SwitchTo(Page.Recent);
+      var revision=records.Items.Cast<ListBoxItem>().FirstOrDefault(i=>((EffectRecord)i.Tag).Id==id);
+      if(revision==null)return;
+      records.SelectedItem=revision;
+      records.ScrollIntoView(revision);
+      Notice("新版已另存，原任务保持不变。可在这里运行或收藏新版。");
     }
     void CancelClear(){
       if(!confirmClear)return;
@@ -384,7 +440,7 @@ namespace EeveeIme {
       finally{libraryBusy=false;}
     }
     void Replay(EffectRecord item){
-      if(renaming!=null||loginTarget!=null||item==null||page==Page.Current||loadingRecords||!IsVisible||WindowState==WindowState.Minimized||
+      if(renaming!=null||loginTarget!=null||item==null||page==Page.Current||loadingRecords||!Visible||
          item.IsFavorite!=(page==Page.Favorites)||!records.IsVisible)return;
       LibraryAction(()=>{
         var before=hub.Snapshot();
@@ -480,7 +536,7 @@ namespace EeveeIme {
       Get<Button>("Forget").Visibility=Get<Button>("ClearRecent").Visibility=favorites?Visibility.Collapsed:Visibility.Visible;
       Notice();
     }
-    void Notice(string message=null){
+    internal void Notice(string message=null){
       if(closed)return;
       if(string.IsNullOrEmpty(message))message=hub.LibraryError;
       bool alert=!string.IsNullOrEmpty(message);
@@ -490,9 +546,9 @@ namespace EeveeIme {
         page!=Page.Current&&record?.Script==true?"原命令和工作目录在本机加密保存。收藏后可直接运行。":
         page==Page.Favorites?"收藏的任务可以一键运行。收藏音乐会在本机加密记住选曲。":
         page==Page.Recent?"选择任务查看详情。切换选项不会执行命令。":
-        currentPanel!=null?"参数只影响当前运行的脚本。关闭任务中心不影响运行。":
-        selected?.Script==true?"关闭窗口不影响脚本。关闭任务会结束它和受管理的子进程。":
-        selected==null?"任务启动后，列表会自动更新。":"任务只在这里手动关闭。关窗、切换应用或使用快捷键都不影响任务。";
+        currentPanel!=null?"参数只影响当前运行的脚本。关闭控制中心后脚本会继续运行。":
+        selected?.Script==true?"离开本页后脚本会继续运行。点「关闭任务」会结束脚本和受管理的子进程。":
+        selected==null?"任务启动后，列表会自动更新。":"离开本页或关闭控制中心不会中断任务。点「关闭任务」即可停止。";
     }
     void ShowPage(){
       if(selected==null)examples=false;
@@ -512,7 +568,7 @@ namespace EeveeIme {
       UpdateMeter();
     }
     void UpdateMeter(){
-      if(closed||page!=Page.Current||!IsVisible||WindowState==WindowState.Minimized||selected==null||examples){meter.Stop();return;}
+      if(closed||page!=Page.Current||!Visible||selected==null||examples){meter.Stop();return;}
       UpdateStatus();
       if(selected.Source!=""&&!selected.Paused)meter.Start();else meter.Stop();
     }

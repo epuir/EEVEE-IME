@@ -5,8 +5,8 @@ using System.Collections.Generic;
 using System.Windows.Threading;
 
 namespace EeveeIme {
-  // The backend owns these instances independently of any window, shell or
-  // receipt. Only the center has removal actions; plans can adjust, never close.
+  // The inline center is a client of this host. Disconnecting the page never
+  // ends jobs. Only the center has removal actions; plans can adjust, never close.
   internal sealed partial class EffectHub : IDisposable {
     sealed class Active : IDisposable {
       internal EffectState State;
@@ -25,18 +25,13 @@ namespace EeveeIme {
     readonly bool preview;
     TaskAudio output;
     TaskPlayer music;
-    TerminalCenter center;
-    string centerShortcut=Shortcuts.Label("Terminal");
-    internal string CenterShortcut{
-      get=>centerShortcut;
-      set{centerShortcut=value;if(center!=null)center.SetShortcut(value);}
-    }
+    internal string CenterShortcut{get;set;}=Shortcuts.Label("Terminal");
     bool choosing,closed;
     internal event Action Changed;
     internal event Action<string> Error;
     internal bool HasTasks=>choosing||tasks.Any(item=>!item.State.Script||item.Job!=null);
     internal int RunningCount=>tasks.Count(item=>item.State.Running);
-    internal bool Busy=>HasTasks||center!=null;
+    internal bool Busy=>HasTasks;
     internal EffectHub(bool preview=false,string folder=null){
       this.preview=preview;
       programFolder=folder;
@@ -45,20 +40,6 @@ namespace EeveeIme {
       jobs.Tick+=(s,e)=>CheckJobs();
     }
     internal EffectState[] Snapshot()=>tasks.Select(t=>t.State).ToArray();
-    internal void Open(){
-      if(closed)return;
-      if(center==null){
-#if CHECK
-        center=Checks.OffscreenTasks(this);
-#else
-        center=new TerminalCenter(this);
-#endif
-        center.Closed+=(s,e)=>{center=null;Changed?.Invoke();};
-        center.Show();
-      }
-      if(center.WindowState==System.Windows.WindowState.Minimized)center.WindowState=System.Windows.WindowState.Normal;
-      if(!preview)center.Activate();
-    }
     internal string Status(EffectState state){
       if(state.PlaybackStatus!="")return state.PlaybackStatus;
       if(state.Script)return "运行中";
@@ -82,7 +63,7 @@ namespace EeveeIme {
     }
     internal string Apply(EffectPlan plan,string track=null){
       if(closed||!plan.Current(Snapshot()))return EffectPlan.Changed().Message;
-      if(plan.Action=="center"){Open();return null;}
+      if(plan.Action=="center")return TerminalLink.Request();
       if(plan.After==null||plan.Action=="stop")return "请在终端任务中心手动关闭任务";
       if(plan.Before==null){
         var item=new Active{State=plan.After};
@@ -162,6 +143,9 @@ namespace EeveeIme {
 #if CHECK
       if(preview)return TestFile;
 #endif
+      return SelectTrack();
+    }
+    internal static string SelectTrack(){
       var dlg=new Microsoft.Win32.OpenFileDialog{Title="选择本机音乐 · 不会上传",CheckFileExists=true,
         Filter="音频文件|*.wav;*.mp3;*.flac;*.wma;*.m4a;*.aac",Multiselect=false};
       return dlg.ShowDialog()==true?dlg.FileName:null;
@@ -227,7 +211,6 @@ namespace EeveeIme {
       closed=true;
       jobs.Stop();
       pulse.Stop();
-      center?.Close();
       foreach(var t in tasks.ToArray())t.Dispose();
       tasks.Clear();
       output?.Dispose();

@@ -34,10 +34,10 @@ namespace EeveeIme {
           Assert(book.Create(Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TASK")),"Asset demo task");
           var id=book.Snapshot().Active;
           var roots=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_ROOTS").Split(';');
-          Assert(book.Bind(id,roots,true),"Asset demo binding");
+          Assert(LinkSample(book,id,roots,true),"Asset demo binding");
           string single=Environment.GetEnvironmentVariable("EEVEE_SAMPLE_SINGLE");
           if(!string.IsNullOrEmpty(single)){
-            var agent=new ProjectContext.Agent(book.Hint("cocoscreator.exe").Files);
+            var agent=new ProjectContext.Agent(book.TypingHint("cocoscreator.exe","").Files);
             var clock=System.Diagnostics.Stopwatch.StartNew();
             var items=await Task.Run(()=>agent.LookupChoices(new[]{single},"预制体搜索",
               Environment.GetEnvironmentVariable("EEVEE_SAMPLE_TEXT"),false,System.Threading.CancellationToken.None));
@@ -61,6 +61,7 @@ namespace EeveeIme {
       return app.Run();
     }
     static async Task CheckProjectChoices(ModelService client){
+      await CheckResourceFocus(client);
       var saved=panel.taskBook;
       var previous=client.TestCodex;
       string dir=Path.Combine(folder,"page-samples");
@@ -75,7 +76,7 @@ namespace EeveeIme {
         try{
           panel.taskBook=book;
           book.Enable(true);book.UseCodex(true);book.Apps(new[]{"cocoscreator.exe"});
-          Assert(book.Create("商店蓝色版")&&book.Bind(book.Snapshot().Active,new[]{dir},true),"Resource choices: bound sample");
+          Assert(book.Create("商店蓝色版")&&LinkSample(book,book.Snapshot().Active,new[]{dir},true),"Resource choices: bound sample");
           int calls=0;
           const string field="[[EEVEE_FIELD:预制体搜索]]";
           string result=field+main;
@@ -118,8 +119,77 @@ namespace EeveeIme {
       }
     }
 
+    static async Task CheckPagedChoices(ModelService client){
+      var id=Guid.NewGuid().ToString("N");
+      foreach(var header in new[]{"i~k\t","i~m\t","i~y\t","i~z\t","i~n\t"}){
+        var body=header+"i3\t示例";
+        var packet="i~E2\t"+LongReply.PagedPrefix+body;
+        bool cocos=header=="i~z\t"||header=="i~y\t";
+        Assert(LongReply.HasPrefix(packet,5)&&CodexEffort.Unwrap(ref packet,out var level)&&level==2&&
+          LongReply.Unwrap(ref packet,out var segmented,out var multi)&&multi&&segmented!=cocos&&packet==body&&
+          PanelApp.UnwrapConsole(ref packet)==cocos,"Paged: capability preserves command type "+header.Trim());
+      }
+      string invalid=LongReply.PagedPrefix+"i~V\ti3\tinvalid";
+      Assert(!LongReply.Unwrap(ref invalid,out _,out _),"Paged: wrapper does not authorize terminal commands");
+      foreach(char op in "zyVWXY"){
+        bool console=op=='z'||op=='y',edit=op=='y'||op=='W'||op=='Y';
+        string packet="i~E2\t"+LongReply.ScriptPrefix+"i~"+op+"\ti3\t示例"+(edit?"\tS原文":"");
+        Assert(LongReply.HasPrefix(packet,5)&&CodexEffort.Unwrap(ref packet,out var level)&&level==2&&
+          LongReply.Unwrap(ref packet,out var segmented,out var multi,out var scripts)&&multi&&scripts&&!segmented&&
+          PanelApp.UnwrapTerminal(ref packet,out var managed,out var large,out var team)==!console&&managed==!console&&large==!console&&
+          team==(op=='X'||op=='Y')&&PanelApp.UnwrapConsole(ref packet)==console&&FieldEdit.Unwrap(ref packet,out var old)&&
+          old==(edit?"S原文":null)&&packet=="i~k\ti3\t示例","Paged: script envelope preserves field and terminal capabilities "+op);
+      }
+      foreach(string type in new[]{"i~k","i~n","i~P","i~Q","i~u","i3","iz","i~Vextra"}){
+        string bad=LongReply.ScriptPrefix+type+"\tinvalid";
+        Assert(!LongReply.Unwrap(ref bad,out _,out _,out _),"Paged: no script wrapper on "+type);
+      }
+      var jsRequest=new Discussion{CanChoose=true,PagedChoices=true,ScriptChoices=true};
+      var selected=id+"#2731";
+      Assert(Discussion.ReadParent(ref selected,jsRequest)&&selected==id&&jsRequest.ParentChoice==2731,
+        "Paged: JS follow-ups can exceed the ordinary text packet");
+      var request=new Discussion{CanChoose=true,CanDescribe=true,StreamChoices=true,PagedChoices=true};
+      bool Read(string suffix){
+        string parent=id+"#"+suffix;
+        return Discussion.ReadParent(ref parent,request)&&parent==id;
+      }
+      Assert(Read("6")&&request.ParentChoice==6&&Read("17")&&request.ParentChoice==17&&Read("0")&&request.ParentChoice==-1&&
+        !Read("01")&&!Read("-1")&&!Read("+2")&&!Read("0a")&&!Read("9999")&&!Read("99999"),
+        "Paged: global follow-up index and reject stay distinct from local number keys");
+      request.ParentChoice=0;
+      var raw=Enumerable.Range(1,17).Select(i=>"Page"+i+new string('x',125)+CommandChoice.InfoTag+"第"+i+"个入口的用途").ToArray();
+      string output=CommandChoice.Tag+"\n"+string.Join("\n",raw)+"\n"+raw[0];
+      var saved=client.TestCodex;
+      try{
+        int sent=0;
+        client.TestCodex=(role,body,img,ct,progress)=>{sent++;return Task.FromResult(output);};
+        var wire=await panel.RouteTest(request,"给我一组测试用的名字",FieldKind.Text,"paged");
+        Assert(sent==1&&request.Options?.Length==17&&request.Options[5].Value.StartsWith("Page6x")&&
+          request.Options[16].Intro=="第17个入口的用途"&&wire.StartsWith("~#\t")&&wire.Length>2048&&
+          wire.Length<=CommandChoice.PacketUnits&&wire.Split('\t').Length==3+17*3&&request.Refill==null,
+          "Paged: transfer more than twelve distinct rows and all descriptions in a single reply");
+        var nested=NestedCommand.Reply(output,"给我几个名字",null,true);
+        Assert(nested.StartsWith("~#\t\t子指令\t")&&nested.EndsWith("第17个入口的用途")&&
+          !NestedCommand.Reply(output,"给我几个名字",null).Contains("Page6x"),
+          "Paged: nested command honors client capability");
+        var more=ChoiceRefill.Merge(request.Options.Take(2).ToArray(),request.Options,false,true);
+        Assert(more.SequenceEqual(request.Options),"Paged: background refill may append beyond page one without renumbering");
+        var history=new DialogueBook(folder);
+        string turnId=history.Complete(null,"cocoscreator.exe","172","","推荐名字","候选答案\n"+CommandChoice.Describe(more),
+          null,System.Threading.CancellationToken.None);
+        string follow=history.Read(null,"172",turnId,"展开这个",selectedChoice:10);
+        Assert(turnId.Length==32&&follow.Contains("10. "+more[9].Value),"Paged: follow-up retains the selected middle row beyond the history excerpt");
+        var longList=Enumerable.Range(0,70).Select(i=>new CommandChoice("Entry"+i+new string('a',160),"入口",new string('说',48))).ToArray();
+        var fitted=CommandChoice.Fit(longList,true);
+        var sentWire=CommandChoice.Encode(id,new string('X',64),fitted,true,true);
+        Assert(fitted.Length>12&&fitted.Length<longList.Length&&sentWire.Length<=CommandChoice.PacketUnits&&
+          sentWire.EndsWith(fitted.Last().Intro)&&!sentWire.Contains(longList[fitted.Length].Value),
+          "Paged: packet byte budget never splits a row or a caption");
+      }finally{client.TestCodex=saved;}
+    }
     static async Task CheckChoices(ModelService client){
       await CheckProjectChoices(client);
+      await CheckPagedChoices(client);
       string old="ia\ti3\tbody",modern="ib\ti3\tbody",force="id\ti4+\tbody";
       Assert(Discussion.Unwrap(ref modern,out var c)&&c.CanChoose&&!c.Force&&Discussion.Unwrap(ref force,out var d)&&d.Force&&d.CanChoose&&
         Discussion.Unwrap(ref old,out var a)&&!a.CanChoose,"Options: negotiate native capabilities without exposing metadata to older clients");
@@ -242,12 +312,12 @@ namespace EeveeIme {
         Assert(related&&page.EndsWith("\t"+nextUrl)&&!adjust.Open,"Direct: refinement references the rejected turn and returns to the same field");
         client.TestCodex=(role,body,img,token,update)=>Task.FromResult(values.Replace("WeaponShowcase","WeaponShowcase"+CommandChoice.InfoTag+"适合展示整套武器。"));
         Box("Keys").Text="<"+name+">";
-        Assert(await Result()=="WeaponPreview"&&List.Items.Count==5,"Options: desktop panel shows all answers");
+        Assert(await Result()=="WeaponPreview"&&List.Items.Count==6,"Options: desktop panel shows all answers");
         List.SelectedIndex=1;
         await Task.Delay(60);Snap("intro-panel");
         Assert(panel.Get<Border>("ChoiceIntro").IsVisible&&((Candidate)List.SelectedItem).Intro=="适合展示整套武器。","Intro: selected panel option shows its own bubble");
         Assert(((Candidate)List.SelectedItem).Text=="WeaponShowcase","Options: alternate panel choice is clean");
-        Assert(panel.Get<Button>("RejectOptions").IsVisible&&List.Items.Count==5,"Direct: reject is separate from the five insertable choices");
+        Assert(panel.Get<Button>("RejectOptions").IsVisible&&List.Items.Count==6,"Direct: reject is separate from the six insertable choices");
         Click("RejectOptions");
         Assert(Box("Keys").Text=="<"&&List.Items.Count==0&&!panel.Get<Button>("RejectOptions").IsVisible&&
           !panel.Get<Button>("Confirm").IsEnabled,"Direct: panel rejection starts refinement without committing");

@@ -1,0 +1,86 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      TextOptions.TextFormattingMode="Display">
+ <Grid.Resources>
+  <Style x:Key="Hint" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="12"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+ </Grid.Resources>
+ <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+ <DockPanel Name="TaskHeading" Margin="1,0,0,12">
+  <Button Name="ReturnToCenter" Content="‹  返回任务列表" Padding="10,7" Margin="0,0,14,0"
+          VerticalAlignment="Center" Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}"
+          ToolTip="返回后保留本轮讨论和草稿"/>
+  <Button Name="EndDiscussion" Content="结束讨论" DockPanel.Dock="Right" Padding="10,7"
+          VerticalAlignment="Center" Foreground="{DynamicResource Muted}" ToolTip="关闭本轮讨论，不影响运行中的任务"/>
+  <Button Name="InspectBase" DockPanel.Dock="Right" Content="查看原版" Padding="12,7" Margin="12,0,0,0"
+          Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+  <StackPanel VerticalAlignment="Center">
+   <TextBlock Name="TaskName" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+   <TextBlock Name="Basis" Style="{StaticResource Hint}" Margin="0,3,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+  </StackPanel>
+ </DockPanel>
+ <Grid Name="EndQuestion" Margin="0,0,0,12" Visibility="Collapsed" MinHeight="42">
+  <DockPanel>
+   <Button Name="ConfirmEnd" DockPanel.Dock="Right" Content="确认结束" Padding="12,7" VerticalAlignment="Center"
+           Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}"/>
+   <Button Name="KeepDiscussing" DockPanel.Dock="Right" Content="取消" Padding="12,7" Margin="8,0,5,0" VerticalAlignment="Center"/>
+   <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="结束后会清除本轮对话、草稿和未保存的版本。已保存的任务会保留。"/>
+  </DockPanel>
+ </Grid>
+ <Grid Grid.Row="1" Name="ChatPage">
+  <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Border Background="{DynamicResource Card}" CornerRadius="12" BorderBrush="{DynamicResource HubRule}" BorderThickness="1" Padding="2,6,2,5">
+   <ScrollViewer Name="Feed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <StackPanel Name="Messages" Margin="12,7,12,0">
+     <StackPanel Name="Welcome" Margin="7,16,7,16">
+      <Path Width="32" Height="30" Stretch="Uniform" Stroke="{DynamicResource Accent}" StrokeThickness="1.9"
+            StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+            Data="M5,3 H19 Q22,3 22,6 V14 Q22,17 19,17 H11 L6,21 V17 H5 Q2,17 2,14 V6 Q2,3 5,3 Z M7,8 H17 M7,12 H13"/>
+      <TextBlock Text="想怎么改这个任务？" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" Margin="0,13,0,6"/>
+      <TextBlock Style="{StaticResource Hint}" TextAlignment="Center" Text="可以先讨论做法，也可以直接说要改什么。&#x0a;新版先预览，保存后再由你决定是否运行。" LineHeight="21"/>
+      <WrapPanel Margin="0,17,0,0" HorizontalAlignment="Center">
+       <Button Name="Explain" Content="解释原版" FontSize="13" Margin="3" Padding="12,7" Background="{DynamicResource Wash}"/>
+       <Button Name="Improve" Content="建议怎么优化" FontSize="13" Margin="3" Padding="12,7" Background="{DynamicResource Wash}"/>
+       <Button Name="Iterate" Content="生成修改版" FontSize="13" Margin="3" Padding="12,7" Background="{DynamicResource Wash}"/>
+      </WrapPanel>
+     </StackPanel>
+    </StackPanel>
+   </ScrollViewer>
+  </Border>
+  <TextBlock Grid.Row="1" Name="Status" Style="{StaticResource Hint}" Margin="3,9" AutomationProperties.LiveSetting="Polite"/>
+  <Border Grid.Row="2" Background="{DynamicResource Card}" BorderBrush="{DynamicResource HubRule}" BorderThickness="1" CornerRadius="12" Padding="12,10,9,8">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TextBlock Name="Placeholder" IsHitTestVisible="False" Text="输入想法，或描述希望保留和调整的部分…" Foreground="{DynamicResource Muted}" Margin="3,1,0,0"/>
+    <TextBox Name="Prompt" Background="Transparent" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Accent}" BorderThickness="0"
+             TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" MinHeight="52" MaxHeight="124"
+             InputMethod.IsInputMethodEnabled="True" AutomationProperties.Name="任务讨论内容"/>
+    <DockPanel Grid.Row="1" Margin="1,7,0,0">
+     <Button Name="Send" Content="发送" Style="{DynamicResource primary}" Padding="20,6" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+     <TextBlock Name="KeyHint" Text="回车发送　Shift + 回车换行" Style="{StaticResource Hint}"/>
+    </DockPanel>
+   </Grid>
+  </Border>
+ </Grid>
+ <Grid Grid.Row="1" Name="ReviewPage" Visibility="Collapsed">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel Margin="1,1,1,9">
+   <Button Name="Return" Content="‹  返回讨论" Padding="11,6" Foreground="{DynamicResource Accent}" Margin="0,0,12,0"/>
+   <TextBlock Name="ReviewTitle" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+  </DockPanel>
+  <TextBlock Grid.Row="1" Name="ReviewInfo" Style="{StaticResource Hint}" Margin="2,0,2,8" MaxHeight="62" TextTrimming="CharacterEllipsis"/>
+  <Border Grid.Row="2" Background="{DynamicResource Card}" BorderBrush="{DynamicResource HubRule}" BorderThickness="1" CornerRadius="10" Padding="10">
+   <TextBox Name="ContentPreview" IsReadOnly="True" IsUndoEnabled="False" Foreground="{DynamicResource Ink}"
+            Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="14"
+            TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="完整任务预览"/>
+  </Border>
+  <DockPanel Grid.Row="3" Margin="2,12,0,0">
+   <Button Name="SaveRevision" DockPanel.Dock="Right" Style="{DynamicResource primary}" Content="另存到最近" Padding="15,8" Margin="10,0,0,0"/>
+   <TextBlock Name="ReviewHint" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
+  </DockPanel>
+ </Grid>
+</Grid>

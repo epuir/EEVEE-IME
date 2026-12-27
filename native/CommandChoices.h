@@ -1,5 +1,6 @@
 #pragma once
 #include "FieldEdit.h"
+#include <unordered_set>
 // Each row carries an optional display label plus the exact value. Copy
 // always uses the displayed value. Managed commands insert a paired ticket.
 struct CommandChoices {
@@ -11,7 +12,32 @@ struct CommandChoices {
     vector<int> ends;
   };
   vector<Row> rows;
-  int current=0;
+  // Store one global selection. The popup only numbers the visible slots.
+  // Reserve two transport units for the optional streaming prefix.
+  static constexpr int perPage=5,packetUnits=8190,maxRows=packetUnits/3;
+  int current=0,wheelRemainder=0;
+  int first()const{return current/perPage*perPage;}
+  int slot()const{return current%perPage;}
+  int visible()const{return min(perPage,int(rows.size())-first());}
+  int pages()const{return (int(rows.size())+perPage-1)/perPage;}
+  bool paged()const{return int(rows.size())>perPage;}
+  int pageTarget(int delta)const{
+    int start=first()+delta*perPage;
+    return start>=0&&start<int(rows.size())?start:-1;
+  }
+  int relative(int delta)const{
+    int n=int(rows.size());
+    return n?(current+n+delta)%n:-1;
+  }
+  int wheelTarget(int units){
+    if(!paged())return -1;
+    wheelRemainder+=units;
+    int delta=wheelRemainder/WHEEL_DELTA;
+    wheelRemainder%=WHEEL_DELTA;
+    int page=current/perPage,target=clamp(page-delta,0,pages()-1);
+    return target==page?-1:target*perPage;
+  }
+  int atSlot(int i)const{return i>=0&&i<visible()?first()+i:-1;}
   bool scripts=false;
   vector<wstring> launches;
   bool managed()const{return !launches.empty();}
@@ -26,10 +52,11 @@ struct CommandChoices {
   bool read(const wstring& wire,wstring& turn,wstring& context,bool console=false){
     bool js=console&&wire.rfind(L"~J\t",0)==0;
     bool detailed=js||wire.rfind(L"~#\t",0)==0;
-    if(wire.size()>(js?ConsoleWire::packetLimit:2048)||(!detailed&&wire.rfind(L"~@\t",0)!=0))return false;
-    size_t stride=detailed?3:2;
+    if(wire.size()>(js?ConsoleWire::pagedPacketLimit:packetUnits)||(!detailed&&wire.rfind(L"~@\t",0)!=0))return false;
+    // Minimum JS row: three separators plus one code unit of script.
+    size_t stride=detailed?3:2,limit=2+(js?ConsoleWire::pagedPacketLimit/4:maxRows)*stride;
     vector<wstring> parts;
-    for(size_t pos=3;parts.size()<3+5*stride;){
+    for(size_t pos=3;parts.size()<=limit;){
       auto end=wire.find(L'\t',pos);
       auto part=wire.substr(pos,end-pos);
       if(js ? !FieldEdit::plain(part) : any_of(part.begin(),part.end(),[](wchar_t c){return c<32;}))return false;
@@ -40,17 +67,17 @@ struct CommandChoices {
     // One verified navigation row is already usable while others arrive.
     bool firstLink=parts.size()==2+stride&&!parts[0].empty()&&parts[1].rfind(L"网址 · ",0)==0&&
       (parts[3].rfind(L"https://",0)==0||parts[3].rfind(L"http://",0)==0);
-    if((parts.size()<2+(js?1:2)*stride&&!firstLink)||parts.size()>2+5*stride||(parts.size()-2)%stride||parts[1].size()>64||
+    if((parts.size()<2+(js?1:2)*stride&&!firstLink)||parts.size()>limit||(parts.size()-2)%stride||parts[1].size()>64||
       (!parts[0].empty()&&(parts[0].size()!=32||!all_of(parts[0].begin(),parts[0].end(),[](wchar_t c){return iswxdigit(c)!=0;}))))return false;
     vector<Row> parsed;
+    std::unordered_set<wstring> scriptsSeen;
     for(size_t i=2;i<parts.size();i+=stride){
       if(parts[i].size()>30||parts[i+1].empty()||parts[i+1].size()>(js?ConsoleWire::commandLimit:1500))return false;
-      if(js&&(parts[i+1].find_first_not_of(L" 　")==wstring::npos||
-         any_of(parsed.begin(),parsed.end(),[&](const Row& prev){return prev.value==parts[i+1];})))return false;
+      if(js&&(parts[i+1].find_first_not_of(L" 　")==wstring::npos||!scriptsSeen.insert(parts[i+1]).second))return false;
       if(detailed&&parts[i+2].size()>48)return false;
-      parsed.push_back({parts[i],parts[i+1],detailed?parts[i+2]:L""});
+      parsed.push_back({move(parts[i]),move(parts[i+1]),detailed?move(parts[i+2]):wstring{}});
     }
-    rows=move(parsed);launches.clear();scripts=js;current=0;turn=parts[0];context=parts[1];return true;
+    rows=move(parsed);launches.clear();scripts=js;current=wheelRemainder=0;turn=parts[0];context=parts[1];return true;
   }
   // A refill may grow this turn, never replace a visible value or renumber it.
   bool extend(const wstring& wire,const wstring& turn,const wstring& answer){
@@ -61,8 +88,8 @@ struct CommandChoices {
     for(size_t i=0;i<rows.size();i++){
       if(rows[i].value!=more.rows[i].value||rows[i].label!=more.rows[i].label)return false;
     }
-    for(size_t i=rows.size();i<more.rows.size();i++)
-      for(size_t j=0;j<i;j++)if(more.rows[i].value==more.rows[j].value)return false;
+    std::unordered_set<wstring> seen;
+    for(const auto& row:more.rows)if(!seen.insert(row.value).second)return false;
     rows=move(more.rows);return true;
   }
   bool choose(int i,wstring& answer){
@@ -70,7 +97,7 @@ struct CommandChoices {
     current=i;answer=rows[i].value;return true;
   }
   int rowAt(POINT pt)const{
-    for(int i=0;i<int(rows.size());i++)if(PtInRect(&rows[i].hit,pt))return i;
+    for(int i=0;i<visible();i++)if(PtInRect(&rows[first()+i].hit,pt))return i;
     return -1;
   }
   bool described()const{
@@ -78,7 +105,8 @@ struct CommandChoices {
   }
   bool preview()const{
     if(scripts||managed())return true;
-    for(const auto& row:rows)if(row.value.size()>(row.label.empty()?23u:16u)||(!row.label.empty()&&!described()))return true;
+    bool noted=described();
+    for(const auto& row:rows)if(row.value.size()>(row.label.empty()?23u:16u)||(!row.label.empty()&&!noted))return true;
     return false;
   }
 };

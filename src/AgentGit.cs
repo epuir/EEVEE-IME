@@ -10,14 +10,16 @@ using System.Threading.Tasks;
 namespace EeveeIme {
   internal sealed partial class ProjectContext {
     internal sealed partial class Agent {
-      readonly Dictionary<string,ProjectGit.Entry> commits=new Dictionary<string,ProjectGit.Entry>();
-      readonly Dictionary<string,HashSet<string>> exposed=new Dictionary<string,HashSet<string>>();
-      readonly Dictionary<string,string> resolutions=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-      List<ProjectGit.Entry> history;
+      sealed partial class ProjectState {
+        internal readonly Dictionary<string,ProjectGit.Entry> Commits=new Dictionary<string,ProjectGit.Entry>();
+        internal readonly Dictionary<string,HashSet<string>> Exposed=new Dictionary<string,HashSet<string>>();
+        internal readonly Dictionary<string,string> Resolutions=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        internal List<ProjectGit.Entry> History;
+        internal string[] Unavailable;
+      }
       string exe;
-      string[] unavailable;
       void Index(CancellationToken ct){
-        if(history!=null)return;
+        if(scope.History!=null)return;
         exe=ProjectGit.Executable();
         if(exe==null)throw new BadInput("本机未找到 Git");
         var roots=project.links.Where(l=>l.Folder).ToArray();
@@ -28,15 +30,15 @@ namespace EeveeIme {
             if(tips!=null)groups[i]=ProjectGit.Index(exe,roots[i],tips,new GitBranches.Scope(),ct);
           }catch(Exception e)when(Expected(e)||e is System.ComponentModel.Win32Exception){}
         });
-        unavailable=roots.Where((r,i)=>groups[i]==null).Select(r=>Source(r)).ToArray();
+        scope.Unavailable=roots.Where((r,i)=>groups[i]==null).Select(r=>Source(r)).ToArray();
         if(!groups.Any(g=>g!=null))throw new BadInput("没有可读的已绑定 Git 仓库根目录");
-        history=groups.Where(g=>g!=null).SelectMany(g=>g).OrderByDescending(e=>e.Authored).ToList();
+        scope.History=groups.Where(g=>g!=null).SelectMany(g=>g).OrderByDescending(e=>e.Authored).ToList();
       }
       string Author(string input,List<ProjectGit.Entry> entries,CancellationToken ct){
         if(input=="")return "";
         string key=BindingKey(input);
         string cacheKey=key??input;
-        if(resolutions.TryGetValue(cacheKey,out var resolved))return resolved;
+        if(scope.Resolutions.TryGetValue(cacheKey,out var resolved))return resolved;
         var task=SelectedProject??fixedTask;
         bool canRemember=false;
         var binding=key==null?null:bindingStore.FindBinding(task,key,out canRemember);
@@ -46,7 +48,7 @@ namespace EeveeIme {
         // namesake or overwrite a project-wide binding on a partial lookup.
         string account=binding?.Account??contact?.Reuse(input,people)??resolvedName;
         bool picked=false;
-        if(binding!=null&&!history.Any(e=>e.Author.Equals(binding.Account,StringComparison.OrdinalIgnoreCase)))
+        if(binding!=null&&!scope.History.Any(e=>e.Author.Equals(binding.Account,StringComparison.OrdinalIgnoreCase)))
           throw new BadInput("项目中绑定的 Git 账号在本次可读历史里没有记录。请检查仓库范围或在项目资料中改绑，不得改查他人。");
         if(account==null&&choose!=null){
           var choices=GitIdentity.Choices(input,entries);
@@ -63,7 +65,7 @@ namespace EeveeIme {
         }
         if(account==null)throw new BadInput(reason+"。不要自行更换或去掉指定作者。");
         contact?.Bind(input,account,picked||binding!=null);
-        return resolutions[cacheKey]=account;
+        return scope.Resolutions[cacheKey]=account;
       }
       static string Date(Args a,string field){
         string value=a.Get(field);
@@ -72,8 +74,8 @@ namespace EeveeIme {
         return value;
       }
       string Register(ProjectGit.Entry e){
-        var id=commits.FirstOrDefault(p=>p.Value.Root==e.Root&&p.Value.Id==e.Id).Key;
-        if(id==null){id="c"+(commits.Count+1);commits[id]=e;exposed[id]=new HashSet<string>(StringComparer.Ordinal);}
+        var id=scope.Commits.FirstOrDefault(p=>p.Value.Root==e.Root&&p.Value.Id==e.Id).Key;
+        if(id==null){id=Handle("c",scope.Commits.Count+1);scope.Commits[id]=e;scope.Exposed[id]=new HashSet<string>(StringComparer.Ordinal);}
         return id;
       }
       // Some Git prefixes are all digits and would suppress the whole turn
@@ -86,7 +88,7 @@ namespace EeveeIme {
         var id=Register(e);
         var names=e.Names.Where(n=>Has(n,file)).OrderByDescending(n=>GitFileEvidence.Has(n,file)).ToList();
         var listed=names.Skip(start).Take(size).ToArray();
-        exposed[id].UnionWith(listed);
+        scope.Exposed[id].UnionWith(listed);
         string sha=ShortCommit(e.Id);
         Note(e.Source,sha+" "+string.Join(", ",listed.Take(2).Select(n=>System.IO.Path.GetFileName(n))));
         return new{source=Source(e.Root),label=e.Source,commit=id,sha,author=e.Author,
@@ -100,7 +102,7 @@ namespace EeveeIme {
         string since=Date(a,"since"),until=Date(a,"until");
         if(sha.Length>0&&!Regex.IsMatch(sha,@"\A[a-fA-F0-9]{7,64}\z"))throw new BadInput("提交号无效");
         Index(ct);
-        var entries=history.Where(e=>source==null||e.Root==source).ToList();
+        var entries=scope.History.Where(e=>source==null||e.Root==source).ToList();
         if(entries.Count==0)throw new BadInput("该来源没有可读的 Git 历史");
         if(contact!=null&&!contact.Explicit&&author.Length>0){
           string visible=a.Get("contact");
@@ -129,10 +131,10 @@ namespace EeveeIme {
           }
         }
         return new{matches=hits,checkedCount=index-start,next=index<selected.Count?(int?)index:null,
-          skippedSources=unavailable,scope="本地分支及已同步远端快照，文件和标题按片段匹配。核对精确名称及同一提交的其他文件请用 git_commit，空结果不能证明没有提交。"};
+          skippedSources=scope.Unavailable,scope="本地分支及已同步远端快照，文件和标题按片段匹配。核对精确名称及同一提交的其他文件请用 git_commit，空结果不能证明没有提交。"};
       }
       ProjectGit.Entry Entry(Args a){
-        if(!commits.TryGetValue(a.Get("commit",true),out var entry))throw new BadInput("请先用 git_log 获取本轮 commit 编号");
+        if(!scope.Commits.TryGetValue(a.Get("commit",true),out var entry))throw new BadInput("请先用 git_log 获取本轮 commit 编号");
         return entry;
       }
       object Commit(Args a,CancellationToken ct){
@@ -141,7 +143,7 @@ namespace EeveeIme {
       }
       object Diff(Args a,CancellationToken ct){
         var entry=Entry(a);var name=a.Get("file",true);
-        if(!exposed[a.Get("commit")].Contains(name))throw new BadInput("请先在该提交的已列出文件中选择确切名称");
+        if(!scope.Exposed[a.Get("commit")].Contains(name))throw new BadInput("请先在该提交的已列出文件中选择确切名称");
         string patch=ProjectGit.Patch(exe,entry,name,ct);
         if(string.IsNullOrWhiteSpace(patch))throw new BadInput("无可读取的单一文本补丁，可能是二进制、同名、合并、受限或过大。");
         var lines=patch.Replace("\r\n","\n").Split('\n');

@@ -35,6 +35,35 @@ namespace EeveeIme {
         var rejected=await panel.ScriptProbe("powershell.exe","生成统计脚本",TeamSample,delivery);
         Assert(rejected.StartsWith("!\t")&&delivery.Launchers==null&&workers==0&&previews==0,
           "Terminal: a stray plan cannot start a worker or become recovery code");
+        const string prefix="Write-Output 'incomp";
+        foreach(bool empty in new[]{true,false}){
+          int calls=0,chars=0;
+          var submission=new TerminalSubmission{Interactive=true,TeamProgress=s=>{if(s.Contains("123 字"))chars++;}};
+          client.TestCodex=(role,input,image,token,stream)=>{
+            calls++;
+            client.TestScriptProgress?.Invoke(123);
+            throw CodexText.GenerationTimeout(empty,empty?null:prefix);
+          };
+          string reply=await panel.TerminalTurn("powershell.exe","显示示例","",submission,new Discussion{CanChoose=true});
+          Assert(calls==1&&chars==1&&workers==0&&submission.Launchers==null&&!panel.TestHub.HasTasks&&
+            (empty?previews==0&&reply.Contains("30 分钟"):previews==1&&body==prefix&&reason.Contains("120 秒")&&
+             panel.TestResume!=null&&reply.Contains("继续生成")&&!reply.Contains(prefix)),
+            "Terminal: single-writer timeout, count only, never register partial or replay automatically; empty="+empty);
+        }
+        var oldOptions=panel.TestTerminalOptions;
+        try{
+          TerminalOption[] next=null;
+          panel.TestTerminalOptions=items=>next=items;
+          client.TestCodex=(role,input,image,token,stream)=>{
+            if(!input.Contains(prefix)||!input.Contains("显示示例")||image!=null||client.TestAgent!=null||
+              client.TestLinked!=null||client.TestSearch!=null||client.TestPictures?.Length>0||client.TestScriptProgress==null)
+              throw new Exception("Unexpected resume context");
+            return Task.FromResult("[[EEVEE_REPLACEMENT]]\nWrite-Output 'incomplete'");
+          };
+          await panel.TestResume(CancellationToken.None,n=>{});
+          Assert(next?.Length==1&&next[0].Ready&&next[0].Text=="Write-Output 'incomplete'"&&
+            panel.TestHub.Recent().Length==0&&!panel.TestHub.HasTasks,"Terminal: explicit continuation validates a complete replacement in preview only");
+        }finally{panel.TestTerminalOptions=oldOptions;panel.TestResume=null;}
         // Leave a short deadline only for the second repair. The first patch
         // changes the command, so recovery must still retain the original.
         foreach(string mode in new[]{"timeout","bad-patch","rewrite","cancel","expired"}){
