@@ -1,9 +1,8 @@
 # EEVEE 输入法使用手册
 
-[返回项目首页](../README.md) · [下载 Windows 安装包 2.83.25](https://github.com/epuir/EEVEE-IME/releases/download/v2.83.25/EEVEE-Setup-2.83.25.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.25) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
+[返回项目首页](../README.md) · [下载 Windows 安装包 2.95.0](https://github.com/epuir/EEVEE-IME/releases/download/v2.95.0/EEVEE-Setup-2.95.0.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.0) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
 
-> [!NOTE]
-> **先确认你使用的版本。** 下载了上方的安装包，请看 [2.83.25 安装版手册](https://github.com/epuir/EEVEE-IME/blob/v2.83.25/docs/guide.md)。本页介绍 **2.95.0 源码版**，包含项目资料库、任务讨论、Codex 联通和黑夜模式。想使用这些功能，可按[构建步骤](#从源码构建)自行打包。
+本手册适用于 **EEVEE 输入法 2.95.0**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
 
 截图使用演示任务和示例设置。下文的构建、打包和测试命令均从仓库根目录运行。
 
@@ -588,6 +587,8 @@ Ctrl + G 保持纯文字。若当前模型为 deepseek-v4-pro，可在「AI 能�
 Ctrl + Shift + G 每次都需要确认。点「取消」、按 Esc、切换窗口或等待 30 秒会取消预览。不会截整个桌面或写入剪贴板。DeepSeek 预览图只在内存中处理。若窗口受保护或无法正常截图，请继续使用纯文字补全。
 
 ### 更新何时生效
+
+安装 2.95.0 后，如果仍能看到旧版任务中心的独立窗口，可以先保存草稿，再关闭旧窗口。输入法后台会在空闲后切换。由独立后台托管的特效会继续运行，任务后台等它们结束后再更新。若从 2.91.0 以前的版本升级，旧任务仍由原来的输入法进程托管，需要等它们结束后才能完成切换。
 
 从 2.7 起，候选框、键盘操作和输入逻辑使用版本化组件。安装更新后，已经加载新入口的窗口在开始下一串拼音时切换，当前拼写可以先上屏或按 Esc 取消。默认使用自动混拼。变更输入组件后，会清空该窗口组件缓存的短期上屏片段，长期记忆不受影响。安装时正在编辑的 EEVEE 设置面板会等到隐藏后再刷新后台。
 

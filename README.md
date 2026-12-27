@@ -3,9 +3,9 @@
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.83.25/EEVEE-Setup-2.83.25.exe">下载 Windows 安装包 · 2.83.25</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.83.25">校验值</a>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/blob/v2.83.25/docs/guide.md">安装版手册</a>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.0/EEVEE-Setup-2.95.0.exe">下载 Windows 安装包 · 2.95.0</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.0">更新说明与校验值</a>
+  &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
 </p>
 
 <p align="center">
@@ -17,10 +17,9 @@
 
 同一句 `<我想要屏幕下雨>`，在 **PowerShell** 里可以得到桌面雨幕命令，在**浏览器地址栏**里可以得到[雨景网站](https://www.killyourtime.com/tools/rain-on-glass-effect/)的网址。EEVEE 会参考当前应用、输入框用途和你允许使用的资料。先看候选，再决定填哪一个。
 
-> [!NOTE]
-> **当前源码为 2.95.0**。下面展示的项目资料库、任务讨论和黑夜模式等新功能，需要[从源码构建](#从源码构建)。上方下载的是已发布的 **2.83.25**，界面和功能有所不同。
+**2.95.0 新版体验**　按 `Ctrl + Alt + T`，直接在控制中心调节正在运行的任务。点「讨论」提出修改要求，预览后另存新版，原来的效果可以继续运行。
 
-[第一次使用](#第一次使用) · [不同输入框](#换个输入框试试) · [工作空间](#工作空间) · [终端任务中心](#终端任务中心) · [九套皮肤](#日常输入与伊布小屋) · [源码版手册](docs/guide.md)
+[第一次使用](#第一次使用) · [不同输入框](#换个输入框试试) · [工作空间](#工作空间) · [终端任务中心](#终端任务中心) · [九套皮肤](#日常输入与伊布小屋) · [从源码构建](#从源码构建)
 
 ## 第一次使用
 
