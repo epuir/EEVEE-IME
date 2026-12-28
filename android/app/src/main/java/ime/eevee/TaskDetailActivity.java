@@ -1,7 +1,9 @@
 package ime.eevee;
 
 import android.app.AlertDialog;
+import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
@@ -18,6 +20,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.IOException;
@@ -35,6 +38,9 @@ public final class TaskDetailActivity extends Page {
     private Entry task;
     private TextView title, status, result, scope;
     private Button favorite, run, pause, save, load, language, discuss, desktop;
+    private Button wallpaper;
+    private Switch feedback;
+    private static final int CHOOSE_WALLPAPER = 31;
     private final SeekBar[] tuning = new SeekBar[3];
     private static final int NOTIFY = 30;
     private boolean requestedDesktop, awaitingLaunch;
@@ -79,7 +85,7 @@ public final class TaskDetailActivity extends Page {
     private void visual() {
         scene = new EffectView(this, task.sample);
         applyTuning();
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, dp(204));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, dp(172));
         layout.topMargin = dp(12);
         page.addView(scene, layout);
         LinearLayout hint = row();
@@ -89,9 +95,36 @@ public final class TaskDetailActivity extends Page {
         slider(0, "速度", task.speed);
         slider(1, task.sample == 1 ? "亮度" : "密度", task.intensity);
         if (task.sample != 1) slider(2, "风力", task.wind);
+        LinearLayout options = row();
+        wallpaper = button("跟手壁纸", CLAY, WASH, v -> wallpaperOptions());
+        wallpaper.setCompoundDrawablesRelative(icon(R.drawable.effect_wallpaper, CLAY, 18), null, null, null);
+        wallpaper.setCompoundDrawablePadding(dp(6));
+        options.addView(wallpaper);
+        flex(options, new View(this), 4);
+        feedback = new Switch(this);
+        feedback.setText("点按反馈");
+        feedback.setTextSize(14);
+        feedback.setTextColor(INK);
+        feedback.setSwitchPadding(dp(8));
+        feedback.setMinHeight(dp(44));
+        feedback.setChecked(EffectPrefs.taps(this));
+        feedback.setOnClickListener(v -> {
+            if (!feedback.isChecked()) { EffectPrefs.taps(this, false); return; }
+            feedback.setChecked(false);
+            new AlertDialog.Builder(this).setTitle("开启点按反馈？")
+                    .setMessage("桌面运行时，其他应用收到按下操作，伊布会在特效所在位置做出回应。"
+                            + "只使用系统提供的按下信号，不读取位置、不记录点按，也不拦截操作。部分应用不支持。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("开启", (d, w) -> {
+                        EffectPrefs.taps(this, true);
+                        feedback.setChecked(true);
+                    }).show();
+        });
+        options.addView(feedback);
+        add(page, options, 6);
         LinearLayout controls = row();
         desktop = button("桌面运行", WHITE, CLAY, v -> desktopPrompt());
-        pause = button("暂停", CLAY, SAND, v -> TaskSession.pause(!TaskSession.paused));
+        pause = button("暂停", CLAY, SAND, v -> TaskSession.pause(this, !TaskSession.paused));
         flex(controls, pause, 0);
         run = button("运行", CLAY, SAND, v -> {
             if (isLive()) TaskSession.closeEffect(this);
@@ -110,18 +143,62 @@ public final class TaskDetailActivity extends Page {
         add(page, scope, 10);
     }
 
+    private void wallpaperOptions() {
+        if (EffectPrefs.installed(this)) {
+            if (TaskSession.desktop) {
+                new AlertDialog.Builder(this).setTitle("跟手壁纸已启用")
+                        .setMessage("主屏会跟随正在运行的桌面特效。关闭任务后会保留静态夜景。"
+                                + "如需单独更换壁纸场景，请先关闭当前桌面任务。")
+                        .setPositiveButton("知道了", null).show();
+                return;
+            }
+            boolean playing = EffectPrefs.playing(this);
+            new AlertDialog.Builder(this).setTitle("跟手壁纸")
+                    .setItems(new String[]{"使用「" + task.title + "」和当前参数",
+                            playing ? "暂停壁纸动画" : "恢复壁纸动画", "打开系统壁纸设置"}, (d, which) -> {
+                        if (which == 0) EffectPrefs.select(this, task, true);
+                        else if (which == 1) EffectPrefs.play(this, !playing);
+                        else {
+                            try { startActivity(new Intent(Intent.ACTION_SET_WALLPAPER)); }
+                            catch (ActivityNotFoundException missing) { notice("请在系统设置中更换壁纸"); }
+                            return;
+                        }
+                        refresh();
+                        notice(EffectPrefs.playing(this) ? "回到主屏即可体验" : "已暂停壁纸动画");
+                    }).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("在主屏用手指玩「" + task.title + "」")
+                .setMessage("确认后进入系统壁纸预览。选择「主屏幕」会将原壁纸换为伊布夜景。"
+                        + "手指滑动时，桌面图标和原有手势仍可操作。\n\n只在主屏跟手无需悬浮窗权限。"
+                        + "要在其他应用上显示，请返回这里开启「桌面运行」。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("预览壁纸", (d, w) -> {
+                    EeveeWallpaper.preview(task);
+                    try {
+                        startActivityForResult(new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                                        new ComponentName(this, EeveeWallpaper.class)), CHOOSE_WALLPAPER);
+                    } catch (ActivityNotFoundException | SecurityException missing) {
+                        EeveeWallpaper.preview(null);
+                        notice("系统未提供动态壁纸预览，请在系统壁纸设置中选择伊布");
+                    }
+                }).show();
+    }
+
     private void desktopPrompt() {
         if (!Settings.canDrawOverlays(this)) {
             new AlertDialog.Builder(this).setTitle("允许伊布显示在其他应用上层")
                     .setMessage("在系统列表选择「伊布输入法」，打开允许开关。返回这里后，再点「桌面运行」。"
-                            + "\n\n特效自动播放，不读取屏幕，不接收点击。仅在伊布内运行无需授权。")
+                            + "\n\n悬浮特效不读取屏幕，不拦截操作。只用跟手壁纸或在伊布内运行无需授权。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("去设置", (d, w) -> overlaySettings()).show();
             return;
         }
         String change = TaskSession.effect != null && !isLive() ? "将替换「" + TaskSession.effect.title + "」。" : "";
         new AlertDialog.Builder(this).setTitle("在桌面运行「" + task.title + "」？")
-                .setMessage(change + "伊布将退到后台，特效会在桌面和其他应用上自动播放，不接收点击。"
+                .setMessage(change + "伊布将退到后台。" + (EffectPrefs.installed(this) ? "主屏壁纸跟随手指。" : "桌面自动播放。")
+                        + (feedback.isChecked() ? "其他应用上响应点按，不读取位置。" : "其他应用上自动播放。")
                         + "\n\n可在通知栏或伊布的「当前」里暂停和关闭。锁屏时隐藏，部分应用不允许显示。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认运行", (d, w) -> notificationPermission()).show();
@@ -205,6 +282,9 @@ public final class TaskDetailActivity extends Page {
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 if (isSaved()) TaskBook.save(TaskDetailActivity.this, true, task.stamp("已收藏"));
+                if (isLive() && TaskSession.desktop && EffectPrefs.installed(TaskDetailActivity.this)) {
+                    EffectPrefs.select(TaskDetailActivity.this, task, true);
+                }
             }
         });
     }
@@ -370,8 +450,12 @@ public final class TaskDetailActivity extends Page {
             ((LinearLayout.LayoutParams)run.getLayoutParams()).setMarginStart(live ? dp(6) : 0);
             run.setTextColor(global ? WHITE : CLAY);
             surface(run, global ? CLAY : SAND, 11);
-            scope.setText(global ? "离开伊布后自动播放，可从通知或「当前」关闭。"
-                    : "应用内可触控，桌面模式在其他应用上自动播放。");
+            boolean installed = EffectPrefs.installed(this);
+            wallpaper.setText(installed ? "壁纸设置" : "跟手壁纸");
+            feedback.setChecked(EffectPrefs.taps(this));
+            scope.setText(global ? (installed ? "关闭特效后，主屏会保留静态夜景。" : "可从通知或「当前」暂停、关闭。")
+                    : installed ? "主屏使用伊布壁纸。桌面运行可在其他应用上显示。"
+                    : "跟手壁纸用于主屏。桌面运行可在其他应用上显示。");
             scene.setPaused(!live || TaskSession.paused || !active);
             if (global && awaitingLaunch && active) {
                 awaitingLaunch = false;
@@ -418,6 +502,15 @@ public final class TaskDetailActivity extends Page {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request == CHOOSE_WALLPAPER) {
+            EeveeWallpaper.preview(null);
+            if (code == RESULT_OK) {
+                EffectPrefs.select(this, TaskSession.desktop ? TaskSession.effect : task, true);
+                notice("主屏已换成跟手壁纸");
+            }
+            refresh();
+            return;
+        }
         if (code != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (!"content".equals(uri.getScheme())) { notice("请选择系统文件"); return; }

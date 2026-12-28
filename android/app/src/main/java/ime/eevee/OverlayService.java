@@ -20,15 +20,17 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Display;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.widget.Toast;
 
 import ime.eevee.TaskBook.Entry;
 import static android.view.WindowManager.LayoutParams;
 
-/** One user-started decorative window. Never reads screen content or receives touch or key input. */
+/** A pass-through window. Optional outside-down feedback never reads position or key events. */
 public final class OverlayService extends Service {
     private static final String CHANNEL = "desktop_effects";
     private static final String START = "ime.eevee.START_EFFECT";
@@ -100,7 +102,7 @@ public final class OverlayService extends Service {
         } else if (STOP.equals(action)) {
             TaskSession.closeEffect(this);
         } else if (PAUSE.equals(action) || RESUME.equals(action)) {
-            TaskSession.pause(PAUSE.equals(action));
+            TaskSession.pause(this, PAUSE.equals(action));
         }
         return START_NOT_STICKY;
     }
@@ -143,7 +145,8 @@ public final class OverlayService extends Service {
             // Use the foreground notification also when the user has declined drawer notifications.
             startForeground(NOTICE, notification(item, notifiedPause));
         }
-        if (TaskSession.paused || TaskSession.inApp() || !getSystemService(PowerManager.class).isInteractive()
+        if (TaskSession.paused || TaskSession.inApp() || TaskSession.showingWallpaper()
+                || !getSystemService(PowerManager.class).isInteractive()
                 || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             detach();
             return;
@@ -165,7 +168,9 @@ public final class OverlayService extends Service {
             float threshold = Build.VERSION.SDK_INT >= 31
                     ? getSystemService(InputManager.class).getMaximumObscuringOpacityForTouch() : 1f;
             if (threshold <= 0) { fail("此设备不支持触摸穿透，请改用应用内运行"); return; }
-            windows.addView(view, windowParams(threshold));
+            boolean feedback = EffectPrefs.taps(this);
+            if (feedback) enableFeedback(view);
+            windows.addView(view, windowParams(threshold, feedback));
             scene = view;
             displayed = item;
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException
@@ -174,12 +179,32 @@ public final class OverlayService extends Service {
         }
     }
 
-    static LayoutParams windowParams(float threshold) {
+    // ACTION_OUTSIDE is only a non-positional cue. This window cannot own or perform clicks.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private static void enableFeedback(EffectView view) {
+        TapPulse pulse = new TapPulse();
+        view.setOnTouchListener((v, event) -> {
+            if (pulse.accept(event.getActionMasked(), SystemClock.uptimeMillis())) view.reactToTap();
+            return false;
+        });
+    }
+
+    static final class TapPulse {
+        private long next;
+        boolean accept(int action, long now) {
+            if (action != MotionEvent.ACTION_OUTSIDE || now < next) return false;
+            next = now + 160;
+            return true;
+        }
+    }
+
+    static LayoutParams windowParams(float threshold, boolean feedback) {
         // A single translucent, non-touchable window stays within Android's touch-through opacity limit.
         LayoutParams params = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 LayoutParams.TYPE_APPLICATION_OVERLAY,
                 LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCHABLE,
                 PixelFormat.TRANSLUCENT);
+        if (feedback) params.flags |= LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         params.alpha = Math.min(.75f, threshold);
         params.setTitle("EEVEE desktop effect");
         return params;

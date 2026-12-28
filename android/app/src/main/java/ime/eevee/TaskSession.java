@@ -13,7 +13,15 @@ final class TaskSession {
     static Entry running, effect, finished;
     static String output = "";
     static boolean paused, desktop;
-    private static int pages;
+    private static int pages, wallpapers;
+
+    static boolean showingWallpaper() { return wallpapers > 0; }
+
+    static void wallpaperVisible(boolean visible) {
+        boolean before = showingWallpaper();
+        wallpapers += visible ? 1 : -1;
+        if (desktop && before != showingWallpaper()) update();
+    }
 
     static boolean inApp() { return pages > 0; }
 
@@ -34,6 +42,10 @@ final class TaskSession {
 
     static void play(Context context, Entry item, boolean onDesktop) {
         if (effect != null && !same(effect, item)) TaskBook.save(context, false, effect.stamp("已关闭"));
+        if ((onDesktop || desktop) && EffectPrefs.installed(context)) {
+            if (onDesktop) EffectPrefs.select(context, item, true);
+            else EffectPrefs.play(context, false);
+        }
         desktop = onDesktop;
         paused = false;
         effect = item.stamp(desktop ? "桌面运行中" : "运行中");
@@ -41,9 +53,10 @@ final class TaskSession {
         update();
     }
 
-    static void pause(boolean value) {
+    static void pause(Context context, boolean value) {
         if (effect == null) return;
         paused = value;
+        if (desktop && EffectPrefs.installed(context)) EffectPrefs.play(context, !value);
         effect = effect.stamp((desktop ? "桌面" : "") + (value ? "已暂停" : "运行中"));
         update();
     }
@@ -51,6 +64,7 @@ final class TaskSession {
     static void closeEffect(Context context) {
         if (effect == null) return;
         TaskBook.save(context, false, effect.stamp("已关闭"));
+        if (desktop && EffectPrefs.installed(context)) EffectPrefs.select(context, effect, false);
         effect = null;
         desktop = false;
         paused = false;

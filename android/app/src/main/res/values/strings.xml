@@ -1,3 +1,5 @@
 <resources>
+    <string name="wallpaper_name">伊布 · 跟手壁纸</string>
+    <string name="wallpaper_description">在主屏滑动手指接雨、移动光源、绘制星轨或扫雪。可在伊布的特效页切换场景。</string>
     <string name="include_turns">附带最近 %1$d 轮问答</string>
 </resources>
