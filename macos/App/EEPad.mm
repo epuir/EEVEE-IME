@@ -307,6 +307,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     if (note.object == _output && _cancel.enabled) [self stop:nil];
 }
 - (void)turn:(NSInteger)direction {
+    [self stop:nil];
     if (direction < 0 && _previous.enabled) _offset -= EEPageSize;
     if (direction > 0 && _next.enabled) _offset += EEPageSize;
     [self render];
@@ -408,7 +409,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     key(@"s", kVK_ANSI_S, 0); key(@"h", kVK_ANSI_H, 0); key(@"i", kVK_ANSI_I, 0);
     PAD_CHECK([_keys.string isEqual:@"shi"] && _words.count > EEPageSize && _next.enabled && !probe.reply);
     NSString *sixth = _words[EEPageSize];
-    key(@"=", kVK_ANSI_Equal, 0); key(@"1", kVK_ANSI_1, 0);
+    key(@"=", kVK_ANSI_Equal, 0);
+    PAD_CHECK(!_timer && !_busy && !_suggestions.count);
+    key(@"1", kVK_ANSI_1, 0);
     PAD_CHECK([_output.string isEqual:sixth] && !_keys.string.length);
     [self clear:nil];
     key(@"n", kVK_ANSI_N, 0); key(@"i", kVK_ANSI_I, 0);

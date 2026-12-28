@@ -397,12 +397,13 @@ NSStatusItem *status;
 - (void)guide:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/epuir/EEVEE-IME/blob/macos-preview/macos/README.md"]];
 }
-- (BOOL)checkPages {
+- (BOOL)checkPagesAtSize:(NSSize)size {
+    [self.window setContentSize:size];
     for (NSInteger i=0;i<(NSInteger)titles().count;++i) {
         [self show:i];
         [_page setNeedsLayout:YES];
         [_page layoutSubtreeIfNeeded];
-        if (!_page.subviews.count || !NSEqualRects(_page.frame,NSMakeRect(208,20,620,460)) ||
+        if (!_page.subviews.count || !NSEqualRects(_page.frame,NSMakeRect(208,20,size.width-232,size.height-94)) ||
             _navigation[i].state!=NSControlStateValueOn) return NO;
         for (NSView *v in _page.subviews) {
             if (!v.hidden && !NSContainsRect(NSInsetRect(_page.bounds,-2,-2),v.frame)) {
@@ -411,6 +412,10 @@ NSStatusItem *status;
             }
         }
     }
+    return YES;
+}
+- (BOOL)checkPages {
+    if (![self checkPagesAtSize:NSMakeSize(852,554)] || ![self checkPagesAtSize:self.window.contentMinSize]) return NO;
     [self windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:self.window]];
     return !_page;
 }

@@ -51,7 +51,7 @@ xcrun --sdk macosx clang++ "${test_flags[@]}" \
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
     macos/Model/EEModel.m -o "$work/EEModel.o"
 xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
-    macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
+    macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture,EEWorkspace}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"
 "$work/Chat" || failed=1
 "$exe" --self-test

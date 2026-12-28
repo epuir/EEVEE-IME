@@ -143,9 +143,12 @@ NSString *const changedHint = @"连接已变化，请重新查询。";
     [self reset];
     [EEWork settings];
 }
+- (EEWork *)connection { return [EEWork loadConnection]; }
+- (BOOL)visiblePage {
+    return self.window.isVisible && !self.window.isMiniaturized && self.superview != nil && !self.isHiddenOrHasHiddenAncestor;
+}
 - (BOOL)current:(NSUInteger)generation {
-    return generation==_generation && self.window.isVisible && !self.window.isMiniaturized &&
-           self.superview != nil && !self.isHiddenOrHasHiddenAncestor;
+    return generation==_generation && [self visiblePage];
 }
 - (void)finish:(NSString *)text error:(BOOL)error {
     [self busy:NO];
@@ -176,7 +179,7 @@ NSString *const changedHint = @"连接已变化，请重新查询。";
     _empty.stringValue = @"正在查询未完成事项…";
     [self hint:@"正在读取已连接的任务系统…" error:NO];
     // Keychain access can show a system dialog. Recheck the page afterwards.
-    EEWork *work = [EEWork loadConnection];
+    EEWork *work = [self connection];
     if (![self current:ticket]) {
         if (ticket == _generation) [self reset];
         return;

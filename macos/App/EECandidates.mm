@@ -91,6 +91,7 @@ NSInteger EESkinIndex(void) {
     b.action = @selector(clicked:);
     b.tag = tag;
     b.accessibilityLabel = name;
+    if (tag <= -6) b.toolTip = name;
     [root addSubview:b];
 }
 - (void)presentAt:(NSRect)cursor title:(NSString *)title draft:(NSString *)draft

@@ -148,7 +148,7 @@ void EEConfigureAPI(void) {
     option(menu, @"外部连接…", @selector(workSettings:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"使用 Codex", @selector(codex:), ![EEModel usesAPI]);
-    option(menu, @"设置兼容 API…", @selector(showPreferences:), [EEModel usesAPI]);
+    option(menu, @"设置兼容 API…", @selector(apiSettings:), [EEModel usesAPI]);
     if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"输入帮助…", @selector(help:));
@@ -188,7 +188,8 @@ void EEConfigureAPI(void) {
     [_composer refresh];
 }
 - (void)codex:(id)sender { [self endSession]; [EEModel useCodex]; EEPreferencesChanged(); }
-- (void)showPreferences:(id)sender { [self endSession]; EEConfigureAPI(); }
+- (void)showPreferences:(id)sender { [self center:sender]; }
+- (void)apiSettings:(id)sender { [self endSession]; EEConfigureAPI(); }
 - (void)forget:(id)sender { [self endSession]; EEForgetAPI(); }
 - (void)help:(id)sender { EEShowHelp(); }
 @end

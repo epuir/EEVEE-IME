@@ -122,6 +122,7 @@ static NSInteger predictions(void) {
         VERIFY(!EEAutoEnabled(NO) && !EEAutoEnabled(YES) && !EEContextEnabled());
         VERIFY(!EECanPredict(@"n",NO) && !EECanPredict(@"a''b",YES) && EECanPredict(@"xi'an",NO));
         VERIFY(!EETrimContext(@"验证码 123456").length && !EEAllowedApp(@"com.apple.Terminal"));
+        VERIFY(!EEAllowedApp(@"org.example.Excluded") && EEAllowedApp(@"org.example.Offline"));
         configure(NO,NO);
         VERIFY(typeKeys(c,@"ni"));
         pause();
@@ -192,7 +193,7 @@ NSInteger EESelfTest(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeVolatileDomainForName:NSArgumentDomain];
     [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@"", @"EEModel.UseAPI":@NO,
-        @"EEAutoTyping":@"", @"EEAutoPad":@"", @"EEContextPermission":@"", @"EEExcludedApps":@[],
+        @"EEAutoTyping":@"", @"EEAutoPad":@"", @"EEContextPermission":@"", @"EEExcludedApps":@[@"org.example.Excluded"],
         @"CustomWords":@{}, @"Picks":@{}, @"EEPauseMillis":@600}
         forName:NSArgumentDomain];
     VERIFY(predictions() == 0);

@@ -100,6 +100,63 @@
 - (BOOL)maySend:(NSString *)json { return self.allowed && !_denySummary && json.length; }
 @end
 
+// Keep the real query action and cancellation checks. Substitute the
+// window and connection boundaries so no Keychain or network is involved.
+@interface EEWorkspaceView : NSView
+- (void)query:(id)sender;
+- (void)change:(id)sender;
+@end
+@interface EEManualWork : EEChatWorkFixture
+@property BOOL removed;
+@end
+@implementation EEManualWork
+- (BOOL)connected { return !_removed; }
+- (EETasks *)localClient { CHECK(!self.allowed); return self.tasks; }
+- (BOOL)maySend:(NSString *)json { CHECK(false); return NO; }
+@end
+@interface EEManualPage : EEWorkspaceView
+@property(strong) EEManualWork *fixture;
+@end
+@implementation EEManualPage
+- (BOOL)visiblePage { return YES; }
+- (EEWork *)connection { return self.fixture; }
+@end
+
+static void checkManualWorkspace() {
+    EEManualPage *page = [[EEManualPage alloc] initWithFrame:NSMakeRect(0,0,580,435)];
+    page.fixture = [EEManualWork new];
+    EEChatTasksFixture *tasks = [EEChatTasksFixture new];
+    page.fixture.tasks = tasks;
+    NSTextView *output = [page valueForKey:@"output"];
+    NSSegmentedControl *scope = [page valueForKey:@"scope"];
+    NSSegmentedControl *kind = [page valueForKey:@"kind"];
+    NSTextField *person = [page valueForKey:@"person"];
+    CHECK(!page.fixture.allowed && !tasks.calls);
+    [page query:nil];
+    CHECK(tasks.calls==1 && !tasks.person.length && tasks.requirements && tasks.bugs);
+    [tasks deliver:@"local result" payload:@"private-data"];
+    CHECK([output.string isEqual:@"local result"]);
+    scope.selectedSegment = 1;
+    [page change:scope];
+    [page query:nil];
+    CHECK(!output.string.length && tasks.calls==1);
+    person.stringValue = @"张三";
+    kind.selectedSegment = 2;
+    [page query:nil];
+    CHECK(tasks.calls==2 && [tasks.person isEqual:@"张三"] && !tasks.requirements && tasks.bugs);
+    auto stale = tasks.pending;
+    [page query:nil]; // Cancel.
+    stale(@"late result",@"private-data");
+    CHECK(!output.string.length && tasks.stopped==1);
+    [page query:nil];
+    CHECK(tasks.valid());
+    page.fixture.removed = YES;
+    CHECK(!tasks.valid());
+    [page change:nil];
+    CHECK(!tasks.pending && !output.string.length);
+    puts("Manual workspace query, cancellation and local-only display passed.");
+}
+
 static void excludes(EEChatModelFixture *model, NSArray<NSString *> *values) {
     for (NSString *value in values)
         CHECK(![model.prompt containsString:value] && ![model.rules containsString:value]);
@@ -113,6 +170,7 @@ int main() {
         [defaults setVolatileDomain:@{@"EEModel.UseAPI":@NO, @"EEWindowRecipient":@""}
                             forName:NSArgumentDomain];
         [NSApplication sharedApplication];
+        checkManualWorkspace();
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
         EEChatTasksFixture *tasks = [EEChatTasksFixture new];
