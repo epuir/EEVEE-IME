@@ -1,5 +1,7 @@
 #import "EETerminal.h"
 #import "EETerminalJobs.h"
+#import "EELogin.h"
+#import "EEEffects.h"
 #import "EEModel.h"
 #import "EEWork.h"
 
@@ -292,7 +294,7 @@ void EETerminalShutdown(void) {
     NSTableView *_table;
     NSTextView *_content;
     NSTextField *_count, *_title, *_info, *_path, *_hint, *_note;
-    NSButton *_pause, *_stop, *_run, *_edit, *_clear, *_remove, *_star, *_rename;
+    NSButton *_pause, *_stop, *_run, *_edit, *_clear, *_remove, *_star, *_rename, *_login, *_settings;
     NSArray<NSDictionary *> *_items;
     NSDictionary *_chosen;
     BOOL _updating;
@@ -302,7 +304,8 @@ void EETerminalShutdown(void) {
     _desk = EETerminalDesk.shared;
     CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
     _scope = tabs(self,NSMakeRect(0,h-34,236,30),@[@"当前",@"最近",@"收藏"],self,@selector(scope:),topLeft);
-    _count = label(self,NSMakeRect(248,h-30,w-376,20),@"",topWide);
+    _count = label(self,NSMakeRect(244,h-30,w-466,20),@"",topWide);
+    button(self,NSMakeRect(w-222,h-36,105,34),@"桌面特效…",self,@selector(effects:),topRight);
     button(self,NSMakeRect(w-116,h-36,116,34),@"新建任务…",self,@selector(create:),topRight);
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,84,187,h-130)];
     scroll.autoresizingMask = NSViewHeightSizable|NSViewMaxXMargin;
@@ -335,12 +338,17 @@ void EETerminalShutdown(void) {
     _hint.alignment = NSTextAlignmentRight;
     _content = textArea(self,NSMakeRect(202,84,w-202,h-240),NSViewWidthSizable|NSViewHeightSizable,NO);
     _clear = button(self,NSMakeRect(0,44,100,32),@"清理完成",self,@selector(clear:),bottomLeft);
+    _settings = button(self,NSMakeRect(0,44,137,32),@"系统登录项…",self,@selector(loginSettings:),bottomLeft);
     _remove = button(self,NSMakeRect(100,44,90,32),@"删除选中",self,@selector(remove:),bottomLeft);
     _pause = button(self,NSMakeRect(197,44,65,32),@"暂停",self,@selector(pause:),bottomLeft);
     _stop = button(self,NSMakeRect(261,44,65,32),@"停止",self,@selector(stop:),bottomLeft);
     _edit = button(self,NSMakeRect(w-246,44,118,32),@"编辑与讨论…",self,@selector(edit:),bottomRight);
     _run = button(self,NSMakeRect(w-128,44,128,32),@"预览并重跑…",self,@selector(run:),bottomRight);
-    _note = label(self,NSMakeRect(0,7,w-202,20),@"",bottomWide);
+    _note = label(self,NSMakeRect(0,7,w-324,20),@"",bottomWide);
+    _login = [NSButton checkboxWithTitle:@"登录时自启" target:self action:@selector(toggleLogin:)];
+    _login.frame = NSMakeRect(w-319,5,116,23);
+    _login.autoresizingMask = bottomRight;
+    [self addSubview:_login];
     _star = button(self,NSMakeRect(w-199,0,112,32),@"☆ 收藏",self,@selector(star:),bottomRight);
     _rename = button(self,NSMakeRect(w-87,0,87,32),@"改名…",self,@selector(rename:),bottomRight);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -367,9 +375,12 @@ void EETerminalShutdown(void) {
     CGFloat width = column.width;
     NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0,0,width,46)];
     NSString *name = [self displayName:item];
-    if ([_desk favoriteForEntry:item]) name = [@"★  " stringByAppendingString:name];
+    NSDictionary *favorite = [_desk favoriteForEntry:item];
+    if (favorite) name = [@"★  " stringByAppendingString:name];
     label(cell,NSMakeRect(7,22,width-14,20),name,topWide,YES);
-    label(cell,NSMakeRect(7,3,width-14,18),_scope.selectedSegment == Current ? [self state:item] : [self date:item],bottomWide);
+    NSString *detail = _scope.selectedSegment == Current ? [self state:item] : [self date:item];
+    if (favorite[@"login"]) detail = [@"自启 · " stringByAppendingString:detail];
+    label(cell,NSMakeRect(7,3,width-14,18),detail,bottomWide);
     return cell;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)note {
@@ -395,6 +406,10 @@ void EETerminalShutdown(void) {
     _pause.title = job.paused ? @"继续" : @"暂停";
     _pause.hidden = _stop.hidden = _scope.selectedSegment != Current;
     _rename.enabled = favorite != nil;
+    _login.enabled = favorite != nil;
+    _login.state = favorite[@"login"] ? NSControlStateValueOn : NSControlStateValueOff;
+    _login.toolTip = favorite ? @"仅在系统登录时自动运行这一份收藏，取消收藏会同时移除自启。" : @"请先收藏任务。";
+    _settings.hidden = _scope.selectedSegment != Starred;
     _star.title = favorite ? @"★ 取消收藏" : @"☆ 收藏";
     _remove.hidden = _scope.selectedSegment != Recent;
     _remove.enabled = entry != nil;
@@ -413,7 +428,7 @@ void EETerminalShutdown(void) {
         if (!value.length) value = job.active ? @"等待输出…" : @"本次运行没有输出。";
     }
     if (!streaming && !_chosen)
-        value = @"任务仅在你确认后运行。\n\n切换页面、关闭控制中心后，任务会继续运行。退出输入法会停止任务组。";
+        value = @"可新建脚本或打开桌面特效。收藏脚本后，可单独核对并开启登录自启。\n\n切换页面、关闭控制中心后，任务会继续运行。退出输入法会停止任务组。";
     _hint.stringValue = !_chosen ? @"" : (output ? @"仅本机 · 末尾 64 KiB" : @"只读预览 · 双击列表编辑");
     if (streaming && [_content.string isEqual:value]) return;
     NSScrollView *scroll = _content.enclosingScrollView;
@@ -446,10 +461,15 @@ void EETerminalShutdown(void) {
         for (EETerminalJob *job in _desk.jobs) [jobs addObject:job.entry];
         _items = jobs;
     } else _items = scope == Recent ? _desk.recent : _desk.favorites;
-    _count.stringValue = [NSString stringWithFormat:@"%lu 个任务运行中",(unsigned long)_desk.running];
+    _count.stringValue = [NSString stringWithFormat:@"活动 %lu / 4",(unsigned long)_desk.running];
     _note.toolTip = _note.stringValue = _desk.problem.length ? _desk.problem :
-        @[@"切页和关窗后继续运行，退出输入法时停止。",@"最近 20 条保存在本机，清空不影响运行和收藏。",
-          @"收藏保存在本机，运行前逐次核对命令和目录。"][scope];
+        @[@"关窗后继续，退出输入法时停止。",@"最近 20 条保存在本机。",@"收藏后可逐条确认登录自启。"][scope];
+    if (!_desk.problem.length && scope==Starred) {
+        NSUInteger count = 0;
+        for (NSDictionary *item in _desk.favorites) if (item[@"login"]) ++count;
+        if (count) _note.toolTip = _note.stringValue = [NSString stringWithFormat:@"自启 %lu / 4 · %@",
+            (unsigned long)count,EELoginEnabled() ? @"已获系统允许" : @"请在系统登录项中允许 EEVEE"];
+    }
     [_table reloadData];
     NSInteger selected = 0;
     for (NSUInteger i=0; i<_items.count; ++i)
@@ -462,6 +482,22 @@ void EETerminalShutdown(void) {
     [self select];
 }
 - (void)create:(id)sender { EETerminalDraft(@""); }
+- (void)effects:(id)sender { EEOpenEffects(@""); }
+- (void)loginSettings:(id)sender { EELoginSettings(); }
+- (void)toggleLogin:(id)sender {
+    NSDictionary *entry = [_desk favoriteForEntry:_chosen];
+    BOOL enable = _login.state==NSControlStateValueOn;
+    _login.state = entry[@"login"] ? NSControlStateValueOn : NSControlStateValueOff;
+    if (!entry) return;
+    if (enable && !approve(@"每次登录 Mac 后自动运行这条收藏？",
+        @"EEVEE 将登记为当前账户的登录项。从下次登录起，以下脚本以你的权限执行，可读写文件和联网，不再逐次询问。"
+         "外部脚本或工具的内容可能变化。请只授权可信命令，可随时在收藏中关闭。",
+        @"确认开启",@"工作目录",entry[@"directory"],@"完整命令  ·  /bin/zsh -f",entry[@"command"])) return;
+    if (![_desk setLogin:enable forFavorite:entry]) { issue(_desk.problem); return; }
+    if (enable && !EELoginEnabled() && [alert(@"还需要系统允许",
+        @"已保存这条授权。请在系统设置的登录项中允许 EEVEE，未获允许时不会自动运行。",@"打开系统设置") runModal]
+        == NSAlertSecondButtonReturn) EELoginSettings();
+}
 - (void)edit:(id)sender {
     if (!_chosen || (sender == _table && _table.clickedRow < 0)) return;
     NSMutableDictionary *entry = [_chosen mutableCopy];
@@ -482,8 +518,10 @@ void EETerminalShutdown(void) {
 }
 - (void)star:(id)sender {
     if (!_chosen) return;
-    NSString *name = [_desk favoriteForEntry:_chosen] ? @"" : _chosen[@"name"];
-    if (![_desk favorite:_chosen name:name]) issue(_desk.problem);
+    NSDictionary *entry = _chosen, *favorite = [_desk favoriteForEntry:entry];
+    if (favorite[@"login"] && [alert(@"取消收藏并关闭登录自启？",
+        @"不影响已经启动的任务。",@"取消收藏") runModal] != NSAlertSecondButtonReturn) return;
+    if (![_desk favorite:entry name:favorite ? @"" : entry[@"name"]]) issue(_desk.problem);
 }
 - (void)rename:(id)sender {
     NSDictionary *entry = [_desk favoriteForEntry:_chosen];

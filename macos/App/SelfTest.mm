@@ -8,6 +8,8 @@
 #import "EEProjects.h"
 #import "EEMemory.h"
 #import "EETerminal.h"
+#import "EELogin.h"
+#import "EEEffects.h"
 #import "EEContext.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
@@ -176,7 +178,7 @@ static NSInteger predictions(void) {
         VERIFY([field.inserted isEqual:@"模拟候选"]);
         configure(YES,YES);
         NSUInteger before = model.completions;
-        for (NSString *draft in @[@"<查项目 ni",@"<终端任务 ni"]) {
+        for (NSString *draft in @[@"<查项目 ni",@"<终端任务 ni",@"<桌面特效 ni"]) {
             VERIFY(typeKeys(c,draft) && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
             pause();
             VERIFY(model.completions==before);
@@ -216,12 +218,21 @@ NSInteger EESelfTest(void) {
     VERIFY(!EEProjectTerms(@"帮我写项目资料库的说明") && !EEProjectTerms(@"/projects"));
     VERIFY([EETerminalTerms(@"终端任务：统计当前目录大小") isEqual:@"统计当前目录大小"]);
     VERIFY(!EETerminalTerms(@"解释终端任务") && !EETerminalTerms(@"/terminally"));
+    VERIFY([EEEffectTerms(@"桌面特效 飘雪") isEqual:@"飘雪"] && EEEffectTerms(@"我想要屏幕下雪"));
+    VERIFY(EEEffectTerms(@"终端任务 星空") && [EEEffectTerms(@"/effects rain") isEqual:@"rain"]);
+    VERIFY(!EEEffectTerms(@"查项目 飘雪") && !EEEffectTerms(@"明天下雨吗") && !EEEffectTerms(@"/effective"));
     VERIFY(EEIsTerminal(@"com.apple.Terminal") && !EEIsTerminal(@"org.example.Editor"));
     VERIFY([EEWithMemory(@"问题",@"") isEqual:@"问题"]);
     puts("Isolated workspace storage, separate access grants and instruction routing passed.");
     VERIFY(EETestProjects());
+    puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
+    puts("Task summaries and memory permissions passed.");
     VERIFY(EETestTerminal());
+    VERIFY(EETestLogin());
+    puts("Simulated login, approval, revocation and duplicate prevention passed.");
+    VERIFY(EETestEffects());
+    puts("Desktop effects and local rendering passed.");
     puts("Project library, cross-application memory and terminal tasks passed.");
     VERIFY(predictions() == 0);
     VERIFY(EETestPad());

@@ -5,6 +5,7 @@
 #import "../App/EEVault.h"
 #import "../App/EEMemory.h"
 #import "../App/EEControlCenter.h"
+#import "../App/EEEffects.h"
 #import <stdio.h>
 #import <stdlib.h>
 
@@ -19,10 +20,13 @@
       captured:(BOOL)captured source:(NSString *)source;
 - (void)clear:(id)sender;
 - (void)stop:(id)sender;
+- (void)send:(id)sender;
 @end
 // These tests never launch the control center or a command.
 void EEOpenTerminal(NSString *request) { CHECK(false); }
 void EEOpenMemory(void) { CHECK(false); }
+static NSString *effectRequest;
+void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 
 // Keep both boundaries asynchronous from the controller's perspective.
 // The test explicitly delivers the reply or cancels the pending operation.
@@ -189,6 +193,10 @@ int main() {
         EEChat *room = [[EEChat alloc] initWithModel:model];
         NSTextView *log = [room valueForKey:@"logView"];
         CHECK([log isKindOfClass:NSTextView.class] && ![room.window isVisible]);
+        NSTextView *draft = [room valueForKey:@"draft"];
+        draft.string = @"我想要屏幕下雪";
+        [room send:nil];
+        CHECK(!model.calls && !tasks.calls && [effectRequest containsString:@"下雪"] && !draft.string.length);
         [room begin:@"查项目 测试" inquiry:nil work:nil image:nil];
         CHECK(!model.calls && !tasks.calls && [log.string containsString:@"使用权限"]);
         [room clear:nil];

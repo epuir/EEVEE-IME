@@ -55,13 +55,20 @@ xcrun --sdk macosx swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.
 swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
     macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture,EEWorkspace}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
-    macos/App/{EEContext,EECompletion,EEProjects,EEMemory,EEVault}.mm "$work/EESealer.o" \
+    macos/App/{EEContext,EECompletion,EEProjects,EEWeb,EEMemory,EEVault}.mm "$work/EESealer.o" \
+    -isystem "$(xcrun --sdk macosx --show-sdk-path)/usr/include/libxml2" -lxml2 -lcurl \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" \
     -framework CryptoKit -framework UniformTypeIdentifiers -framework InputMethodKit -framework Carbon \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"
 "$work/Chat" || failed=1
 "$exe" --self-test
 test "$failed" == 0
+
+# Render the six native previews without capturing the runner's desktop.
+xcrun --sdk macosx clang++ "${test_flags[@]}" macos/App/EEEffectsCanvas.mm \
+    macos/Tests/EffectsPreview.mm -framework AppKit -framework QuartzCore -framework CoreGraphics \
+    -o "$work/EffectsPreview"
+"$work/EffectsPreview" "outputs/macos/EEVEE-$version-Effects.png"
 
 # Install twice into an isolated home, checking both the new and backed-up copies.
 test_home="$work/test user"

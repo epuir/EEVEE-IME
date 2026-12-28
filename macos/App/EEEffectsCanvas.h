@@ -1,0 +1,16 @@
+#pragma once
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include "EEEffectsMotion.h"
+
+// A transparent particle layer. The same renderer backs the preview, live
+// displays and the windowless bitmap test.
+@interface EEEffectsCanvas : NSObject
+@property(nonatomic, readonly) CALayer *layer;
+- (instancetype)initWithSeed:(uint32_t)seed;
+- (void)advance:(EEWeather::Settings)settings size:(CGSize)size
+          count:(int)count seconds:(double)seconds;
+@end
+
+BOOL EETestEffectPixels(void);
+CALayer *EEEffectsPreviewLayer(void); // Windowless 440×245 preview background.

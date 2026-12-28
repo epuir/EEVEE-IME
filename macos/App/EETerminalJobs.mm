@@ -1,6 +1,9 @@
 #import "EETerminalJobs.h"
 #import "EETerminal.h"
 #import "EEVault.h"
+#import "EELogin.h"
+#import "EEEffects.h"
+#include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <initializer_list>
@@ -61,6 +64,25 @@ BOOL validList(NSArray *list, NSUInteger limit) {
     if (![list isKindOfClass:NSArray.class] || list.count > limit) return NO;
     for (NSDictionary *entry in list) if (!validEntry(entry)) return NO;
     return YES;
+}
+NSUInteger loginCount(NSArray *favorites) {
+    NSUInteger count = 0;
+    for (NSDictionary *item in favorites) if (item[@"login"]) ++count;
+    return count;
+}
+// Keep the exact command and directory authorized at confirmation. A renamed
+// favorite remains valid, a different command or replaced directory does not.
+NSDictionary *loginBinding(NSDictionary *item) {
+    if (!validEntry(item)) return nil;
+    struct stat directory = {};
+    const char *path = [item[@"directory"] fileSystemRepresentation];
+    if (!path || stat(path,&directory)!=0 || !S_ISDIR(directory.st_mode)) return nil;
+    NSURL *url = [NSURL fileURLWithPath:item[@"directory"] isDirectory:YES].URLByResolvingSymlinksInPath;
+    NSString *volume = nil;
+    [url getResourceValue:&volume forKey:NSURLVolumeUUIDStringKey error:nullptr];
+    return @{@"id":item[@"id"],@"directory":item[@"directory"],@"command":item[@"command"],
+             @"volume":volume ?: @(directory.st_dev).stringValue,
+             @"inode":[NSString stringWithFormat:@"%llu",(unsigned long long)directory.st_ino]};
 }
 void changed(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:EETerminalChanged object:nil];
@@ -238,7 +260,8 @@ NSString *EETerminalName(NSString *text) {
 
 @implementation EETerminalDesk {
     NSTimer *_timer;
-    BOOL _unreadable;
+    BOOL _unreadable, _ownsLogin;
+    NSArray<NSDictionary *> *_effectGrants;
 }
 + (instancetype)shared {
     if (!sharedDesk) sharedDesk = [self new];
@@ -254,8 +277,16 @@ NSString *EETerminalName(NSString *text) {
     _jobs = @[];
     _unreadable = !state || (state.count && (!validList(state[@"recent"],maxRecent) ||
                                               !validList(state[@"favorites"],maxFavorites)));
+    NSArray *grants = state[@"effectLogins"] ?: @[];
+    if (![grants isKindOfClass:NSArray.class] || grants.count>6) _unreadable = YES;
+    if (!_unreadable) for (NSDictionary *grant in grants) {
+        if (![grant isKindOfClass:NSDictionary.class] || ![grant[@"preset"] isKindOfClass:NSDictionary.class] ||
+            ![grant[@"lastSession"] isKindOfClass:NSString.class] || ![grant[@"lastSession"] length]) _unreadable = YES;
+    }
+    _effectGrants = _unreadable ? @[] : grants;
     _recent = _unreadable ? @[] : (state[@"recent"] ?: @[]);
     _favorites = _unreadable ? @[] : (state[@"favorites"] ?: @[]);
+    _ownsLogin = !_unreadable && [state[@"loginOwner"] isEqual:@YES];
     _problem = _unreadable ? @"本机记录读取失败，已暂停保存和运行。请检查资料库后重新打开输入法。" : @"";
     return self;
 }
@@ -275,14 +306,132 @@ NSString *EETerminalName(NSString *text) {
 }
 - (BOOL)saveRecent:(NSArray *)recent favorites:(NSArray *)favorites {
     if (_unreadable) return NO;
-    if (!EEVaultWrite(@"terminal",@{@"recent":recent,@"favorites":favorites})) {
+    BOOL removeService = _ownsLogin && !loginCount(favorites) && !_effectGrants.count;
+    if (!EEVaultWrite(@"terminal",@{@"recent":recent,@"favorites":favorites,@"loginOwner":@(_ownsLogin && !removeService),
+                                  @"effectLogins":_effectGrants})) {
         _problem = storeError;
         return NO;
     }
     _problem = @"";
     _recent = [recent copy];
     _favorites = [favorites copy];
+    if (removeService) {
+        _ownsLogin = NO;
+        if (!EELoginUnregister()) _problem = @"任务自启已关闭，请在系统设置中核对 EEVEE 登录项。";
+    }
     return YES;
+}
+- (BOOL)setLogin:(BOOL)enabled forFavorite:(NSDictionary *)entry {
+    if (_unreadable) return NO;
+    NSDictionary *current = [self favoriteForEntry:entry];
+    if (!current || ![current isEqual:entry]) { _problem = @"收藏已变化，请重新选择。"; return NO; }
+    NSMutableDictionary *copy = current.mutableCopy;
+    BOOL created = NO;
+    if (enabled) {
+        if (!current[@"login"] && loginCount(_favorites)>=maxActive) {
+            _problem = @"最多同时启用 4 条登录任务。"; return NO;
+        }
+        NSString *session = EELoginSession();
+        NSDictionary *binding = loginBinding(current);
+        if (!session.length || !binding) { _problem = @"无法确认工作目录或当前登录会话，未开启自启。"; return NO; }
+        copy[@"login"] = @{@"binding":binding,@"lastSession":session};
+        NSString *error = nil;
+        if (!EELoginRegister(&created,&error)) { _problem = error; return NO; }
+    } else {
+        [copy removeObjectForKey:@"login"];
+    }
+    NSMutableArray *favorites = _favorites.mutableCopy;
+    favorites[[_favorites indexOfObject:current]] = copy.copy;
+    BOOL previous = _ownsLogin;
+    _ownsLogin = previous || created;
+    if (![self saveRecent:_recent favorites:favorites]) {
+        _ownsLogin = previous;
+        if (created) EELoginUnregister();
+        return NO;
+    }
+    changed();
+    return YES;
+}
+- (BOOL)loginForEffect:(NSDictionary *)preset {
+    for (NSDictionary *grant in _effectGrants) if ([grant[@"preset"] isEqual:preset]) return YES;
+    return NO;
+}
+- (BOOL)setLogin:(BOOL)enabled forEffect:(NSDictionary *)preset {
+    if (_unreadable) return NO;
+    if (![preset isKindOfClass:NSDictionary.class]) { _problem = @"找不到特效参数。"; return NO; }
+    NSMutableArray *grants = _effectGrants.mutableCopy;
+    for (NSDictionary *grant in _effectGrants) if ([grant[@"preset"] isEqual:preset]) [grants removeObject:grant];
+    BOOL created = NO;
+    if (enabled) {
+        NSArray *presets = EEVaultRead(@"effects")[@"presets"];
+        if (![presets isKindOfClass:NSArray.class] || ![presets containsObject:preset]) {
+            _problem = @"收藏已变化，请重新选择特效。"; return NO;
+        }
+        if (grants.count>=6) { _problem = @"最多同时启用 6 个登录特效。"; return NO; }
+        NSString *session = EELoginSession();
+        if (!session.length) { _problem = @"无法确认当前登录会话，未开启自启。"; return NO; }
+        NSString *error = nil;
+        if (!EELoginRegister(&created,&error)) { _problem = error; return NO; }
+        [grants addObject:@{@"preset":preset.copy,@"lastSession":session}];
+    }
+    BOOL previous = _ownsLogin;
+    NSArray *old = _effectGrants;
+    _effectGrants = grants.copy;
+    _ownsLogin = previous || created;
+    if (![self saveRecent:_recent favorites:_favorites]) {
+        _effectGrants = old;
+        _ownsLogin = previous;
+        if (created) EELoginUnregister();
+        return NO;
+    }
+    changed();
+    return YES;
+}
+- (NSUInteger)startLoginFavorites:(NSString *)session {
+    if (_unreadable || !session.length || !EELoginEnabled() || loginCount(_favorites)>maxActive) return 0;
+    NSMutableArray *favorites = _favorites.mutableCopy;
+    NSMutableArray *ready = [NSMutableArray array];
+    NSUInteger skipped = 0;
+    for (NSUInteger i=0;i<_favorites.count;++i) {
+        NSDictionary *entry = _favorites[i], *grant = entry[@"login"];
+        if (!grant) continue;
+        if (![grant isKindOfClass:NSDictionary.class] ||
+            ![grant[@"lastSession"] isKindOfClass:NSString.class] || ![grant[@"lastSession"] length] ||
+            ![loginBinding(entry) isEqual:grant[@"binding"]]) { ++skipped; continue; }
+        if ([session isEqual:grant[@"lastSession"]]) continue;
+        NSMutableDictionary *item = entry.mutableCopy;
+        item[@"login"] = @{@"binding":grant[@"binding"],@"lastSession":session};
+        favorites[i] = item.copy;
+        [ready addObject:entry];
+    }
+    NSMutableArray *effects = [NSMutableArray array], *grants = _effectGrants.mutableCopy;
+    for (NSUInteger i=0;i<_effectGrants.count;++i) {
+        NSDictionary *grant = _effectGrants[i];
+        if ([session isEqual:grant[@"lastSession"]]) continue;
+        [effects addObject:grant[@"preset"]];
+        grants[i] = @{@"preset":grant[@"preset"],@"lastSession":session};
+    }
+    // Persist the session before spawning so reopening the IME cannot repeat a run.
+    NSArray *old = _effectGrants;
+    _effectGrants = grants.copy;
+    if ((ready.count || effects.count) && ![self saveRecent:_recent favorites:favorites]) {
+        _effectGrants = old; return 0;
+    }
+    NSUInteger started = 0;
+    for (NSDictionary *entry in ready) {
+        if (EELoginEnabled() && [loginBinding(entry) isEqual:entry[@"login"][@"binding"]] &&
+            [self record:entry[@"command"] directory:entry[@"directory"] name:entry[@"name"] confirmedRun:YES]) ++started;
+        else ++skipped;
+    }
+    for (NSDictionary *preset in effects) {
+        if (EELoginEnabled() && EEStartFavoriteEffect(preset)) ++started;
+        else ++skipped;
+    }
+    if (skipped) {
+        _problem = [NSString stringWithFormat:@"跳过 %lu 条登录任务，请检查收藏、目录和系统权限。",(unsigned long)skipped];
+        changed();
+    }
+    return started;
 }
 - (void)tick:(NSTimer *)timer {
     NSUInteger previous = self.running;

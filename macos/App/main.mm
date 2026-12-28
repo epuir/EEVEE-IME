@@ -6,6 +6,9 @@
 #import "EEChat.h"
 #import "EEWork.h"
 #import "EEControlCenter.h"
+#import "EEEffects.h"
+#import "EELogin.h"
+#import "EEProjects.h"
 #import "EECompletion.h"
 #import "EELexicon.h"
 #import <Carbon/Carbon.h>
@@ -137,6 +140,7 @@ void EEConfigureAPI(void) {
     option(menu, @"项目资料库…", @selector(projects:));
     option(menu, @"跨应用记忆…", @selector(memory:));
     option(menu, @"终端任务中心…", @selector(terminal:));
+    option(menu, @"桌面特效…", @selector(effects:));
     option(menu, @"系统拼音自动补全", @selector(toggleAuto:), EEAutoEnabled(NO));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"英文直通", @selector(toggleLatin:), [settings() boolForKey:@"Latin"]);
@@ -169,6 +173,7 @@ void EEConfigureAPI(void) {
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
 - (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
+- (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }
 - (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
 - (void)toggleWindow:(id)sender { [self endSession]; EEToggleWindow(); }
@@ -217,7 +222,7 @@ void EEForgetAPI(void) {
 }
 void EEShowHelp(void) {
     [NSApp activateIgnoringOtherApps:YES];
-    notice(@"EEVEE 输入法 · macOS 预览版\n\n⌃, 打开控制中心，⌃⌥J 打开输入面板，⌃⌥M 打开项目资料库，⌃⌥T 打开终端任务中心。全拼、简拼可以混用。空格或 1–5 选词，回车保留拼音，− 和 = 翻页。\n\n拼音默认本地处理。⌃G 将拼音和标准候选发给当前服务补全，6、7 选择 AI 建议。停顿自动补全和参考前文请在「AI 能力」分别开启。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。输入 << 可打出 <。\n\n<查项目 关键词> 预览本机资料，<终端任务 需求> 打开草稿。跨应用记忆需在控制中心单独授权。\n\n「工作空间」可手动查需求和 Bug。授权 AI 查单和指令截图后，可在单聊中问「他还有什么任务」。");
+    notice(@"EEVEE 输入法 · macOS 预览版\n\n⌃, 打开控制中心，⌃⌥J 打开输入面板，⌃⌥M 打开项目资料库，⌃⌥T 打开终端任务中心。全拼、简拼可以混用。空格或 1–5 选词，回车保留拼音，− 和 = 翻页。\n\n拼音默认本地处理。⌃G 将拼音和标准候选发给当前服务补全，6、7 选择 AI 建议。停顿自动补全和参考前文请在「AI 能力」分别开启。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。输入 << 可打出 <。\n\n<查项目 关键词> 预览本机资料，<终端任务 需求> 打开草稿。<桌面特效 飘雪> 打开本机预览。收藏命令或特效后可设置登录自启。\n\n项目网页自动读取和跨应用记忆的 AI 自动整理都需要另行授权。\n\n「工作空间」可手动查需求和 Bug。授权 AI 查单和指令截图后，可在单聊中问「他还有什么任务」。");
 }
 
 int main(int argc, const char *argv[]) {
@@ -241,6 +246,8 @@ int main(int argc, const char *argv[]) {
         IMKServer *server __attribute__((objc_precise_lifetime)) =
             [[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
         if (!server) return 1;
+        EEWatchLogin();
+        EEStartProjectWeb();
         [NSApp run];
     }
     return 0;

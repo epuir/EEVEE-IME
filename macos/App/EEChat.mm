@@ -7,6 +7,7 @@
 #import "EEProjects.h"
 #import "EEMemory.h"
 #import "EEContext.h"
+#import "EEEffects.h"
 #import "EEControlCenter.h"
 
 namespace {
@@ -176,8 +177,10 @@ NSTextView *editor(NSView *base, NSRect rect, BOOL editable) {
     if (!prompt.length || prompt.length > 8000) { _status.stringValue = @"请输入 1 到 8,000 字的内容。"; return; }
     if (![_recipient isEqual:EERecipient()]) { [self notice:@"模型已更换。请从菜单新建独立聊天。"]; return; }
     NSString *terminal = EETerminalTerms(prompt);
-    if (terminal || EEProjectTerms(prompt)) {
-        if (_pasteImage) { _status.stringValue = @"项目和终端任务不使用图片，请先移除。"; return; }
+    NSString *effect = EEEffectTerms(prompt);
+    if (terminal || effect || EEProjectTerms(prompt)) {
+        if (_pasteImage) { _status.stringValue = @"项目、终端和特效指令不使用图片，请先移除。"; return; }
+        if (effect) { _draft.string = @""; EEOpenEffects(effect); return; }
         if (terminal) { _draft.string = @""; EEOpenTerminal(terminal); return; }
     }
     EEInquiry *q = EEProjectTerms(prompt) ? nil : [EEInquiry parse:prompt];

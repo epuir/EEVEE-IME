@@ -26,6 +26,10 @@ NSString *EETerminalName(NSString *text);
 - (NSDictionary *)favoriteForEntry:(NSDictionary *)entry;
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run;
 - (BOOL)favorite:(NSDictionary *)entry name:(NSString *)name; // Empty name removes a favorite.
+- (BOOL)setLogin:(BOOL)enabled forFavorite:(NSDictionary *)entry;
+- (BOOL)loginForEffect:(NSDictionary *)preset;
+- (BOOL)setLogin:(BOOL)enabled forEffect:(NSDictionary *)preset;
+- (NSUInteger)startLoginFavorites:(NSString *)session;
 - (BOOL)removeRecent:(NSDictionary *)entry; // nil clears recent history.
 - (void)clearFinished;
 - (void)shutdown;

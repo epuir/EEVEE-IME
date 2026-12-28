@@ -2,6 +2,8 @@
 #import <AppKit/AppKit.h>
 
 NSView *EEProjectsPage(NSRect frame);
+void EEStartProjectWeb(void);
+void EEStopProjectWeb(void);
 BOOL EEProjectsEnabled(void);
 NSUInteger EEProjectsRevision(void);
 // Called on the main thread. An empty excerpt means no usable result.

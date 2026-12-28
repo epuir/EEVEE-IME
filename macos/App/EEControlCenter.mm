@@ -10,6 +10,7 @@
 #import "EEProjects.h"
 #import "EEMemory.h"
 #import "EETerminal.h"
+#import "EEEffects.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 namespace {
@@ -167,7 +168,7 @@ NSStatusItem *status;
         @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"按服务分别授权，补全始终使用纯文字",
         @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",
         @"绑定资料后可本机检索，发送命中片段前会请你确认", @"只在授权的应用间使用同一任务的摘要和近期记录",
-        @"本机 zsh 任务 · 请核对完整命令和工作目录后再运行"][index];
+        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行"][index];
     _portrait.image = skin(EESkinIndex());
     [_page removeFromSuperview];
     _excluded = nil;
@@ -218,15 +219,15 @@ NSStatusItem *status;
     text(_page,EEAutoEnabled(NO) ? @"本地快选和 AI 停顿补全已开启" : @"普通拼音在本机处理，按 ⌃G 手动请求补全",122,45,w-142,13,YES);
     button(_page,self,@selector(navigate:),@"打开输入面板",116,70,128,PadPage);
     button(_page,self,@selector(navigate:),@"更换外观",249,70,100,StylePage);
-    button(_page,self,@selector(navigate:),[NSString stringWithFormat:@"终端任务   %lu 项活动中",
-        (unsigned long)EETerminalRunning()],358,70,194,TerminalPage);
+    button(_page,self,@selector(navigate:),[NSString stringWithFormat:@"终端 %lu 项 · 特效 %lu 项",
+        (unsigned long)EETerminalRunning(),(unsigned long)EEActiveEffects()],358,70,194,TerminalPage);
     [self row:126 title:EEProviderLabel() detail:EEAttachWindow() ? @"AI 指令已开启窗口截图" : @"AI 指令不自动截图"];
     [self link:126 title:@"管理 AI 能力" to:AI];
     [self row:200 title:@"AI 对话" detail:[NSString stringWithFormat:@"当前有 %lu 个独立聊天窗口",(unsigned long)EEChat.activeRooms.count]];
     [self link:200 title:@"查看会话" to:ChatsPage];
     [self row:274 title:@"工作空间" detail:@"检索项目文件，或在本机查询需求和 Bug"];
     [self link:274 title:@"项目资料库" to:ProjectsPage];
-    [self row:348 title:@"跨应用记忆" detail:@"固定任务，管理摘要和近期选词的使用范围"];
+    [self row:348 title:@"跨应用记忆" detail:@"固定任务，管理 AI 整理和选词的使用范围"];
     [self link:348 title:@"管理任务记忆" to:MemoryPage];
 }
 - (void)setting:(CGFloat)y title:(NSString *)title detail:(NSString *)hint key:(NSString *)key on:(BOOL)enabled {
@@ -440,7 +441,11 @@ void EEPrepareCenter(void) {
     hub = [EEHub new];
     [hub statusIcon];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
-        object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){ EETerminalShutdown(); }];
+        object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){
+            EEStopProjectWeb();
+            EEStopEffects();
+            EETerminalShutdown();
+        }];
 }
 static void showCenter(NSInteger page) {
     if (!hub) EEPrepareCenter();

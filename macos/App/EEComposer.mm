@@ -8,6 +8,7 @@
 #import "EELexicon.h"
 #import "EEControlCenter.h"
 #import "EEContext.h"
+#import "EEEffects.h"
 #import "EEVault.h"
 #import "EEMemory.h"
 #import <Carbon/Carbon.h>
@@ -109,8 +110,8 @@ BOOL EELoadPinyin(void) {
     if (!EECanPredict(_spelling,manual) || (!manual && !EEAutoEnabled(NO))) return;
     if (_mode == Mode::Draft) {
         NSString *line = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (EEProjectTerms(line) || EETerminalTerms(line)) {
-            if (manual) _predictionHint = @"项目和终端指令仅使用本地候选";
+        if (EEProjectTerms(line) || EETerminalTerms(line) || EEEffectTerms(line)) {
+            if (manual) _predictionHint = @"项目、终端和特效指令仅使用本地候选";
             return;
         }
     }
@@ -338,9 +339,13 @@ BOOL EELoadPinyin(void) {
     __weak EEComposer *weak = self;
     NSString *recipient = EERecipient();
     NSString *terminal = EETerminalTerms(request);
-    if (terminal) {
+    NSString *effect = EEEffectTerms(request);
+    if (terminal || effect) {
         [self finish:NO];
-        dispatch_async(dispatch_get_main_queue(), ^{ EEOpenTerminal(terminal); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (effect) EEOpenEffects(effect);
+            else EEOpenTerminal(terminal);
+        });
         return;
     }
     NSString *project = EEProjectTerms(request);
