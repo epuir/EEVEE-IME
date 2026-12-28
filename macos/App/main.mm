@@ -1,4 +1,5 @@
 #import "EEComposer.h"
+#import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
 #import <Carbon/Carbon.h>
@@ -55,9 +56,6 @@ void configureAPI() {
 }
 }
 
-@interface EEInputController : IMKInputController
-@end
-
 @implementation EEInputController {
     EEComposer *_composer;
 }
@@ -93,7 +91,7 @@ void configureAPI() {
     [self endSession];
     [super hidePalettes];
 }
-- (NSMenu *)menu {
++ (NSMenu *)inputMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"EEVEE"];
     menu.autoenablesItems = NO;
     option(menu, @"英文直通", @selector(toggleLatin:), [settings() boolForKey:@"Latin"]);
@@ -116,6 +114,7 @@ void configureAPI() {
     option(menu, @"输入帮助…", @selector(help:));
     return menu;
 }
+- (NSMenu *)menu { return [EEInputController inputMenu]; }
 - (void)toggleLatin:(id)sender {
     [self endSession];
     [settings() setBool:![settings() boolForKey:@"Latin"] forKey:@"Latin"];
