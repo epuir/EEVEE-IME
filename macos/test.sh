@@ -13,6 +13,8 @@ trap 'rm -rf "$work"' EXIT
 package="$work/EEVEE preview"
 ditto -x -k "outputs/macos/EEVEE-$version-macOS-universal.zip" "$package"
 test -x "$package/install.sh"
+test -x "$package/verify.sh"
+bash -n "$package/verify.sh"
 test -s "$package/README.md"
 app="$package/EEVEE.app"
 resources="$app/Contents/Resources"
@@ -36,23 +38,22 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     macos/Model/EEModel.m macos/Model/ModelTests.m -o "$work/ModelTests"
 "$work/ModelTests"
 test_flags=(-std=c++17 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -Imacos/App -framework Foundation)
+failed=0
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_TASK_TESTS \
-    macos/App/EETasks.mm macos/Tests/Tasks.mm -o "$work/Tasks"
-"$work/Tasks"
+    macos/App/EETasks.mm macos/Tests/Tasks.mm -o "$work/Tasks" && "$work/Tasks" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_CAPTURE_TESTS \
     macos/App/EECapture.mm macos/Tests/Capture.mm -framework AppKit -framework ScreenCaptureKit \
-    -framework CoreGraphics -framework ImageIO -o "$work/Capture"
-"$work/Capture"
+    -framework CoreGraphics -framework ImageIO -o "$work/Capture" && "$work/Capture" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" \
-    macos/App/EEInquiry.mm macos/Tests/Inquiry.mm -framework AppKit -o "$work/Inquiry"
-"$work/Inquiry"
+    macos/App/EEInquiry.mm macos/Tests/Inquiry.mm -framework AppKit -o "$work/Inquiry" && "$work/Inquiry" || failed=1
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
     macos/Model/EEModel.m -o "$work/EEModel.o"
 xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
     macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"
-"$work/Chat"
+"$work/Chat" || failed=1
 "$exe" --self-test
+test "$failed" == 0
 
 # Install twice into an isolated home, checking both the new and backed-up copies.
 test_home="$work/test user"

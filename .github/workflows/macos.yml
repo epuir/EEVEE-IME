@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - name: Build universal macOS input method
         run: bash macos/build.sh
-      - name: Test pinyin, model, input UI and installation in a temporary home
+      - name: Test pinyin, vision, chat, task queries and installation offline
         run: bash macos/test.sh
       - name: Check system registration, language and selectability on the disposable Mac
         timeout-minutes: 2
@@ -61,7 +61,7 @@ jobs:
           xcrun clang -fobjc-arc -framework AppKit -framework Carbon macos/Tests/InputSource.m -o "$RUNNER_TEMP/InputSource"
           "$RUNNER_TEMP/InputSource" "$installed" register
           status=0
-          "$installed/Contents/MacOS/EEVEE" --check-input-source || status=$?
+          bash macos/verify.sh || status=$?
           if [[ $status == 9 ]]; then
             echo 'The installed method still needs activation in this login session.' >> "$GITHUB_STEP_SUMMARY"
           elif [[ $status != 0 ]]; then

@@ -42,6 +42,16 @@ id findSource(bool includeDisabled) {
 }
 }
 
+int EECheckSelected(void) {
+    if (!installed(NSBundle.mainBundle)) return 1;
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    bool active = current && matches((CFStringRef)TISGetInputSourceProperty(current, kTISPropertyInputSourceID)) &&
+        matches((CFStringRef)TISGetInputSourceProperty(current, kTISPropertyBundleID));
+    if (current) CFRelease(current);
+    if (!active) std::fprintf(stderr, "当前没有选中 EEVEE，请切换后重试。\n");
+    return active ? 0 : 9;
+}
+
 int EERunActivation(BOOL enable) {
     NSBundle *bundle = NSBundle.mainBundle;
     if (!installed(bundle)) {

@@ -16,6 +16,8 @@
 "$HOME/Library/Input Methods/EEVEE.app/Contents/MacOS/EEVEE" --check-input-source
 ```
 
+安装后可在解压目录运行 `bash verify.sh`，无需安装开发工具。脚本根据 Mac 芯片选用原生架构，对已安装应用检查签名、拼音、候选窗和输入源状态。看到提示后切换到 EEVEE，输入 `nihao`、空格、回车。脚本检查是否选中了 EEVEE，以及终端是否收到了「你好」。只在本机比对，不保存或上传输入。
+
 预览包仅使用本地临时签名，未经 Apple 公证。若系统阻止打开，建议在 Mac 上按下文从源码构建。请保留系统自带的输入法，以便随时切回。
 
 ## 怎么输入

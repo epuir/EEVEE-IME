@@ -38,8 +38,8 @@ codesign --verify --strict --all-architectures "$app"
 
 version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
 zip="EEVEE-$version-macOS-universal.zip"
-cp macos/install.sh "$work/dist/"
-chmod 755 "$work/dist/install.sh"
+cp macos/install.sh macos/verify.sh "$work/dist/"
+chmod 755 "$work/dist/install.sh" "$work/dist/verify.sh"
 cp macos/README.md "$work/dist/README.md"
 ditto -c -k --norsrc "$work/dist" "$work/$zip"
 # Publish only the completed build. Do not merge old resources into a new app.

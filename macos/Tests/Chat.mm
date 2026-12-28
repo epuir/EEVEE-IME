@@ -201,6 +201,54 @@ int main() {
         tasks.pending = nil;
         tasks.valid = nil;
         CHECK(![log.string containsString:@"revoked-task"] && model.calls == before);
+
+        // Simulated recognition, from a synthetic header to an exact task
+        // lookup. A group, stale consent or cleared room never means "me".
+        auto allowPictures = ^(BOOL on) {
+            [defaults removeVolatileDomainForName:NSArgumentDomain];
+            [defaults setVolatileDomain:@{@"EEModel.UseAPI":@NO, @"EEWindowRecipient":on ? @"codex" : @""}
+                                forName:NSArgumentDomain];
+            CHECK(EEAttachWindow() == on);
+        };
+        work.enabled = YES;
+        allowPictures(YES);
+        NSData *header = [@"test-header" dataUsingEncoding:NSUTF8StringEncoding];
+        auto peer = ^{
+            NSString *q = @"他现在还有什么任务";
+            [room begin:q inquiry:[EEInquiry parse:q] work:work image:header];
+            CHECK(model.pending && [model.image isEqual:header]);
+            excludes(model,@[@"answer-after-stop",@"private-summary-a",@"private-row-b"]);
+        };
+        before = tasks.calls;
+        peer();
+        [model reply:@"GROUP"];
+        CHECK(tasks.calls == before);
+        peer();
+        allowPictures(NO);
+        CHECK(!model.valid());
+        auto delayed = model.pending;
+        model.pending = nil;
+        delayed(@"DM|张三",@"");
+        CHECK(tasks.calls == before);
+        allowPictures(YES);
+        peer();
+        [model reply:@"DM|张三"];
+        CHECK(tasks.calls == before+1 && [tasks.person isEqual:@"张三"] && tasks.requirements && tasks.bugs);
+        [tasks deliver:@"local-peer" payload:@"{\"Bug\":[{\"标题\":\"peer-row\"}]}"];
+        CHECK(!model.image && [model.prompt containsString:@"peer-row"]);
+        excludes(model,@[@"张三",@"local-peer",@"test-header"]);
+        [model reply:@"peer-summary"];
+        lookup(@"他还有哪些 Bug");
+        CHECK(tasks.calls == before+2 && [tasks.person isEqual:@"张三"] && !tasks.requirements && tasks.bugs);
+        [tasks deliver:@"no-matching-bugs" payload:@""];
+        CHECK(!model.pending);
+        ordinary(@"follow-up");
+        excludes(model,@[@"peer-row",@"peer-summary",@"local-peer",@"张三"]);
+        [model reply:@"ok"];
+        [room clear:nil];
+        lookup(@"他现在还有什么任务");
+        CHECK(tasks.calls == before+2 && !model.pending);
+        allowPictures(NO);
         [room clear:nil];
         CHECK(!log.string.length && ![room.window isVisible]);
         puts("EEVEE offline chat checks passed");

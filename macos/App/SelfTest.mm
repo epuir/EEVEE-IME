@@ -68,6 +68,11 @@ static BOOL typeKeys(EEComposer *c, NSString *keys) {
 #define VERIFY(condition) do { if (!(condition)) { fprintf(stderr,"Failed: %s at line %d\n", #condition, __LINE__); return 1; } } while (0)
 
 NSInteger EESelfTest(void) {
+#if defined(__arm64__)
+    puts("EEVEE offline self-test · arm64");
+#elif defined(__x86_64__)
+    puts("EEVEE offline self-test · x86_64");
+#endif
     NSString *cls = [NSBundle.mainBundle objectForInfoDictionaryKey:@"InputMethodServerControllerClass"];
     VERIFY([NSClassFromString(cls) isSubclassOfClass:IMKInputController.class]);
     for (NSUInteger i = 0; i < EESkins().count; ++i) {
@@ -76,7 +81,8 @@ NSInteger EESelfTest(void) {
     }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeVolatileDomainForName:NSArgumentDomain];
-    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@""} forName:NSArgumentDomain];
+    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@"", @"EEModel.UseAPI":@NO}
+        forName:NSArgumentDomain];
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];
     EECandidates *panel = [EECandidates new];

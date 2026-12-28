@@ -23,6 +23,20 @@ void notice(NSString *message) {
     alert.messageText = message;
     [alert runModal];
 }
+// The accessory app has no storyboard. Supply the standard responder-chain
+// commands so settings fields and the chat editor accept keyboard shortcuts.
+void editingCommands() {
+    NSMenu *bar = [[NSMenu alloc] initWithTitle:@"EEVEE"];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItem:NSMenuItem.separatorItem];
+    [edit addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
+    [bar addItemWithTitle:@"编辑" action:nullptr keyEquivalent:@""].submenu = edit;
+    NSApp.mainMenu = bar;
+}
 void configureAPI() {
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *alert = [NSAlert new];
@@ -170,12 +184,17 @@ void configureAPI() {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (argc == 2 && !strcmp(argv[1], "--check-selected")) {
+            [NSApp finishLaunching];
+            return EECheckSelected();
+        }
         if (argc == 2 && (!strcmp(argv[1], "--enable-input-source") ||
                           !strcmp(argv[1], "--check-input-source"))) {
             [NSApp finishLaunching];
             return EERunActivation(!strcmp(argv[1], "--enable-input-source"));
         }
         if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
+        editingCommands();
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];

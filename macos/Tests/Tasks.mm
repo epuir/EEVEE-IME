@@ -10,7 +10,7 @@
 // Only the injected protocol sees requests. Never consult Keychain or the network.
 static NSString *const endpoint = @"https://tasks.example.invalid/mcp";
 static NSString *const testToken = @"example-only-key";
-enum Scenario { normal, named, ambiguous, incomplete, forbidden, expired, revoked, failed };
+enum Scenario { standardReply, named, ambiguous, incomplete, forbidden, expired, revoked, failed };
 static Scenario scenario;
 static int initializes, calls;
 static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:value options:0 error:nullptr]; }
@@ -132,7 +132,7 @@ int main() {
             done = YES;
         }];
         waitUntil(^BOOL { return done; });
-        for (int mode=normal;mode<=failed;mode++) {
+        for (int mode=standardReply;mode<=failed;mode++) {
             scenario = (Scenario)mode;
             initializes = calls = 0;
             __block int checks = 0;
@@ -143,7 +143,7 @@ int main() {
                 return ++checks < 3 || scenario!=revoked;
             } completion:^(NSString *local, NSString *text) {
                 CHECK(NSThread.isMainThread && local.length && ![local containsString:@"private"] && ![text containsString:@"张三"]);
-                if (scenario==normal || scenario==expired) {
+                if (scenario==standardReply || scenario==expired) {
                     CHECK(calls==4 && [local containsString:@"#42"] && [text containsString:@"2030-01-02"] && [text containsString:@"图标"]);
                     CHECK(![text containsString:@"internal"] && ![text containsString:@"同名"] && ![text containsString:@"关闭项"]);
                     CHECK(initializes==(scenario==expired?2:1));
