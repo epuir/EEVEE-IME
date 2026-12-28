@@ -6,6 +6,10 @@
 #import "EECapture.h"
 #import "EECompletion.h"
 #import "EELexicon.h"
+#import "EEControlCenter.h"
+#import "EEContext.h"
+#import "EEVault.h"
+#import "EEMemory.h"
 #import <Carbon/Carbon.h>
 #include "Engine.hpp"
 #include <cmath>
@@ -103,6 +107,13 @@ BOOL EELoadPinyin(void) {
 - (void)predict:(BOOL)manual {
     [self stopPrediction];
     if (!EECanPredict(_spelling,manual) || (!manual && !EEAutoEnabled(NO))) return;
+    if (_mode == Mode::Draft) {
+        NSString *line = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (EEProjectTerms(line) || EETerminalTerms(line)) {
+            if (manual) _predictionHint = @"项目和终端指令仅使用本地候选";
+            return;
+        }
+    }
     NSString *app = [self clientID];
     if (!EEAllowedApp(app) || ![self foreground:app]) {
         if (manual) _predictionHint = @"此输入框仅使用本地候选";
@@ -111,12 +122,17 @@ BOOL EELoadPinyin(void) {
     NSString *recipient = EERecipient();
     NSString *spelling = _spelling;
     BOOL context = EEContextEnabled();
+    BOOL brief = context && _mode == Mode::Typing && EEMayUseBrief(app);
+    NSUInteger access = EEAccessRevision();
+    __block NSUInteger memoryVersion = 0;
     NSUInteger ticket = _prediction;
     __weak EEComposer *weak = self;
     BOOL (^valid)(void) = ^BOOL {
         EEComposer *c = weak;
         return c && c->_prediction == ticket && [c->_spelling isEqual:spelling] &&
             (manual || EEAutoEnabled(NO)) && (!context || EEContextEnabled()) &&
+            (!brief || (access == EEAccessRevision() && EEMayUseBrief(app) &&
+                (!memoryVersion || memoryVersion == EEMemoryRevision()))) &&
             [recipient isEqual:EERecipient()] && EEAllowedApp(app) && [c foreground:app];
     };
     void (^request)(void) = ^{
@@ -127,6 +143,14 @@ BOOL EELoadPinyin(void) {
         // Never combine a draft with the underlying document.
         if (context) prior = c->_mode == Mode::Draft ?
             EETrimContext([c->_draft substringToIndex:c->_caret]) : EEPrefix(c->_client);
+        if (brief) {
+            NSString *summary = EEMemoryContext(app,spelling,YES);
+            memoryVersion = EEMemoryRevision();
+            if (summary.length) {
+                if (prior.length > 300) prior = EETrimContext([prior substringFromIndex:prior.length-300]);
+                prior = EETrimContext([NSString stringWithFormat:@"任务背景（只作参考）%@。前文%@",summary,prior]);
+            }
+        }
         if (!valid()) return;
         c->_predicting = YES;
         c->_predictionHint = prior.length ? @"AI 补全中 · 已参考前文" : @"AI 补全中 · 可继续选词";
@@ -162,7 +186,14 @@ BOOL EELoadPinyin(void) {
     if (_mode == Mode::Draft) {
         if ([self write:text]) [self spell:@""];
         else [self refresh];
-    } else if (_mode == Mode::Typing) [self commit:text];
+    } else if (_mode == Mode::Typing) [self commitWord:text];
+}
+- (void)commitWord:(NSString *)value {
+    NSString *bundle = [self clientID];
+    BOOL record = [self foreground:bundle] && EEAccessAllowed(@"memory",bundle);
+    NSUInteger access = EEAccessRevision();
+    [self commit:value];
+    if (record && access==EEAccessRevision() && [self foreground:bundle]) EEMemoryRecord(bundle,value,NO);
 }
 - (NSRect)anchor {
     NSRect rect = NSZeroRect;
@@ -270,7 +301,8 @@ BOOL EELoadPinyin(void) {
         [self spell:@""];
     } else {
         if (!raw && _choices.count) EERememberWord(_spelling, value);
-        [self commit:value];
+        if (raw || !_choices.count) [self commit:value];
+        else [self commitWord:value];
     }
     return YES;
 }
@@ -305,23 +337,38 @@ BOOL EELoadPinyin(void) {
     NSUInteger token = ++_generation;
     __weak EEComposer *weak = self;
     NSString *recipient = EERecipient();
-    EEInquiry *query = [EEInquiry parse:request];
+    NSString *terminal = EETerminalTerms(request);
+    if (terminal) {
+        [self finish:NO];
+        dispatch_async(dispatch_get_main_queue(), ^{ EEOpenTerminal(terminal); });
+        return;
+    }
+    NSString *project = EEProjectTerms(request);
+    EEInquiry *query = project ? nil : [EEInquiry parse:request];
     EEWork *work = query ? [EEWork loadConnection] : nil;
-    NSString *identifier = nil;
-    @try { identifier = [_client bundleIdentifier]; } @catch (NSException *exception) {}
-    BOOL capture = EEAttachWindow() && (!query ||
+    NSString *identifier = [self clientID];
+    BOOL capture = !project && EEAttachWindow() && (!query ||
         (work.allowed && query.contact && [EEInquiry isMessenger:identifier]));
+    BOOL eligible = !capture && !query && [self foreground:identifier];
+    NSString *source = eligible ? identifier : @"";
+    BOOL remember = !project && !chat && eligible && EEAccessAllowed(@"memory",source);
+    NSString *memory = remember ? EEMemoryContext(source,request,NO) : @"";
+    NSUInteger access = EEAccessRevision(), version = remember ? EEMemoryRevision() : 0;
     BOOL (^current)(void) = ^BOOL {
         EEComposer *owner = weak;
         return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
     };
     BOOL (^valid)(void) = ^BOOL {
         return current() && [recipient isEqual:EERecipient()] &&
+            (!remember || (EEAccessRevision()==access && EEAccessAllowed(@"memory",source) &&
+                EEMemoryRevision()==version && [weak foreground:source])) &&
             (!capture || (EEAttachWindow() && (!query || work.allowed)));
     };
     void (^result)(NSArray *,NSString *) = ^(NSArray *choices, NSString *message) {
         EEComposer *owner = weak;
         if (!current()) return;
+        if (remember && !valid()) { choices = @[]; message = @"记忆或授权已变更，请重新提交"; }
+        if (remember && choices.count) EEMemoryRecord(source,request,YES);
         owner->_choices = choices;
         owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
         owner->_index = 0;
@@ -334,18 +381,20 @@ BOOL EELoadPinyin(void) {
             result(@[],error.length ? error : @"截图或授权已变化，请重新提交");
             return;
         }
-        if (chat || query) {
+        if (chat || query || project) {
             // Finish composition before activating a new key window. If the
             // user cancels or moves to another client first, discard the job.
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!valid()) { result(@[],@"授权已变化，请重新提交"); return; }
+                if (!valid() || (source.length && (access != EEAccessRevision() || ![weak foreground:source]))) {
+                    result(@[],@"应用或授权已变化，请重新提交"); return;
+                }
                 [weak finish:NO];
-                [EEChat start:request inquiry:query work:work image:image];
+                [EEChat start:request inquiry:query work:work image:image source:source];
             });
         } else {
             EEComposer *owner = weak;
             NSString *app = [owner application];
-            if (image) [owner->_model answer:request application:app jpeg:image valid:valid completion:result];
+            if (image || remember) [owner->_model answer:EEWithMemory(request,memory) application:app jpeg:image valid:valid completion:result];
             else [owner->_model answer:request application:app completion:result];
         }
     };

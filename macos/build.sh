@@ -26,8 +26,15 @@ xcrun --sdk macosx clang "${flags[@]}" -fobjc-arc -fblocks -c \
     macos/Model/EEModel.m -o "$work/EEModel.o"
 xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -c \
     portable/pinyin/Engine.cpp -o "$work/Engine.o"
+for cpu in arm64 x86_64; do
+    xcrun --sdk macosx swiftc -parse-as-library -O -target "$cpu-apple-macosx13.0" \
+        -emit-object macos/App/EESealer.swift -o "$work/sealer-$cpu.o"
+done
+xcrun lipo -create "$work/sealer-arm64.o" "$work/sealer-x86_64.o" -output "$work/EESealer.o"
+swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
-    macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" \
+    macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" "$work/EESealer.o" \
+    -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" -framework CryptoKit \
     -framework AppKit -framework Foundation -framework InputMethodKit \
     -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
     -framework Carbon -framework Security -framework QuartzCore -o "$app/Contents/MacOS/EEVEE"

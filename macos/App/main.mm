@@ -87,10 +87,16 @@ void EEConfigureAPI(void) {
         NSEventModifierFlagControl|NSEventModifierFlagShift);
     BOOL center = event.keyCode == kVK_ANSI_Comma && flags == NSEventModifierFlagControl;
     BOOL pad = event.keyCode == kVK_ANSI_J && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
-    if ((center || pad) && ![settings() boolForKey:@"EEDisableCenterKeys"]) {
+    BOOL projects = event.keyCode == kVK_ANSI_M && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
+    BOOL terminal = event.keyCode == kVK_ANSI_T && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
+    if ((center || pad || projects || terminal) && ![settings() boolForKey:@"EEDisableCenterKeys"]) {
         if (!event.isARepeat) {
             [self endSession];
-            dispatch_async(dispatch_get_main_queue(), ^{ EEOpenCenter(pad); });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (projects) EEOpenProjects();
+                else if (terminal) EEOpenTerminal(nil);
+                else EEOpenCenter(pad);
+            });
         }
         return YES;
     }
@@ -128,6 +134,9 @@ void EEConfigureAPI(void) {
     menu.autoenablesItems = NO;
     option(menu, @"控制中心…", @selector(center:));
     option(menu, @"输入面板…", @selector(pad:));
+    option(menu, @"项目资料库…", @selector(projects:));
+    option(menu, @"跨应用记忆…", @selector(memory:));
+    option(menu, @"终端任务中心…", @selector(terminal:));
     option(menu, @"系统拼音自动补全", @selector(toggleAuto:), EEAutoEnabled(NO));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"英文直通", @selector(toggleLatin:), [settings() boolForKey:@"Latin"]);
@@ -157,6 +166,9 @@ void EEConfigureAPI(void) {
 - (NSMenu *)menu { return [EEInputController inputMenu]; }
 - (void)center:(id)sender { [self endSession]; EEOpenCenter(NO); }
 - (void)pad:(id)sender { [self endSession]; EEOpenCenter(YES); }
+- (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
+- (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
+- (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
 - (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
 - (void)toggleWindow:(id)sender { [self endSession]; EEToggleWindow(); }
@@ -205,7 +217,7 @@ void EEForgetAPI(void) {
 }
 void EEShowHelp(void) {
     [NSApp activateIgnoringOtherApps:YES];
-    notice(@"EEVEE 输入法 · macOS 预览版\n\n⌃, 打开控制中心，⌃⌥J 打开输入面板。全拼、简拼可以混用。空格或 1–5 选词，回车保留拼音，− 和 = 翻页。\n\n拼音默认本地处理。⌃G 将拼音和标准候选发给当前服务补全，6、7 选择 AI 建议。停顿自动补全和参考前文请在「AI 能力」分别开启。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。输入 << 可打出 <。\n\n「工作空间」可手动查需求和 Bug。授权 AI 查单和指令截图后，可在单聊中问「他还有什么任务」。");
+    notice(@"EEVEE 输入法 · macOS 预览版\n\n⌃, 打开控制中心，⌃⌥J 打开输入面板，⌃⌥M 打开项目资料库，⌃⌥T 打开终端任务中心。全拼、简拼可以混用。空格或 1–5 选词，回车保留拼音，− 和 = 翻页。\n\n拼音默认本地处理。⌃G 将拼音和标准候选发给当前服务补全，6、7 选择 AI 建议。停顿自动补全和参考前文请在「AI 能力」分别开启。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。输入 << 可打出 <。\n\n<查项目 关键词> 预览本机资料，<终端任务 需求> 打开草稿。跨应用记忆需在控制中心单独授权。\n\n「工作空间」可手动查需求和 Bug。授权 AI 查单和指令截图后，可在单聊中问「他还有什么任务」。");
 }
 
 int main(int argc, const char *argv[]) {

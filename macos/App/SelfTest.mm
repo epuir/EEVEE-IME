@@ -4,6 +4,11 @@
 #import "EECompletion.h"
 #import "EEControlCenter.h"
 #import "EEPad.h"
+#import "EEVault.h"
+#import "EEProjects.h"
+#import "EEMemory.h"
+#import "EETerminal.h"
+#import "EEContext.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
 
@@ -196,6 +201,20 @@ NSInteger EESelfTest(void) {
         @"EEAutoTyping":@"", @"EEAutoPad":@"", @"EEContextPermission":@"", @"EEExcludedApps":@[@"org.example.Excluded"],
         @"CustomWords":@{}, @"Picks":@{}, @"EEPauseMillis":@600}
         forName:NSArgumentDomain];
+    EEStartOfflineVault();
+    VERIFY(EETestVault());
+    VERIFY([EEProjectTerms(@"查项目 商店入口") isEqual:@"商店入口"]);
+    VERIFY([EEProjectTerms(@"/project demo") isEqual:@"demo"]);
+    VERIFY(!EEProjectTerms(@"帮我写项目资料库的说明") && !EEProjectTerms(@"/projects"));
+    VERIFY([EETerminalTerms(@"终端任务：统计当前目录大小") isEqual:@"统计当前目录大小"]);
+    VERIFY(!EETerminalTerms(@"解释终端任务") && !EETerminalTerms(@"/terminally"));
+    VERIFY(EEIsTerminal(@"com.apple.Terminal") && !EEIsTerminal(@"org.example.Editor"));
+    VERIFY([EEWithMemory(@"问题",@"") isEqual:@"问题"]);
+    puts("Isolated workspace storage, separate access grants and instruction routing passed.");
+    VERIFY(EETestProjects());
+    VERIFY(EETestMemory());
+    VERIFY(EETestTerminal());
+    puts("Project library, cross-application memory and terminal tasks passed.");
     VERIFY(predictions() == 0);
     VERIFY(EETestPad());
     VERIFY(EETestCenter());
@@ -257,6 +276,9 @@ NSInteger EESelfTest(void) {
     VERIFY([EEInputController instancesRespondToSelector:@selector(handleEvent:client:)]);
     VERIFY(EEInputController.inputMenu.numberOfItems > 5);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"控制中心…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"项目资料库…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"跨应用记忆…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"终端任务中心…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"输入面板…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"新建独立聊天…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"指令附当前窗口"].state == NSControlStateValueOff);

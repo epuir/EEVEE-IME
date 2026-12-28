@@ -2,6 +2,9 @@
 #import "../Model/EEModel.h"
 #import "../App/EEWork.h"
 #import "../App/EETasks.h"
+#import "../App/EEVault.h"
+#import "../App/EEMemory.h"
+#import "../App/EEControlCenter.h"
 #import <stdio.h>
 #import <stdlib.h>
 
@@ -12,9 +15,13 @@
 @interface EEChat (OfflineChecks)
 - (instancetype)initWithModel:(EEModel *)model;
 - (void)begin:(NSString *)prompt inquiry:(EEInquiry *)query work:(EEWork *)work image:(NSData *)jpeg;
+- (void)begin:(NSString *)prompt inquiry:(EEInquiry *)query work:(EEWork *)work image:(NSData *)jpeg
+      captured:(BOOL)captured source:(NSString *)source;
 - (void)clear:(id)sender;
 - (void)stop:(id)sender;
 @end
+// These tests never launch the control center or a command.
+void EEOpenTerminal(NSString *request) { CHECK(false); }
 
 // Keep both boundaries asynchronous from the controller's perspective.
 // The test explicitly delivers the reply or cancels the pending operation.
@@ -170,6 +177,8 @@ int main() {
         [defaults setVolatileDomain:@{@"EEModel.UseAPI":@NO, @"EEWindowRecipient":@""}
                             forName:NSArgumentDomain];
         [NSApplication sharedApplication];
+        EEStartOfflineVault();
+        CHECK(EETestVault());
         checkManualWorkspace();
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
@@ -179,6 +188,9 @@ int main() {
         EEChat *room = [[EEChat alloc] initWithModel:model];
         NSTextView *log = [room valueForKey:@"logView"];
         CHECK([log isKindOfClass:NSTextView.class] && ![room.window isVisible]);
+        [room begin:@"查项目 测试" inquiry:nil work:nil image:nil];
+        CHECK(!model.calls && !tasks.calls && [log.string containsString:@"使用权限"]);
+        [room clear:nil];
 
         auto ordinary = ^(NSString *text) {
             [room begin:text inquiry:nil work:nil image:nil];
@@ -189,7 +201,18 @@ int main() {
             CHECK(query);
             [room begin:text inquiry:query work:work image:nil];
         };
+        // Only a permitted source can carry a task across applications. Its
+        // answer must not leak into the independently permissioned chat history.
+        NSString *taskID = NSUUID.UUID.UUIDString;
+        NSDictionary *task = @{@"id":taskID,@"title":@"海报校对",@"summary":@"核对文案",
+            @"preference":@"短句",@"keywords":@"海报",@"archived":@NO};
+        CHECK(EEVaultWrite(@"memory",@{@"version":@1,@"tasks":@[task],@"fixed":taskID,@"auto":@NO,@"paused":@NO}));
+        EEMemoryRecord(@"org.example.Editor",@"确认底色",NO);
+        [room begin:@"整理结论" inquiry:nil work:nil image:nil captured:NO source:@"org.example.Messenger"];
+        CHECK(model.pending && [model.prompt containsString:@"确认底色"] && [model.prompt containsString:@"核对文案"]);
+        [model reply:@"仅本轮可见"];
         ordinary(@"ordinary-first");
+        excludes(model,@[@"确认底色",@"核对文案",@"仅本轮可见",@"整理结论"]);
         [model reply:@"answer-first"];
         CHECK([log.string containsString:@"answer-first"]);
         ordinary(@"ordinary-second");

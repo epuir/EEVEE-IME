@@ -7,17 +7,22 @@
 #import "EEPad.h"
 #import "EEWork.h"
 #import "EEWorkspace.h"
+#import "EEProjects.h"
+#import "EEMemory.h"
+#import "EETerminal.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 namespace {
-enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage, InputPage, AI, StylePage, GeneralPage };
+// Stored start-page indices must remain stable across upgrades.
+enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage, InputPage, AI, StylePage, GeneralPage,
+                        ProjectsPage, MemoryPage, TerminalPage };
 NSArray<NSString *> *titles() {
     return @[@"伊布小屋", @"输入面板", @"AI 对话", @"工作空间", @"伊布记忆",
-             @"输入设置", @"AI 能力", @"外观", @"通用设置"];
+             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心"];
 }
 NSArray<NSString *> *symbols() {
     return @[@"house", @"keyboard", @"bubble.left.and.bubble.right", @"briefcase", @"books.vertical",
-             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape"];
+             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape", @"folder", @"rectangle.connected.to.line.below", @"terminal"];
 }
 NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 NSString *version() { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]; }
@@ -103,8 +108,10 @@ NSStatusItem *status;
     text(sidebar,@"EEVEE",70,18,106,18);
     text(sidebar,[@"Mac · " stringByAppendingString:version()],70,41,108,11,YES);
     _navigation = [NSMutableArray array];
+    const NSInteger slots[] = {0,1,2,3,7,8,9,10,11,4,5,6};
     for (NSInteger i=0; i<(NSInteger)titles().count; ++i) {
-        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,83+38*i+(i>=InputPage?18:0),164,i);
+        NSInteger slot = slots[i];
+        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,72+32*slot+(slot>=8 ? 11:0),164,i);
         b.bezelStyle = NSBezelStyleRecessed;
         [b setButtonType:NSButtonTypePushOnPushOff];
         b.alignment = NSTextAlignmentLeft;
@@ -158,7 +165,9 @@ NSStatusItem *status;
     _subtitle.stringValue = @[@"输入与服务概览", @"在面板中选词，确认后复制到其他应用",
         @"仅显示仍然打开的会话，关闭窗口后丢弃内容", @"只读查询 · 手动查询仅在本机显示",
         @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"按服务分别授权，补全始终使用纯文字",
-        @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息"][index];
+        @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",
+        @"绑定资料后可本机检索，发送命中片段前会请你确认", @"只在授权的应用间使用同一任务的摘要和近期记录",
+        @"本机 zsh 任务 · 请核对完整命令和工作目录后再运行"][index];
     _portrait.image = skin(EESkinIndex());
     [_page removeFromSuperview];
     _excluded = nil;
@@ -171,6 +180,9 @@ NSStatusItem *status;
     }
     else if (index==LexiconPage) _page = EELexiconPage(frame);
     else if (index==WorkspacePage) _page = EEWorkspacePage(frame);
+    else if (index==ProjectsPage) _page = EEProjectsPage(frame);
+    else if (index==MemoryPage) _page = EEMemoryPage(frame);
+    else if (index==TerminalPage) _page = EETerminalPage(frame);
     else _page = [[NSView alloc] initWithFrame:frame];
     _page.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     [base addSubview:_page];
@@ -206,15 +218,16 @@ NSStatusItem *status;
     text(_page,EEAutoEnabled(NO) ? @"本地快选和 AI 停顿补全已开启" : @"普通拼音在本机处理，按 ⌃G 手动请求补全",122,45,w-142,13,YES);
     button(_page,self,@selector(navigate:),@"打开输入面板",116,70,128,PadPage);
     button(_page,self,@selector(navigate:),@"更换外观",249,70,100,StylePage);
+    button(_page,self,@selector(navigate:),[NSString stringWithFormat:@"终端任务   %lu 项活动中",
+        (unsigned long)EETerminalRunning()],358,70,194,TerminalPage);
     [self row:126 title:EEProviderLabel() detail:EEAttachWindow() ? @"AI 指令已开启窗口截图" : @"AI 指令不自动截图"];
     [self link:126 title:@"管理 AI 能力" to:AI];
     [self row:200 title:@"AI 对话" detail:[NSString stringWithFormat:@"当前有 %lu 个独立聊天窗口",(unsigned long)EEChat.activeRooms.count]];
     [self link:200 title:@"查看会话" to:ChatsPage];
-    [self row:274 title:@"工作空间" detail:@"查自己的需求、指定同事的 Bug，或配置只读服务"];
-    [self link:274 title:@"进入工作空间" to:WorkspacePage];
-    [self row:348 title:@"本机词库" detail:[NSString stringWithFormat:@"已学习 %lu 组拼音，另有 %lu 组自定义拼写",
-         (unsigned long)[prefs() dictionaryForKey:@"Picks"].count,(unsigned long)[prefs() dictionaryForKey:@"CustomWords"].count]];
-    [self link:348 title:@"管理记忆" to:LexiconPage];
+    [self row:274 title:@"工作空间" detail:@"检索项目文件，或在本机查询需求和 Bug"];
+    [self link:274 title:@"项目资料库" to:ProjectsPage];
+    [self row:348 title:@"跨应用记忆" detail:@"固定任务，管理摘要和近期选词的使用范围"];
+    [self link:348 title:@"管理任务记忆" to:MemoryPage];
 }
 - (void)setting:(CGFloat)y title:(NSString *)title detail:(NSString *)hint key:(NSString *)key on:(BOOL)enabled {
     [self row:y title:title detail:hint];
@@ -385,7 +398,7 @@ NSStatusItem *status;
     [self popup:0 items:titles() selected:[prefs() integerForKey:@"EEStartPage"] tag:GeneralPage];
     [self setting:76 title:@"显示菜单栏图标" detail:@"点按伊布打开控制中心，也可使用系统输入法菜单"
         key:@"EEHideMenuIcon" on:![prefs() boolForKey:@"EEHideMenuIcon"]];
-    [self setting:152 title:@"控制中心快捷键" detail:@"使用 EEVEE 时，⌃, 打开控制中心，⌃⌥J 打开输入面板"
+    [self setting:152 title:@"控制中心快捷键" detail:@"⌃, 控制中心　⌃⌥J 面板　⌃⌥M 资料库　⌃⌥T 终端任务"
         key:@"EEDisableCenterKeys" on:![prefs() boolForKey:@"EEDisableCenterKeys"]];
     [self row:228 title:@"输入与选词帮助" detail:@"查看拼音、AI 指令、补全和只读查询的使用方法"];
     button(_page,self,@selector(help:),@"使用帮助",NSWidth(_page.bounds)-144,244,130)
@@ -426,12 +439,21 @@ void EEPrepareCenter(void) {
     appearance();
     hub = [EEHub new];
     [hub statusIcon];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
+        object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){ EETerminalShutdown(); }];
 }
-void EEOpenCenter(BOOL inputPad) {
+static void showCenter(NSInteger page) {
     if (!hub) EEPrepareCenter();
-    [hub show:inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]];
+    [hub show:page];
     [NSApp activateIgnoringOtherApps:YES];
     [hub.window makeKeyAndOrderFront:nil];
+}
+void EEOpenCenter(BOOL inputPad) { showCenter(inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]); }
+void EEOpenProjects(void) { showCenter(ProjectsPage); }
+void EEOpenMemory(void) { showCenter(MemoryPage); }
+void EEOpenTerminal(NSString *request) {
+    showCenter(TerminalPage);
+    if (request.length) EETerminalDraft(request);
 }
 BOOL EETestCenter(void) {
     EEHub *offline = [EEHub new];
