@@ -42,21 +42,23 @@ namespace EeveeIme {
       this.limit=limit;this.current=current;this.progress=progress;this.ask=ask;
     }
 
-    internal static async Task<(string Command,int Parts)> Generate(string proposal,string request,int limit,int level,Func<bool> current,
-        Action<string> progress,CancellationToken ct){
+    internal static async Task<(string Command,int Parts)> Generate(ModelProfile writer,string proposal,string request,int limit,int level,Func<bool> current,
+        Action<string> progress,CancellationToken ct,ModelService model=null){
+      bool Enabled()=>writer.Configured&&writer.ContextEnabled&&current();
+      if(!Enabled())throw new InvalidOperationException(CodexText.Changed);
       if(!group.Wait(0)){
         progress("等待上一组协作完成");
         await group.WaitAsync(ct).ConfigureAwait(false);
       }
       try{
-        var clients=new CodexText[3];
+        // Keep team work independent of the typing transport. Never start a
+        // Codex worker for API profiles or pass the provider to a task host.
+        var service=model??new ModelService();
         try{
-          // A dedicated transport per slot allows real simultaneous turns;
-          // each round still gets a fresh, isolated, read-only thread.
           Task<string> Send(int slot,string role,string text,CancellationToken token,Action<int> report)=>
-            (clients[slot]??=new CodexText()).Generate(role,text,null,token,canSend:current,longCommand:true,codexEffort:level,teamProgress:report);
-          return await new TerminalTeam(limit,current,progress,Send).Run(proposal,request,ct).ConfigureAwait(false);
-        }finally{foreach(var client in clients)client?.Dispose();}
+            service.Chat(writer,role,text,8192,token,effort:writer.CommandThinking,canSend:Enabled,longCommand:true,codexEffort:level,teamProgress:report);
+          return await new TerminalTeam(limit,Enabled,progress,Send).Run(proposal,request,ct).ConfigureAwait(false);
+        }finally{if(model==null)service.Dispose();}
       }finally{group.Release();}
     }
 

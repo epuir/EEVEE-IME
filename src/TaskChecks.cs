@@ -13,7 +13,7 @@ namespace EeveeIme {
       int jobs=0,requests=0;
       string outcome="0|游园会活动换皮|计划按活动编号切换界面，奖励表中的图标待美术确认。";
       var previous=panel.taskBook;
-      using(var book=new TaskBook(location,(rules,data,ct)=>{jobs++;source=data;return Task.FromResult(outcome);})){
+      using(var book=new TaskBook(location,ModelProfile.Preset(4),(rules,data,ct)=>{jobs++;source=data;return Task.FromResult(outcome);})){
         panel.taskBook=book;
         client.TestCodex=(rules,input,image,ct,progress)=>{
           requests++;sent=input;instruction=rules;
@@ -24,6 +24,10 @@ namespace EeveeIme {
           await book.Update(true);
           Assert(jobs==0&&!book.Snapshot().Enabled,"Task memory starts disabled on a fresh install");
           book.Enable(true);
+          book.Record("code.exe","未开启整理时应保留手动任务");
+          await book.Update(true);
+          Assert(!book.NeedsUpdate&&jobs==0,"Task summaries require independent opt-in");
+          book.UseCodex(true);
           book.Record("other.exe","未经允许的应用");
           book.Record("code.exe","密码不能记住");
           book.Record("code.exe","不能记住验证码");
@@ -36,7 +40,7 @@ namespace EeveeIme {
           await book.Update(true);
           var task=book.Hint("excel.exe");
           Assert(task!=null&&task.Title=="游园会活动换皮"&&jobs==1&&source.Contains("样本甲")&&source.Contains("样本乙")&&
-            source.Contains("Codex")&&source.Contains("钉钉")&&book.Hint(null)==null,"One local task groups two apps and follows to Excel");
+            source.Contains("Codex")&&source.Contains("钉钉")&&book.Hint(null)==null,"One task groups two apps and follows to Excel");
           string id=book.Snapshot().Active;
           var stored=File.ReadAllBytes(Path.Combine(location,TaskBook.FileName));
           using(var reopened=new TaskBook(location,null)){
@@ -105,13 +109,38 @@ namespace EeveeIme {
         }finally{panel.taskBook=previous;}
       }
       var gate=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-      using(var waiting=new TaskBook(Path.Combine(folder,"task-delay"),(rules,data,ct)=>gate.Task)){
-        waiting.Enable(true);waiting.Record("excel.exe","处理奖励表里的异常记录");
+      using(var waiting=new TaskBook(Path.Combine(folder,"task-delay"),ModelProfile.Preset(4),(rules,data,ct)=>gate.Task)){
+        waiting.Enable(true);waiting.UseCodex(true);waiting.Record("excel.exe","处理奖励表里的异常记录");
         var pending=waiting.Update(true);
         waiting.Create("另一项工作");
         gate.SetResult("0|旧任务|不应写入");
         await pending;
-        Assert(waiting.Snapshot().Items.Count==1&&waiting.Hint("code.exe").Title=="另一项工作","Stale local summary cannot overwrite selection");
+        Assert(waiting.Snapshot().Items.Count==1&&waiting.Hint("code.exe").Title=="另一项工作","Stale summary cannot overwrite selection");
+      }
+      int sentJobs=0;
+      CancellationToken running=default(CancellationToken);
+      var result=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+      using(var book=new TaskBook(Path.Combine(folder,"task-provider"),ModelProfile.Preset(1),(rules,data,ct)=>{
+        sentJobs++;running=ct;return result.Task;
+      })){
+        book.Enable(true);book.UseCodex(true);book.Create("手动任务");
+        book.Record("code.exe","不要转发给另一家服务");
+        await book.Update(true);
+        book.ConfigureTopics(true,true,true);
+        book.ObserveCommand("code.exe","指令不能用于归类");
+        await book.ResolveCommand("code.exe","记录新需求",CancellationToken.None);
+        Assert(!book.ActiveTopics&&!book.NeedsUpdate&&sentJobs==0&&book.Hint("code.exe")==null&&book.Snapshot().Items.Single().Title=="手动任务",
+          "Task memory: another provider blocks both Codex summary paths and preserves manual tasks");
+        book.SetCodexSelected(true);
+        Assert(!book.NeedsUpdate&&book.ActiveTopics,"Switching to Codex cannot replay previous private input");
+        book.ConfigureTopics(false,false,false);
+        book.Record("code.exe","已选择整理的内容");
+        var pending=book.Update(true);
+        book.SetCodexSelected(false);
+        result.SetResult("1|手动任务|过时的摘要");
+        await pending;
+        Assert(sentJobs==1&&running.IsCancellationRequested&&!book.NeedsUpdate&&book.Snapshot().Items.Single().Summary=="",
+          "Changing provider cancels an in-flight summary and prevents a stale write");
       }
     }
     static async Task<int> CheckExampleTaskCodex(){
@@ -121,47 +150,14 @@ namespace EeveeIme {
         var p=ModelProfile.Preset(4);
         var ct=CancellationToken.None;
         var hint=new TaskHint("游园会活动换皮","第 4 期活动的奖励表还缺三张道具图标，需要向美术确认交付时间。",()=>true);
-        var result=await client.ExtendedReadings(p,"jlb","",Array.Empty<string>(),false,ct,true,null,"excel.exe",null,"",
-          null,null,null,Array.Empty<string>(),task:hint).ConfigureAwait(false);
+        var result=await client.ExtendedReadings(p,"jlb","",false,ct,true,null,"",
+          null,null,null,task:hint).ConfigureAwait(false);
         Console.WriteLine("jlb = "+string.Join(" / ",result.Best));
         string rules=Writing.Instruction,text="帮我跟进一下，写一句简短的询问";
         hint.Attach(ref rules,ref text);
         var draft=await client.Chat(p,rules,text,250,ct,canSend:hint.Current).ConfigureAwait(false);
         Console.WriteLine(draft);
         return draft.Contains("图标")&&result.Best.FirstOrDefault()=="奖励表"?0:1;
-      }
-    }
-    static async Task<int> CheckRealTaskMemory(){
-      using(var client=new ModelService())
-      using(var book=new TaskBook(Path.Combine(folder,"test-"+Guid.NewGuid().ToString("N")),async (sys,data,ct)=>{
-        string raw=await client.Chat(ModelProfile.Preset(3),sys,data,240,ct,localGrammar:TaskBook.Format).ConfigureAwait(false);
-        if(raw.Split('|').Length==3&&!raw.Contains("\n"))Console.WriteLine(raw);return raw;
-      })){
-        book.Enable(true);
-        book.Record("codex.exe","帮我改造游园会活动的界面，根据活动编号切换预制体");
-        book.Record("dingtalk.exe","游园会这一期的奖励图标还缺三张，麻烦美术补一下");
-        await book.Update(true);
-        var a=book.Hint("excel.exe");
-        if(a==null){Console.WriteLine(book.Status);return 1;}
-        book.Record("code.exe","排查玩家进入战斗时闪退，先收集安卓手机的崩溃日志");
-        await book.Update(true);
-        var b=book.Hint("codex.exe");
-        if(b==null||b.Title==a.Title){Console.WriteLine(book.Status);return 2;}
-        book.Record("excel.exe","游园会活动奖励表要对一下，之前少的三张图标现在齐了吗");
-        await book.Update(true);
-        if(book.Hint("code.exe")?.Title!=a.Title){Console.WriteLine(book.Status);return 3;}
-        Console.WriteLine("PASS local cross-app return to original topic");
-        book.Select(book.Snapshot().Active);
-        book.Record("dingtalk.exe","游园会的预制体还要增加新的奖励特效，具体时间周一再确认");
-        await book.Update(true);
-        if(book.Hint("code.exe")?.Summary==a.Summary||!book.Hint("code.exe").Summary.Contains("特效"))return 4;
-        Console.WriteLine("PASS pinned summary");
-        book.Select(null);
-        book.Record("dingtalk.exe","今晚想不想一起去吃火锅呀");
-        await book.Update(true);
-        if(book.Hint("excel.exe")!=null)return 5;
-        Console.WriteLine("PASS skip casual chat");
-        return 0;
       }
     }
   }

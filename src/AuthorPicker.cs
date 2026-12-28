@@ -65,8 +65,8 @@ namespace EeveeIme {
         target.TextTrimming=TextTrimming.CharacterEllipsis;target.ToolTip=binding;
         bottom.Children.Add(target);
       }
-      bottom.Children.Add(Label(binding!=null?"仅在本机保存对应关系。可在项目资料里改绑，匹配记录会发送给 Codex。":remember?"同一单聊和项目内记住 15 分钟。仅发送所选账号的匹配记录给 Codex。":
-        "仅本次有效。确认后发送所选账号的匹配记录给 Codex，名单留在本机。",12,SkinUI.Muted));
+      bottom.Children.Add(Label(binding!=null?"仅在本机保存对应关系。可在项目资料里改绑，匹配记录会发送给当前模型。":remember?"同一单聊和项目内记住 15 分钟。仅发送所选账号的匹配记录给当前模型。":
+        "仅本次有效。确认后发送所选账号的匹配记录给当前模型，名单留在本机。",12,SkinUI.Muted));
       var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,5,0,0)};
       var cancel=ActionButton("取消",false);cancel.Name="AuthorCancel";actions.Children.Add(cancel);
       var confirm=ActionButton(binding==null?"确认查询":"记住并查询",true);confirm.Name="AuthorConfirm";confirm.IsEnabled=false;

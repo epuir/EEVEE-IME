@@ -24,7 +24,11 @@ namespace EeveeIme {
         string stage="source";
         try{
           string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
-          using(var book=new TaskBook(path,null)){
+          // This opt-in fixture was authorized only for the Codex workspace.
+          bool CodexActive()=>Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\EEVEE-IME","UseCodex",0) is int value&&value==1;
+          if(!CodexActive())return;
+          var writer=ModelProfile.Preset(ModelProfile.CodexId);
+          using(var book=new TaskBook(path,writer)){
             var state=book.Snapshot();
             var p=state.Projects.Single(x=>x.Title==project&&x.AvailableForCommands);
             var t=state.Items.Single(x=>x.Title==task&&!x.Archived);
@@ -35,12 +39,15 @@ namespace EeveeIme {
             var saved=book.ReadBrief(p.Id,t.Id,m.Id,captured);
             if(saved==null){
               stage="generate";
-              using(var worker=new CodexText())
-              using(var limit=new CancellationTokenSource(TimeSpan.FromMinutes(3)))
-                saved=await TaskBrief.Generate(book,p.Id,t.Id,m.Id,captured,true,worker,limit.Token);
+              using(var client=new ModelService())
+              using(var limit=new CancellationTokenSource(TimeSpan.FromMinutes(3))){
+                book.Service=p=>p==writer&&CodexActive()?client:null;
+                client.UseCodex(true);
+                saved=await TaskBrief.Generate(book,p.Id,t.Id,m.Id,captured,true,client,writer,book.ModelEpoch,limit.Token);
+              }
             }
             stage="reopen";
-            using(var reader=new TaskBook(path,null)){
+            using(var reader=new TaskBook(path,writer)){
               var result=reader.ReadBrief(p.Id,t.Id,m.Id,captured);
               if(result==null||!result.Valid()||result.Created!=saved.Created||result.ImageCount!=count||
                 reader.BriefAllowed(p.Id,t.Id)!=before||reader.AutoReadAllowed(p.Id,t.Id)!=commands||

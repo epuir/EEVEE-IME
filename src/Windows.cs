@@ -25,6 +25,7 @@ namespace EeveeIme{
     [StructLayout(LayoutKind.Explicit,Size=40)]
     struct Stroke{
       [FieldOffset(0)]public uint type;
+      [FieldOffset(8)]public ushort virtualKey;
       [FieldOffset(10)]public ushort unicode;
       [FieldOffset(12)]public uint flags;
     }
@@ -99,13 +100,23 @@ namespace EeveeIme{
         t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.DirectCommandLimit);
       var terminal=t==null?null:TerminalCommand.Host(t.App,t.Field);
       if(terminal!=null)return TerminalCommand.SingleLine(text,terminal=="CMD"?TerminalCommand.CmdLine:PanelApp.DirectCommandLimit);
+      if(t?.Field==FieldKind.Address&&CommandField.Browser(t.App)&&PublicSearch.PublicUrl(text))return true;
       if(text.Length>300)return false;
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
       return true;
     }
     static bool ModifierDown()=>GetAsyncKeyState(0x11)<0||GetAsyncKeyState(0x12)<0||
       GetAsyncKeyState(0x10)<0||GetAsyncKeyState(0x5b)<0||GetAsyncKeyState(0x5c)<0;
-    public static async Task<bool> Insert(Target t,string text,bool consoleCode=false){
+    // A browser can reuse its HWND for the toolbar and the page. Re-identify
+    // the editor after restoring focus, without reading the current address.
+    static async Task<bool> SameAddressBar(Target original){
+      if(original==null||original.Embedded!=null||original.Field!=FieldKind.Address||
+         !CommandField.Browser(original.App)||!CommandField.Current(original))return false;
+      var live=new Target{App=original.App,Window=original.Window,Focus=original.Focus,Process=original.Process};
+      return await CommandField.Detect(live,FieldKind.Text,System.Threading.CancellationToken.None)==FieldKind.Address&&
+        (original.DialogueField==null||live.DialogueField==original.DialogueField)&&CommandField.Current(original);
+    }
+    public static async Task<bool> Insert(Target t,string text,bool consoleCode=false,bool verifiedAddress=false){
       if(t==null||!IsWindow(t.Window)||!CanInsert(t,text,consoleCode))return false;
       uint pid;GetWindowThreadProcessId(t.Window,out pid);
       if(t.Process!=pid)return false;
@@ -116,10 +127,20 @@ namespace EeveeIme{
         if(ModifierDown())continue;
         if(FocusOf(t.Window)!=t.Focus||IsPassword(t.Focus))return false;
         if(t.Embedded!=null&&(!ReferenceEquals(t,t.Embedded.Target)||!await t.Embedded.Current()))return false;
-        var strokes=new Stroke[text.Length*2];
+        if(verifiedAddress&&(consoleCode||!PublicSearch.PublicUrl(text)||!await SameAddressBar(t)))return false;
+        // Replace the old URL instead of appending to it. The selection and
+        // Unicode text are a single input batch. Never synthesize Enter.
+        var strokes=new Stroke[text.Length*2+(verifiedAddress?4:0)];
+        int offset=0;
+        if(verifiedAddress){
+          strokes[offset++]=new Stroke{type=1,virtualKey=0x11};
+          strokes[offset++]=new Stroke{type=1,virtualKey=0x41};
+          strokes[offset++]=new Stroke{type=1,virtualKey=0x41,flags=2};
+          strokes[offset++]=new Stroke{type=1,virtualKey=0x11,flags=2};
+        }
         for(int j=0;j<text.Length;j++){
-          strokes[j*2]=new Stroke{type=1,unicode=text[j],flags=4};
-          strokes[j*2+1]=new Stroke{type=1,unicode=text[j],flags=6};
+          strokes[offset+j*2]=new Stroke{type=1,unicode=text[j],flags=4};
+          strokes[offset+j*2+1]=new Stroke{type=1,unicode=text[j],flags=6};
         }
         if(!CommandField.Current(t)||ModifierDown())return false;
         return SendInput((uint)strokes.Length,strokes,40)==(uint)strokes.Length;

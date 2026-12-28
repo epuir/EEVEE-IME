@@ -39,7 +39,7 @@ namespace EeveeIme {
     const string Key=@"Software\EEVEE-IME";
     static readonly object sync=new object();
     static readonly PageHistory history=new PageHistory();
-    static bool enabled,codex;
+    static bool enabled,contextAllowed;
     static string excluded="";
     static int generation,reading,refreshed;
     static Timer clock;
@@ -74,21 +74,21 @@ namespace EeveeIme {
         Reset();
       }}
     }
-    internal static void UseCodex(bool active){
-      lock(sync){codex=active;Reset();}
+    internal static void SetContextAllowed(bool active){
+      lock(sync){contextAllowed=active;Reset();}
     }
     static void Reset(){
       clock?.Dispose();clock=null;
       Clear();
 #if !CHECK
-      if(enabled&&codex)clock=new Timer(Sample,null,0,700);
+      if(enabled&&contextAllowed)clock=new Timer(Sample,null,0,700);
 #endif
     }
     internal static void Clear(){
       lock(sync){generation++;history.Clear();}
     }
     internal static RecentPage Get(bool prior){
-      lock(sync)return enabled&&codex?history.Get(prior,Environment.TickCount):null;
+      lock(sync)return enabled&&contextAllowed?history.Get(prior,Environment.TickCount):null;
     }
     internal static bool Valid(RecentPage page,bool prior){
       return page!=null&&Get(prior)==page;
@@ -104,7 +104,7 @@ namespace EeveeIme {
       int serial;string deny;RecentPage reuse;
       lock(sync){
         history.Expire(Environment.TickCount);
-        if(!enabled||!codex||Interlocked.Exchange(ref reading,1)!=0)return;
+        if(!enabled||!contextAllowed||Interlocked.Exchange(ref reading,1)!=0)return;
         serial=generation;deny=excluded;
         reuse=unchecked((uint)(Environment.TickCount-refreshed))<8000?history.Get(false,Environment.TickCount):null;
       }

@@ -60,6 +60,7 @@ namespace EeveeIme {
         choices.ScrollIntoView(items[0]);
         choices.IsHitTestVisible=true;
         B("Confirm").IsEnabled=B("Copy").IsEnabled=true;
+        if(items.Count>1)EnablePanelChoiceClick();
         tip.Text=items.Count>1?WritingOptionsHint(items.Count,"只填入，不发送"):KeyHint("DraftEnter")+" 填入原窗口，不会自动发送。";
       }catch(OperationCanceledException){
         if(Current())tip.Text="生成已取消或超时。按 "+KeyHint("Generate")+" 重试。";

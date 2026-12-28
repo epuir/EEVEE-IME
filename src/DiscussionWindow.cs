@@ -94,6 +94,8 @@ namespace EeveeIme {
     readonly TextBlock notice;
     readonly TextBox input;
     readonly Button send;
+    readonly string serviceName;
+    readonly bool showEffort;
     readonly Button effort;
     readonly TextBlock effortTimer;
     int? effortOverride;
@@ -152,7 +154,10 @@ namespace EeveeIme {
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
       notice=Find<TextBlock>("Notice");input=Find<TextBox>("Input");send=Find<Button>("Send");
       effort=Find<Button>("ChatEffort");effortTimer=Find<TextBlock>("ChatEffortTimer");
-      InitEffort();
+      serviceName=first.Recipient?.Name()??"Codex";
+      Find<TextBlock>("ChatService").Text=serviceName;
+      showEffort=first.Recipient?.Codex()!=false;
+      if(showEffort)InitEffort();else effort.Visibility=Visibility.Collapsed;
       usage=Find<TextBlock>("Usage");context=Find<TextBlock>("ContextInfo");attach=Find<Button>("Attach");
       fileList=Find<WrapPanel>("Files");editor=Find<Border>("DocumentEditor");fileText=Find<TextBox>("FileText");
       InitializeAttachments();
@@ -218,7 +223,8 @@ namespace EeveeIme {
         if(pending==null&&!e.IsRepeat)await Send();
       };
       send.Click+=async(s,e)=>{if(pending!=null)pending.Cancel();else await Send();};
-      View.Closed+=(s,e)=>{closed=true;pending?.Cancel();};
+      View.SourceInitialized+=(s,e)=>{if(first.ExternalQuery)ProtectReport();};
+      View.Closed+=(s,e)=>{closed=true;pending?.Cancel();WindowShot.ForgetScreen(reportWindow);};
       View.Loaded+=(s,e)=>{if(turns.Children.Count<=2)history.ScrollToHome();if(activate)input.Focus();};
       if(first.Answer!=null){
         Message(first.Question,true,first.Image?"已附原窗口截图":null,images:first.Pictures);
@@ -258,7 +264,13 @@ namespace EeveeIme {
       Find<TextBlock>("ChatEffortLabel").Text="推理 · "+label;
       effort.ToolTip=(effortOverride.HasValue?"当前聊天":"跟随设置")+" · "+label+"。切换仅对本窗口后续消息生效。";
     }
-    bool CanContinue=>last.LocalProfile||last.Answer==null||!string.IsNullOrEmpty(last.Id);
+    // An earlier report can remain in the scrollback after the next turn.
+    IntPtr reportWindow;
+    void ProtectReport(){
+      reportWindow=new System.Windows.Interop.WindowInteropHelper(View).Handle;
+      WindowShot.PrivateScreen(reportWindow,true);
+    }
+    bool CanContinue=>last.LocalProfile||last.ExternalQuery||last.Answer==null||!string.IsNullOrEmpty(last.Id);
     string OptionHint()=>ChoiceKeys.Labels("ChatPick",Math.Min(CommandChoice.PageSize,last.Options.Length))+(last.ChoosingLink?
       " 复制网址   ·   不会自动打开":" 选择   ·   可修改，"+Shortcuts.Label("ChatSend")+" 发送");
     internal void RefreshShortcutHints(){
@@ -416,7 +428,7 @@ namespace EeveeIme {
       RenderPictures(fileList,pictures,true);
       scroll.Visibility=HasFiles?Visibility.Visible:Visibility.Collapsed;scroll.ScrollToEnd();
       if(HasFiles)notice.Text=draftParent!=null?ReplyHint():pictures.Count>0?
-        "点击缩略图预览，发送时才将附件交给 Codex。":"点击附件编辑副本，发送时交给 Codex 按需读取。";
+        "点击缩略图预览，发送时才将附件交给当前模型。":"点击附件编辑副本，发送时交给当前模型 按需读取。";
       else{ReleaseEmptyDraft();Ready();}
       Update();
     }
@@ -586,7 +598,7 @@ namespace EeveeIme {
       var stack=new StackPanel();
       if(!mine||meta!=null||longText){
         var heading=new DockPanel{Margin=new Thickness(2,0,0,6)};
-        var label=Caption((mine?meta??"我":"Codex"+(meta==null?"":"  ·  "+meta))+(longText?" · "+text.Length.ToString("N0")+" 字符":""));
+        var label=Caption((mine?meta??"我":serviceName+(meta==null?"":"  ·  "+meta))+(longText?" · "+text.Length.ToString("N0")+" 字符":""));
         label.FontWeight=FontWeights.SemiBold;
         label.TextTrimming=TextTrimming.CharacterEllipsis;label.ToolTip=label.Text;
         if(longText||!mine&&!last.ChoosingLink){
@@ -665,7 +677,7 @@ namespace EeveeIme {
         input.Clear();input.IsReadOnly=true;Update();
         Find<ScrollViewer>("Attachments").Visibility=Visibility.Collapsed;
         buddy.Say("我帮你守着","等我抖抖耳朵","让我想想呀");
-        notice.Text=previous.Pictures==null&&docs==null&&question.Length<=LongText.InlineChars&&OwnerMemory.IsQuery(question)?"正在查看本机偏好…":"Codex 正在思考…";
+        notice.Text=previous.Pictures==null&&docs==null&&question.Length<=LongText.InlineChars&&OwnerMemory.IsQuery(question)?"正在查看本机偏好…":serviceName+" 正在思考…";
         context.Visibility=Visibility.Collapsed;
         history.ScrollToEnd();
 
@@ -687,7 +699,7 @@ namespace EeveeIme {
           int level=Volatile.Read(ref actual);
           string caption=level>0&&level<CodexEffort.Labels.Length
             ?(choice==0?"自动 · ":"")+CodexEffort.Labels[level]:choice==0?"判断中":CodexEffort.Labels[choice];
-          effortTimer.Text=caption+" · "+elapsed.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
+          effortTimer.Text=(showEffort?caption:serviceName)+" · "+elapsed.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
           string status=Interlocked.Exchange(ref usageUpdate,null);
           if(string.IsNullOrEmpty(status))return;
           context.Text=status;context.Visibility=Visibility.Visible;
@@ -713,6 +725,7 @@ namespace EeveeIme {
           if(closed)return;
           if(string.IsNullOrEmpty(next?.Answer))throw new InvalidOperationException("未收到回答，请重试。");
           timer.Stop();elapsed.Stop();turns.Children.Remove(live);Meter();
+          if(next.ExternalQuery)ProtectReport();
           last=next;SetOrigin(next);
           buddy.Say("有回音啦！","一起看看？","等到啦！");
           string meta=next.Status;
@@ -734,7 +747,7 @@ namespace EeveeIme {
           previous.Documents=null;previous.StreamText=null;previous.ContextStatus=null;previous.EffortStatus=null;
           pending=null;pendingQuestion=null;
           if(!closed){
-            effortTimer.Visibility=Visibility.Collapsed;effort.Visibility=Visibility.Visible;RefreshEffort();
+            effortTimer.Visibility=Visibility.Collapsed;if(showEffort){effort.Visibility=Visibility.Visible;RefreshEffort();}
             input.IsReadOnly=false;Update();if(View.IsActive)input.Focus();
           }
         }

@@ -122,7 +122,7 @@ namespace EeveeIme {
       Label("WorkingStatus").Text=workingClear!=null?"再次点击仅清空本任务的短期记录，保留已保存的任务摘要和问答。":
         !view.Available?"跨软件任务记忆已关闭，请先到「任务设置」中启用。":
         !view.Enabled?"已暂停记录和引用，已有记录仍会按时过期。":
-        (view.Cloud?"补全只参考短期摘要。发指令时，Codex 可参考同任务最近 8 条记录。":"当前使用本机整理，Codex 仅参考短期摘要。")+
+        (view.Cloud?"补全只参考短期摘要。发指令时，当前模型可参考同任务最近 8 条记录。":"已暂停整理选词。授权当前模型使用工作空间并启用任务整理后恢复。")+
         "\n记录只在内存中保留 30 分钟。这里的修改不影响已保存的任务摘要和问答。";
       bool focus=!string.IsNullOrWhiteSpace(view.Focus)&&view.Focus!=view.Summary;
       Show("WorkingFocus",focus);

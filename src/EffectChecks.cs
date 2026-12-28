@@ -23,7 +23,7 @@ namespace EeveeIme {
     internal void TestTaskListener(){
       Environment.SetEnvironmentVariable("EEVEE_TEST_INSTANCE",Guid.NewGuid().ToString("N"));
       pipeName=TaskPipe();
-      Task.Run(()=>AcceptRequests(stopPipes.Token,false));
+      Task.Run(()=>AcceptRequests(stopPipes.Token));
     }
     internal string ValidatedReceipt(string command,string shell){
       // Never pass a model-generated command to the test shell. Rebuild a fixed

@@ -13,6 +13,7 @@ using System.Windows.Controls;
 using System.Windows;
 namespace EeveeIme{
   internal partial class PanelApp{
+    internal void FixtureWord(string spelling,string word)=>memory.Save(spelling,word);
     internal Language TestDecoder {get{return engine;}}
     internal void TestService(ModelService m){service.Dispose();service=m;}
     internal Task<string> TestIme(char operation,string keys,string choice="",string before="",string last="",string[] history=null,string app=AppScope.Panel,string pins=null,Action<string> progress=null,bool autoSpelling=false){
@@ -44,19 +45,17 @@ namespace EeveeIme{
       if(!condition())throw new Exception("Wait timeout "+panel.Get<TextBlock>("ModelTip").Text+" / "+panel.Get<TextBlock>("ProfileStatus").Text);
     }
     static async Task CheckModels(){
-      var chat=new ModelService.LocalRequest{messages=new[]{
-        new ModelService.ChatLine{role="system",content="本机测试"},
-        new ModelService.ChatLine{role="user",content="你好"}
-      }};
-      Assert(chat.Valid(),"Accept a local chat turn");
-      chat.messages[1].role="system";
-      Assert(!chat.Valid(),"Reject a second system message");
-      chat.messages[1].role="user";chat.messages[1].content=new string('字',3000);
-      Assert(!chat.Valid(),"Bound local chat request size in bytes");
+      string legacyDir=Path.Combine(folder,"legacy");
+      Directory.CreateDirectory(legacyDir);
+      File.WriteAllText(ModelProfile.SettingsPath(legacyDir),"{\"Provider\":3,\"Auto\":true,\"Recall\":true}");
+      var retired=ModelProfile.Load(legacyDir);
+      Assert(!retired.Configured&&!retired.Auto&&!retired.SystemAuto&&!retired.Codex(),
+        "A retired profile cannot implicitly authorize another service");
       var endpoint=new SimulatedAPI();
       var client=new ModelService(endpoint);
       panel.TestService(client);
       Click("ModelMenu");var providers=panel.Get<ComboBox>("Provider");
+      Assert(providers.Items.Count==4&&providers.Items[3].ToString()=="Codex · ChatGPT","Only supported services appear");
       providers.SelectedIndex=0;Snap("settings");
       var keyBox=panel.Get<PasswordBox>("ApiKey");
       keyBox.Password="not-a-real-credential-unit-test";
@@ -73,7 +72,8 @@ namespace EeveeIme{
       panel.TestHabits.Record("jwcdsm",false,"只在本机出现的候选");
       Click("ContextButton");Box("Context").Text="仅属于面板的上文";
       Box("Keys").Text="jwcdsm";
-      Assert(await Result()=="只在本机出现的候选","Local learned choice is visible before manual API request");
+      var learnedChoice=await Result();
+      Assert(learnedChoice=="只在本机出现的候选","Local learned choice is visible before manual API request "+learnedChoice);
       await Task.Delay(840);
       Assert(endpoint.calls==1,"No API call when manual mode is on");
       var typed=await panel.TestIme('q',"wbzdzmb");
@@ -94,11 +94,10 @@ namespace EeveeIme{
         "A recent commit is identified separately from caret text");
       string instruction,prompt;
       var combined=PanelApp.CombineContext("主要是UI上","讨论翻页主要是UI上");
-      ModelService.ComposePrompt(ModelProfile.Preset(3),"kyxskjjm",combined,new[]{"可以显示快捷键吗"},false,true,null,
-        "chatgpt.exe",null,out instruction,out prompt,"主要是UI上");
+      ModelService.ComposePrompt(ModelProfile.Preset(4),"kyxskjjm",combined,new[]{"可以显示快捷键吗"},false,true,out instruction,out prompt,"主要是UI上");
       Assert(prompt.Contains("光标前原文")&&prompt.Contains("最近上屏")&&prompt.Contains("讨论翻页")&&
         prompt.Split(new[]{"主要是UI上"},StringSplitOptions.None).Length==2&&prompt.Contains("本次输入：kyxskjjm"),
-        "Qwen prompt keeps the unmodified UI acronym and deduplicates history");
+        "Codex prompt keeps the unmodified UI acronym and deduplicates history");
       Assert(Lexicon.DecoderContext("GUID / build / UI")=="GUID / build / 界面","Acronym hints leave identifiers intact");
       var price=await panel.TestIme('q',"gj",before:"这只股票的");
       var country=await panel.TestIme('q',"gj",before:"出国旅游你最想去哪个");
@@ -113,10 +112,12 @@ namespace EeveeIme{
       Assert(!endpoint.body.Contains("只在本机出现的候选")&&!endpoint.body.Contains("钉钉")&&!endpoint.body.Contains("dingtalk"),
         "TSF cloud request excludes app names and long-term hints");
       Assert(completion.Contains("\t今晚吃点什么？")&&endpoint.calls==2&&endpoint.body.Contains("jwcdsm")&&endpoint.body.Contains("下班之后")&&endpoint.body.Contains("朋友约饭")&&!endpoint.body.Contains("仅属于面板的上文"),"Ctrl+G uses TSF context, excludes panel state");
-      if(!ModelService.Installed){
-        var missing=await panel.TestIme('a',"jwcdsm");
-        Assert(missing.StartsWith("!")&&endpoint.calls==2,"No cloud fallback when local model is absent");
-      }
+      var missing=await panel.TestIme('a',"jwcdsm");
+      Assert(missing.StartsWith("!")&&endpoint.calls==2,"API automatic completion requires opt-in");
+      endpoint.forced="你好，世界。";
+      Assert((await panel.TestWrite("写一句问候语")).Contains("你好，世界")&&endpoint.url=="https://api.openai.com/v1/chat/completions"&&
+        endpoint.body.Contains("gpt-4.1-mini"),"OpenAI writes commands using the saved model");
+      endpoint.forced=null;
       Click("Expand");
       await WaitFor(()=>panel.Get<TextBlock>("Caption").Text=="整句候选");
       Assert(endpoint.body.Contains("jwcdsm")&&endpoint.body.Contains("仅属于面板的上文")&&await Result()=="今晚吃点什么？","Contextual model candidates override quick choices");
@@ -133,19 +134,67 @@ namespace EeveeIme{
       await Task.Delay(630);Assert(await Result()=="稍后联系","Late completion ignored");
       Click("ModelMenu");providers.SelectedIndex=1;
       Assert(keyBox.Password=="","Never reuse the key across providers");
+      var proLevel=panel.Get<ComboBox>("ProCommandThinking");
+      var textLevel=panel.Get<ComboBox>("ImeProThinking");
+      Assert(proLevel.Items.Count==4&&textLevel.Items.Count==4&&proLevel.SelectedIndex==3&&textLevel.SelectedIndex==3&&
+        proLevel.SelectedItem.ToString().Contains("Max"),"DeepSeek settings default to Max with separate Pro command and completion options");
       keyBox.Password="fake-test-key";endpoint.slow=false;Click("TestModel");
       await WaitFor(()=>panel.Get<Button>("TestModel").IsEnabled);
       Assert(endpoint.url=="https://api.deepseek.com/chat/completions"&&endpoint.body.Contains("deepseek-flash")&&endpoint.body.Contains("disabled"),"DeepSeek route and non-thinking preset");
       endpoint.code=HttpStatusCode.Unauthorized;Click("TestModel");
       await WaitFor(()=>panel.Get<Button>("TestModel").IsEnabled);
       Assert(panel.Get<TextBlock>("ProfileStatus").Text.Contains("密钥无效"),"401 error explanation");
-      endpoint.code=HttpStatusCode.OK;providers.SelectedIndex=2;
+      endpoint.code=HttpStatusCode.OK;
+      Box("ModelId").Text="deepseek-v4-pro";
+      Click("SaveModel");
+      Assert(!panel.Get<CheckBox>("ImeAuto").IsChecked.Value,"API does not inherit legacy idle requests");
+      Assert(ModelProfile.Load(folder).CommandThinking==Thinking.Max,"Saved Pro profile restores the configured Max level");
+      int sent=endpoint.calls;
+      endpoint.forced="夜空里亮着两颗星。";
+      string written;
+      var originalBook=panel.taskBook;
+      using(var privateBook=new TaskBook(Path.Combine(folder,"api-task"),ModelProfile.Preset(1))){
+        privateBook.Enable(true);privateBook.Create("非公开任务资料");
+        panel.taskBook=privateBook;
+        try{written=await panel.TestWrite("屏幕上有两个星星");}
+        finally{panel.taskBook=originalBook;}
+      }
+      bool Pro()=>endpoint.url=="https://api.deepseek.com/chat/completions"&&endpoint.body.Contains("\"model\":\"deepseek-v4-pro\"")&&endpoint.key=="fake-test-key";
+      Assert(written.Contains("夜空里亮着两颗星")&&Pro()&&endpoint.calls==sent+1&&endpoint.body.Contains("屏幕上有两个星星")&&
+        !endpoint.body.Contains("image_url")&&!endpoint.body.Contains("非公开任务资料")&&!endpoint.body.Contains("仅属于面板的上文"),"DeepSeek Pro handles bracket text without attachments");
+      Assert(endpoint.body.Contains("\"reasoning_effort\":\"max\"")&&endpoint.body.Contains("\"type\":\"enabled\""),
+        "Default Pro command sends enabled Max thinking");
+      endpoint.code=HttpStatusCode.Unauthorized;
+      Assert((await panel.TestWrite("再写一句")).Contains("密钥无效")&&Pro()&&endpoint.calls==sent+2,"API error has no fallback");
+      endpoint.code=HttpStatusCode.OK;
+      endpoint.forced=null;
+      Click("ModelMenu");
+      var opt=panel.Get<CheckBox>("ImeAuto");
+      opt.IsChecked=true;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      Assert(ModelProfile.Load(folder).SystemAuto&&(await panel.TestIme('q',"jwcdsm")).StartsWith("*\t"),"System API completion explicitly enabled");
+      var draft=await panel.TestIme('a',"jwcdsm","<","帮我想想","不要发送这个",app:"code.exe");
+      Assert(draft.Contains("今晚吃点什么")&&Pro()&&endpoint.body.Contains("指令草稿")&&endpoint.body.Contains("帮我想想")&&
+        !endpoint.body.Contains("不要发送这个"),"API draft uses the selected model without unrelated field text");
+      panel.FixtureWord("jwcdsm","个人词库里的地址");
+      try{
+        await panel.TestIme('a',"jwcdsm");
+        Assert(Pro()&&endpoint.calls==sent+4&&!endpoint.body.Contains("个人词库里的地址")&&endpoint.body.Contains("disabled")&&!endpoint.body.Contains("reasoning_effort"),"Ordinary automatic completion uses DeepSeek Pro without personal dictionary entries");
+      }finally{panel.FixtureWord("jwcdsm",null);}
+      await panel.TestIme('g',"jwcdsm");
+      Assert(Pro()&&endpoint.calls==sent+5&&endpoint.body.Contains("\"reasoning_effort\":\"max\""),"Manual completion uses DeepSeek Pro Max");
+      opt.IsChecked=false;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      providers.SelectedIndex=2;
+      Box("ModelId").Text="my-test-model";
       Box("ApiBase").Text="http://example.com/v1";Click("TestModel");
       Assert(panel.Get<TextBlock>("ProfileStatus").Text.Contains("HTTPS"),"Insecure remote URL rejected");
       Box("ApiBase").Text="http://127.0.0.1:11434/v1/chat/completions";Click("TestModel");
       await WaitFor(()=>panel.Get<Button>("TestModel").IsEnabled);
       Assert(endpoint.url==Box("ApiBase").Text,"Custom completion URL");
-      providers.SelectedIndex=0;panel.Get<CheckBox>("Automatic").IsChecked=true;
+      Click("SaveModel");endpoint.forced="示例文字";
+      Assert((await panel.TestWrite("写个例子")).Contains("示例文字")&&endpoint.body.Contains("my-test-model")&&
+        endpoint.url=="http://127.0.0.1:11434/v1/chat/completions","Custom endpoint uses its own model for commands");
+      endpoint.forced=null;
+      Click("ModelMenu");providers.SelectedIndex=0;keyBox.Password="new-openai-fixture";panel.Get<CheckBox>("Automatic").IsChecked=true;
       Click("SaveModel");await Result();int before=endpoint.calls;
       Box("Keys").Text="jwcd";await Task.Delay(170);Box("Keys").Text="jwcdsm";
       await WaitFor(()=>panel.Get<TextBlock>("Caption").Text=="整句候选");
@@ -154,31 +203,7 @@ namespace EeveeIme{
       await CheckGrammar(endpoint);
       await CheckPins(endpoint);
       await CheckVision(endpoint);
-      await CheckCodex(client);
-      if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="1"){
-        ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR")??Path.GetFullPath(Path.Combine(where,@"..\..\outputs\EEVEE-IME\llm"));
-        Assert(ModelService.Installed,"Real Qwen present");
-        string legacyDir=Path.Combine(folder,"legacy");
-        var legacy=ModelProfile.Preset(3);legacy.Model="Qwen3-8B";
-        legacy.Auto=false;legacy.Recall=true;legacy.Save(legacyDir);
-        var upgraded=ModelProfile.Load(legacyDir);
-        Assert(upgraded.Local()&&upgraded.Model==ModelService.LocalName&&!upgraded.Auto&&upgraded.Recall,"Keep personal options on local model upgrade");
-        var autoPrice=await panel.TestIme('a',"gj",before:"这只股票的");
-        var autoCountry=await panel.TestIme('a',"gj",before:"出国旅游你最想去哪个");
-        Console.WriteLine("TSF real "+autoPrice+" / "+autoCountry);
-        Assert(autoPrice.Split('\t')[2]=="股价"&&autoCountry.Split('\t')[2]=="国家"&&endpoint.calls==before+1,"TSF automatic Qwen context resolution while API profile is active");
-        var local=new ModelService();panel.TestService(local);
-        Click("ModelMenu");providers.SelectedIndex=3;Click("SaveModel");
-        Click("ContextButton");Box("Context").Text="朋友说他晚上有空。";
-        Box("Keys").Text="jtwsyqcfm";
-        await WaitFor(()=>panel.Get<TextBlock>("Caption").Text=="整句候选",2500);
-        Console.WriteLine("REAL "+string.Join(" / ",List.Items.Cast<Candidate>().Select(c=>c.Text)));
-        Assert((List.SelectedItem as Candidate).Kind==ModelService.LocalName,"Qwen completion");
-        var imeSentence=await panel.TestIme('g',"jtwsyqcfm");
-        Assert(imeSentence.StartsWith("+\t")&&imeSentence.Split('\t')[2].Contains("吃饭"),"TSF Qwen completion");
-        Snap("real-input");
-        local.Release();Assert(!local.Running,"GPU model released");
-      }
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")!="models-offline")await CheckCodex(client);
     }
   }
 }

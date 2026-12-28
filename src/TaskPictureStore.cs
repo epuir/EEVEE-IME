@@ -19,16 +19,17 @@ namespace EeveeIme {
       return Path.Combine(Path.GetDirectoryName(path),"task-picture-"+pictureId+".dat");
     }
     readonly HashSet<string> pendingPictureDeletes=new HashSet<string>();
-    void DeleteTaskPicture(string pictureId){
+    void DeleteTaskPicture(string pictureId)=>DeletePictureFile(PicturePath(pictureId));
+    void DeletePictureFile(string file){
       // A failed cleanup must never roll back a committed index or delete
       // any of the newly referenced files. Retry locked blobs on the next
-      // commit and on close, without scanning unrelated user files.
-      try{File.Delete(PicturePath(pictureId));pendingPictureDeletes.Remove(pictureId);}
-      catch{pendingPictureDeletes.Add(pictureId);}
+      // commit and on close, always under their original workspace.
+      try{File.Delete(file);pendingPictureDeletes.Remove(file);}
+      catch{pendingPictureDeletes.Add(file);}
     }
     void RetryPictureDeletes(){
       if(pendingPictureDeletes.Count!=0)
-        foreach(string id in pendingPictureDeletes.ToArray())DeleteTaskPicture(id);
+        foreach(string file in pendingPictureDeletes.ToArray())DeletePictureFile(file);
     }
     string WriteTaskPicture(string projectId,string taskId,string materialId,byte[] jpeg){
       string id=Guid.NewGuid().ToString("N");

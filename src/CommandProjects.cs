@@ -7,11 +7,12 @@ namespace EeveeIme {
     string catalogId;
     // Neither "all apps" topic classification nor a task association is a
     // file access grant. The allowlist still applies when memory is off.
-    bool ProjectApp(string app)=>!closed&&!unreadable&&state.ProjectAccess&&ValidApp(app)&&
+    bool ProjectApp(string app)=>ContextAllowed&&state.ProjectAccess&&ValidApp(app)&&
       state.Apps.Contains(app)&&!state.Excluded.Contains(app);
     bool CanQuery(string id,string app)=>ProjectApp(app)&&state.Projects.Any(p=>p.Id==id&&p.AvailableForCommands&&p.Files.Count>0);
     internal string ProjectUnavailable(string app){
       lock(sync){
+        if(!ContextAllowed)return "请在「AI 能力」中配置当前模型并授权使用工作空间";
         if(!state.ProjectAccess)return "请在工作空间的项目资料库开启项目查询";
         if(!ProjectApp(app))return AppScope.Name(app)+" 未获项目权限，请在工作空间的使用权限中检查允许的软件";
         if(!state.Projects.Any(p=>p.AvailableForCommands&&p.Files.Any()))return "请在工作空间的项目资料库添加并启用仓库文件夹";

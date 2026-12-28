@@ -29,9 +29,14 @@ namespace EeveeIme {
       terminalDesk=new TerminalDesk(effects);
       terminalDesk.CreateNamer=()=>{
         var writer=profile;
+        if(!writer.Configured)return null;
         return new FavoriteNaming(writer.Name(),async (role,input,ct)=>{
-          using(var model=new ModelService())
-            return await model.Chat(writer,role,input,64,ct,canSend:()=>!closing&&profile==writer);
+          bool Current()=>!closing&&profile==writer&&writer.Configured;
+          using(var model=new ModelService()){
+            var result=await model.Chat(writer,role,input,64,ct,canSend:Current);
+            if(!Current())throw new InvalidOperationException(CodexText.Changed);
+            return result;
+          }
         });
       };
       RevisionClient Create(){
@@ -39,8 +44,9 @@ namespace EeveeIme {
         return effects.CreateRevisionClient?.Invoke();
 #else
         var writer=profile;
-        bool Current()=>!closing&&writer==profile&&writer.Codex();
-        return Current()?new RevisionClient(new ModelService(),Current,commandLimit,CodexEffort.Default):null;
+        int limit=commandLimit;
+        bool Current()=>!closing&&writer==profile&&writer.Configured&&limit==CommandLimit;
+        return Current()?new RevisionClient(new ModelService(),writer,Current,limit,CodexEffort.Default):null;
 #endif
       }
       string Save(EffectRecord item,string originalId){

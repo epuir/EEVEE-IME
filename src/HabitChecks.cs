@@ -68,24 +68,17 @@ namespace EeveeIme {
           scoped.Find("xm",false,codeApp).Length==0&&scoped.Find("xm",false).Length==0,"Do not reuse unclassified history or learn from unknown apps");
         Assert(scoped.Record("xm",false,"项目",codeApp)&&scoped.Record("xm",false,"小明",chatApp)&&
           scoped.Record("xm",true,"小米",codeApp),"Independent app/mode records");
-        Assert(scoped.Examples("xmjd",false,codeApp).SequenceEqual(new[]{"xm → 项目"})&&
-          scoped.Examples("xmjd",false,chatApp).SequenceEqual(new[]{"xm → 小明"})&&
-          scoped.Examples("xmjd",true,chatApp).Length==0&&scoped.Examples("abc",false,codeApp).Length==0,
-          "Only matching parts of initials guide longer sentences in this app");
-        Assert(scoped.Examples("xm",false,codeApp,new[]{"项目！"}).Length==0,"Rejected memories stay off the next page");
-        var alternatives=new System.Collections.Generic.List<Candidate>{new Candidate{Text="小明",Kind="本机千问"}};
+        Assert(scoped.Find("xm",false,codeApp).Single()=="项目"&&scoped.Find("xm",false,chatApp).Single()=="小明"&&
+          scoped.Find("xm",true,codeApp).Single()=="小米","History is isolated by app and spelling mode");
+        var alternatives=new System.Collections.Generic.List<Candidate>{new Candidate{Text="小明",Kind="智能补全"}};
         var adjusted=scoped.Rank("xm",false,alternatives,codeApp,"小明");
         Assert(adjusted[0].Text=="小明"&&adjusted[1].Text=="项目"&&scoped.Find("xm",false,codeApp).Single()=="项目",
-          "Current Qwen context can outweigh a past habit without training on the prediction");
+          "Current context can outweigh a past habit without training on the prediction");
         string sys,user;
-        var examples=scoped.Examples("xmjd",false,codeApp);
-        ModelService.ComposePrompt(ModelProfile.Preset(3),"xmjd","同步一下",new[]{"姓名记得"},false,true,null,codeApp,examples,out sys,out user);
-        Assert(user.Contains("VS Code")&&user.Contains("同步一下")&&user.Contains("xm → 项目")&&user.Contains("xmjd")&&
-          !user.Contains("小明")&&!user.Contains("旧版用词"),"Qwen receives app, context and only matching local habits");
-        ModelService.ComposePrompt(ModelProfile.Preset(0),"xmjd","同步一下",new[]{"姓名记得"},false,true,null,codeApp,examples,out sys,out user);
-        Assert(!user.Contains("项目")&&!user.Contains("VS Code")&&!user.Contains(codeApp)&&user.Contains("同步一下"),"Remote prompt omits app and learned examples even when provided");
-        Assert(scoped.SetEnabled(false)&&!scoped.Record("xm",false,"新名",codeApp)&&scoped.Examples("xmjd",false,codeApp).Length==0&&
-          scoped.SetEnabled(true),"Pause also disables app-specific examples");
+        ModelService.ComposePrompt(ModelProfile.Preset(0),"xmjd","同步一下",new[]{"姓名记得"},false,true,out sys,out user);
+        Assert(!user.Contains("项目")&&!user.Contains("VS Code")&&!user.Contains(codeApp)&&user.Contains("同步一下"),"Remote prompt omits app and learned examples");
+        Assert(scoped.SetEnabled(false)&&!scoped.Record("xm",false,"新名",codeApp)&&scoped.Find("xm",false,codeApp).Length==0&&
+          scoped.SetEnabled(true),"Pause also disables app-specific ranking");
       }
       var file=File.ReadAllBytes(Path.Combine(path,HabitStore.FileName));
       Assert(!Encoding.UTF8.GetString(file).Contains(codeApp)&&!Encoding.Unicode.GetString(file).Contains(chatApp),"App names not visible in database");

@@ -103,7 +103,7 @@ namespace EeveeIme {
         for(int i=0;i<70&&List.Items.Count==0;i++)await Task.Delay(20);
         var selected=List.SelectedItem as Candidate;
         Assert(calls==1&&received=="生成一首诗歌"&&selected?.Text=="风过小桥\n\n天边月明"&&
-          selected.Kind==Writing.Label,"Writing preview receives only bracket content and preserves line breaks");
+          selected.Kind==panel.Get<TextBlock>("ActiveName").Text+" 创作","Writing preview receives only bracket content and preserves line breaks");
         Assert(!panel.Get<Button>("Expand").IsVisible&&!panel.Get<Button>("Edit").IsVisible,
           "No ordinary expansion or memorization action on prompts");
         Box("Keys").Select(2,1);

@@ -45,10 +45,10 @@ struct CommandEffort {
        frame.back()<L'1'||frame.back()>=L'0'+levels)return false;
     actual=frame.back()-L'0';return true;
   }
-  bool receiveTeam(const wstring& frame){
+  bool receiveTeam(const wstring& frame,bool api=false){
     constexpr wchar_t prefix[]=L"~\tteam\t";
     constexpr auto start=size(prefix)-1;
-    if(!running||frame.size()<=start||frame.size()>start+32||frame.rfind(prefix,0)!=0)return false;
+    if((!running&&!api)||frame.size()<=start||frame.size()>start+32||frame.rfind(prefix,0)!=0)return false;
     for(size_t i=start;i<frame.size();++i){
       auto c=frame[i];
       if(c<32||(c>=127&&c<160)||c==0x2028||c==0x2029)return false;

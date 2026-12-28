@@ -74,7 +74,7 @@ namespace EeveeIme {
       pair.Children.Add(Label("项目　"+project,13,SkinUI.Muted));
       var target=Label(subtask,16,SkinUI.Accent);
       target.FontWeight=FontWeights.SemiBold;pair.Children.Add(target);
-      body.Children.Add(Label("允许后，在有项目权限的应用中使用 AI 指令时，EEVEE 可按需将此子任务的文件片段、快照摘要、网页片段和勾选的图片发给 OpenAI。",14,SkinUI.Ink));
+      body.Children.Add(Label("允许后，在有项目权限的应用中使用 AI 指令时，EEVEE 可按需将此子任务的文件片段、快照摘要、网页片段和勾选的图片发给当前已授权的模型。",14,SkinUI.Ink));
       var note=Label("仅记住此项目下的这个子任务，不改变当前固定任务。可在「工作空间 → 项目资料库」的子任务下撤销授权。",13,SkinUI.Muted);
       note.Margin=new Thickness(0,6,0,0);body.Children.Add(note);
       return dialog;

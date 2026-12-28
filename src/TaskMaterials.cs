@@ -37,7 +37,7 @@ namespace EeveeIme {
             .Where(id=>LinkedTask(s,id,task.Id)==task&&HasSnapshot(task,id)).ToArray();
       }
     }
-    bool MayGrantRead(Entry task,string projectId)=>task!=null&&!task.Archived&&state.ProjectAccess&&
+    bool MayGrantRead(Entry task,string projectId)=>ContextAllowed&&task!=null&&!task.Archived&&state.ProjectAccess&&
       state.Projects.Any(p=>p.Id==projectId&&p.AvailableForCommands)&&ReadableMaterials(task,projectId);
     internal bool AutoReadAllowed(string projectId,string taskId){
       lock(sync){

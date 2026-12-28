@@ -32,7 +32,21 @@ namespace EeveeIme {
     readonly Native.Target target;
     readonly IntPtr panel;
     readonly uint writerEditor;
-    WindowShot(Native.Target t,IntPtr owner=default(IntPtr),uint writer=0){target=t;panel=owner;writerEditor=writer;}
+    // All settings pages share an HWND. Invalidate even a request that
+    // straddles a complete visit to the private connections page.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr,object> screens=
+      new System.Collections.Concurrent.ConcurrentDictionary<IntPtr,object>();
+    static readonly object blocked=new object();
+    static object Screen(IntPtr handle)=>screens.TryGetValue(handle,out var value)?value:null;
+    internal static void PrivateScreen(IntPtr handle,bool active){
+      if(handle!=IntPtr.Zero)screens[handle]=active?blocked:new object();
+    }
+    internal static void ForgetScreen(IntPtr handle)=>screens.TryRemove(handle,out _);
+    readonly object screen;
+    bool AllowedScreen=>screen!=blocked&&screen==Screen(target.Window);
+    WindowShot(Native.Target t,IntPtr owner=default(IntPtr),uint writer=0){
+      target=t;panel=owner;writerEditor=writer;screen=Screen(t.Window);
+    }
     internal string DialogueField=>target.DialogueField;
     internal bool? CocosConsole=>target.CocosConsole;
     internal bool SiteWindow=>Native.SiteWindow(target);
@@ -73,22 +87,25 @@ namespace EeveeIme {
       return shot.Current()?shot:null;
     }
 #if CHECK
-    Func<bool> testActive;
+    Func<bool> testActive,testAlive;
     Func<byte[]> testFrame;
-    internal static WindowShot ForTest(string app,Func<bool> valid,Func<byte[]> frame,bool? cocosConsole=null){
-      return new WindowShot(new Native.Target{App=app,CocosConsole=cocosConsole}){testActive=valid,testFrame=frame};
+    internal Action TestAfterPixels;
+    internal static WindowShot ForTest(string app,Func<bool> valid,Func<byte[]> frame,bool? cocosConsole=null,Func<bool> alive=null,IntPtr window=default){
+      return new WindowShot(new Native.Target{App=app,CocosConsole=cocosConsole,Window=window}){testActive=valid,testFrame=frame,testAlive=alive};
     }
 #endif
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     internal bool OriginAlive(){
+      if(!AllowedScreen)return false;
 #if CHECK
-      if(testActive!=null)return true;
+      if(testActive!=null)return testAlive?.Invoke()??true;
 #endif
       return GetWindowThreadProcessId(target.Window,out uint process)!=0&&process==target.Process&&
         (writerEditor==0||WpsWriter.IsDocument(target,writerEditor))&&
         (!GetWindowDisplayAffinity(target.Window,out uint affinity)||affinity==0);
     }
     public bool Current(){
+      if(!AllowedScreen)return false;
 #if CHECK
       if(testActive!=null)return testActive();
 #endif
@@ -135,7 +152,9 @@ namespace EeveeIme {
       }
       return null;
     }
-    internal static byte[] Render(IntPtr window){
+    internal static byte[] Render(IntPtr window,Func<bool> confirmPixels=null){
+      var before=Screen(window);
+      if(before==blocked)return null;
       // Print the single original top-level HWND, including its non-client
       // title and borders. Never composite other windows or copy the desktop.
       if(window==IntPtr.Zero||window==GetDesktopWindow()||window==GetShellWindow()||
@@ -151,24 +170,34 @@ namespace EeveeIme {
           finally{g.ReleaseHdc(dc);}
         }
         if(!GetWindowRect(window,out var after)||after.right-after.left!=w||after.bottom-after.top!=h)return null;
+        // Verify the source while the window pixels are still in our local
+        // bitmap. JPEG encoding can outlast the foreground focus by seconds.
+        if(before!=Screen(window)||confirmPixels!=null&&!confirmPixels())return null;
         return Encode(frame);
       }
     }
-    public async Task<byte[]> Capture(CancellationToken ct){
+    public async Task<byte[]> Capture(CancellationToken ct,bool background=false){
 #if CHECK
-      if(testFrame!=null){ct.ThrowIfCancellationRequested();return Current()?testFrame():null;}
+      if(testFrame!=null){
+        ct.ThrowIfCancellationRequested();
+        if(!Current())return null;
+        var frame=testFrame();
+        if(!Current())return null;
+        TestAfterPixels?.Invoke();
+        return (background?OriginAlive():Current())?frame:null;
+      }
 #endif
       if(!Current()||!printing.Wait(0))return null;
       // PrintWindow is synchronous and a hung app can fail to return.
       var work=Task.Run(()=>{
-        try{return !ct.IsCancellationRequested&&Current()?Render(target.Window):null;}
+        try{return !ct.IsCancellationRequested&&Current()?Render(target.Window,background?Current:null):null;}
         catch{return null;}
         finally{printing.Release();}
       });
       if(await Task.WhenAny(work,Task.Delay(2200,ct)).ConfigureAwait(false)!=work)return null;
       var result=await work.ConfigureAwait(false);
       ct.ThrowIfCancellationRequested();
-      return Current()?result:null;
+      return (background?OriginAlive():Current())?result:null;
     }
 
     static TextBlock Label(string text,int size,Brush ink)=>new TextBlock{Text=text,FontSize=size,
@@ -181,7 +210,7 @@ namespace EeveeIme {
         Margin=new Thickness(9,0,0,0),FontSize=14,BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand};
     }
     internal static Task<VisionMode> Review(byte[] jpeg,string spelling,string ctx,string pins,
-                                      Func<bool> current,CancellationToken ct,bool codex=false){
+                                      Func<bool> current,CancellationToken ct,bool codex=false,string selected=null){
       ct.ThrowIfCancellationRequested();
       if(!current())return Task.FromResult(VisionMode.Cancel);
       var image=new BitmapImage();
@@ -208,16 +237,16 @@ namespace EeveeIme {
       var mascot=SkinUI.Mascot(53,13);
       top.Children.Add(mascot);
       var header=new StackPanel();top.Children.Add(header);
-      var title=Label(codex?"检查截图，确认后发给 Codex":"检查截图，选择发送方式",20,SkinUI.Ink);
+      var title=Label(selected!=null?"检查截图，确认后发给 "+selected:codex?"检查截图，确认后发给 Codex":"检查截图，选择发送方式",20,SkinUI.Ink);
       title.FontWeight=FontWeights.SemiBold;header.Children.Add(title);
-      header.Children.Add(Label(codex?"将预览图、拼音、锁定字及下方前文发给 OpenAI。请检查敏感信息。":"请检查敏感信息。双模型先由 Flash 看图，再把摘要和下方文字发给 Pro。图片只发给 Flash。",13,SkinUI.Muted));
+      header.Children.Add(Label(selected!=null?"确认后发送预览图、拼音、锁定字和下方前文。请检查敏感信息。":codex?"将预览图、拼音、锁定字及下方前文发给 OpenAI。请检查敏感信息。":"请检查敏感信息。双模型先由 Flash 看图，再把摘要和下方文字发给 Pro。图片只发给 Flash。",13,SkinUI.Muted));
       var bottom=new StackPanel();
       DockPanel.SetDock(bottom,Dock.Bottom);main.Children.Add(bottom);
       var details=new StackPanel();
       details.Children.Add(Label("拼音　"+spelling+(pins==null?"":"　　锁定　"+pins),14,SkinUI.Accent));
       details.Children.Add(Label(string.IsNullOrEmpty(ctx)?"没有附加前文":"前文　"+ctx,13,SkinUI.Ink));
       bottom.Children.Add(new ScrollViewer{Content=details,MaxHeight=120,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-      bottom.Children.Add(Label(codex?"使用 ChatGPT 账号的 Codex 额度，取消不会发送。":"点击下方模型按钮即发送。双模型按两次 API 调用计费，深度思考可能需要数十秒。",12,SkinUI.Muted));
+      bottom.Children.Add(Label(selected!=null?"确认后发给当前模型，需支持图片输入，可能产生费用。":codex?"使用 ChatGPT 账号的 Codex 额度，取消不会发送。":"点击下方按钮即发送。双模型按两次 API 调用计费，最高思考可能增加用时和费用。",12,SkinUI.Muted));
       var buttons=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
       bottom.Children.Add(buttons);
       var cancel=ActionButton("取消  "+Shortcuts.Label("Cancel"),false);cancel.Name="CancelShot";buttons.Children.Add(cancel);
@@ -231,7 +260,7 @@ namespace EeveeIme {
       timer.Tick+=(s,e)=>{if(!closed&&(!current()||DateTime.UtcNow>=until))dialog.Close();};
       cancel.Click+=(s,e)=>dialog.Close();
       void AddSend(string name,string caption,VisionMode route){
-        var button=ActionButton(caption,route==VisionMode.Deep||route==VisionMode.Codex);
+        var button=ActionButton(caption,route==VisionMode.Max||route==VisionMode.Codex);
         button.Name=name;
         button.Click+=(s,e)=>{
           if(closed)return;
@@ -240,12 +269,14 @@ namespace EeveeIme {
         };
         buttons.Children.Add(button);
       }
-      if(codex)AddSend("SendCodex","发送至 Codex",VisionMode.Codex);
+      if(selected!=null)AddSend("SendSelected","发送至 "+selected,VisionMode.Selected);
+      else if(codex)AddSend("SendCodex","发送至 Codex",VisionMode.Codex);
       else{
         AddSend("SendShot","仅 Flash",VisionMode.Flash);
         AddSend("SendPro","双模型 · 不思考",VisionMode.Pro);
         AddSend("SendLight","双模型 · 轻量",VisionMode.Light);
         AddSend("SendDeep","双模型 · 深度",VisionMode.Deep);
+        AddSend("SendMax","双模型 · 最高",VisionMode.Max);
       }
       var reg=ct.Register(()=>dialog.Dispatcher.BeginInvoke(new Action(()=>{if(!closed)dialog.Close();})));
       dialog.Closed+=(s,e)=>{

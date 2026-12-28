@@ -14,6 +14,7 @@ namespace EeveeIme {
     static async Task CheckResearchPage(ModelService client){
       var saved=panel.taskBook;
       var fake=client.TestCodex;
+      var priorRead=client.TestPageText;
       const string app="msedge.exe",owner="test-address",topic="最近3个月 GPT 和 Token 的价格变化";
       const string other="https://www.example.com/excluded",announcement="https://www.example.com/changes";
       string[] links={ExamplePageUrl,other,announcement};
@@ -146,6 +147,17 @@ namespace EeveeIme {
             "Page: checkbox selection happens entirely on the device");
           if(Environment.GetEnvironmentVariable("EEVEE_MERGE_PREVIEW")=="1")ChatSnap(window,"-merge");
           picked=new[]{links[0],links[2]};
+          client.TestPageText=(url,token)=>{
+            Assert(picked.Contains(url),"Page: only checked pages are fetched");
+            return Task.FromResult("已读原文 "+url);
+          };
+          client.TestCodex=(role,input,image,token,update)=>{
+            Interlocked.Increment(ref calls);
+            Assert(input.Contains(topic)&&input.Contains("已读原文")&&links.Where(input.Contains).SequenceEqual(picked)&&
+              !input.Contains("候选简介")&&image==null&&client.TestSearch==null&&client.TestAgent==null&&role.Contains("JSON"),
+              "Page: selected documents use isolated Codex text synthesis without a second search or extra context");
+            return Task.FromResult(jsonReply);
+          };
           jsonReply=json.Serialize(new{title="模型价格对比（模拟数据）",summary=new[]{
             new{text="样例价格表",urls=new[]{links[0]}},new{text="未经选择的内容",urls=new[]{links[1]}},
             new{text="样例公告",urls=new[]{links[2]}}}});
@@ -249,6 +261,7 @@ namespace EeveeIme {
           chat?.Close();
           panel.PageTestTransport=null;
           client.TestCodex=fake;
+          client.TestPageText=priorRead;
           panel.taskBook=saved;
         }
       }

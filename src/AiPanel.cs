@@ -14,16 +14,19 @@ namespace EeveeIme{
     string settingsFolder,remembered="",rememberTarget="";
     DateTime lastEntry;
     DispatcherTimer idle;
-    ModelProfile profile,previousProfile;
+    volatile ModelProfile profile;
+    ModelProfile previousProfile;
     ModelService service=new ModelService();
     CancellationTokenSource aiRequest,testRequest;
     ComboBox providers;
-    bool imeContext=true,imeAuto=true;
-    volatile bool writingShot;
+    bool imeContext=true,codexAuto=true;
+    volatile bool imeAuto;
+    volatile bool writingShot,deepSeekWritingShot;
+    bool ShotEnabled(ModelProfile selected)=>selected.Codex()?writingShot:selected.Provider==1?deepSeekWritingShot:selected.Configured&&selected.WritingScreenshot;
     volatile bool terminalContext=true;
     volatile bool terminalPreview;
     volatile Native.Target commandTarget;
-    Thinking imeProThinking;
+    volatile Thinking imeProThinking=Thinking.Max;
     const string ImeOptions=@"Software\EEVEE-IME";
     // Seed once, before opening the habit DB. Older profiles can legitimately
     // have no owner file (Clear) or no screenshot flag (previously opt-in).
@@ -76,15 +79,18 @@ namespace EeveeIme{
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
       imeContext=(int)read("ContextEpoch",1)!=0;
-      imeAuto=(int)read("AutoLocal",1)!=0;
+      codexAuto=(int)read("CodexSystemAuto",read("AutoLocal",1))!=0;
       writingShot=(int)read("CodexWritingShot",0)==1;
+      // Codex screenshot consent must never implicitly enable another recipient.
+      deepSeekWritingShot=read("DeepSeekWritingShot",0) is int deepShot&&deepShot==1;
       if((int)read("UseCodex",0)==1){
         profile=ModelProfile.Preset(4);
         profile.Auto=(int)read("CodexPanelAuto",1)!=0;
         profile.Recall=(int)read("CodexRecall",1)!=0;
       }
-      int effort=(int)read("DeepSeekProThinking",0);
-      if(Enum.IsDefined(typeof(Thinking),effort))imeProThinking=(Thinking)effort;
+      imeAuto=profile.Codex()?codexAuto:profile.SystemAuto;
+      imeProThinking=read("DeepSeekProThinking",(int)Thinking.Max) is int effort&&Enum.IsDefined(typeof(Thinking),effort)
+        ?(Thinking)effort:Thinking.Off;
     }
     void LoadImeOptions(){
 #if CHECK
@@ -163,13 +169,31 @@ namespace EeveeIme{
           Label("ProfileStatus").Text="无法保存自动截图设置。";
         }
       };
+      var deepShotOption=Get<CheckBox>("DeepSeekWritingShot");
+      deepShotOption.IsChecked=deepSeekWritingShot;
+      deepShotOption.Click+=(s,e)=>{
+        bool enable=deepShotOption.IsChecked==true;
+        try{
+#if !CHECK
+          using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+            options.SetValue("DeepSeekWritingShot",enable?1:0);
+#endif
+          deepSeekWritingShot=enable;
+          Label("ProfileStatus").Text=enable?"已开启 DeepSeek 整窗截图，Flash 识图后由 Pro 回答。":"已关闭 DeepSeek 整窗截图，使用所选文字模型。";
+          ProviderUseHint(1);
+        }catch{
+          deepShotOption.IsChecked=deepSeekWritingShot;
+          Label("ProfileStatus").Text="无法保存 DeepSeek 自动截图设置。";
+        }
+      };
       var contextOption=Get<CheckBox>("ImeContext");
       var autoOption=Get<CheckBox>("ImeAuto");
       contextOption.IsChecked=imeContext;
       autoOption.IsChecked=imeAuto;
       var thinkOption=Get<ComboBox>("ImeProThinking");
-      thinkOption.ItemsSource=new[]{"关闭思考","轻量思考","深度思考"};
+      thinkOption.ItemsSource=new[]{"关闭思考","轻量思考","深度思考","最高思考 · Max"};
       thinkOption.SelectedIndex=(int)imeProThinking;
+      Get<ComboBox>("ProCommandThinking").ItemsSource=thinkOption.ItemsSource;
       thinkOption.SelectionChanged+=(s,e)=>{
         int next=thinkOption.SelectedIndex;
         if(next<0||next==(int)imeProThinking)return;
@@ -185,14 +209,18 @@ namespace EeveeIme{
         }
       };
       contextOption.Click+=(s,e)=>SaveImeOptions(contextOption.IsChecked==true,imeAuto,true);
-      autoOption.Click+=(s,e)=>SaveImeOptions(imeContext,autoOption.IsChecked==true,false);
+      autoOption.Click+=(s,e)=>{
+        if(providers.SelectedIndex==profile.Index()&&profile.Configured&&Get<TextBox>("ApiBase").Text.Trim()==profile.Base)
+          SaveImeOptions(imeContext,autoOption.IsChecked==true,false);
+        else Label("ProfileStatus").Text="请点击「保存并启用」，自动补全会随新配置一起保存。";
+      };
     }
     internal static int ReadTerminalMode(object context,object preview)=>
       context is int enabled&&enabled==1&&preview is int mode&&(mode==0||mode==1)?mode:2;
     void DescribeTerminalContext(){
       Label("TerminalContextHint").Text=!terminalContext?"不读取终端文本。开启整窗截图时，截图仍可能包含终端内容。":
-        terminalPreview?"在系统指令框点「预览文本」或按 "+KeyHint("Generate")+" 在本机查看，再点「生成」发送给 Codex。独立面板不读取。":
-        "询问报错或输出时，从终端最近 100 行中提取相关片段发给 Codex。读不到时按截图设置处理。";
+        terminalPreview?"在系统指令框点「预览文本」或按 "+KeyHint("Generate")+" 在本机查看，再点「生成」发送给当前模型。独立面板不读取。":
+        "询问报错或输出时，从终端最近 100 行中提取相关片段发给当前模型。读不到时按截图设置处理。";
     }
     void InitTerminalContext(){
       var picker=Get<ComboBox>("TerminalContext");
@@ -233,33 +261,60 @@ namespace EeveeIme{
         }
       };
     }
+    // TSF sees only a display name and availability, never API credentials.
+    static void PublishProvider(Microsoft.Win32.RegistryKey options,ModelProfile p,bool auto){
+      options.SetValue("ModelSession",p.Session);
+      options.SetValue("ModelConfigured",p.Configured?1:0);
+      options.SetValue("ModelContext",!p.Codex()&&p.ContextEnabled?1:0);
+      options.SetValue("ModelWritingShot",!p.Codex()&&p.Provider!=1&&p.Configured&&p.WritingScreenshot?1:0);
+      options.SetValue("ModelLabel",p.Name());
+      options.SetValue("AutoSelected",auto&&p.Configured?1:0);
+      options.SetValue("UseCodex",p.Codex()?1:0);
+    }
     void SaveImeOptions(bool useContext,bool auto,bool reset){
+      bool prior=profile.SystemAuto;
       try{
+        if(!reset&&!profile.Codex()){
+          profile.SystemAuto=auto;
+          profile.Save(settingsFolder);
+        }
 #if !CHECK
         using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions)){
           if(reset)options.SetValue("ContextEpoch",useContext?Guid.NewGuid().GetHashCode()|1:0);
-          options.SetValue("AutoLocal",auto?1:0);
+          else{
+            if(profile.Codex())options.SetValue("CodexSystemAuto",auto?1:0);
+            PublishProvider(options,profile,auto);
+          }
         }
 #endif
+        if(profile.Codex())codexAuto=auto;
         imeContext=useContext;imeAuto=auto;
-        Label("ProfileStatus").Text=auto&&!profile.Codex()&&!ModelService.Installed?"需要安装本机千问才能自动补全。":"系统输入法设置已保存，下一次输入时生效。";
+        Label("ProfileStatus").Text="系统输入法设置已保存，下一次输入时生效。";
       }catch{
+        profile.SystemAuto=prior;
         Get<CheckBox>("ImeContext").IsChecked=imeContext;
         Get<CheckBox>("ImeAuto").IsChecked=imeAuto;
         Label("ProfileStatus").Text="无法保存系统输入法选项。";
       }
     }
 
-    bool HasKey=>profile.Provider>1||!string.IsNullOrWhiteSpace(profile.Secret);
+    bool HasKey=>profile.Configured;
     void InitAI(string folder){
       settingsFolder=folder;
       try{profile=ModelProfile.Load(folder);}catch{profile=ModelProfile.Preset(0);}
       previousProfile=profile;
+      imeAuto=profile.SystemAuto;
       providers=Get<ComboBox>("Provider");providers.ItemsSource=ModelProfile.Titles;
       On("ModelMenu",()=>GoHub("SettingsPage"));On("Configure",Settings);On("SettingsBack",SettingsBack);
       On("TestModel",TestConnection);On("SaveModel",ApplyProfile);
       InitCodexLinks();
       LoadImeOptions();
+#if !CHECK
+      try{
+        using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+          PublishProvider(options,profile,imeAuto);
+      }catch{imeAuto=false;}
+#endif
       service.UseCodex(profile.Codex());
       On("ClearRecall",()=>{
         ClearMemory();taskBook.ClearAllWork();taskBook.Dialogues.ClearFields();panelParent=panelQuestion="";SetPanelTurn();
@@ -269,18 +324,26 @@ namespace EeveeIme{
       On("Expand",()=>Expand(false));
       choices.PreviewMouseDown+=(s,e)=>userPicked=true;
       providers.SelectionChanged+=(s,e)=>{if(!editingSettings)PresetChanged();};
-      Get<TextBox>("ApiBase").TextChanged+=(s,e)=>{if(!editingSettings){Get<PasswordBox>("ApiKey").Clear();SettingsEdited();Label("ProfileStatus").Text="地址已更改，请重新填写对应密钥。";}};
+      Get<TextBox>("ApiBase").TextChanged+=(s,e)=>{
+        if(editingSettings)return;
+        Get<PasswordBox>("ApiKey").Clear();
+        ResetSharing();
+        Get<CheckBox>("ImeAuto").IsChecked=Get<CheckBox>("Automatic").IsChecked=false;
+        SettingsEdited();Label("ProfileStatus").Text="地址已更改，请重新填写密钥并确认自动补全选项。";
+      };
       Get<PasswordBox>("ApiKey").PasswordChanged+=(s,e)=>{if(!editingSettings&&currentPage=="SettingsPage")SettingsEdited();};
-      Get<TextBox>("ModelId").TextChanged+=(s,e)=>{if(!editingSettings)SettingsEdited();};
+      Get<TextBox>("ModelId").TextChanged+=(s,e)=>{if(!editingSettings){ResetSharing();SettingsEdited();}};
       idle=new DispatcherTimer{Interval=TimeSpan.FromSeconds(45)};
       idle.Tick+=(s,e)=>{
         if((DateTime.UtcNow-lastEntry).TotalMinutes>=10)ClearMemory();
-        if(service.Running&&(DateTime.UtcNow-service.LastUse).TotalMinutes>5)service.Release();
       };idle.Start();
       Window.ContentRendered+=(s,e)=>{
         if(system&&currentPage=="Compose"&&!HasKey&&!openedFirst){openedFirst=true;Settings();}
       };
       ModelHint();
+    }
+    void ResetSharing(){
+      Get<CheckBox>("ModelContext").IsChecked=Get<CheckBox>("ModelWritingShot").IsChecked=false;
     }
     bool openedFirst;
     void SettingsEdited(){
@@ -313,55 +376,67 @@ namespace EeveeIme{
       if(currentPage=="SettingsPage")return;
       Page("SettingsPage");
       UpdateHabitStatus();
-      editingSettings=true;providers.SelectedIndex=profile.Provider;editingSettings=false;PresetChanged();
+      editingSettings=true;providers.SelectedIndex=profile.Index();editingSettings=false;PresetChanged();
     }
     void SettingsBack(){
       GoHub(settingsOrigin);
     }
     void PresetChanged(){
       testRequest?.Cancel();B("TestModel").IsEnabled=true;
-      int i=providers.SelectedIndex;if(i<0)return;
+      if(providers.SelectedIndex<0)return;
+      int i=ModelProfile.Providers[providers.SelectedIndex];
       var p=profile.Provider==i?profile:previousProfile?.Provider==i?previousProfile:ModelProfile.Preset(i);
       editingSettings=true;
       Get<TextBox>("ApiBase").IsReadOnly=i!=2;Get<TextBox>("ApiBase").Text=p.Base;
-      Get<TextBox>("ModelId").Text=p.Model;Get<TextBox>("ModelId").IsReadOnly=p.Extended();
+      Get<TextBox>("ModelId").Text=p.Model;Get<TextBox>("ModelId").IsReadOnly=p.Codex();
       Get<PasswordBox>("ApiKey").Password=p.Secret??"";
       Get<CheckBox>("Automatic").IsChecked=p.Auto;Get<CheckBox>("Remember").IsChecked=p.Recall;
       editingSettings=false;
-      Show("TerminalContextOptions",p.Codex());
+      Show("DeepSeekShotOptions",i==1);
+      Get<ComboBox>("ProCommandThinking").SelectedIndex=Enum.IsDefined(typeof(Thinking),p.ProCommandThinking)?p.ProCommandThinking:0;
+      Show("ModelContextOptions",!p.Codex());
+      Get<CheckBox>("ModelContext").IsChecked=p.ShareContext;
+      Show("ModelWritingShot",i==0||i==2);
+      Get<CheckBox>("ModelWritingShot").IsChecked=p.WritingScreenshot;
+      Show("WritingShot",p.Codex());
+      Show("TerminalContextOptions",true);
       Show("CodexEffortOptions",p.Codex());
       Show("CodexLinksOptions",p.Codex());
       B("OpenCodexLinks").IsEnabled=profile.Codex();
       Label("CodexLinksHint").Text=profile.Codex()?"手动关联本机对话。引用需开启任务记忆，项目任务还需允许项目查询。":"请先保存并启用 Codex，再关联工作空间任务。";
-      Show("ApiFields",!p.Extended());Show("LocalInfo",p.Extended());Show("ThinkingOptions",i==1);
-      Get<CheckBox>("ImeAuto").Content=p.Codex()?"普通打字和指令草稿停顿后用 Codex 补全，消耗账号额度":"停顿后自动用本机千问补全，未安装时只用快选";
-      Label("LocalInfo").Text=p.Codex()?
-        (!CodexText.Installed?"请先安装并登录 Windows 版 Codex。仍可用本地快选。":
-        "使用 ChatGPT 额度。发送拼音、锁定字及已开启的前文、任务和项目背景。"):
-        ModelService.Installed?"已找到 "+ModelService.LocalName+"。按需加载，空闲约 5 分钟后释放。":"未找到完整的本机千问模型。请检查两个权重分片，或手动选择 API。";
+      Show("ApiFields",!p.Codex());Show("LocalInfo",p.Codex());Show("ThinkingOptions",i==1);
+      var automatic=Get<CheckBox>("ImeAuto");
+      automatic.IsChecked=i==profile.Provider?imeAuto:p.Codex()?codexAuto:p.SystemAuto;
+      automatic.Content="普通打字和指令草稿停顿后用 "+p.Name()+" 补全，"+(p.Codex()?"消耗账号额度":"可能产生 API 费用");
+      Label("LocalInfo").Text=!CodexText.Installed?"请先安装并登录 Windows 版 Codex。仍可用本地快选。":
+        "使用 ChatGPT 额度。发送拼音、锁定字及已开启的前文、任务和项目背景。";
       ProviderUseHint(i);
       Label("ProfileStatus").Text=i==2?"兼容 Chat Completions，可填写 /v1 或完整请求地址。":i==0?"使用 OpenAI API 密钥。保存后才会启用。":"";
     }
     void ProviderUseHint(int i){
-      if(i==4)DescribeTerminalContext();
-      Label("DataUse").Text=i==4?
+      DescribeTerminalContext();
+      Label("DataUse").Text=i==ModelProfile.CodexId?
         "指令补全只发文字，含拼音、已开启的草稿前文和可用的任务摘要。提交时按设置附窗口截图或终端文本，可能含聊天和账号。":
-        i==3?"补全在本机运行。切换输入框时只清除短期上屏记忆。":
-        i==1?KeyHint("Complete")+" 纯文字补全。"+KeyHint("Shot")+" 预览截图，可选 Flash 或 Flash 识图后交给 Pro。图片只发给 Flash，双模型分两次计费。":
-        "系统候选条仅在按 "+KeyHint("Complete")+" 时向此服务发送拼音、参考候选和启用的前文。面板补全也使用此服务，可能产生费用。";
+        (i==1&&deepSeekWritingShot?"指令自动截图已开启，Flash 识图，Pro 回答。":"指令可带手动附件，截图和额外上下文按授权发送。")+
+        KeyHint("Complete")+" 或自动补全会发送拼音、参考候选和启用的前文。"+
+        (i==1?KeyHint("Shot")+" 可预览截图并选择 Flash 或 Flash + Pro，图片只发给 Flash，双模型分两次计费。":KeyHint("Shot")+" 可预览后发送给当前模型，需接口支持识图。");
     }
     ModelProfile ReadSettings(){
-      int i=providers.SelectedIndex;
+      int i=ModelProfile.Providers[providers.SelectedIndex];
       var p=ModelProfile.Preset(i);
       p.Base=Get<TextBox>("ApiBase").Text.Trim();p.Model=Get<TextBox>("ModelId").Text.Trim();
       p.Secret=Get<PasswordBox>("ApiKey").Password.Trim();
       p.Auto=Get<CheckBox>("Automatic").IsChecked==true;
       p.Recall=Get<CheckBox>("Remember").IsChecked==true;
+      p.SystemAuto=Get<CheckBox>("ImeAuto").IsChecked==true;
+      if(i==1&&Get<ComboBox>("ProCommandThinking").SelectedIndex>=0)
+        p.ProCommandThinking=Get<ComboBox>("ProCommandThinking").SelectedIndex;
+      p.ShareContext=!p.Codex()&&Get<CheckBox>("ModelContext").IsChecked==true;
+      p.WritingScreenshot=(i==0||i==2)&&Get<CheckBox>("ModelWritingShot").IsChecked==true;
       p.Validate();
 #if !CHECK
       if(p.Codex()&&CodexText.Executable()==null)throw new InvalidOperationException("请先安装并登录 Windows 版 Codex。");
 #endif
-      if(p.Local()&&!ModelService.Installed)throw new InvalidOperationException("请先准备本地模型文件，或选择 API 服务。");
       return p;
     }
     async void TestConnection(){
@@ -382,16 +457,21 @@ namespace EeveeIme{
 #if !CHECK
         using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions)){
           if(next.Codex()){
+            options.SetValue("CodexSystemAuto",next.SystemAuto?1:0);
             options.SetValue("CodexPanelAuto",next.Auto?1:0);
             options.SetValue("CodexRecall",next.Recall?1:0);
           }
-          options.SetValue("UseCodex",next.Codex()?1:0);
+          PublishProvider(options,next,next.SystemAuto);
         }
 #endif
         profile=next;
-        if(system)RecentPages.UseCodex(profile.Codex());
+        taskBook.SetModel(next);
+        panelParent=panelQuestion="";SetPanelTurn();ClearPanelPictures();
+        imeAuto=next.SystemAuto;
+        if(next.Codex())codexAuto=imeAuto;
+        if(system)RecentPages.SetContextAllowed(next.ContextEnabled);
         service.UseCodex(profile.Codex());
-        testRequest?.Cancel();ClearMemory();taskBook.Dialogues.ClearFields();if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
+        testRequest?.Cancel();ClearMemory();taskBook.Dialogues.ClearFields();
         ModelHint();SettingsBack();Note("已启用 "+profile.Name());
       }catch(Exception ex){Label("ProfileStatus").Text=ModelService.Error(ex);}
     }
@@ -419,28 +499,25 @@ namespace EeveeIme{
       if(!auto)userPicked=false;
       CancelExpand();var request=aiRequest=new CancellationTokenSource();var ct=request.Token;
       try{
-        if(auto)await Task.Delay(profile.Local()?370:720,ct);
+        if(auto)await Task.Delay(720,ct);
         while(busy)await Task.Delay(20,ct);
         if(ct.IsCancellationRequested||closing||auto&&userPicked)return;
         B("Expand").Content="停止";
         var p=profile;var original=keys.Text.Trim();var app=CurrentApp;
         bool useFull=Lexicon.UsesSyllables(original,full);
-        var ctx=(Tail(Memory(target),p.Codex()?(auto?512:3000):180)+"\n"+context.Text.Trim()).Trim();
-        var task=p.Extended()?taskBook.TypingHint(app,ctx):null;
-        string note=p.Local()&&!service.Running?"正在加载本机 "+p.Name()+"…":"正在用 "+p.Name()+" 补全整句…";
-        Label("ModelTip").Text=note;
-        var candidates=choices.Items.Cast<Candidate>().Where(c=>!QwenReadings.IsExtra(c)).ToList();
-        var hints=candidates.Where(c=>c.Kind!="个人"&&c.Kind!="原文"&&c.Kind!=HabitStore.Label).Select(c=>c.Text).Take(3).ToArray();
+        var ctx=(Tail(Memory(target),p.ContextEnabled?(auto?512:3000):180)+"\n"+context.Text.Trim()).Trim();
+        var task=p.ContextEnabled?taskBook.TypingHint(app,ctx):null;
+        Label("ModelTip").Text="正在用 "+p.Name()+" 补全整句…";
+        var candidates=choices.Items.Cast<Candidate>().Where(c=>!ModelReadings.IsExtra(c)).ToList();
         var skip=pageIndex==0?Array.Empty<string>():previousChoices.ToArray();
-        var examples=p.Local()?await Task.Run(()=>habits.Examples(original,useFull,app,skip),ct):null;
         if(ct.IsCancellationRequested||closing||CurrentApp!=app)return;
         var grammatical=pageIndex==0?candidates.FirstOrDefault(c=>c.Segments!=null):null;
         var hidden=skip.Concat(pageCache.Where((items,index)=>index!=pageIndex).SelectMany(items=>items.Select(c=>c.Text))).Distinct().ToArray();
         var excluded=new HashSet<string>(hidden.Select(Lexicon.Identity));
         bool shown=false;
-        void Present(QwenReadings batch,List<string> items,bool interim){
-          if(task!=null&&!task.Current()||aiRequest!=request||ct.IsCancellationRequested||closing||currentPage!="Compose"||keys.Text.Trim()!=original||CurrentApp!=app)return;
-          if((auto||p.Codex())&&userPicked){if(!interim)ModelHint();return;}
+        void Present(ModelReadings batch,List<string> items,bool interim){
+          if(p!=profile||task!=null&&!task.Current()||aiRequest!=request||ct.IsCancellationRequested||closing||currentPage!="Compose"||keys.Text.Trim()!=original||CurrentApp!=app)return;
+          if(userPicked){if(!interim)ModelHint();return;}
           if(useFull&&engine!=null&&batch==null)items=items.Where(s=>engine.FitsSpelling(original,s)).ToList();
           if(skip.Length>0||pageCache.Count>1){
             items=items.Where(s=>!excluded.Contains(Lexicon.Identity(s))&&(!auto||useFull||engine==null||engine.Fits(original,s))).ToList();
@@ -453,15 +530,14 @@ namespace EeveeIme{
           };
           foreach(var c in candidates.Where(c=>c.Kind=="个人"||auto&&c.Kind=="语境"))add(c.Text,c.Kind);
           if(grammatical!=null){
-            if(!p.Codex())add(grammatical.Text,grammatical.Kind);
             if(engine!=null)items=items.Where(g=>useFull?engine.FitsSpelling(original,g):engine.Fits(original,g,true)).ToList();
           }
           foreach(var g in items)add(g,p.Name());
           foreach(var c in candidates)add(c.Text,c.Kind);
-          if(auto&&pageIndex==0)merged=habits.Rank(original,useFull,merged,app,(grammatical==null||p.Codex())&&p.Extended()&&(ctx.Length>0||task!=null)?items.FirstOrDefault():null);
+          if(auto&&pageIndex==0)merged=habits.Rank(original,useFull,merged,app,(ctx.Length>0||task!=null)?items.FirstOrDefault():null);
           if(batch!=null){
             if(merged.Count==0) add(original,"原文");
-            batch.AppendTo(merged,p.Codex());
+            batch.AppendTo(merged);
           }
           if(merged.Count==0){ModelHint();return;}
           if(!shown)TrackPage();
@@ -469,17 +545,18 @@ namespace EeveeIme{
           choices.ItemsSource=merged;choices.SelectedIndex=0;choices.ScrollIntoView(merged[0]);UpdatePager();
           B("Confirm").IsEnabled=B("Copy").IsEnabled=true;
           Label("Caption").Text="整句候选";
-          Label("ModelTip").Text=interim?"Codex 首条已到，可直接选词。":"已用 "+p.Model+" 补全"+(ctx.Length>0?"，参考了上文。":"。");
+          Label("ModelTip").Text=interim?p.Name()+" 首条已到，可直接选词。":"已用 "+p.Model+" 补全"+(ctx.Length>0?"，参考了上文。":"。");
           if(!interim&&!auto)FocusKeys();
         }
-        Action<QwenReadings> first=null;
-        if(p.Codex())first=early=>{
+        Action<ModelReadings> first=null;
+        first=early=>{
           if(!ct.IsCancellationRequested)
-            Window.Dispatcher.BeginInvoke(new Action(()=>Present(early,early.Best,true)));
+            Window.Dispatcher.BeginInvoke(new Action(()=>{if(!shown)Present(early,early.Best,true);}));
         };
-        var readings=p.Extended()?await service.ExtendedReadings(p,original,ctx,hints,useFull,ct,false,hidden,app,examples,null,grammatical,null,engine,candidates.Select(c=>c.Text),first,task):null;
-        var guesses=readings!=null?readings.Best:await service.Expand(p,original,ctx,hints,useFull,ct,segments:grammatical?.Segments);
-        Present(readings,guesses,false);
+        var effort=!auto&&p.DeepSeekPro?imeProThinking:Thinking.Off;
+        var readings=await service.ExtendedReadings(p,original,ctx,useFull,ct,false,hidden,null,grammatical,null,engine,first,task,
+          effort:effort,current:()=>profile==p);
+        Present(readings,readings.Best,false);
       }catch(Exception ex){if(!ct.IsCancellationRequested&&!closing)Label("ModelTip").Text=ModelService.Error(ex);}
       finally{if(aiRequest==request){aiRequest=null;B("Expand").Content="智能补全";}}
     }

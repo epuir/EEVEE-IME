@@ -18,7 +18,7 @@ namespace EeveeIme {
     internal const string ScriptPrefix="i~Q\t";
     internal const int Slice=8000;
     internal const int NestedPacket=Writing.PacketLimit+Writing.Limit;
-    internal const int MaxPacket=NestedPacket+4;
+    internal const int MaxPacket=NestedPacket+4+46;
     internal static bool HasPrefix(string wire,int offset)=>wire.Length>=offset+Prefix.Length&&
       (string.CompareOrdinal(wire,offset,Prefix,0,Prefix.Length)==0||
        string.CompareOrdinal(wire,offset,PagedPrefix,0,PagedPrefix.Length)==0||
@@ -36,7 +36,7 @@ namespace EeveeIme {
         if(scripts){
           enabled=false;
           return wire.Length<=Writing.PacketLimit&&wire.Length>=4&&wire[0]=='i'&&wire[1]=='~'&&
-            "zyVWXY".IndexOf(wire[2])>=0&&wire[3]=='\t';
+            wire[3]=='\t'&&(ScriptWire.Console(wire[2])||ScriptWire.Extended(wire[2],true));
         }
         // Cocos uses the Console-capable transport even for asset search.
         // Negotiate paged text choices without granting segmented JS frames.
@@ -49,6 +49,9 @@ namespace EeveeIme {
            !wire.StartsWith("i~m\t",StringComparison.Ordinal)&&
            !wire.StartsWith("i3\t",StringComparison.Ordinal)&&
            !wire.StartsWith("i3+\t",StringComparison.Ordinal)&&
+           !Writing.FocusedShot(wire)&&
+           !wire.StartsWith(Writing.ApiShotHeader,StringComparison.Ordinal)&&
+           !wire.StartsWith(Writing.DeepSeekShotHeader,StringComparison.Ordinal)&&
            !wire.StartsWith("i4+\t",StringComparison.Ordinal))return false;
       }
       return wire.Length<=(enabled&&wire.StartsWith("i~n\t",StringComparison.Ordinal)?NestedPacket:Writing.PacketLimit);

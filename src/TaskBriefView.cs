@@ -26,13 +26,13 @@ namespace EeveeIme {
       SetDock(actions,Dock.Right);bar.Children.Add(actions);
       automatic=new CheckBox{Name="TaskBriefAuto",Content="自动总结",FontSize=13,Foreground=SkinUI.Ink,
         VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,10,0),IsEnabled=setAuto!=null,
-        ToolTip="仅对本项目的这个子任务生效。保存快照后，将正文和已勾选图片发给 Codex 总结。"};
+        ToolTip="仅对本项目的这个子任务生效。保存快照后，将正文和已勾选图片发给当前已授权的模型总结。"};
       automatic.Click+=(s,e)=>automatic.IsChecked=setAuto(automatic.IsChecked==true);
       actions.Children.Add(automatic);
       copy=StitchWindow.Chip("TaskBriefCopy","复制摘要","复制任务摘要，不含原文或附件",Copy);
       actions.Children.Add(copy);
       canGenerate=generate!=null;
-      run=StitchWindow.Chip("TaskBriefGenerate","生成摘要","用 Codex 总结已保存的正文和图片",()=>generate?.Invoke());
+      run=StitchWindow.Chip("TaskBriefGenerate","生成摘要","用当前模型总结已保存的正文和图片",()=>generate?.Invoke());
       run.Background=SkinUI.Selected;actions.Children.Add(run);
       var tabs=new StackPanel{Orientation=Orientation.Horizontal};bar.Children.Add(tabs);
       briefTab=StitchWindow.Chip("TaskBriefTab","任务概览","查看这份快照的 AI 总结",()=>ShowSource(false));
@@ -67,7 +67,7 @@ namespace EeveeIme {
       run.IsEnabled=canGenerate&&!working;
       run.Content=working?"总结中…":brief==null?"生成摘要":"重新总结";
       copy.Content="复制摘要";copy.IsEnabled=brief!=null;
-      status.Text=working?"Codex 正在总结这份快照，可先查看原文与图片。":error??"";
+      status.Text=working?"正在总结这份快照，可先查看原文与图片。":error??"";
       ((Border)status.Parent).Visibility=string.IsNullOrWhiteSpace(status.Text)?Visibility.Collapsed:Visibility.Visible;
       plain=null;
       if(brief==null){

@@ -19,7 +19,9 @@ namespace EeveeIme {
       internal bool Saved;
       internal Button Button;
     }
-    readonly Func<RevisionClient> create;
+    // A retained discussion must not send a task or its history to a
+    // newly selected endpoint. Bind it once, until the user ends the session.
+    readonly RevisionClient client;
     readonly Func<EffectRecord,string> save;
     readonly VersionEntry original;
     readonly string tuning;
@@ -40,7 +42,7 @@ namespace EeveeIme {
     TextBlock Label(string name)=>Get<TextBlock>(name);
     internal TerminalDiscussionView(string title,EffectRecord source,string tuning,Func<RevisionClient> create,
         Func<EffectRecord,string> save,Action leave,Action end){
-      this.create=create;this.save=save;this.tuning=tuning;
+      this.save=save;this.tuning=tuning;
       original=latest=new VersionEntry{Record=source,Label="原版",Summary="打开讨论时的任务快照"+tuning};
       using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("TerminalDiscussion.xaml"))
         Root=(Grid)XamlReader.Load(stream);
@@ -83,6 +85,7 @@ namespace EeveeIme {
       };
       clock.Tick+=(s,e)=>ShowProgress();
       Root.Loaded+=(s,e)=>{if(Active)FocusPage();};
+      client=create();
       RefreshComposer();Describe();
     }
 
@@ -100,13 +103,14 @@ namespace EeveeIme {
     }
     public void Dispose(){
       if(closed)return;
-      closed=true;clock.Stop();pending?.Cancel();
+      closed=true;clock.Stop();pending?.Cancel();client?.Dispose();
     }
 
     void Describe(){
       var item=latest.Record;
-      Label("Basis").Text="Codex   ·   基于"+latest.Label+"   ·   "+Details(item);
-      Label("Status").Text="发送时将本任务的完整"+(item.Script?"脚本":"配置")+"和本轮讨论发给 OpenAI，不附截图或工作目录。";
+      Label("Basis").Text=(client?.Provider??"未配置模型")+"   ·   基于"+latest.Label+"   ·   "+Details(item);
+      Label("Status").Text=client==null?"请在「AI 能力」配置模型后重新打开任务讨论。":
+        "发送时将本任务的完整"+(item.Script?"脚本":"配置")+"和本轮讨论发给 "+client.Provider+"，不附截图或工作目录。";
     }
     static string Details(EffectRecord item)=>item.Script?
       item.Origin+"  "+(item.SavedBody??item.Command).Length.ToString("N0")+" 字符":item.OriginalTitle;
@@ -125,7 +129,7 @@ namespace EeveeIme {
     }
     void Message(bool mine,string text,VersionEntry entry=null){
       var content=new StackPanel();
-      content.Children.Add(new TextBlock{Text=mine?"我":"Codex",FontSize=12,Foreground=SkinUI.Accent,FontWeight=FontWeights.SemiBold});
+      content.Children.Add(new TextBlock{Text=mine?"我":client.Provider,FontSize=12,Foreground=SkinUI.Accent,FontWeight=FontWeights.SemiBold});
       content.Children.Add(new TextBox{Text=text,IsReadOnly=true,IsUndoEnabled=false,BorderThickness=new Thickness(0),
         Background=Brushes.Transparent,Foreground=SkinUI.Ink,Padding=new Thickness(0),Margin=new Thickness(0,5,0,0),
         TextWrapping=TextWrapping.Wrap,MaxHeight=245,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
@@ -181,36 +185,37 @@ namespace EeveeIme {
       if(text.Length>TerminalCommand.Limit||history.Length+text.Length>TerminalCommand.Limit*2){
         Label("Status").Text="讨论文字太长，未发送。请缩短要求或从已保存的版本新开讨论。";return;
       }
+      if(client==null||!client.Current){
+        Label("Status").Text="模型未配置或设置已变化，未发送。请结束讨论，确认模型设置后重新打开。";return;
+      }
       var request=pending=new CancellationTokenSource();
       var ct=request.Token;
       request.CancelAfter(TimeSpan.FromMinutes(30));
       Get<StackPanel>("Welcome").Visibility=Visibility.Collapsed;
       RefreshComposer();
       try{
-        using(var client=create()){
-          if(client==null){Label("Status").Text="请先在「AI 能力」选择 Codex 并登录。未发送。";return;}
-          int level=client.Effort(text);
-          string prefix="Codex "+CodexEffort.Labels[level]+"   ·   ";
-          stage=prefix+"正在处理";elapsed.Restart();clock.Start();ShowProgress();
-          var basis=latest;
-          string prior=history.ToString();
-          var progress=new Progress<string>(s=>{
-            if(!closed&&request==pending){stage=prefix+s;ShowProgress();}
-          });
-          var answer=await Task.Run(()=>client.Reply(basis.Record,basis==original?tuning:"",prior,text,level,
-            ((IProgress<string>)progress).Report,ct),ct);
-          ct.ThrowIfCancellationRequested();
-          if(closed)return;
-          history.Append("用户（基于").Append(basis.Label).Append("）\n").AppendLine(text);
-          VersionEntry entry=null;
-          if(answer.Proposal!=null){
-            entry=latest=new VersionEntry{Label="第 "+(++number)+" 版",Summary=answer.Text,Record=answer.Proposal};
-          }
-          history.Append("Codex").Append(entry==null?"":"（已提出"+entry.Label+"）").Append('\n').AppendLine(answer.Text);
-          prompt.Clear();Message(true,text);Message(false,answer.Text,entry);
-          Describe();
-          if(entry!=null)Label("Status").Text=entry.Label+"尚未保存。可预览后另存，或直接基于这版继续讨论。";
+        int level=client.Effort(text);
+        string prefix=client.Display(level)+"   ·   ";
+        stage=prefix+"正在处理";elapsed.Restart();clock.Start();ShowProgress();
+        var basis=latest;
+        string prior=history.ToString();
+        var progress=new Progress<string>(s=>{
+          if(!closed&&request==pending){stage=prefix+s;ShowProgress();}
+        });
+        var answer=await Task.Run(()=>client.Reply(basis.Record,basis==original?tuning:"",prior,text,level,
+          ((IProgress<string>)progress).Report,ct),ct);
+        ct.ThrowIfCancellationRequested();
+        if(closed)return;
+        if(!client.Current)throw new InvalidOperationException(CodexText.Changed);
+        history.Append("用户（基于").Append(basis.Label).Append("）\n").AppendLine(text);
+        VersionEntry entry=null;
+        if(answer.Proposal!=null){
+          entry=latest=new VersionEntry{Label="第 "+(++number)+" 版",Summary=answer.Text,Record=answer.Proposal};
         }
+        history.Append(client.Provider).Append(entry==null?"":"（已提出"+entry.Label+"）").Append('\n').AppendLine(answer.Text);
+        prompt.Clear();Message(true,text);Message(false,answer.Text,entry);
+        Describe();
+        if(entry!=null)Label("Status").Text=entry.Label+"尚未保存。可预览后另存，或直接基于这版继续讨论。";
       }catch(OperationCanceledException){
         if(!closed)Label("Status").Text=elapsed.Elapsed.TotalMinutes>=30?"讨论超时，草稿已保留。":"已停止，草稿已保留。";
       }catch(Exception ex){

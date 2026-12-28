@@ -51,7 +51,7 @@ namespace EeveeIme {
           panel.taskBook=book;
           Click("NavHome");Go("NavAI");
           Assert(!Shown("OpenCodexLinks"),"Codex links: other providers have their own settings");
-          panel.Get<ComboBox>("Provider").SelectedIndex=4;
+          panel.Get<ComboBox>("Provider").SelectedIndex=3;
           Assert(Shown("OpenCodexLinks")&&!Enabled("OpenCodexLinks"),"Codex links: unsaved selection cannot open conversation list");
           Click("NavHome");panel.HubTestProvider(ModelProfile.Preset(4));
           Go("NavAI");Snap("codex-links-settings");Go("OpenCodexLinks");

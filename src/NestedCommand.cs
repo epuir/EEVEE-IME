@@ -19,7 +19,7 @@ namespace EeveeIme {
       string inner=wire.Substring(end+1);
       var fields=inner.Split('\t');
       // No saved turn id, chat/console routing, or host edit snapshots.
-      if(fields.Length!=(fields[0]=="i4+"?9:fields[0]=="i3"||fields[0]=="i3+"?8:0)||fields[4]!="")return false;
+      if(fields.Length!=(fields[0]=="i4+"||Writing.FocusedShot(inner)?9:fields[0]=="i3"||fields[0]=="i3+"||fields[0]==Writing.ApiShotTag||fields[0]==Writing.DeepSeekShotTag?8:0)||fields[4]!="")return false;
       char mode=wire[Prefix.Length];
       string data=wire.Substring(Prefix.Length+1,end-Prefix.Length-1);
       if(data.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\v'&&c!='\f'))return false;

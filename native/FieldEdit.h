@@ -14,17 +14,7 @@ struct FieldEdit {
   ComPtr<ITfContext> document;
 
   static bool eligible(wchar_t field){return field==L'd'||field==L'c';}
-  static bool plain(const wstring& value){
-    for(size_t i=0;i<value.size();++i){
-      wchar_t c=value[i];
-      if(c<32||(c>=0x7f&&c<=0x9f)||c==0xfffc||c==0x00ad||c==0x061c||c==0xfeff||
-         (c>=0x200b&&c<=0x200f)||(c>=0x2028&&c<=0x202e)||(c>=0x2060&&c<=0x206f))return false;
-      if(IS_HIGH_SURROGATE(c)){
-        if(++i==value.size()||!IS_LOW_SURROGATE(value[i]))return false;
-      }else if(IS_LOW_SURROGATE(c))return false;
-    }
-    return true;
-  }
+  static bool plain(const wstring& value){return WireText::plain(value);}
   static bool continuation(const wchar_t* p,size_t n){
     if(!n)return false;
     if(IS_LOW_SURROGATE(p[0])||(p[0]>=0xfe00&&p[0]<=0xfe0f)||p[0]==0x200d)return true;

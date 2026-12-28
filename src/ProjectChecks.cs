@@ -44,7 +44,7 @@ namespace EeveeIme {
       string table=Path.Combine(sample,"活动商店.xlsx");
       SampleTable(table,"17");
       using(var cloud=new CodexText())
-      using(var book=new TaskBook(folder,(a,b,c)=>throw new Exception("local model not expected"),(a,b,c)=>cloud.Generate(a,b,null,c))){
+      using(var book=new TaskBook(folder,ModelProfile.Preset(4),(a,b,c)=>cloud.Generate(a,b,null,c))){
         book.Enable(true);book.UseCodex(true);
         book.Record("codex.exe","想确认一下新活动商店道具的限购规则");
         book.Record("dingtalk.exe","麻烦问下策划新活动商店的兑换表更新好了吗");
@@ -91,8 +91,8 @@ namespace EeveeIme {
       SampleTable(table,"17");
       var old=panel.taskBook;
       string data="",sent=null,rules=null,answer="0|活动商店|核对活动商店的奖励表与刷新规则。";
-      int cloud=0,local=0;
-      using(var book=new TaskBook(taskDir,(a,b,c)=>{local++;return Task.FromResult(answer);},
+      int cloud=0;
+      using(var book=new TaskBook(taskDir,ModelProfile.Preset(4),
         (a,b,c)=>{data=b;cloud++;return Task.FromResult(answer);})){
         panel.taskBook=book;
         client.TestCodex=(sys,text,frame,ct,progress)=>{sent=text;rules=sys;return Task.FromResult("奖励表");};
@@ -103,8 +103,8 @@ namespace EeveeIme {
           book.Record("excel.exe","整理活动商店的奖励表");
           await book.Update(true);
           string id=book.Snapshot().Active;
-          Assert(cloud==1&&local==0&&!data.Contains("切换整理")&&data.Contains("活动商店")&&id!=null,
-            "Codex summary consumes only eligible post-opt-in text without local inference");
+          Assert(cloud==1&&!data.Contains("切换整理")&&data.Contains("活动商店")&&id!=null,
+            "Codex summary consumes only eligible post-opt-in text");
           string pid=book.CreateProject("活动商店");
           Assert(pid!=null&&book.Select(id)&&book.SetCommandProject(id,pid,true)&&
             !book.Bind(pid,new[]{Path.Combine(root,"secrets.json")},false)&&book.Bind(pid,new[]{root},true)&&book.Bind(pid,new[]{table,table},false),

@@ -19,8 +19,12 @@ namespace EeveeIme {
       Assert(TaskBrief.Parse("{}",body,1)==null&&TaskBrief.Parse("unstructured",body,0)==null&&
         TaskBrief.Parse("~~~json\n"+sample+"\n~~~",body,1)?.People.Single().Name=="夏林",
         "Brief generation: reject invalid summaries, deduplicate and require names in the saved text");
-      using(var book=new TaskBook(Path.Combine(folder,"brief-generation"),null))
+      var writer=ModelProfile.Preset(ModelProfile.CodexId);
+      using(var book=new TaskBook(Path.Combine(folder,"brief-generation"),writer))
+      using(var client=new ModelService(new SimulatedAPI()))
       using(var worker=new CodexText()){
+        client.TestCodex=(rules,input,preview,ct,lines)=>worker.Generate(rules,input,preview,ct,lines,
+          canSend:client.TestSendGuard,longCommand:true,codexEffort:2,pictures:client.TestPictures);
         var p=book.CreateProject("活动");
         book.CreateProjectTask(p,"跳转");
         var t=book.Snapshot().Items.Single().Id;
@@ -66,7 +70,7 @@ namespace EeveeIme {
             default:throw new Exception("Unexpected method");
           }
         };
-        Task<TaskBrief> Run(bool once)=>TaskBrief.Generate(book,p,t,m,Time(),once,worker,CancellationToken.None);
+        Task<TaskBrief> Run(bool once)=>TaskBrief.Generate(book,p,t,m,Time(),once,client,writer,book.ModelEpoch,CancellationToken.None);
         async Task<bool> Blocked(){
           try{await Run(false);return false;}catch(TaskBrief.Failure){return true;}
         }
@@ -77,6 +81,9 @@ namespace EeveeIme {
           "Brief generation: isolated one-time request sends only reviewed page and its images in order");
         Assert(book.SetBriefAllowed(p,t,true)&&book.SaveTaskSnapshot(p,t,m,body)&&book.ReadBrief(p,t,m,Time())==null,
           "Brief generation: refresh drops outdated result");
+        book.SetCodexSelected(false);
+        Assert(await Blocked()&&turns==1&&book.BriefAllowed(p,t),"Brief generation: another provider suspends automatic requests without revoking consent");
+        book.SetModel(writer);
         var second=await Run(false);
         Assert(clean&&turns==2&&second.ImageCount==0,"Brief generation: remembered consent and text-only next capture");
         answer="{}";

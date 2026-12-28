@@ -134,29 +134,6 @@ namespace EeveeIme {
       }
       return row[raw.Length]<=tolerance;
     }
-    // Trace the same edit costs as Fits. A missing character should not make
-    // every letter to its right look wrong in the correction prompt.
-    public string CorrectionHint(string raw,string output){
-      var chars=output.Where(char.IsLetterOrDigit).ToArray();
-      int n=raw.Length,m=chars.Length;
-      var cost=new int[n+1,m+1];
-      for(int x=0;x<=n;x++)cost[x,0]=x;
-      for(int y=0;y<=m;y++)cost[0,y]=y;
-      for(int x=1;x<=n;x++)for(int y=1;y<=m;y++)
-        cost[x,y]=Math.Min(1+Math.Min(cost[x-1,y],cost[x,y-1]),
-          cost[x-1,y-1]+(Matches(raw[x-1],chars[y-1])?0:1));
-      var edits=new List<string>();
-      for(int i=n,j=m;i>0||j>0;){
-        if(i>0&&j>0&&Matches(raw[i-1],chars[j-1])&&cost[i,j]==cost[i-1,j-1]){i--;j--;continue;}
-        if(i>0&&j>0&&cost[i,j]==cost[i-1,j-1]+1){
-          edits.Add("第"+i+"位“"+chars[j-1]+"”应换成首字母为"+raw[i-1]+"的字");i--;j--;
-        }else if(i>0&&cost[i,j]==cost[i-1,j]+1){
-          edits.Add("第"+i+"位缺首字母为"+raw[i-1]+"的字");i--;
-        }else{edits.Add("原句第"+j+"字“"+chars[j-1]+"”多余");j--;}
-      }
-      edits.Reverse();
-      return string.Join("，",edits.Take(6));
-    }
     void Add(string code,int id){
       List<int> values;
       if(!syllable.TryGetValue(code,out values))syllable[code]=values=new List<int>();

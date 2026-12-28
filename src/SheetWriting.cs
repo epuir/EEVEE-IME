@@ -11,16 +11,17 @@ namespace EeveeIme {
     internal Action<Window> TestSheetPreview;
     internal bool TestShareSheet;
 #endif
-    async Task<bool> ShareCells(SheetSession.Selection area,CancellationToken token){
+    async Task<bool> ShareCells(SheetSession.Selection area,ModelProfile writer,CancellationToken token){
       return await Window.Dispatcher.InvokeAsync(()=>{
         token.ThrowIfCancellationRequested();
+        if(closing||profile!=writer||!writer.ContextEnabled)return false;
 #if CHECK
         if(TestSheetSelection!=null)return TestShareSheet;
 #endif
         string range=SheetCommand.Column(area.Column)+area.Row+":"+
           SheetCommand.Column(area.Column+area.Columns-1)+(area.Row+area.Rows-1);
         return MessageBox.Show("将「"+area.Name+"」的 "+range+"（"+area.Rows*area.Columns+
-          " 个单元格）的内容和公式发给 Codex，用于修改选区？\n\n本次不附整窗截图。请先确认选区没有私人或保密数据。生成后还需预览确认才会写入。",
+          " 个单元格）的内容和公式发给 "+writer.Name()+"，用于修改选区？\n\n本次不附整窗截图。请先确认选区没有私人或保密数据。生成后还需预览确认才会写入。",
           "伊布 · 确认选区",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;
       },System.Windows.Threading.DispatcherPriority.Normal,token);
     }
@@ -98,7 +99,8 @@ namespace EeveeIme {
       string prompt,ModelProfile writer,int level,CancellationToken ct){
       var direct=pictures?.Length>0?null:request.Literal(prompt);
       bool capture=attach&&!request.Edit&&direct==null;
-      bool Valid()=>!closing&&profile==writer&&writer.Codex()&&(!capture||writingShot)&&origin.OriginAlive();
+      if(!writer.ContextEnabled)return "!\t处理表格需先允许当前模型使用应用上下文";
+      bool Valid()=>!closing&&profile==writer&&writer.ContextEnabled&&(!capture||ShotEnabled(writer))&&origin.OriginAlive();
       bool Current()=>Valid()&&origin.Current();
       if(!Current())return "!\t原表格已切换，未发送";
       var placement=new SheetPlacement(origin);
@@ -118,7 +120,7 @@ namespace EeveeIme {
           return "!\t修改已有内容需要明确选区，请先结束编辑、选择区域后再试";
         int row=selected?.Row??1,column=selected?.Column??1,rows=selected?.Rows??1,columns=selected?.Columns??1;
         string input=request.Content(prompt,row,column,rows,columns,selected?.Cells);
-        if(request.Edit&&!await ShareCells(selected,ct).ConfigureAwait(false))
+        if(request.Edit&&!await ShareCells(selected,writer,ct).ConfigureAwait(false))
           return "!\t已取消，未发送选区";
         byte[] jpeg=null;
         if(capture){

@@ -22,7 +22,7 @@ namespace EeveeIme {
       RevisionClient Create(){
         var service=new ModelService();
         service.TestCodex=(rules,input,frame,ct,progress)=>{token=ct;Interlocked.Increment(ref calls);return reply.Task;};
-        return new RevisionClient(service,()=>true,TerminalCommand.Limit,0);
+        return new RevisionClient(service,ModelProfile.Preset(ModelProfile.CodexId),()=>true,TerminalCommand.Limit,0);
       }
       string Save(EffectRecord proposal,string id){
         if(id!=source.Id||proposal.Id==source.Id)throw new Exception("Missing discussion snapshot");

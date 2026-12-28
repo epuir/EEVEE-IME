@@ -3,6 +3,7 @@
 #include "BuddySpeech.h"
 #include "CommandEffort.h"
 #include "DraftPictures.h"
+#include <optional>
 
 namespace WritingWindows {
 constexpr wchar_t card[]=L"EEVEE.Command.Window.v1";
@@ -96,12 +97,71 @@ struct Placement {
 };
 }
 
+// One recipient per composition, including buffered spelling and nested
+// drafts. The opaque profile ID is independent of the displayed service
+// name. The broker alone knows the endpoint, model and credentials.
+struct ModelBinding {
+  bool codex=false,apiConfigured=false;
+  wstring modelLabel=L"AI";
+  static constexpr size_t sessionLength=32;
+  // nullopt is uninitialized or invalid. An empty ID specifically means
+  // the registry reported that the older helper has no session value.
+  optional<wstring> modelSession;
+  static optional<wstring> selectedSession(){
+    wchar_t value[sessionLength+1]={};DWORD bytes=sizeof(value),type=0;
+    auto rc=RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"ModelSession",
+                         RRF_RT_REG_SZ|RRF_NOEXPAND,&type,value,&bytes);
+    if(rc==ERROR_FILE_NOT_FOUND)return wstring{};
+    if(rc!=ERROR_SUCCESS||type!=REG_SZ||bytes!=sizeof(value)||value[sessionLength])return nullopt;
+    wstring id(value,sessionLength);
+    if(id.find_first_not_of(L"0123456789abcdef")!=wstring::npos)return nullopt;
+    return id;
+  }
+  static bool apiLabel(const wstring& name){
+    return name==L"DeepSeek"||name==L"OpenAI"||name==L"兼容 API";
+  }
+  static bool setting(const wchar_t* key,DWORD expected=1){
+    DWORD value=0,size=sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",key,RRF_RT_REG_DWORD,
+                       nullptr,&value,&size)==ERROR_SUCCESS&&value==expected;
+  }
+  static wstring selectedLabel(bool useCodex){
+    if(useCodex)return L"Codex";
+    wchar_t value[16]={};DWORD size=sizeof(value);
+    if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"ModelLabel",RRF_RT_REG_SZ,
+                    nullptr,value,&size)==ERROR_SUCCESS){
+      wstring name=value;
+      if(apiLabel(name))return name;
+    }
+    return L"AI";
+  }
+  static bool apiSelected(const wstring& name){
+    return apiLabel(name)&&setting(L"UseCodex",0)&&setting(L"ModelConfigured")&&selectedLabel(false)==name;
+  }
+  void bindProvider(const ModelBinding* prior=nullptr){
+    if(prior){*this=*prior;return;}
+    codex=setting(L"UseCodex");
+    modelSession=codex?nullopt:selectedSession();
+    modelLabel=selectedLabel(codex);
+    apiConfigured=!codex&&apiSelected(modelLabel);
+  }
+  bool configured()const{return codex||(apiConfigured&&modelSession&&apiLabel(modelLabel));}
+  bool sameProvider()const{
+    if(codex)return setting(L"UseCodex");
+    if(apiConfigured)return modelSession&&apiSelected(modelLabel)&&modelSession==selectedSession();
+    return !setting(L"UseCodex")&&modelLabel==selectedLabel(false)&&!apiSelected(modelLabel);
+  }
+  bool contextEnabled()const{return configured()&&sameProvider()&&(codex||setting(L"ModelContext"));}
+};
+
 // Temporary composition only. All commits of individual words go here until
 // the user explicitly accepts an answer or requests the literal brackets.
-struct WritingDraft {
+struct WritingDraft:ModelBinding {
   // UTF-16 units. Reserve space for the optional field snapshot, handles
   // and geometry. The autocomplete budget stays independent of submission.
   static constexpr size_t limit=200000,packetLimit=204096,draftLimit=720;
+  static constexpr size_t apiHeaderLimit=4+8+1+sessionLength+1;
+  static constexpr size_t wireLimit=packetLimit+limit+4+apiHeaderLimit;
   static constexpr int maxDepth=5;
   int depth=1;
   // This prompt belongs to the current draft. No stack frame exists until
@@ -112,12 +172,42 @@ struct WritingDraft {
   bool replacing=false,hasParentText=false;
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
-  bool active=false,codex=false,omitWindow=false,attach=false;
+  bool active=false,omitWindow=false,attach=false;
+  const wchar_t* connectionNotice()const{
+    if(apiConfigured&&!modelSession)
+      return active?L"模型连接未就绪，请重新打开指令":L"模型连接未就绪，请重新输入";
+    return active?L"模型设置已变化，请重新打开指令":L"模型设置已变化，请重新输入";
+  }
+  // Bind the outermost packet to this draft's recipient. It must remain
+  // outside the optional paging, long reply and terminal envelopes.
+  bool wrapApi(wstring& packet)const{
+    if(codex||!configured()||!sameProvider()||packet.empty()||packet.size()>wireLimit-apiHeaderLimit||
+       packet.rfind(L"i~A\t",0)==0||packet.rfind(L"i~E",0)==0)return false;
+    wstring header=L"i~A\t"+modelLabel+L"\t";
+    if(!modelSession->empty())header+=*modelSession+L"\t";
+    packet.insert(0,header);
+    return true;
+  }
+  bool deepSeek()const{return !codex&&modelLabel==L"DeepSeek";}
+  bool writingShotEnabled()const{
+    return configured()&&sameProvider()&&
+      setting(codex?L"CodexWritingShot":deepSeek()?L"DeepSeekWritingShot":L"ModelWritingShot");
+  }
+  static constexpr auto deepSeekHeader=L"iD+\t";
+  static constexpr auto apiShotHeader=L"iA+\t";
+  const wchar_t* commandHeader(bool withShot,bool positioned)const{
+    if(!withShot||!configured())return L"i3\t";
+    if(!codex){
+      if(positioned)return deepSeek()?L"iD4+\t":L"iA4+\t";
+      return deepSeek()?deepSeekHeader:apiShotHeader;
+    }
+    return positioned?L"i4+\t":L"i3+\t";
+  }
   bool directInput=false; // Each command starts in pinyin, independent of the host.
   DraftPictures pictures;
   bool choosingPictures=false;
   bool acceptsPictures()const{
-    return active&&codex&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
+    return active&&configured()&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
   }
   RECT addPicture={},removePicture[DraftPictures::limit]={};
   // The AI settings own both preferences. Only the broker reads the terminal.
@@ -165,7 +255,7 @@ struct WritingDraft {
       terminalOffset=clamp(terminalOffset+deltaPx,0,terminalMaxOffset);
   }
   bool terminalControls()const{
-    return terminalContext&&active&&codex&&!nested()&&field==L'd'&&!navigation&&!editPending&&answer.empty();
+    return terminalContext&&active&&configured()&&!nested()&&field==L'd'&&!navigation&&!editPending&&answer.empty();
   }
   bool previewMode()const{return terminalControls()&&terminalMode==1;}
   bool showTerminalPanel()const{
@@ -175,13 +265,14 @@ struct WritingDraft {
     return previewMode()&&terminalExpanded&&!floating&&terminalReady();
   }
   bool applyInputSettings(bool screen,int mode){
-    bool next=screen&&active&&codex&&!navigation&&field!=L'u'&&!omitWindow&&pictures.empty();
+    bool next=screen&&active&&configured()&&!navigation&&field!=L'u'&&!omitWindow&&pictures.empty();
     if(!terminalControls())mode=0;
     if(next==attach&&mode==terminalMode)return false;
     if(mode!=terminalMode)resetTerminal();
     attach=next;terminalMode=mode;return true;
   }
-  wstring terminalSuffix()const{
+  wstring terminalSuffix(bool terminalHost=false)const{
+    if(terminalHost&&!terminalContext&&!codex&&configured())return L"\t@term:0";
     if(!terminalControls()||!terminalMode)return {};
     if(terminalMode==2)return L"\t@term:0";
     return terminalReady()?L"\t@term:1:"+terminalToken:wstring();
@@ -189,6 +280,48 @@ struct WritingDraft {
   CommandEffort effort;
   wchar_t field=L'd'; // TSF purpose only, never the field value or URL
   wstring body,spelling,answer;
+  // This belongs to the submitted draft. The short-lived clipboard, focus
+  // and candidate notices must never replace a generation failure.
+  wstring failure;
+  bool failed()const{return !failure.empty();}
+  static wstring safeFailure(wstring_view reason){
+    constexpr auto hidden=L"后台报告请求失败，详细信息不适合显示，请检查模型设置";
+    const auto first=reason.find_first_not_of(L" 　");
+    if(first==wstring_view::npos)return L"后台报告请求失败，未提供具体原因";
+    reason=reason.substr(first,reason.find_last_not_of(L" 　")-first+1);
+    if(reason.size()>512||!WireText::plain(reason))return hidden;
+    wstring lower(reason);
+    for(auto& c:lower)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
+    for(auto unsafe:{L"://",L"\\",L"bearer ",L"authorization",L"sk-",L"api_key=",L"token=",L"password=",
+                     L"[[",L"{",L"<html",L"exception:",L"stack trace"})
+      if(lower.find(unsafe)!=wstring::npos)return hidden;
+    int run=0;
+    for(auto c:lower){
+      if((c>=L'a'&&c<=L'z')||(c>=L'0'&&c<=L'9')||c==L'_'||c==L'-'||c==L'/'||c==L'+'){
+        if(++run>=32)return hidden;
+      }else run=0;
+    }
+    if(reason.size()<=120)return wstring(reason);
+    return wstring(reason.substr(0,IS_HIGH_SURROGATE(reason[118])?118:119))+L"…";
+  }
+  static wstring replyFailure(int status,const wstring& response,ReplyIssue issue){
+    if(status<0)return replyProblem(issue);
+    if(response.empty()||(response.rfind(L"+\t",0)==0&&response.find_first_not_of(L" \r\n\t　",2)==wstring::npos))
+      return replyProblem(ReplyIssue::Empty);
+    if(response.rfind(L"!\t",0)==0)return safeFailure(wstring_view(response).substr(2));
+    return {};
+  }
+  bool restoreSpelling()const{return !failed()&&answer.empty()&&!spelling.empty();}
+  vector<wstring> failureLines(int width)const{
+    vector<wstring> lines;
+    const size_t count=max(6,(width-52)/15);
+    for(size_t start=0;start<failure.size();){
+      size_t end=snap(failure,start+count);
+      lines.push_back(failure.substr(start,end-start));
+      start=end;
+    }
+    return lines;
+  }
   // These are offsets in the draft only. The opening '<', pending pinyin
   // and the host application's insertion point are not part of this range.
   size_t cursor=wstring::npos,mark=wstring::npos;
@@ -227,19 +360,54 @@ struct WritingDraft {
   // Opaque broker handles. Keep a single preview locally so an unfinished
   // follow-up can be abandoned without destroying the result on screen.
   wstring parent,turn,dialogue;
-  bool asking=false,rejected=false,navigation=false;
+  bool asking=false,rejected=false,navigation=false,browser=false;
   // An edit proposal is never an insertable answer. Keep the exact two
   // values separate from the ordinary composition and its shortcuts.
-  bool editContext=false,editPending=false,editSelection=false,editFailed=false;
+  bool editContext=false,editPending=false,editSelection=false,editFailed=false,editEffect=false;
   wstring editOriginal,editReplacement,editLaunch;
-  bool canReject()const{return !nested()&&!editPending&&codex&&!asking&&!turn.empty()&&!answer.empty();}
+  bool canReject()const{return !nested()&&!editPending&&configured()&&!asking&&!turn.empty()&&!answer.empty();}
   CommandChoices picks;
+  static bool choiceButton(int button){return button>=10&&button<10+CommandChoices::perPage;}
+  // Some address bars report a generic text/search scope. Match the browser
+  // hosts probed by CommandField, and require the broker's address result.
+  static bool browserHost(const wstring& path){
+    auto name=path.substr(path.find_last_of(L"\\/")+1);
+    for(auto host:{L"chrome.exe",L"msedge.exe",L"firefox.exe",L"brave.exe",L"vivaldi.exe",L"opera.exe",
+                   L"arc.exe",L"360chrome.exe",L"qqbrowser.exe",L"slbrowser.exe"})
+      if(!_wcsicmp(name.c_str(),host))return true;
+    return false;
+  }
+  bool addressTarget()const{
+    return field==L'u'||((field==L'd'||field==L's')&&
+      (navigation||(browser&&dialogue.rfind(L"网址 · ",0)==0)));
+  }
+  // Check both boundaries on a clone, without reading the current URL or
+  // moving the host's selection. Only an empty bar or Select All is safe.
+  static bool wholeAddress(ITfRange* range,TfEditCookie ec){
+    ComPtr<ITfRange> probe;
+    LONG before=-1,after=1;
+    return range&&range->Clone(&probe)==S_OK&&probe&&
+      SUCCEEDED(probe->ShiftStart(ec,-1,&before,nullptr))&&!before&&
+      SUCCEEDED(probe->ShiftEnd(ec,1,&after,nullptr))&&!after;
+  }
+  // Only the negotiated, ticket-bound effect list opts in among terminal
+  // replies. A turn ID is optional and grants no edit rights.
+  bool clickToFill()const{return !floating&&supportsChoiceFill();}
+  bool supportsChoiceFill()const{
+    if(!active||parked||nested()||chatOnly||asking||childPending||editPending||
+       picks.scripts||picks.rows.empty()||answer.empty()||
+       !pageRequest.empty()||dialogue.rfind(L"网页链接",0)==0)return false;
+    if(picks.effects)return terminalPreview&&configured()&&field==L'd'&&!navigation&&
+      dialogue.rfind(L"网址",0)!=0&&picks.insertion(answer)!=nullptr;
+    if(terminalPreview||picks.managed())return false;
+    if(navigation||field==L'u'||dialogue.rfind(L"网址",0)==0)
+      return addressTarget()&&dialogue.rfind(L"网址 · ",0)==0&&addressValue(answer);
+    return true;
+  }
   // The broker owns the offered URLs. A receipt only identifies the turn
   // and the exact selected row, even if more rows arrive later.
   static bool addressValue(const wstring& value){
-    size_t host=value.rfind(L"https://",0)==0?8:value.rfind(L"http://",0)==0?7:0;
-    return host&&value.size()>host&&value.find_first_of(L"/?#:@",host)!=host&&
-      value.find_first_of(L" \\")==wstring::npos&&FieldEdit::plain(value);
+    return CommandChoices::addressValue(value);
   }
   static bool turnAt(const wstring& wire,size_t pos){
     return wire.size()>=pos+32&&wire.find_first_not_of(L"0123456789abcdef",pos)>=pos+32;
@@ -376,6 +544,7 @@ struct WritingDraft {
   }
   bool append(const wstring& s){
     if(retainedSize()+s.size()>limit)return false;
+    if(!s.empty()||hasSelection())failure.clear();
     size_t at=rangeStart();
     body.replace(at,rangeEnd()-at,s);
     setCaret(at+s.size());return true;
@@ -427,6 +596,7 @@ struct WritingDraft {
       if(forward)b=adjacent(b,true);
       else a=adjacent(a,false);
     }
+    if(a!=b)failure.clear();
     body.erase(a,b-a);setCaret(a);
   }
   void eraseForward(){erase(true);}
@@ -549,13 +719,14 @@ struct WritingDraft {
   int longWidth=0,longHeight=0,preferredX=-1;
   RECT draftView={};
   bool atWrapEnd=false;
-  static vector<int> editLines(HDC dc,const wstring& value,int width,bool multiline=false,vector<int>* widths=nullptr,int first=0){
+  static vector<int> editLines(HDC dc,const wstring& value,int width,bool multiline=false,vector<int>* widths=nullptr,
+                               int first=0,size_t maxLines=wstring::npos){
     vector<int> ends;
     if(widths){
       widths->resize(value.size());
       fill(widths->begin()+first,widths->end(),0);
     }
-    for(int pos=first,posEnd=int(value.size());pos<posEnd;){
+    for(int pos=first,posEnd=int(value.size());pos<posEnd&&ends.size()<maxLines;){
       int fit=0;SIZE extent={};
       int count=min(posEnd-pos,128);
       if(pos+count<posEnd&&IS_HIGH_SURROGATE(value[pos+count-1]))--count;
@@ -581,6 +752,15 @@ struct WritingDraft {
     // A terminal newline leaves a real, editable blank line.
     if(multiline&&!value.empty()&&(value.back()==L'\r'||value.back()==L'\n'))ends.push_back(int(value.size()));
     return ends;
+  }
+  // A single script can contain 200,000 code units. Keep a small measured
+  // buffer ahead of the viewport and extend it only as the user scrolls.
+  void scriptLines(HDC dc,const wstring& value,int width,int line,int span,vector<int>& ends)const{
+    if(int(ends.size())>=max(0,offset)/line+span/line+8)return;
+    int first=ends.empty()?0:ends.back();
+    if(first>=int(value.size()))return;
+    auto more=editLines(dc,value,width,false,nullptr,first,64);
+    ends.insert(ends.end(),more.begin(),more.end());
   }
   // Repainting the mascot or scrolling must not rebuild a large pasted
   // draft. After an edit, keep all complete rows before the first change.
@@ -613,11 +793,13 @@ struct WritingDraft {
   }
   // Long replacements and scalar terminal commands are read-only. Cache
   // their display offsets independently of the editable draft's caret.
-  const vector<int>& previewLines(HDC dc,const wstring& value,int width,int line){
+  const vector<int>& previewLines(HDC dc,const wstring& value,int width,int line,int scriptSpan=0){
     if(previewWidth!=width||previewHeight!=line||previewText!=value||previewEnds.empty()){
-      previewEnds=editLines(dc,value,width,true);
+      previewEnds.clear();
       previewText=value;previewWidth=width;previewHeight=line;
     }
+    if(scriptSpan>0)scriptLines(dc,value,width,line,scriptSpan,previewEnds);
+    else if(previewEnds.empty()||previewEnds.back()!=int(value.size()))previewEnds=editLines(dc,value,width,true);
     return previewEnds;
   }
   // Display offsets include the leading '<'. A soft wrap shares one text
@@ -697,8 +879,9 @@ struct WritingDraft {
       return clamp(122+lines*25+(editReplacement.empty()?0:24),164,362);
     }
     const bool pages=canMakePage();
-    int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!picks.described()?companionHeight:0);
-    if(!picks.rows.empty())return extra+94+36*picks.visible()+(picks.paged()?pagerHeight:0)+
+    int extra=(canReject()?36:0)+(pages?pageRow:0)+(talk&&!failed()&&!picks.described()?companionHeight:0);
+    if(failed())extra+=32+20*int(failureLines(MulDiv(width,96,dpi)).size());
+    if(!picks.rows.empty())return extra+94+36*picks.visible()+(picks.paged()?pagerHeight:0)+(picks.effects?26:0)+
       (picks.scripts||picks.managed()?146:picks.preview()?84:0)+(picks.described()?introHeight:0);
     if(answer.empty()){
       if(showTerminalPanel())extra+=terminalInfoRow+(showTerminalText()?terminalPanel:0);
@@ -737,7 +920,7 @@ struct WritingDraft {
     RECT view={px(22),px(54),px(width-29),px(height-60)};
     const int left=px(83),line=px(25),gap=px(24),span=max(1,int(view.bottom-view.top));
     const auto before=editLines(dc,editOriginal,view.right-left);
-    const auto& after=previewLines(dc,editReplacement,view.right-left,line);
+    const auto& after=previewLines(dc,editReplacement,view.right-left,line,editEffect?span:0);
     int content=int(before.size()+after.size())*line+(removing?0:gap);
     maxOffset=max(0,content-span);offset=clamp(offset,0,maxOffset);step=max(line,span-line);
     int saved=SaveDC(dc);
@@ -939,7 +1122,7 @@ struct WritingDraft {
     // Allocate the other controls from the right so their hit areas never overlap.
     const bool iconOnly=width<448,shortModel=width<375;
     const int settingsRight=width-42,settingsLeft=settingsRight-(iconOnly?30:56);
-    const int modelRight=settingsLeft-8,modelLeft=modelRight-(chooseEffort?(shortModel?62:98):(shortModel?52:76));
+    const int modelRight=settingsLeft-8,modelLeft=modelRight-(chooseEffort?(shortModel?62:98):(shortModel&&codex?52:76));
     const int titleEnd=modelLeft-8;
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
@@ -950,9 +1133,9 @@ struct WritingDraft {
         canvas.panel({px(99),px(8),px(right),px(34)},px(9),skin.soft(0xF6E9D6));
         text(level+(replacing?L" · 替换选区":L" · 插入文字"),99,8,right,26,12,accent,600,true);
       }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
-    }else text(picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
+    }else text(picks.effects?L"选择特效":picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
-    const bool offer=!nested()&&codex&&!navigation&&field!=L'u'&&!waiting&&titleEnd>=(ready?206:160)&&
+    const bool offer=!nested()&&configured()&&!navigation&&field!=L'u'&&!waiting&&titleEnd>=(ready?206:160)&&
                      (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
     if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&titleEnd>=150){
       int x=109,r=offer?150:min(191,titleEnd);
@@ -978,8 +1161,20 @@ struct WritingDraft {
     if(chooseEffort){
       text(wstring(shortModel?L"":L"Codex  ")+CommandEffort::label(effort.choice),modelLeft+2,8,modelRight-16,26,12,green,600,true);
       text(effort.expanded?L"\uE70E":L"\uE70D",modelRight-17,8,modelRight-3,26,10,green,500,true,L"Segoe MDL2 Assets");
-    }else text(codex?(shortModel?L"Codex":L"Codex 云端"):L"本机千问",modelLeft,8,modelRight,26,12,green,600,true);
+    }else text(codex?(shortModel?L"Codex":L"Codex 云端"):modelLabel,modelLeft,8,modelRight,26,12,green,600,true);
     int top=44,base=height-50;
+    if(failed()&&!waiting){
+      const auto lines=failureLines(width);
+      const int count=min(int(lines.size()),max(1,(base-top-80)/20));
+      const int panelHeight=28+20*count;
+      const auto red=skin.errorText(RGB(155,53,31));
+      canvas.panel({px(12),px(top),px(width-12),px(top+panelHeight)},px(9),skin.soft(0xFFF0E9));
+      text(L"请求失败",22,top+3,width-22,21,14,red,700);
+      for(int i=0;i<count;++i)
+        text(i+1==count&&count<int(lines.size())?lines[i]+L"…":lines[i],
+             22,top+24+20*i,width-22,20,13,red,500);
+      top+=panelHeight+4;
+    }
     // Paint a disclosure row inside the no-activate card. A native popup
     // menu would steal the host editor's focus in some TSF applications.
     if(chooseEffort&&effort.expanded){
@@ -1091,7 +1286,11 @@ struct WritingDraft {
       }
     }
     // On short monitors, reserve all five number targets before the preview.
-    const int rowStep=(pages||picks.paged())&&slotsShown?clamp((base-top)/slotsShown,10,36):36;
+    if(picks.effects){
+      text(floating?L"当前仅预览，请回原终端填入":L"单击填入启动命令，不自动执行",12,top,width-12,26,13,accent,600,true);
+      top+=26;
+    }
+    const int rowStep=(pages||picks.paged()||picks.effects)&&slotsShown?clamp((base-top)/slotsShown,10,36):36;
     const int rowHeight=rowStep-(rowStep<18?1:2),badge=min(22,rowHeight),badgeTop=(rowHeight-badge)/2;
     auto checkbox=[&](int index,const wstring& url,int y,int h){
       if(index>=maxSites||!addressValue(url))return;
@@ -1116,9 +1315,9 @@ struct WritingDraft {
       }
       canvas.panel({px(num),px(y+badgeTop),px(num+22),px(y+badgeTop+badge)},px(7),chosen?skin.accent(0xA64B20):skin.soft(0xF5E5D2));
       text(to_wstring(i+1),num,y+badgeTop,num+22,badge,13,chosen?skin.onAccent():accent,600,true);
-      if(picks.scripts){
-        text(row.label.empty()?L"命令 "+to_wstring(i+1):row.label,51,y,width-123,34,15,ink,chosen?600:400);
-        text(L"JS · "+to_wstring(row.value.size())+L" 字符",width-118,y,width-18,34,12,muted,500,true);
+      if(picks.scripts||picks.effects){
+        text(row.label.empty()?L"命令 "+to_wstring(i+1):row.label,51,y,width-123,rowHeight,15,ink,chosen?600:400);
+        text((picks.effects?L"":L"JS · ")+to_wstring(row.value.size())+L" 字符",width-118,y,width-18,rowHeight,12,muted,500,true);
         continue;
       }
       int x=num+32;
@@ -1156,7 +1355,7 @@ struct WritingDraft {
       bubble(84,y,width-12,h);
       canvas.panel({px(95),px(y+6),px(154),px(y+28)},px(7),skin.soft(0xFCEBD1));
       text(to_wstring(picks.slot()+1)+L"  简介",95,y+6,154,22,13,accent,600,true);
-      if(voice.enabled)text(voice.line,164,y+5,width-22,24,13,muted,400);
+      if(voice.enabled&&!failed())text(voice.line,164,y+5,width-22,24,13,muted,400);
       auto face=font(14,400);auto old=SelectObject(dc,face);
       SetTextColor(dc,ink);
       const auto& description=!row.intro.empty()?row.intro:!row.label.empty()?row.label:picks.scripts&&!nested()?wstring(L"仅填入 Console，不会自动执行。"):row.value;
@@ -1167,7 +1366,7 @@ struct WritingDraft {
       DrawTextW(dc,description.c_str(),-1,&area,flags|DT_END_ELLIPSIS);
       SelectObject(dc,old);DeleteObject(face);
       top+=introHeight;
-    }else if(!picks.described()&&voice.enabled&&base-top>=companionHeight-5+(picks.rows.empty()||picks.preview()?48:0)){
+    }else if(!failed()&&!picks.described()&&voice.enabled&&base-top>=companionHeight-5+(picks.rows.empty()||picks.preview()?48:0)){
       base-=companionHeight;
       companion(15,base+6,46);
       int right=min(width-12,98+14*int(wcslen(voice.line)));
@@ -1175,7 +1374,7 @@ struct WritingDraft {
       text(voice.line,84,base+12,right-9,34,14,ink,400);
     }
     bool empty=body.empty()&&spelling.empty();
-    if(picks.rows.empty()||(picks.preview()&&((!pages&&!picks.paged())||base-top>=42))){
+    if(picks.rows.empty()||(picks.preview()&&((!pages&&!picks.paged()&&!picks.effects)||base-top>=42))){
       canvas.panel({px(12),px(top),px(width-12),px(base)},px(9),skin.border(0xF2E1CA));
       canvas.panel({px(13),px(top+1),px(width-13),px(base-1)},px(8),skin.paper(0xFFFEFB));
       RECT viewport={px(24),px(top+10),px(width-29),px(base-10)};
@@ -1198,11 +1397,12 @@ struct WritingDraft {
         SetDCBrushColor(dc,accent);
         FillRect(dc,&bar,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
       };
-      const bool cached=ready&&(((terminalPreview||answer.size()>512)&&picks.rows.empty())||picks.managed());
-      if(cached||picks.scripts||(draft&&!empty)){
-        auto face=picks.scripts?CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas"):font(16,400);
+      const bool cached=ready&&!picks.effects&&(((terminalPreview||answer.size()>512)&&picks.rows.empty())||picks.managed());
+      const bool mono=picks.scripts||picks.effects;
+      if(cached||mono||(draft&&!empty)){
+        auto face=mono?CreateFontW(-px(15),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas"):font(16,400);
         auto old=SelectObject(dc,face);SetTextColor(dc,skin.dark()?ink:RGB(57,56,65));
-        int line=max(1,px(picks.scripts?20:22)),wrap=viewport.right-viewport.left-(draft?stroke:0);
+        int line=max(1,px(mono?20:22)),wrap=viewport.right-viewport.left-(draft?stroke:0);
         if(draft){
           measureDraft(dc,wrap,line,waiting,editable);
           SetTextColor(dc,ink);
@@ -1210,10 +1410,12 @@ struct WritingDraft {
           SetTextColor(dc,ink);
         }else{
           auto& row=picks.rows[picks.current];
-          if(row.ends.empty()||row.wrapWidth!=wrap||row.lineHeight!=line){
-            row.ends=editLines(dc,row.value,wrap);
+          if(row.wrapWidth!=wrap||row.lineHeight!=line){
+            row.ends.clear();
             row.wrapWidth=wrap;row.lineHeight=line;
           }
+          if(picks.effects)scriptLines(dc,row.value,wrap,line,span,row.ends);
+          else if(row.ends.empty())row.ends=editLines(dc,row.value,wrap);
         }
         const auto& ends=draft?longEnds:cached?previewLines(dc,answer,wrap,line):picks.rows[picks.current].ends;
         const auto& value=draft?longPreview:cached?answer:picks.rows[picks.current].value;
@@ -1286,7 +1488,7 @@ struct WritingDraft {
     copyBox=back=action={};
     auto key=[&](Shortcut id){return shortcuts.label(id);};
     auto esc=key(Shortcut::Cancel),generate=key(Shortcut::Generate),enter=key(Shortcut::DraftEnter);
-    wstring hint=key(Shortcut::Confirm)+L"选字   "+(codex?key(Shortcut::Complete)+L" 文字补全   ":L"")+key(Shortcut::Paste)+L" 粘贴";
+    wstring hint=key(Shortcut::Confirm)+L"选字   "+key(Shortcut::Complete)+L" 文字补全   "+key(Shortcut::Paste)+L" 粘贴";
     if(ready){
       hint=esc+L" 取消";
       if(maxOffset)hint=key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 滚动   "+hint;
@@ -1297,7 +1499,10 @@ struct WritingDraft {
         auto slots=shortcuts.picks(unsigned(slotsShown));
         if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.slot()));
         if(nested())hint=slots+L" 选择   "+esc+L" 返回上层";
+        else if(picks.effects)hint=floating?slots+L" 预览":slots+L" 预览 · "+enter+L" 填入";
         else if(picks.managed())hint=slots+L" 选择 · 仅填启动命令";
+        else if(clickToFill()&&addressTarget())hint=width<430?L"点选仅填入":L"单击填入，不自动打开";
+        else if(clickToFill())hint=L"单击填入 · "+slots+L" 预览";
         else hint=picks.scripts?slots+L" 选择 · 仅填入，不执行":slots+L" 选择   "+key(Shortcut::Up)+L" "+key(Shortcut::Down)+L" 切换";
       }
     }else if(nested()){
@@ -1310,20 +1515,20 @@ struct WritingDraft {
       }
       hint+=L"   "+esc+L" 取消并返回上层";
     }else if(waiting){
-      hint=field==L'u'?L"正在查找并核对网址…":terminalControls()?L"Codex 正在处理终端指令…":
-        attach?L"Codex 正在结合窗口截图处理…":codex?L"Codex 正在处理指令…":L"千问正在处理指令…";
+      hint=field==L'u'?L"正在查找并核对网址…":terminalControls()?modelLabel+L" 正在处理终端指令…":
+        attach?modelLabel+L" 正在结合窗口截图处理…":modelLabel+L" 正在处理指令…";
     }else{
       if(attach)hint=L"生成时发送完整窗口截图和应用名   "+esc+L" 取消";
       if(codex&&!body.empty())hint=attach?L"发送整窗截图 · 固定任务可查项目和 Git":L"仅文字 · 固定任务可查项目和 Git   "+esc+L" 取消";
-      if(field==L'u')hint=L"仅文字 · 查找网页，确认后填入";
+      if(field==L'u')hint=L"查找网址 · 点选填入，不自动打开";
       if(following())hint=(previous.asking?L"回答后按 "+generate:wstring(L"继续追问"))+(attach?L" · 附新截图   ":L" · 仅文字   ")+esc+L" 返回";
       if(following()&&rejected)hint=generate+(attach?L" 附新截图继续   ":L" 继续   ")+esc+L" 返回原选项";
       if(chatOnly)hint=attach?L"附整窗截图 · 仅聊天，不上屏":L"仅文字 · 仅聊天，不上屏";
-      if(codex&&editContext&&!chatOnly&&!navigation)
+      if(editContext&&!chatOnly&&!navigation)
         hint=attach?L"可附选区或光标前文字及整窗截图":L"可附选区或光标前文字";
     }
     int y=height-42;
-    if(floating&&(!ready||dialogue.empty()||nested()))
+    if(floating&&!failed()&&(!ready||dialogue.empty()||nested()))
       hint=waiting?L"后台生成中 · 可切换软件":!ready?L"草稿已保留 · 回原窗口继续":nested()?L"回原窗口后可填回上层":L"可拖动标题栏 · 回原窗口上屏";
     if(!nested()&&navigation&&!ready&&waiting)
       hint=previous.changingSites?L"正在换一批 · 已选 "+to_wstring(selection.size())+L" 个网址":L"地址栏 · 仅文字 · 正在查找并核对网址…";
@@ -1350,10 +1555,30 @@ struct WritingDraft {
     if(ready||(floating&&!waiting&&!empty)){
       copyBox={px(left-63),px(y),px(left),px(y+33)};
       canvas.panel(copyBox,px(9),skin.soft(0xF6E9D6));
-      text(picks.managed()?L"复制命令":L"复制",left-63,y,left,33,13,accent,600,true);
+      text(picks.effects?L"复制脚本":picks.managed()?L"复制命令":L"复制",left-63,y,left,33,13,accent,600,true);
       left-=70;
     }
-    if(waiting&&effort.running&&!effort.progress.empty()){
+    int start=15;
+    if(acceptsPictures()&&!waiting&&pictures.items.size()<DraftPictures::limit){
+      addPicture={px(12),px(y),px(82),px(y+33)};
+      canvas.panel(addPicture,px(9),skin.soft(0xF6E9D6));
+      text(L"＋ 图片",12,y,82,33,13,accent,600,true);
+      start=90;
+    }
+    if(failed()&&!waiting){
+      text(!notice.empty()?notice:floating?L"回原窗口后可重试":ready?L"已保留原结果":L"可修改指令后重试",start,y,left,33,12,muted);
+    }else if(waiting&&!codex&&!effort.progress.empty()){
+      text(effort.progress,start,y,left,33,12,accent,600);
+    }else if(deepSeek()&&((attach&&!previewMode())||(!pictures.empty()&&(!previewMode()||terminalReady()||waiting)))&&
+             !ready&&!floating&&notice.empty()){
+      wstring scope=!pictures.empty()?waiting?L"正在处理所附图片":terminalReady()?L"发送预览文本和所附图片":
+        to_wstring(pictures.items.size())+L" 张图片 · 不截窗口":
+        waiting?L"正在处理整窗截图":nested()&&replacing?L"附上层选区和整窗截图":
+        nested()&&hasParentText?L"附上层前后文和整窗截图":terminalControls()&&terminalMode==0?L"按需读终端 · 可附整窗截图":
+        editContext&&!chatOnly&&!terminalControls()?L"可附前文或选区及整窗截图":L"提交时发送整窗截图";
+      text(scope,start,y-1,left,18,12,accent,600);
+      text(left-start<180?L"Flash 识图→Pro · 2 次调用":L"Flash 识图 → Pro 回答 · 2 次调用",start,y+17,left,16,11,muted,500);
+    }else if(waiting&&effort.running&&!effort.progress.empty()){
       // Keep the stop button fixed, even on the compact 375-DIP card.
       text(effort.progress,15,y-1,left,18,12,accent,600);
       text(effort.status(),15,y+17,left,16,11,muted,500);
@@ -1363,14 +1588,7 @@ struct WritingDraft {
       else timing+=L" · 补充中";
       text(timing,15,y,left,33,12,accent,600);
     }else{
-      int start=15;
       if(acceptsPictures()&&!waiting){
-        if(pictures.items.size()<DraftPictures::limit){
-          addPicture={px(12),px(y),px(82),px(y+33)};
-          canvas.panel(addPicture,px(9),skin.soft(0xF6E9D6));
-          text(L"＋ 图片",12,y,82,33,13,accent,600,true);
-          start=90;
-        }
         if(!pictures.empty()&&!floating)
           hint=to_wstring(pictures.items.size())+(attach?L" 张图片和整窗截图 · 生成时发送":L" 张图片 · 不截窗口 · 生成时发送");
         else if(empty&&!following()&&!floating&&!chatOnly)
@@ -1386,7 +1604,12 @@ struct WritingDraft {
         else if(terminalMode==2)hint=attach?L"将附整窗截图":L"仅文字";
         else hint=attach?L"按需读终端 · 可能附整窗截图":L"按需读终端 · 不截窗口";
       }
-      if(directInput&&!waiting&&!ready&&!floating&&!terminalControls())hint=L"英文直输 · "+key(Shortcut::Language)+L" 切换拼音";
+      if(directInput&&!waiting&&!ready&&!floating&&!terminalControls()&&!attach&&pictures.empty()&&!editContext)
+        hint=L"英文直输 · "+key(Shortcut::Language)+L" 切换拼音";
+      if(!configured()&&!waiting&&!ready&&!floating)
+        hint=apiConfigured?connectionNotice():L"请在设置中连接所选模型";
+      else if(!codex&&!deepSeek()&&!pictures.empty()&&!waiting&&!ready&&!floating&&!terminalControls())
+        hint=to_wstring(pictures.items.size())+L" 张图片 · 模型需支持识图";
       text(notice.empty()?hint:notice,start,y,left,33,12,notice.empty()?muted:accent);
     }
   }

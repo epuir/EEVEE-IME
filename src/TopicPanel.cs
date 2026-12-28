@@ -88,12 +88,13 @@ namespace EeveeIme {
     }
     void DrawTopics(TaskBook.State s){
       bool enabled=s.Topics&&s.CodexSummary;
+      Get<CheckBox>("TopicEnabled").Content="用 "+profile.Name()+" 自动归类话题";
       Get<CheckBox>("TopicEnabled").IsChecked=enabled;
       Get<CheckBox>("TopicAll").IsChecked=s.AllApps;
       Get<CheckBox>("TopicRelated").IsEnabled=enabled;
       Get<CheckBox>("TopicRelated").IsChecked=s.ShareRelated;
       Show("TopicBody",enabled);
-      bool all=enabled&&s.AllApps;
+      bool all=enabled&&taskBook.ContextReady&&s.AllApps;
       Label("WorkAppsTitle").Text=all?"可查询项目的软件":"允许使用的软件";
       Label("WorkAppsHelp").Text=all?"仅勾选的软件可查询项目。其他软件仍可参与话题归类。":
         "任务记忆和项目查询仅在勾选的软件中生效。取消勾选会保留已有记录。";
@@ -104,7 +105,7 @@ namespace EeveeIme {
       }
       if(!enabled)return;
       var last=s.Items.Find(t=>t.Id==s.Latest);
-      Label("TopicNow").Text=!s.Enabled?"话题记忆已暂停":last==null?"等待新话题":"最近话题 · "+last.Title;
+      Label("TopicNow").Text=!s.Enabled?"话题记忆已暂停":!taskBook.ContextReady?"当前模型未获工作空间授权，自动归类已暂停":last==null?"等待新话题":"最近话题 · "+last.Title;
       var picker=Get<ComboBox>("TopicPicker");
       if(!picker.IsDropDownOpen){
         var now=DateTime.UtcNow.Ticks;

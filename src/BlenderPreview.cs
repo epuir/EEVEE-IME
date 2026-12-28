@@ -52,7 +52,7 @@ namespace EeveeIme {
 
     internal static Window Create(Draft draft,Func<string,Task<string>> insert,
       Func<Draft,string,CancellationToken,Task<Draft>> fix,Action<Draft> changed=null,Action<string> copyText=null,
-      Draft initial=null){
+      Draft initial=null,string provider="当前模型"){
       if(string.IsNullOrWhiteSpace(draft?.Code))throw new ArgumentException(nameof(draft));
       if(copyText==null)copyText=Clipboard.SetText;
       var work=SystemParameters.WorkArea;
@@ -118,7 +118,7 @@ namespace EeveeIme {
       Place(footer,Dock.Bottom);
       var repair=new StackPanel{Visibility=Visibility.Collapsed};
       footer.Children.Add(repair);
-      var disclosure=Label("粘贴 Blender 报错或补充要求。修复会将当前脚本、校验信息和补充内容发送给 Codex。",13,SkinUI.Ink);
+      var disclosure=Label("粘贴 Blender 报错或补充要求。修复会将当前脚本、校验信息和补充内容发送给 "+provider+"。",13,SkinUI.Ink);
       disclosure.TextWrapping=TextWrapping.Wrap;repair.Children.Add(disclosure);
       var row=new DockPanel{Margin=new Thickness(0,7,0,8)};
       repair.Children.Add(row);

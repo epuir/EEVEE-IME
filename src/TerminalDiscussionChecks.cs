@@ -34,7 +34,7 @@ namespace EeveeIme {
               !input.Contains(source.Id)&&!input.Contains("other-private-script"),"Discussion: selected code and conversation only");
             return reply==null?slow.Task:Task.FromResult(reply);
           };
-          return new RevisionClient(model,()=>true,TerminalCommand.Limit,0);
+          return new RevisionClient(model,ModelProfile.Preset(ModelProfile.CodexId),()=>true,TerminalCommand.Limit,0);
         };
         var snow=EffectPlan.Parse("start snow pile=on","CMD",hub.Snapshot());
         Assert(hub.Apply(snow)==null&&hub.RecordPrograms(new[]{source,EffectRecord.Program(shell,"Write-Output 'other-private-script'","其他任务")})==null,

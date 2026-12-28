@@ -23,3 +23,5 @@
 .env.*
 ai-v2.json
 phrases.json
+**/connections/profiles.dat
+**/connections/profiles.lock

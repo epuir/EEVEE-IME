@@ -52,10 +52,10 @@ namespace EeveeIme {
       int start=text.IndexOf(Begin,StringComparison.OrdinalIgnoreCase);
       return (start<0?text:text.Substring(0,start)).Trim();
     }
-    static InvalidOperationException Invalid()=>new InvalidOperationException("未取得一个完整的新版本，请让 Codex 重新生成完整任务。");
+    static InvalidOperationException Invalid()=>new InvalidOperationException("未取得一个完整的新版本，请重新生成完整任务。");
 
     internal static async Task<EffectRecord> Parse(string response,EffectRecord basis,int limit,Func<bool> current,
-        Func<string,string,CancellationToken,Task<string>> repair,Action<string> status,CancellationToken ct){
+        Func<string,string,CancellationToken,Task<string>> repair,Action<string> status,CancellationToken ct,EffectReview effect=null,int repairMs=TerminalValidation.RepairMs){
       void Guard(){
         ct.ThrowIfCancellationRequested();
         if(!current())throw new InvalidOperationException(CodexText.Changed);
@@ -99,7 +99,7 @@ namespace EeveeIme {
       CheckFormat(body);
       string command=await TerminalValidation.Preview(host,body,current,repair??((r,t,c)=>Task.FromResult("NONE")),
         label=>status?.Invoke(label),TerminalValidation.CheckMs,ct,cap,requireCheck:host!="CMD",
-        repairBudget:TerminalValidation.RepairMs,progress:status).ConfigureAwait(false);
+        repairBudget:repairMs,progress:status,effect:effect??EffectReview.For("",prior:basis.Script?basis.SavedBody??basis.Command:null)).ConfigureAwait(false);
       Guard();
       if(command!=body)CheckFormat(command);
       if(HasPanel(basis)&&!ScriptPanel.Marked(command))

@@ -97,12 +97,12 @@ namespace EeveeIme {
     internal ResearchWindow TestPageWindow(string id,string selection=null)=>pageWindows.TryGetValue(PageWindowKey(id,selection),out var view)?view:null;
 #endif
     internal bool CanBuildPage(string id,string appName,string owner)=>
-      !closing&&profile.Codex()&&taskBook.Dialogues.PageQuestion(id,appName,owner)!=null;
+      !closing&&profile.Configured&&taskBook.Dialogues.PageQuestion(id,appName,owner)!=null;
     internal string StartPage(string id,string appName,string owner,string selection=null){
       var writer=profile;
       var log=taskBook.Dialogues;
       string topic=log.PageQuestion(id,appName,owner);
-      if(closing||!writer.Codex()||topic==null)return "!\t请在普通浏览器地址栏重新发起公开查询";
+      if(closing||!writer.Configured||topic==null)return "!\t请在普通浏览器地址栏重新发起公开查询";
       // Freeze the displayed list. A later batch cannot broaden a selection.
       PageCandidate[] Options()=>selection==null?log.PageOptions(id,appName,owner):log.ChosenPages(id,appName,owner,selection);
       var options=Options();
@@ -124,18 +124,20 @@ namespace EeveeIme {
         if(!Current())throw new InvalidOperationException(CodexText.Changed);
         var search=PublicSearch.ForPage(topic,selected);
         if(search==null)throw new InvalidOperationException("请先用公开的主题重新查询");
-        using(var codex=new CodexText()){
+        string raw;
+        var summaries=new HashSet<string>(StringComparer.Ordinal);
+        if(writer.Codex()&&selected.Length==0)using(var codex=new CodexText()){
 #if CHECK
           codex.TestTransport=PageTestTransport;
 #endif
-          var raw=await codex.Generate("","",null,ct,canSend:Current,search:search).ConfigureAwait(false);
-          ct.ThrowIfCancellationRequested();
-          var document=ResearchDocument.Parse(raw,search.PageSource,DateTime.Now,selected.Length==0?null:selected);
-          if(document==null&&selected.Length>0)
-            throw new InvalidOperationException("没有核对到所选网页的可用内容，未生成文件。请重新选择，或按原问题搜索。");
-          if(document==null||document.SourceCount==0)throw new InvalidOperationException("没找到能核对来源的内容，未保存网页。可以缩小范围后再试。");
-          return ResearchPage.Save(folder,document,Current,ct);
-        }
+          raw=await codex.Generate("","",null,ct,canSend:Current,search:search).ConfigureAwait(false);
+        }else raw=await service.Research(writer,search,topic,selected,Current,ct,summaries).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        var document=ResearchDocument.Parse(raw,search.PageSource,DateTime.Now,selected.Length==0?null:selected,summaries);
+        if(document==null&&selected.Length>0)
+          throw new InvalidOperationException("没有核对到所选网页的可用内容，未生成文件。请重新选择，或按原问题搜索。");
+        if(document==null||document.SourceCount==0)throw new InvalidOperationException("没找到能核对来源的内容，未保存网页。可以缩小范围后再试。");
+        return ResearchPage.Save(folder,document,Current,ct);
       }
       try{
         var window=new ResearchWindow(topic,options,Build);

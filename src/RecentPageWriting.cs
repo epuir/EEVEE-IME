@@ -18,7 +18,7 @@ namespace EeveeIme {
       !Regex.IsMatch(prompt,@"(?:不|别|勿|无需|免|省略|去掉|删掉|移除|禁止)(?:要|用|必|需)?(?:再|附上|加上|带上|包含|提供|保留|带|附|放|加|发|贴|写|给|显示|出现)?(?:原)?(?:链接|网址)|只要(?:文字|文案|正文)|纯文字")&&
       Regex.IsMatch(prompt,@"安利|推荐|分享|种草|推广|转发|发给|附上|带上|链接|网址");
     async Task<string> DraftRecentPage(ModelProfile writer,string prompt,CancellationToken ct,int level){
-      if(!writer.Codex()||!RecentPages.Enabled)return "!\t请在大模型设置中启用 Codex 和网页短期记忆";
+      if(!writer.ContextEnabled||!RecentPages.Enabled)return "!\t请在大模型设置中允许当前模型使用上下文，并开启网页短期记忆";
       bool prior=RecentPagePolicy.Previous(prompt);
       var page=RecentPages.Get(prior);
       if(page==null)return prior?"!\t10 分钟内没有可引用的上一页，请先浏览两篇公开网页":

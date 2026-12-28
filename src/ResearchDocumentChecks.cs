@@ -1,5 +1,6 @@
 #if CHECK
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Web.Script.Serialization;
 
@@ -52,8 +53,10 @@ namespace EeveeIme {
         "Research page: topic search stays separate from merging");
 
       string missing=ExamplePageUrl+"/unverified",unused=ExamplePageUrl+"/extra",outside=ExamplePageUrl+"/other";
+      string unusedSummary=ExamplePageUrl+"/brief";
       var chosen=new[]{new PageCandidate(attack,ExamplePageUrl,"候选简介不作证据"),new PageCandidate("同站另一篇",second),
-        new PageCandidate("未用文章",unused),new PageCandidate("待核文章",missing),new PageCandidate("重复文章",second),
+        new PageCandidate("未用文章",unused),new PageCandidate("未用摘要",unusedSummary),
+        new PageCandidate("待核文章",missing),new PageCandidate("重复文章",second),
         new PageCandidate("危险链接",ExamplePageUrl+"?%74oken=123"),null};
       var merge=json.Serialize(new{title="原文合并",summary=new[]{
           new{text="共同点",urls=new[]{second,ExamplePageUrl,second}},new{text="不可信摘要",urls=new[]{missing}},
@@ -62,11 +65,25 @@ namespace EeveeIme {
         sections=new[]{new{heading="差异",text="可核对的部分",urls},
           new{heading="越界段落",text="不可采用",urls=new[]{ExamplePageUrl,missing}}},
         gaps=new[]{"同站另一篇仅见检索摘要",outside},sources=new[]{outside}});
-      var report=ResearchDocument.Parse(merge,u=>u!=missing,now,chosen);
-      Assert(report?.SelectedCount==4&&report.SourceCount==2&&report.UsedCount==2&&
-        new[]{"已选 4 篇 · 引用 2 篇","原文对照","共同点","差异","同站另一篇仅见检索摘要","引用 2 次","引用 1 次",
-          "href='#s2'","?a=1&amp;b=2","&lt;script&gt;","未采用","未核实","href='"+unused+"'","href='"+missing+"'"}
+      // Unavailable and unselected URLs in a summary set must grant no authority.
+      var summaries=new HashSet<string>(StringComparer.OrdinalIgnoreCase){second,unusedSummary,missing,outside,unused.ToUpperInvariant()};
+      var report=ResearchDocument.Parse(merge,u=>u!=missing,now,chosen,summaries);
+      Assert(report?.SelectedCount==5&&report.SourceCount==2&&report.UsedCount==2&&
+        new[]{"已选 5 篇 · 引用 2 篇","原文对照","共同点","差异","同站另一篇仅见检索摘要","引用 2 次","引用 1 次",
+          "href='#s2'","?a=1&amp;b=2","&lt;script&gt;","default-src 'none'","style-src 'sha256-","script-src 'sha256-"}
           .All(report.Html.Contains),"Research merge: compare selected pages, count only distinct accepted citations and link uncited originals");
+      bool Marked(string url,string badge){
+        int start=report.Html.IndexOf("href='"+System.Net.WebUtility.HtmlEncode(url)+"'",StringComparison.Ordinal);
+        int end=start<0?-1:report.Html.IndexOf("</a>",start,StringComparison.Ordinal);
+        return end>start&&report.Html.Substring(start,end-start).Contains(">"+badge+"</span>");
+      }
+      Assert(Marked(ExamplePageUrl,"正文摘录 · 引用 2 次")&&Marked(second,"已有检索摘要 · 引用 1 次")&&
+        Marked(unused,"正文摘录 · 未引用")&&Marked(unusedSummary,"已有检索摘要 · 未引用")&&
+        Marked(missing,"未获得可用资料"),
+        "Research merge: exact evidence type and citation status per selected link, including uncited and unavailable pages");
+      var original=ResearchDocument.Parse(ExamplePageJson,u=>true,now,chosen);
+      Assert(original?.UsedCount==1&&original.Html.Contains("正文摘录 · 引用 4 次")&&!original.Html.Contains("已有检索摘要"),
+        "Research merge: verified selections default to excerpts when no summary set is provided");
       Assert(new[]{outside,"越界","混合依据","不可信摘要","重复文章","危险链接","候选简介","<img","<script>","<table>","id='s3'"}
           .All(s=>!report.Html.Contains(s))&&report.Html.IndexOf(unused,StringComparison.Ordinal)>report.Html.IndexOf("</ol>",StringComparison.Ordinal)&&
           report.Html.IndexOf(missing,StringComparison.Ordinal)>report.Html.IndexOf("</ol>",StringComparison.Ordinal),
@@ -74,7 +91,7 @@ namespace EeveeIme {
       Assert(ResearchDocument.Parse(ExamplePageJson,u=>true,now,Array.Empty<PageCandidate>())==null&&
         ResearchDocument.Parse(ExamplePageJson,u=>true,now,new[]{chosen[1]})==null&&
         ResearchDocument.Parse(ExamplePageJson,u=>u!=ExamplePageUrl,now,chosen)==null&&
-        ResearchDocument.Parse(merge,u=>false,now,chosen)==null,
+        ResearchDocument.Parse(merge,u=>false,now,chosen,summaries)==null,
         "Research merge: an empty selection, a same-host match or a selected URL alone cannot authorize any claim");
     }
   }

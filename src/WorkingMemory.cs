@@ -145,7 +145,7 @@ namespace EeveeIme {
     internal WorkView WorkSnapshot(string preferredId=null){
       lock(sync){
         ExpireWork();
-        var view=new WorkView{Enabled=!state.WorkPaused,Available=!closed&&state.Enabled&&!unreadable,Cloud=state.CodexSummary};
+        var view=new WorkView{Enabled=!state.WorkPaused,Available=!closed&&state.Enabled&&!unreadable,Cloud=CanSummarize};
         view.Tasks=state.Items.Where(t=>!Archived(t,WorkNow().Ticks)).Select(t=>new Entry{Id=t.Id,Title=t.Title}).ToArray();
         string[] order={preferredId,manualTopic,state.Pinned&&state.Latest==null?state.Active:null,
           work.LastOrDefault()?.TaskId,state.Latest,state.Active};

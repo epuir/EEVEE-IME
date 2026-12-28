@@ -403,10 +403,15 @@ namespace EeveeIme {
         Assert((await Probe("powershell.exe")).EndsWith("\t"+power),"Terminal: untagged command remains byte-for-byte intact");
         foreach(var bad in new[]{cmd+new string('x',TerminalCommand.CmdLine+1-cmd.Length),"echo 1\necho 2","echo 1\recho 2","echo a\tb","echo a\u2028b","echo a\u202eb",
             "[[EEVEE_FIELD:命令]]","[[EEVEE_FIELD:命令]]echo a[[EEVEE_URL]]","[[EEVEE_FIELD:broken!]]echo a",
-            CommandChoice.Tag+"\necho 1\necho 2","\u0060\u0060\u0060cmd\necho a\necho b\n\u0060\u0060\u0060"}){
+            "\u0060\u0060\u0060cmd\necho a\necho b\n\u0060\u0060\u0060"}){
           answer=bad;
           Assert((await Probe("cmd.exe")).StartsWith("!\t"),"Terminal: reject overflow, control characters, mixed markers or multiple commands");
         }
+        answer=CommandChoice.Tag+"\necho 1\necho 2";
+        var recovered=new Discussion{CanChoose=true,StreamChoices=true};
+        Assert(CommandChoice.IsPacket(await Probe("cmd.exe",recovered))&&recovered.Options?.Length==2&&
+          recovered.Options[0].Label=="方案 1"&&recovered.Options[1].Value=="echo 2",
+          "Terminal: recover two unnamed alternatives only inside an explicit choice packet");
         answer=CommandField.AskTag+"这是 CMD 还是 PowerShell？";
         Assert((await Probe("windowsterminal.exe")).StartsWith("?@\t"),"Terminal: ambiguous shell remains a question");
         await CheckTerminalQuestions(client);

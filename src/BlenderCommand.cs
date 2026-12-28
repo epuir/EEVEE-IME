@@ -84,7 +84,7 @@ namespace EeveeIme {
     }
     Draft PreviousBlender(WindowShot origin,ModelProfile writer,string prompt){
       var last=Volatile.Read(ref lastBlender);
-      return last!=null&&last.Writer==writer&&last.Window==origin.ConversationWindow&&last.Until>DateTime.UtcNow&&
+      return writer.ContextEnabled&&last!=null&&last.Writer==writer&&last.Window==origin.ConversationWindow&&last.Until>DateTime.UtcNow&&
         BlenderCommand.Repair(prompt)&&!BlenderCommand.Source(prompt)?last.Value:null;
     }
 #if CHECK
@@ -122,7 +122,7 @@ namespace EeveeIme {
     }
     async Task<string> RepairBlender(WindowShot origin,ModelProfile writer,int level,string prompt,Draft previous,
         bool capture,AttachedPicture[] pictures,CancellationToken ct){
-      bool Valid()=>!closing&&writer==profile&&writer.Codex()&&origin.OriginAlive()&&(!capture||writingShot);
+      bool Valid()=>!closing&&writer==profile&&writer.ContextEnabled&&origin.OriginAlive()&&(!capture||ShotEnabled(writer));
       if(!Valid()||!origin.Current())return "!\t"+CodexText.Changed;
       var python=BlenderPython.Find(origin.EditorTarget.Process);
       var jpeg=capture?await origin.Capture(ct).ConfigureAwait(false):null;
@@ -132,7 +132,7 @@ namespace EeveeIme {
     }
     async Task<string> ShowBlender(WindowShot origin,string python,ModelProfile writer,int level,string request,
       string answer,bool cut,Func<bool> allowed,CancellationToken ct,Draft initial=null,Draft prepared=null){
-      bool Valid()=>!closing&&profile==writer&&writer.Codex()&&origin.OriginAlive();
+      bool Valid()=>!closing&&profile==writer&&writer.ContextEnabled&&origin.OriginAlive();
       bool Current()=>Valid()&&(allowed==null||allowed());
       if(!Current())return "!\t"+CodexText.Changed;
       var draft=prepared??await CheckBlenderDraft(python,answer,cut,ct).ConfigureAwait(false);
@@ -156,7 +156,7 @@ namespace EeveeIme {
 #if CHECK
         if(TestBlenderResult!=null){TestBlenderResult(draft,fix);Remember(draft);return BlenderCommand.Previewed;}
 #endif
-        var preview=BlenderPreview.Create(draft,code=>BlenderInsert.Paste(origin.EditorTarget,code),fix,Remember,initial:initial);
+        var preview=BlenderPreview.Create(draft,code=>BlenderInsert.Paste(origin.EditorTarget,code),fix,Remember,initial:initial,provider:writer.Name());
         LongResultWindow.Show(preview);
         Remember(draft);
         return BlenderCommand.Previewed;

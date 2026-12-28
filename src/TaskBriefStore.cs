@@ -41,7 +41,7 @@ namespace EeveeIme {
       lock(sync){
         if(closed||unreadable)return false;
         var row=LinkedTask(state,project,task);
-        if(row==null||allow&&!CanBrief(state,row,project))return false;
+        if(row==null||allow&&(!ContextAllowed||!CanBrief(state,row,project)))return false;
         // A separate instance used to backfill a summary cannot silently
         // overwrite edits or permissions saved by the running application.
         try{
@@ -131,7 +131,10 @@ namespace EeveeIme {
     internal bool SaveBrief(string project,string task,string site,long captured,TaskBrief brief,Func<bool> current=null){
       lock(sync){
         if(closed||unreadable||!MatchesBrief(state,project,task,site,captured,true)||brief==null)return false;
-        string file=BriefFile(site,captured),tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        string file=BriefFile(site,captured);
+        // Stay on the same volume for atomic replacement, without duplicating
+        // the capture ID in a temporary path under a provider directory.
+        string tmp=Path.Combine(Path.GetDirectoryName(file),Guid.NewGuid().ToString("N")+".tmp");
         try{
           if(!brief.Valid()||current!=null&&!current())return false;
           byte[] bytes=ProtectedData.Protect(Encoding.UTF8.GetBytes(Json().Serialize(brief)),
@@ -148,7 +151,7 @@ namespace EeveeIme {
             if(current!=null&&!current())return false;
             if(File.Exists(file)){
               if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return false;
-              File.Replace(tmp,file,null);
+              ReplaceTaskFile(tmp,file);
             }else File.Move(tmp,file);
           }
           return true;

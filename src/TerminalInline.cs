@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace EeveeIme {
@@ -38,27 +37,6 @@ namespace EeveeIme {
         line=payload.Text;ps=payload.PowerShell;
       }
       throw new InvalidOperationException(Unfit);
-    }
-
-    // Only small, explicitly named, independent alternatives use the legacy
-    // choice packet. Never split a shell pipeline on "|" or a script on LF.
-    internal static async Task<CommandChoice[]> Choices(string host,string[] rows,int limit,
-      Func<string,bool,Task<string>> validate){
-      if(rows.Length<2)throw new InvalidOperationException("请生成一条完整命令，或多条独立候选");
-      var result=new List<CommandChoice>();
-      var seen=new HashSet<string>(StringComparer.Ordinal);
-      foreach(var row in rows){
-        var text=CommandChoice.TakeIntro(row,out var name);
-        if(string.IsNullOrWhiteSpace(name)||!CommandChoice.Clean(name,30)||!TerminalCommand.SingleLine(text,limit)||
-           row.IndexOf(CommandChoice.InfoTag,StringComparison.Ordinal)!=row.LastIndexOf(CommandChoice.InfoTag,StringComparison.Ordinal))
-          throw new InvalidOperationException("请为每条独立命令提供一个简短名称");
-        var command=await Prepare(host,TerminalPayload.Read(text,null,limit),limit,validate,null).ConfigureAwait(false);
-        // Repairs can increase a command's size. The caller checks the whole
-        // validated batch before issuing any launchers, never just a prefix.
-        if(!seen.Add(command))throw new InvalidOperationException("命令候选重复，请重新生成");
-        result.Add(new CommandChoice(command,name));
-      }
-      return result.ToArray();
     }
   }
 }

@@ -20,7 +20,7 @@ namespace EeveeIme {
       bool setting=terminalContext;
       try{
         terminalContext=true;
-        return await PreviewTerminal(origin,origin.EditorTarget.App,CancellationToken.None);
+        return await PreviewTerminal(origin,origin.EditorTarget.App,CancellationToken.None,profile);
       }finally{terminalContext=setting;}
     }
   }
@@ -146,6 +146,17 @@ namespace EeveeIme {
         source.TestTerminal=ct=>{valid=false;return Task.FromResult("stale");};
         wire=await panel.ProbeDiagnostic(source,request,"G",new Discussion(),attach:true);
         Assert(wire.StartsWith("!\t")&&captures==1&&calls==sent,"Terminal context: focus change during capture cancels the send");
+        valid=true;
+        int initialReads=reads;
+        source.TestTerminal=ct=>{reads++;return Task.FromResult("PS C:\\test> Get-ChlidItem\nCommandNotFoundException");};
+        client.TestCodex=(role,text,frame,token,progress)=>{
+          valid=false;calls++;input=text;image=frame;
+          return Task.FromResult("Write-Output 'background'");
+        };
+        wire=await panel.ProbeDiagnostic(source,request,"H",new Discussion(),attach:true);
+        Assert(!valid&&reads==initialReads+1&&calls==sent+1&&captures==1&&image==null&&
+          wire.Contains("background")&&input.Contains("Get-ChlidItem"),
+          "Terminal context: switching after collection keeps the submitted text, with no reread or screenshot");
       }finally{client.TestCodex=mock;panel.taskBook=previous;}
     }
   }

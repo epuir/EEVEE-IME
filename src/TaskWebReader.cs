@@ -67,7 +67,7 @@ namespace EeveeIme {
       origin.FontSize=12;origin.Foreground=SkinUI.Muted;origin.TextTrimming=TextTrimming.CharacterEllipsis;
       labels.Children.Add(origin);header.Children.Add(labels);
       var help=new TextBlock{Foreground=SkinUI.Muted,FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0),
-        Text="确认后在本机加密保存最多 20,000 字和 "+TaskMaterial.MaxPictures+" 张图片。"+(autoBrief?"已开启自动总结，保存时将正文和勾选图片发给 OpenAI。":"首次用 Codex 总结前会询问。")+"AI 指令读取另行授权。"};
+        Text="确认后在本机加密保存最多 20,000 字和 "+TaskMaterial.MaxPictures+" 张图片。"+(autoBrief?"已开启自动总结，保存时将正文和勾选图片发给当前已授权的模型。":"首次用模型总结前会询问。")+"AI 指令读取另行授权。"};
       DockPanel.SetDock(help,Dock.Bottom);layout.Children.Add(help);
       if(previousPictures>0||hasBrief){
         replace=new CheckBox{Margin=new Thickness(0,8,0,0),Foreground=SkinUI.Ink,Content=new TextBlock{FontSize=13,TextWrapping=TextWrapping.Wrap,

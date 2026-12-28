@@ -100,11 +100,58 @@ namespace EeveeIme {
         wire=await Request(Batch(beyond,Short),new TerminalSubmission{Interactive=true});
         Assert(wire==TerminalOption.Previewed&&items?.Length==beyond&&items.Last().Text==Short(beyond)&&!panel.TestHub.HasTasks,
           "Options: larger batches do not exhaust the ticket cache or discard the tail");
-        var checkedRows=await TerminalInline.Choices("Windows PowerShell",
-          Enumerable.Range(1,8).Select(i=>Plan(Short(i),"候选"+i)).ToArray(),TerminalCommand.Limit,
-          (s,ps)=>Task.FromResult(s==Short(6)?sample:s));
+        var validated=await TerminalOption.ParseChoices("Windows PowerShell",
+          TerminalChoiceRows.Decode(Enumerable.Range(1,8).Select(i=>Plan(Short(i),"候选"+i)).ToArray()),
+          TerminalCommand.Limit,false,()=>true,CancellationToken.None,(s,ps)=>Task.FromResult(s==Short(6)?sample:s),null,null);
+        var checkedRows=validated.Select(item=>new CommandChoice(item.Text,item.Name)).ToArray();
         Assert(checkedRows.Length==8&&checkedRows[5].Value==sample&&checkedRows.Last().Value==Short(8)&&TerminalOption.NeedsWindow(checkedRows),
           "Options: a correction growing past the inline budget preserves all other options");
+        var mixedShort=new TerminalSubmission{Interactive=true};
+        wire=await Request(CommandChoice.Tag+"\n1. Write-Output 91\n"+CommandChoice.InfoTag+"单独一行名称"+
+          "\nWrite-Output 92\n"+Plan("Write-Output 93",new string('长',80))+"\nWrite-Output 92",mixedShort);
+        fields=wire.Split('\t');
+        Assert(items==null&&mixedShort.Launchers?.Length==3&&fields.Length==9&&fields[3]=="单独一行名称"&&
+          fields[4]==Short(91)&&fields[5]=="方案 2"&&fields[6]==Short(92)&&fields[7]=="方案 3"&&fields[8]==Short(93),
+          "Options: recover numbered, detached and oversized captions without putting metadata in the command");
+        wire=await Request(CommandChoice.Tag+"\n"+Short(97)+"\n"+Plan("NONE","无命令")+"\n"+Short(98),
+          new TerminalSubmission{Interactive=true});
+        Assert(wire==TerminalOption.Previewed&&items?.Length==3&&items[0].Ready&&!items[1].Ready&&
+          items[1].Record==null&&items[2].Ready,"Options: a malformed short row cannot hide the other commands or receive a ticket");
+        var legacy=new TerminalSubmission{Interactive=false};
+        wire=await Request(CommandChoice.Tag+"\n"+Short(10)+"\n"+Plan("NONE","空")+"\n"+Short(11),legacy);
+        Assert(legacy.Launchers?.Length==2&&CommandChoice.IsPacket(wire)&&!wire.Contains("NONE")&&wire.Contains(Short(11)),
+          "Options: legacy callers receive the remaining valid commands in order");
+        bool revoked=false;
+        var one=TerminalChoiceRows.Decode(new[]{Short(12),Short(13)});
+        try{
+          await TerminalOption.ParseChoices("Windows PowerShell",one,2000,false,()=>!revoked,CancellationToken.None,
+            (text,ps)=>{revoked=true;return Task.FromResult(text);},null,null);
+          Assert(false,"Options: stale request must not return even its valid prefix");
+        }catch(InvalidOperationException e){Assert(e.Message==CodexText.Changed,"Options: revoking a request cancels the entire batch");}
+        using(var cancelled=new CancellationTokenSource()){
+          try{
+            await TerminalOption.ParseChoices("Windows PowerShell",one,2000,false,()=>true,cancelled.Token,
+              (text,ps)=>{cancelled.Cancel();return Task.FromResult(text);},null,null);
+            Assert(false,"Options: cancellation must not return a partial batch");
+          }catch(OperationCanceledException){Assert(cancelled.IsCancellationRequested,"Options: user cancellation survives row recovery");}
+        }
+        const string ticks="\u0060\u0060\u0060",block="if ($true) {\n  Write-Output 82\n}";
+        int conversions=0;
+        client.TestCodex=(role,text,image,token,update)=>{
+          if(role!=TerminalCommand.InlineRules)return Task.FromResult(response);
+          conversions++;
+          Assert(image==null&&text.Contains(block)&&!text.Contains(Short(81))&&!text.Contains(Short(83)),
+            "Options: conversion is isolated to the wrapped program");
+          return Task.FromResult("if ($true) { Write-Output 82 }");
+        };
+        foreach(string wrapped in new[]{block,ticks+"powershell\n"+block+"\n"+ticks}){
+          wire=await Request(CommandChoice.Tag+"\n"+Plan(Short(81),"前")+"\n"+Plan(wrapped,"中")+"\n"+Plan(Short(83),"后"),
+            new TerminalSubmission{Interactive=true});
+          Assert(wire==TerminalOption.Previewed&&items?.Length==3&&items.All(x=>x.Ready)&&items[0].Text==Short(81)&&
+            items[1].Text=="if ($true) { Write-Output 82 }"&&items[2].Text==Short(83),
+            "Options: wrapped PowerShell stays one rechecked option with both neighbours intact");
+        }
+        Assert(conversions==2,"Options: no second conversion of intact candidates");
       }finally{client.TestCodex=prior;panel.TestTerminalOptions=old;}
     }
   }

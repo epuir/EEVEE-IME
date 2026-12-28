@@ -24,7 +24,7 @@ namespace EeveeIme {
       toggle.Click+=(s,e)=>{
         try{
           RecentPages.Enabled=toggle.IsChecked==true;
-          Status(RecentPages.Enabled?"已开启，使用 Codex 时生效。":"已关闭并清空网页短期记忆。");
+          Status(RecentPages.Enabled?"已开启，允许当前模型使用上下文时生效。":"已关闭并清空网页短期记忆。");
         }catch{
           toggle.IsChecked=RecentPages.Enabled;
           Status("网页短期记忆设置未能保存，请重试。");

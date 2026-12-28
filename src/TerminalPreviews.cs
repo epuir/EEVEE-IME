@@ -29,7 +29,7 @@ namespace EeveeIme {
       }
     }
     internal string Save(WindowShot source,ModelProfile writer,TerminalExcerpt excerpt){
-      if(string.IsNullOrEmpty(source.TerminalPane)||excerpt==null||string.IsNullOrWhiteSpace(excerpt.Text)||
+      if(!writer.ContextEnabled||string.IsNullOrEmpty(source.TerminalPane)||excerpt==null||string.IsNullOrWhiteSpace(excerpt.Text)||
           excerpt.Text.Length>8000)return "!\t未读到可用输出";
       var entry=new Entry{Id=Guid.NewGuid().ToString("N"),App=source.EditorTarget.App,
         Window=source.ConversationWindow,Focus=source.EditorTarget.Focus,Pane=source.TerminalPane,
@@ -48,10 +48,10 @@ namespace EeveeIme {
         if(entry==null)return null;
         entries.Remove(entry);
       }
-      if(entry.Writer!=writer||entry.App!=app||entry.App!=source.EditorTarget.App||
+      if(entry.Writer!=writer||!writer.ContextEnabled||entry.App!=app||entry.App!=source.EditorTarget.App||
          entry.Window!=source.ConversationWindow||entry.Focus!=source.EditorTarget.Focus||
          entry.Until<=clock.ElapsedMilliseconds||!await source.SameTerminalPane(entry.Pane,ct).ConfigureAwait(false))return null;
-      return entry.Until>clock.ElapsedMilliseconds&&source.Current()?entry.Excerpt:null;
+      return writer.ContextEnabled&&entry.Until>clock.ElapsedMilliseconds&&source.Current()?entry.Excerpt:null;
     }
   }
 
@@ -59,17 +59,18 @@ namespace EeveeIme {
     readonly TerminalPreviews terminalPreviews=new TerminalPreviews();
     async Task<string> CaptureTerminalPreview(uint caller,string message,CancellationToken ct){
       var fields=message.Split('\t');
-      if(fields.Length!=3||caller==0||!terminalContext||closing||!profile.Codex())return "!\t终端读取未开启";
+      var writer=profile;
+      if(fields.Length!=3||caller==0||!terminalContext||closing||!writer.ContextEnabled)return "!\t终端读取未开启";
       var app=AppScope.FromProcess(caller);
       if(TerminalCommand.Host(app,FieldKind.Text)==null)return "!\t请在终端输入区读取";
       var origin=WindowShot.BindWriting(caller,fields[1],fields[2]);
       if(origin==null||await origin.Field(FieldKind.Text,ct).ConfigureAwait(false)!=FieldKind.Text)
         return "!\t终端已切换或受保护";
-      return await PreviewTerminal(origin,app,ct).ConfigureAwait(false);
+      return await PreviewTerminal(origin,app,ct,writer).ConfigureAwait(false);
     }
-    async Task<string> PreviewTerminal(WindowShot origin,string app,CancellationToken ct){
-      var writer=profile;
-      bool Enabled()=>!closing&&terminalContext&&profile==writer&&writer.Codex();
+    async Task<string> PreviewTerminal(WindowShot origin,string app,CancellationToken ct,ModelProfile writer){
+      bool Enabled()=>!closing&&terminalContext&&profile==writer&&writer.ContextEnabled;
+      if(!Enabled())return "!\t终端读取未开启";
       try{
         var excerpt=await origin.TerminalText(app,false,Enabled,ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();

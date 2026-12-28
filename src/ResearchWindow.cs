@@ -58,7 +58,7 @@ namespace EeveeIme {
       var captions=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
       title=new TextBlock{FontWeight=FontWeights.SemiBold,FontSize=18,TextWrapping=TextWrapping.Wrap};
       captions.Children.Add(title);
-      captions.Children.Add(new TextBlock{Text="Codex 联网查证   ·   只保存在这台电脑",Foreground=SkinUI.Muted,
+      captions.Children.Add(new TextBlock{Text="当前模型整理资料   ·   结果保存在本机",Foreground=SkinUI.Muted,
         FontSize=12,Margin=new Thickness(0,3,0,0),TextWrapping=TextWrapping.Wrap});
       header.Children.Add(captions);
       stack.Children.Add(header);
@@ -70,6 +70,8 @@ namespace EeveeIme {
       stack.Children.Add(picker);
       var tools=new DockPanel{Margin=new Thickness(1,0,0,2)};
       picker.Children.Add(tools);
+      picker.Children.Add(new TextBlock{Text="生成时只读取勾选的公开网页，正文摘录会发给当前模型。读取失败时使用已有检索摘要。",TextWrapping=TextWrapping.Wrap,
+        Foreground=SkinUI.Muted,FontSize=12,Margin=new Thickness(1,3,1,8)});
       var commands=new StackPanel{Orientation=Orientation.Horizontal};
       DockPanel.SetDock(commands,Dock.Right);
       tools.Children.Add(commands);
@@ -150,7 +152,7 @@ namespace EeveeIme {
       if(closed||pending!=null||Result!=null)return;
       selection=selected;
       var cancelJob=pending=new CancellationTokenSource(TimeSpan.FromMinutes(3));
-      detail.Text=(selected.Length>0?"已选 "+selected.Length+" 篇，正在联网核对资料。":"仅使用这次网址需求，不附截图或项目文件。")+
+      detail.Text=(selected.Length>0?"已选 "+selected.Length+" 篇，正在读取网页并整理可用资料。":"仅使用这次网址需求，不附截图或项目文件。")+
         "可以切回浏览器继续工作。";
       Display();
       try{
@@ -158,7 +160,12 @@ namespace EeveeIme {
         if(closed)return;
         Result=page;
         var doc=page.Document;
-        string sources=doc.SelectedCount>0?"选中 "+doc.SelectedCount+" 篇，采用 "+doc.UsedCount+" 篇":doc.SourceCount+" 个来源";
+        string sources=doc.SourceCount+" 个来源";
+        if(doc.SelectedCount>0){
+          int skipped=doc.SelectedCount-doc.ExcerptCount-doc.SummaryCount;
+          sources="正文 "+doc.ExcerptCount+" 篇，摘要 "+doc.SummaryCount+" 篇"+(skipped>0?"，跳过 "+skipped+" 篇":"")+
+            "，引用 "+doc.UsedCount+" 篇";
+        }
         detail.Text=sources+"   ·   "+DateTime.Now.ToString("yyyy-MM-dd")+"\n"+page.FileName;
       }catch(OperationCanceledException){detail.Text="查证超时，未保存网页。可以重试或缩小查询范围。";}
        catch(InvalidOperationException e){detail.Text=e.Message;}

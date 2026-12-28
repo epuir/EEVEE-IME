@@ -21,8 +21,8 @@ namespace EeveeIme {
         foreach(var raw in new[]{"wddt","wodedt"}){
           var clock=Stopwatch.StartNew();
           string first=null;
-          var rows=await client.ExtendedReadings(model,raw,"为什么",Array.Empty<string>(),raw.Length>4,
-            CancellationToken.None,true,null,"code.exe",null,"为什么",null,null,null,Array.Empty<string>(),
+          var rows=await client.ExtendedReadings(model,raw,"为什么",raw.Length>4,
+            CancellationToken.None,true,null,"为什么",null,null,null,
             part=>first=part.Best.FirstOrDefault()+" / "+clock.ElapsedMilliseconds+"ms",hint,true).ConfigureAwait(false);
           Console.WriteLine(raw+" first "+first+" full "+clock.ElapsedMilliseconds+"ms "+string.Join(" / ",rows.Best));
           if(!rows.Best.Contains("我的地图"))return 1;

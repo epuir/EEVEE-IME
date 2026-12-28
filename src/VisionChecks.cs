@@ -89,9 +89,9 @@ namespace EeveeIme {
       active=true;pending=show(CancellationToken.None);await Task.Delay(120);
       ButtonIn(dialog(),"SendShot").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       Assert(await pending==VisionMode.Flash,"Explicit preview confirmation");
-      foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep}){
+      foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
         pending=show(CancellationToken.None);await Task.Delay(100);
-        ButtonIn(dialog(),mode==VisionMode.Pro?"SendPro":mode==VisionMode.Light?"SendLight":"SendDeep").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ButtonIn(dialog(),mode==VisionMode.Pro?"SendPro":mode==VisionMode.Light?"SendLight":mode==VisionMode.Deep?"SendDeep":"SendMax").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert(await pending==mode&&endpoint.calls==start,"Review preserves the selected route "+mode);
       }
       var original=panel.SwapTestProfile(pro);
@@ -99,12 +99,12 @@ namespace EeveeIme {
       int oldLevel=level.SelectedIndex;
       try{
         endpoint.forced="除了足球我还喜欢排球";
-        foreach(int value in new[]{2,1,0}){
+        foreach(int value in new[]{3,2,1,0}){
           level.SelectedIndex=value;
           var txt=await panel.TestIme('g',code,before:before,pins:mask);
           Assert(txt.Contains("除了足球")&&!endpoint.body.Contains("image_url")&&
             (value==0?endpoint.body.Contains("disabled")&&!endpoint.body.Contains("reasoning_effort"):
-             endpoint.body.Contains("enabled")&&endpoint.body.Contains(value==1?"low":"high")),
+             endpoint.body.Contains("enabled")&&endpoint.body.Contains("\"reasoning_effort\":\""+(value==1?"low":value==2?"high":"max")+"\"")),
              "TSF text route follows settings "+value);
         }
       }finally{panel.SwapTestProfile(original);level.SelectedIndex=oldLevel;endpoint.forced=null;}
@@ -113,7 +113,7 @@ namespace EeveeIme {
         try{
           endpoint.forced="除了足球我还喜欢排球";
           var choices=await svc.Expand(model,code,before,new[]{"私有初稿"},false,CancellationToken.None,
-            true,null,"private.exe",new[]{"私人习惯"},null,"私人分词",mask,jpeg);
+            inline:true,segments:"私人分词",pins:mask,preview:jpeg);
           Assert(choices.First()==endpoint.forced&&endpoint.calls==beforeFlash+1&&endpoint.url=="https://api.deepseek.com/chat/completions"
             &&endpoint.body.Contains("deepseek-flash")&&endpoint.body.Contains("image_url")
             &&endpoint.body.Contains("data:image/jpeg;base64,"+Convert.ToBase64String(jpeg))
@@ -131,7 +131,7 @@ namespace EeveeIme {
             bodies.Add(b);
             endpoint.forced=b.Contains("image_url")?"对方在问运动偏好":"除了足球我还喜欢排球";
           };
-          foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep}){
+          foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
             bodies.Clear();
             var result=await svc.VisionExpand(mode,model,jpeg,code,before,false,mask,()=>true,CancellationToken.None);
             Assert(result.First()=="除了足球我还喜欢排球"&&bodies.Count==2,"Visual two-step returns only final candidates "+mode);
@@ -141,7 +141,8 @@ namespace EeveeIme {
               bodies[1].Contains("对方在问运动偏好")&&bodies[1].Contains(before)&&bodies[1].Contains(code)&&bodies[1].Contains(mask),
               "Only text, context and pin positions reach Pro");
             Assert(mode==VisionMode.Pro?bodies[1].Contains("disabled")&&!bodies[1].Contains("reasoning_effort"):
-              bodies[1].Contains("enabled")&&bodies[1].Contains(mode==VisionMode.Deep?"high":"low")&&bodies[1].Contains("3072"),"Per-request reasoning setting "+mode);
+              bodies[1].Contains("enabled")&&bodies[1].Contains("\"reasoning_effort\":\""+(mode==VisionMode.Max?"max":mode==VisionMode.Deep?"high":"low")+"\"")&&
+              bodies[1].Contains("\"max_tokens\":"+(mode==VisionMode.Max?16384:3072)),"Per-request reasoning setting "+mode);
           }
           bodies.Clear();
           bool refused=false;

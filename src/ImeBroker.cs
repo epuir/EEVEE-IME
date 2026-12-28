@@ -11,6 +11,41 @@ using System.Diagnostics;
 using System.Collections.Generic;
 
 namespace EeveeIme {
+  internal static partial class Writing {
+    internal const string ApiFocusTag="iA4+",DeepFocusTag="iD4+";
+    internal static bool FocusedShot(string wire)=>wire.StartsWith(ApiFocusTag+"\t",StringComparison.Ordinal)||
+      wire.StartsWith(DeepFocusTag+"\t",StringComparison.Ordinal);
+    internal const string ApiShotTag="iA+",ApiShotHeader=ApiShotTag+"\t",ApiEnvelope="i~A\t";
+    internal static bool UnwrapProvider(ref string wire,ModelProfile recipient,out bool api){
+      api=wire.StartsWith(ApiEnvelope,StringComparison.Ordinal);
+      if(!api)return true;
+      if(recipient==null||recipient.Codex()||!recipient.Configured)return false;
+      string prefix=ApiEnvelope+recipient.Name()+"\t"+recipient.Session+"\t";
+      if(!wire.StartsWith(prefix,StringComparison.Ordinal)||wire.Length<=prefix.Length)return false;
+      wire=wire.Substring(prefix.Length);
+      return !wire.StartsWith(ApiEnvelope,StringComparison.Ordinal);
+    }
+    internal const string DeepSeekShotTag="iD+",DeepSeekShotHeader=DeepSeekShotTag+"\t";
+    internal static bool ShotRecipient(ModelProfile profile,bool deepShot,bool apiShot=false)=>deepShot?profile.Provider==1:apiShot?profile.Configured&&(profile.Provider==0||profile.Provider==2):profile.Codex();
+    // i3 and iD+ carry a field and a verified source, even without a chat
+    // envelope. The P marker only negotiates the card's payload capacity.
+    internal static void RequestChoices(Discussion card,bool paged,bool wideStream,bool nested,bool plainCard){
+      if(card==null)return;
+      if(plainCard)card.CanChoose=card.CanDescribe=true;
+      card.PagedChoices=card.Force||paged&&(wideStream||nested||plainCard);
+    }
+    internal static bool ScopedCommand(string message)=>
+      message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal)||
+      FocusedShot(message)||message.StartsWith("i4+\t",StringComparison.Ordinal)||message.StartsWith(DeepSeekShotHeader,StringComparison.Ordinal)||message.StartsWith(ApiShotHeader,StringComparison.Ordinal);
+  }
+  // The script-choice envelope and its inner command must agree on the
+  // negotiated transport. X/Y and F/G require a streaming client.
+  internal static class ScriptWire {
+    internal static bool Console(char op)=>op=='z'||op=='y';
+    internal static bool Effects(char op)=>op=='F'||op=='G';
+    internal static bool Progress(char op)=>Effects(op)||op=='X'||op=='Y';
+    internal static bool Extended(char op,bool stream)=>op=='V'||op=='W'||stream&&Progress(op);
+  }
   internal partial class PanelApp {
     // The TSF module only requests candidates while its language profile is selected.
     // The desktop helper retains the model and credentials outside client applications.
@@ -22,15 +57,18 @@ namespace EeveeIme {
     internal static bool UnwrapTerminal(ref string message)=>UnwrapTerminal(ref message,out _,out _);
     internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview)=>
       UnwrapTerminal(ref message,out programs,out largePreview,out _);
-    internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview,out bool team){
-      programs=largePreview=team=false;
+    internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview,out bool team)=>
+      UnwrapTerminal(ref message,out programs,out largePreview,out team,out _);
+    internal static bool UnwrapTerminal(ref string message,out bool programs,out bool largePreview,out bool team,out bool effects){
+      programs=largePreview=team=effects=false;
       int i=message.StartsWith("i~",StringComparison.Ordinal)?2:1;
       if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t')return false;
-      team=i==2&&(message[i]=='X'||message[i]=='Y');
-      if(!team&&!"puPUVW".Contains(message[i]))return false;
-      largePreview=team||message[i]=='V'||message[i]=='W';
+      effects=i==2&&ScriptWire.Effects(message[i]);
+      team=i==2&&ScriptWire.Progress(message[i]);
+      largePreview=ScriptWire.Extended(message[i],i==2);
+      if(!largePreview&&!"puPU".Contains(message[i]))return false;
       programs=largePreview||message[i]=='P'||message[i]=='U';
-      message=message.Substring(0,i)+("pPVX".Contains(message[i])?"k":"m")+message.Substring(i+1);
+      message=message.Substring(0,i)+("pPVXF".Contains(message[i])?"k":"m")+message.Substring(i+1);
       return true;
     }
     // Optional terminal status messages are display-only. A worker never
@@ -38,14 +76,14 @@ namespace EeveeIme {
     internal static byte[] TeamFrame(string text)=>TerminalCommand.SingleLine(text,32)?
       Encoding.Unicode.GetBytes("~\tteam\t"+text):null;
     // Large V/W requests still have the sliding clock if progress negotiation
-    // fails. Only the X/Y variant may write intermediate status messages.
+    // fails. Only X/Y or F/G may write intermediate status messages.
     internal static int ScriptPipeMs(bool codex,bool terminal,bool large,bool effort,bool console)=>
       codex&&(terminal&&large&&effort||console)?CodexText.TerminalCapMs+60000:300000;
     // z/y add long JavaScript cards to the existing k/m transports. A
     // reported capability alone never identifies a Cocos process or field.
     internal static bool UnwrapConsole(ref string message){
       int i=message.StartsWith("i~",StringComparison.Ordinal)?2:1;
-      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t'||(message[i]!='z'&&message[i]!='y'))return false;
+      if(message.Length<=i+1||message[0]!='i'||message[i+1]!='\t'||!ScriptWire.Console(message[i]))return false;
       message=message.Substring(0,i)+(message[i]=='z'?"k":"m")+message.Substring(i+1);
       return true;
     }
@@ -69,7 +107,10 @@ namespace EeveeIme {
       }
       return stitch?StartStitch(id,appName,owner,selection):StartPage(id,appName,owner,selection);
     }
-    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false,bool managed=false,bool scriptChoices=false){
+    internal static string FitReply(string result,bool wide,bool console=false,bool terminal=false,bool managed=false,bool scriptChoices=false,bool effectChoices=false){
+      if(result.StartsWith(TerminalSubmission.EffectWire,StringComparison.Ordinal))
+        return wide&&terminal&&managed&&effectChoices&&result.Length<=TerminalSubmission.EffectLimit?
+          result:"!\t当前输入组件无法接收特效候选，请重开指令框";
       bool script=result.StartsWith(CocosConsole.Wire,StringComparison.Ordinal);
       if(script&&!console)return "!\t当前输入组件不支持 JS 候选，请关闭指令框后重试";
       if(terminal&&wide&&(result.StartsWith("+\t",StringComparison.Ordinal)||result.StartsWith("+@\t",StringComparison.Ordinal)||
@@ -109,10 +150,14 @@ namespace EeveeIme {
         }
       }catch{return 6;}
     }
-    EventWaitHandle teamCapability,longReplyCapability,pagedCapability,scriptCapability;
+    EventWaitHandle effectCapability,teamCapability,longReplyCapability,pagedCapability,scriptCapability;
     internal void StartIme(){
       // The marker advertises only the wire format for this broker PID.
       // Older clients keep V/W, and a new client can still use an old broker.
+      try{effectCapability=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\EEVEE.EffectChoices."+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
       try{teamCapability=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\EEVEE.TeamProgress."+Process.GetCurrentProcess().Id);}
       catch(UnauthorizedAccessException){}
       catch(WaitHandleCannotBeOpenedException){}
@@ -130,13 +175,13 @@ namespace EeveeIme {
       catch(WaitHandleCannotBeOpenedException){}
       catch(IOException){}
       pipeName="EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId;
-      Task.Run(()=>AcceptRequests(stopPipes.Token,false));
-      Task.Run(()=>AcceptRequests(stopPipes.Token,true));
+#if CHECK
+      pipeName+=".test";
+#endif
+      Task.Run(()=>AcceptRequests(stopPipes.Token));
     }
-    void StopIme(){stopPipes.Cancel();teamCapability?.Dispose();longReplyCapability?.Dispose();pagedCapability?.Dispose();scriptCapability?.Dispose();}
-    async Task AcceptRequests(CancellationToken stop,bool chat){
-      string name=chat?"EeveeIme.Qwen4.Chat."+Process.GetCurrentProcess().SessionId:pipeName;
-      var capacity=chat?new SemaphoreSlim(2,2):clients;
+    void StopIme(){stopPipes.Cancel();effectCapability?.Dispose();teamCapability?.Dispose();longReplyCapability?.Dispose();pagedCapability?.Dispose();scriptCapability?.Dispose();}
+    async Task AcceptRequests(CancellationToken stop){
       var access=new PipeSecurity();
       using(var identity=WindowsIdentity.GetCurrent()){
         access.SetAccessRuleProtection(true,false);
@@ -146,15 +191,15 @@ namespace EeveeIme {
       while(!stop.IsCancellationRequested){
         NamedPipeServerStream stream=null;
         try{
-          await capacity.WaitAsync(stop).ConfigureAwait(false);
-          stream=new NamedPipeServerStream(name,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,
-            chat?32768:LongReply.MaxPacket*sizeof(char),chat?4096:Math.Max(CocosConsole.ReplyUnits,TerminalSubmission.MaxPacket)*sizeof(char),access);
+          await clients.WaitAsync(stop).ConfigureAwait(false);
+          stream=new NamedPipeServerStream(pipeName,PipeDirection.InOut,16,PipeTransmissionMode.Message,PipeOptions.Asynchronous,
+            LongReply.MaxPacket*sizeof(char),Math.Max(CocosConsole.ReplyUnits,TerminalSubmission.MaxPacket)*sizeof(char),access);
           await stream.WaitForConnectionAsync(stop).ConfigureAwait(false);
           var channel=stream;
-          _=Task.Run(()=>chat?AnswerChat(channel,stop,capacity):Answer(channel,stop));
+          _=Task.Run(()=>Answer(channel,stop));
           stream=null;
         }catch(OperationCanceledException){stream?.Dispose();break;}
-         catch{stream?.Dispose();capacity.Release();await Task.Delay(400).ConfigureAwait(false);}
+         catch{stream?.Dispose();clients.Release();await Task.Delay(400).ConfigureAwait(false);}
       }
     }
     static string Clean(string t){
@@ -162,14 +207,39 @@ namespace EeveeIme {
     }
     // A request owns its pipe until the result arrives. A new key, a changed focus,
     // or an explicit choice closes it so obsolete inference stops promptly.
-    static async Task ObserveClose(NamedPipeServerStream channel,CancellationTokenSource request){
+    static async Task ObserveClose(NamedPipeServerStream channel,CancellationTokenSource request,Action disconnected=null){
       try{await channel.ReadAsync(new byte[1],0,1,request.Token).ConfigureAwait(false);}
-      catch{}
+      catch(OperationCanceledException){return;}
+      catch(ObjectDisposedException){return;}
+      catch(IOException){}
+      if(request.IsCancellationRequested)return;
+      disconnected?.Invoke();
       try{request.Cancel();}catch(ObjectDisposedException){}
+    }
+    // The generation deadline may have expired. Allow only a short independent
+    // write of a local diagnostic, never another generation or command.
+    internal static async Task RejectCommand(NamedPipeServerStream pipe,string reason,CancellationToken stop){
+      if(stop.IsCancellationRequested||!pipe.IsConnected)return;
+      using(var delivery=CancellationTokenSource.CreateLinkedTokenSource(stop)){
+        delivery.CancelAfter(1000);
+        try{
+          var frame=Encoding.Unicode.GetBytes("!\t"+BrokerFailure.Notice(reason));
+          await pipe.WriteAsync(frame,0,frame.Length,delivery.Token).ConfigureAwait(false);
+        }catch(Exception e)when(e is IOException||e is InvalidOperationException||e is OperationCanceledException){
+          BrokerLog.Write("error-undelivered",e);
+        }
+      }
     }
     async Task Answer(NamedPipeServerStream channel,CancellationToken stop){
       using(channel)
       using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop)){
+        IDisposable command=null;
+        bool sent=false;
+        int detached=0;
+        var stage=BrokerFailure.Stage.Request;
+        // Only constant component names enter the journal, never request data.
+        string invalidPart="header",invalidReason="指令类型无法识别，请重新打开指令框";
+        void Invalid(string part,string reason){invalidPart=part;invalidReason=reason;}
         try{
           timeout.CancelAfter(1900);
           var bytes=new byte[2048];
@@ -185,6 +255,12 @@ namespace EeveeIme {
           }
           if(n<6||n%2!=0||!channel.IsMessageComplete)return;
           var message=Encoding.Unicode.GetString(bytes,0,n);
+          var recipient=profile;
+          if(!Writing.UnwrapProvider(ref message,recipient,out var api)){
+            var warning=Encoding.Unicode.GetBytes("!\t模型已切换，请重新打开指令");
+            await channel.WriteAsync(warning,0,warning.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
           if(message.Length>Writing.PacketLimit&&!LongReply.HasPrefix(message,0)&&
              !(message.StartsWith("i~E",StringComparison.Ordinal)&&LongReply.HasPrefix(message,5)))return;
           // A chat transfer has an exact turn ID, while --task includes a verb.
@@ -235,7 +311,7 @@ namespace EeveeIme {
             var pid=AppScope.CallerId(channel);
             if(pid==0)return;
             var pageApp=AppScope.FromProcess(pid);
-            var result=await Window.Dispatcher.InvokeAsync(()=>OpenPageRequest(message,pageApp,pid.ToString()),
+            var result=await Window.Dispatcher.InvokeAsync(()=>recipient==profile?OpenPageRequest(message,pageApp,pid.ToString()):"!\t模型已切换，请重新查询",
               System.Windows.Threading.DispatcherPriority.Normal,timeout.Token);
             var ack=Encoding.Unicode.GetBytes(result);
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
@@ -250,8 +326,9 @@ namespace EeveeIme {
             var previous=taskBook.Dialogues.Transfer(taskBook.ForTurn(originApp,id),pid.ToString(),originApp,id);
             string opened;
             try{
+              if(previous!=null)previous.Recipient=recipient;
               if(previous!=null&&message.Length>35){
-                if(previous.Navigation||!profile.Codex())throw new InvalidOperationException("当前聊天不支持附件");
+                if(previous.Navigation||!recipient.SupportsPictures)throw new InvalidOperationException("当前聊天不支持附件");
                 previous.Pictures=DraftPictures.Read(pid,message.Substring(36),timeout.Token);
               }
               opened=await OpenChat(previous,timeout.Token).ConfigureAwait(false);
@@ -260,15 +337,37 @@ namespace EeveeIme {
             await channel.WriteAsync(ack,0,ack.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
-          if(!CodexEffort.Unwrap(ref message,out var requestedEffort))return;
-          if(!LongReply.Unwrap(ref message,out var longText,out var paged,out var scriptChoices))return;
-          if(!NestedCommand.Unwrap(ref message,out var nested))return;
+          // This scope includes target detection, generation, review and pipe
+          // delivery. An update must not retire the broker between any two.
+          if(message.StartsWith("i",StringComparison.Ordinal)){
+            command=Commands.Enter();
+            if(command==null){
+              await RejectCommand(channel,"输入法正在更新，请重新打开指令",stop).ConfigureAwait(false);
+              return;
+            }
+          }
+          if(!CodexEffort.Unwrap(ref message,out var requestedEffort)){
+            Invalid("effort","Codex 思考强度设置无效，请重新选择");return;
+          }
+          if(!LongReply.Unwrap(ref message,out var longText,out var paged,out var scriptChoices)){
+            Invalid("choices","候选格式与后台不兼容或指令过长，请检查输入法版本和指令长度");return;
+          }
+          if(!NestedCommand.Unwrap(ref message,out var nested)){
+            Invalid("nested","子指令或选区格式无效，请重新选择");return;
+          }
           // Only k clients can read a long single-command preview. An old
           // core can still be loaded while a floating card keeps it busy.
-          bool terminalClient=UnwrapTerminal(ref message,out var supportsPrograms,out var largePreview,out var teamClient);
-          if(teamClient&&!requestedEffort.HasValue)return;
+          bool terminalClient=UnwrapTerminal(ref message,out var supportsPrograms,out var largePreview,out var teamClient,out var effectClient);
+          if(requestedEffort.HasValue&&!recipient.Codex()){
+            Invalid("model","当前模型已切换，请重新打开指令框");return;
+          }
+          if(teamClient&&!requestedEffort.HasValue&&!api){
+            Invalid("binding","终端指令格式不完整，缺少模型信息，请重新打开指令框");return;
+          }
           bool jsClient=UnwrapConsole(ref message);
-          if(!FieldEdit.Unwrap(ref message,out var snapshot))return;
+          if(!FieldEdit.Unwrap(ref message,out var snapshot)){
+            Invalid("edit","待编辑的原文信息不完整，请重新选择");return;
+          }
           bool wideStream=message.StartsWith("i~k\t",StringComparison.Ordinal);
           bool wide=wideStream||message.StartsWith("ik\t",StringComparison.Ordinal);
           bool streamLinks=wideStream||message.StartsWith("i~j\t",StringComparison.Ordinal);
@@ -279,12 +378,20 @@ namespace EeveeIme {
           else if(streamCommand)message=message.Remove(1,1);
           bool supportsChat=Discussion.Unwrap(ref message,out var chat);
           if(streamCommand&&chat!=null)chat.StreamChoices=true;
-          if(chat!=null)chat.PagedChoices=chat.Force||paged&&(wideStream||nested!=null);
-          if(chat!=null)chat.ScriptChoices=scriptChoices&&wideStream;
-          bool positioned=message.StartsWith("i4+\t",StringComparison.Ordinal);
-          bool scoped=positioned||message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
+          bool plainCard=!supportsChat&&nested==null&&!recipient.Codex()&&chat!=null;
+          Writing.RequestChoices(chat,paged,wideStream,nested!=null,plainCard);
+          if(chat!=null){chat.ScriptChoices=scriptChoices&&wideStream;chat.InteractiveApi=api;chat.Recipient=recipient;}
+          bool positioned=Writing.FocusedShot(message)||message.StartsWith("i4+\t",StringComparison.Ordinal);
+          bool deepShot=message.StartsWith(Writing.DeepFocusTag+"\t",StringComparison.Ordinal)||message.StartsWith(Writing.DeepSeekShotHeader,StringComparison.Ordinal);
+          bool apiShot=message.StartsWith(Writing.ApiFocusTag+"\t",StringComparison.Ordinal)||message.StartsWith(Writing.ApiShotHeader,StringComparison.Ordinal);
+          if((apiShot||Writing.FocusedShot(message))&&!api){
+            Invalid("picture-model","截图缺少对应模型信息，请重新打开指令框");return;
+          }
+          bool scoped=Writing.ScopedCommand(message);
           if(requestedEffort.HasValue){
-            if(!scoped||chat==null||!supportsChat&&nested==null)return;
+            if(!scoped||chat==null||!supportsChat&&nested==null){
+              Invalid("codex-field","Codex 指令缺少有效的输入框信息，请重新打开指令框");return;
+            }
             chat.EffortChoice=requestedEffort;
             chat.EffortStatus=level=>{
               timeout.Token.ThrowIfCancellationRequested();
@@ -293,23 +400,38 @@ namespace EeveeIme {
             };
           }
           bool dialogue=scoped||message.StartsWith("i2\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal);
-          bool illustrated=positioned||message.StartsWith("i+\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
-          if(supportsChat&&!scoped)return;
+          bool illustrated=apiShot||deepShot||positioned||message.StartsWith("i+\t",StringComparison.Ordinal)||message.StartsWith("i2+\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal);
+          if(supportsChat&&!scoped){
+            Invalid("field","指令缺少输入框信息，请重新打开指令框");return;
+          }
           if(dialogue||illustrated||message.StartsWith("i\t",StringComparison.Ordinal)){
-            timeout.CancelAfter(requestedEffort.HasValue||longText?300000:106000);
-            _=ObserveClose(channel,timeout);
+            timeout.CancelAfter(api||requestedEffort.HasValue||longText?300000:deepShot?190000:106000);
+            _=ObserveClose(channel,timeout,()=>Interlocked.Exchange(ref detached,1));
+            stage=BrokerFailure.Stage.Target;
             WindowShot origin=null;
             var fields=message.Split('\t');
             int at=scoped?6:dialogue?5:4;
             int expected=at+(illustrated||scoped?2:0)+(positioned?1:0);
-            bool interactive=scoped&&supportsChat&&requestedEffort.HasValue&&nested==null;
+            bool interactive=scoped&&supportsChat&&(api||requestedEffort.HasValue)&&nested==null;
             if(!TerminalContext.Parse(fields,expected,out var terminalMode,out var manual,out var terminalSnapshot)||
-               !interactive&&(manual||terminalMode.HasValue))return;
+               !interactive&&(manual||terminalMode.HasValue)){
+              Invalid("fields","指令字段或附加信息格式无效，请重新打开指令框");return;
+            }
             string parent=dialogue?fields[4]:"";
-            if(!Discussion.ReadParent(ref parent,chat))return;
+            if(!Discussion.ReadParent(ref parent,chat)){
+              Invalid("parent","上一次回复或所选候选的信息无效，请重新选择");return;
+            }
             var caller=AppScope.CallerId(channel);
             FieldKind kind=FieldKind.Text;
-            if(scoped&&!CommandField.Scope(fields[5],out kind))return;
+            if(scoped&&!CommandField.Scope(fields[5],out kind)){
+              Invalid("purpose","无法识别原输入框类型，请重新打开指令框");return;
+            }
+#if CHECK
+            // Only the in-process pipe fixture substitutes a synthetic TSF field.
+            var fixture=caller==Process.GetCurrentProcess().Id?TestPipeOrigin:null;
+            if(fixture!=null)origin=fixture;
+            else
+#endif
             if(illustrated||scoped){
               origin=WindowShot.BindWriting(caller,fields[at],fields[at+1]);
               if(origin==null)kind=FieldKind.Protected;
@@ -319,13 +441,15 @@ namespace EeveeIme {
               }
             }
             if(manual){
+              stage=BrokerFailure.Stage.Capture;
               try{
-                if(!profile.Codex()||kind==FieldKind.Address||kind==FieldKind.Protected)
+                if(!recipient.SupportsPictures||kind==FieldKind.Address||kind==FieldKind.Protected)
                   throw new InvalidOperationException("地址栏、受保护输入框或当前模型不支持图片，未发送");
                 chat.Pictures=DraftPictures.Read(caller,fields[expected],timeout.Token);
               }catch(InvalidOperationException e){
                 var failure=Encoding.Unicode.GetBytes("!\t"+e.Message);
                 await channel.WriteAsync(failure,0,failure.Length,timeout.Token).ConfigureAwait(false);
+                sent=true;
                 return;
               }
             }
@@ -341,15 +465,18 @@ namespace EeveeIme {
               };
             }
             var appName=AppScope.FromProcess(caller);
+#if CHECK
+            if(fixture!=null)appName=fixture.EditorTarget.App;
+#endif
             bool terminalHost=TerminalCommand.Host(appName,kind)!=null;
             terminalClient=terminalClient&&nested==null&&scoped&&terminalHost;
-            var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview,Interactive=interactive}:null;
+            var submission=terminalClient?new TerminalSubmission{LargePreview=largePreview,Interactive=interactive,EffectChoices=effectClient&&interactive&&wideStream}:null;
             Action endProgress=null;
-            bool reports=terminalClient&&teamClient&&profile.Codex();
+            bool reports=terminalClient&&teamClient&&(recipient.ContextEnabled||effectClient);
             jsClient=jsClient&&CocosFocus.IsApp(appName)&&kind==FieldKind.Text&&origin?.CocosConsole!=false;
             // Leave time for validation and delivery after the generation cap.
-            if(terminalClient||jsClient&&profile.Codex()){
-              int pipeMs=ScriptPipeMs(profile.Codex(),terminalClient,largePreview,requestedEffort.HasValue,jsClient);
+            if(terminalClient||jsClient&&recipient.Configured){
+              int pipeMs=ScriptPipeMs(recipient.Configured,terminalClient,largePreview,api||requestedEffort.HasValue,jsClient);
               var clock=Stopwatch.StartNew();
               timeout.CancelAfter(pipeMs);
               if(submission!=null)submission.RemainingMs=()=>pipeMs-(int)clock.ElapsedMilliseconds-5000;
@@ -368,9 +495,9 @@ namespace EeveeIme {
                   var packet=TeamFrame(text);
                   if(packet==null)return;
                   // Throttle repeated counts, never the start of a stage.
-                  var stage=text.Split(' ')[0];
-                  if(stage==phase&&elapsed.ElapsedMilliseconds<next)return;
-                  phase=stage;
+                  var stepName=text.Split(' ')[0];
+                  if(stepName==phase&&elapsed.ElapsedMilliseconds<next)return;
+                  phase=stepName;
                   next=elapsed.ElapsedMilliseconds+120;
                   try{channel.WriteAsync(packet,0,packet.Length,token).GetAwaiter().GetResult();}
                   catch(IOException){timeout.Cancel();throw new OperationCanceledException(token);}
@@ -380,19 +507,24 @@ namespace EeveeIme {
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
             string result;
+            stage=BrokerFailure.Stage.Generate;
             try{
-              result=kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
-                await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,
+              result=scoped&&origin==null?"!\t提交前未能核对原窗口，请回到原输入框重试":
+                kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
+                illustrated&&(profile!=recipient||!Writing.ShotRecipient(recipient,deepShot,apiShot))?"!\t截图服务已切换，请重新打开指令":
+                await WriteFromPrompt(message,timeout.Token,illustrated?origin:null,appName:appName,expectedProvider:recipient,
                   parent:parent,owner:dialogue?caller.ToString():null,field:kind,fieldKey:scoped?origin?.DialogueField:null,chat:chat,
                   jsClient:jsClient,consoleFocus:origin?.CocosConsole,nativeText:true,nested:nested,terminalClient:terminalClient,submission:submission,longText:longText,
-                  terminalOrigin:interactive&&terminalHost?origin:null,terminalMode:terminalMode,terminalSnapshot:terminalSnapshot,
-                  sheetOrigin:interactive&&SheetCommand.Host(appName)?origin:null,
-                  editorOrigin:interactive?origin:null,
+                  terminalOrigin:interactive&&recipient.ContextEnabled&&terminalHost?origin:null,terminalMode:terminalMode,terminalSnapshot:terminalSnapshot,
+                  sheetOrigin:interactive&&recipient.ContextEnabled&&SheetCommand.Host(appName)?origin:null,
+                  editorOrigin:interactive&&recipient.ContextEnabled?origin:null,
                   allowSites:kind==FieldKind.Address&&origin?.SiteWindow==true,
-                  edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&profile.Codex())).ConfigureAwait(false);
+                  edit:FieldEdit.For(snapshot,kind,imeContext&&supportsChat&&scoped&&recipient.ContextEnabled)).ConfigureAwait(false);
             }finally{endProgress?.Invoke();}
+            stage=BrokerFailure.Stage.Preview;
             if(chat!=null)chat.EffortStatus=null;
             if(nested==null)result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
+            stage=BrokerFailure.Stage.Reply;
             if(streamCommand&&chat?.Refill!=null&&result.Length<=(chat.PagedChoices?CommandChoice.PacketUnits:CommandChoice.LegacyUnits)){
               var first=Encoding.Unicode.GetBytes("~\t"+result);
               await channel.WriteAsync(first,0,first.Length,timeout.Token).ConfigureAwait(false);
@@ -405,6 +537,7 @@ namespace EeveeIme {
                 if(!longText||result.Length-bodyAt>Writing.Limit){
                   result=await KeepLongResult(result.Substring(bodyAt),longText?"结果超过 20 万字，未填入。":"旧版指令框放不下，更新后可直接填回。",timeout.Token).ConfigureAwait(false);
                 }else{
+                  sent=true; // No scalar diagnostic after a partial long frame.
                   foreach(var frame in LongReply.Frames(result,nested!=null)){
                     var part=Encoding.Unicode.GetBytes(frame);
                     await channel.WriteAsync(part,0,part.Length,timeout.Token).ConfigureAwait(false);
@@ -413,11 +546,17 @@ namespace EeveeIme {
                 }
               }
             }
-            var preview=FitReply(result,wide||nested!=null,jsClient,terminalClient,largePreview&&submission?.Launchers!=null,chat?.ScriptChoices==true);
+            bool wideChoices=plainCard&&paged&&CommandChoice.IsPacket(result);
+            var preview=FitReply(result,wide||wideChoices||nested!=null,jsClient,terminalClient,largePreview&&submission?.Launchers!=null,chat?.ScriptChoices==true,submission?.EffectPacket==true);
             if(submission?.Launchers!=null)preview=supportsPrograms?submission.Frame(preview):
               "!\t命令已存到任务中心「最近」，请重开指令框使用新版预览";
+            if(preview.StartsWith("!\t",StringComparison.Ordinal)){
+              BrokerLog.Write("command-error");
+              preview="!\t"+BrokerFailure.Notice(preview.Substring(2));
+            }
             var responseBytes=Encoding.Unicode.GetBytes(preview);
             await channel.WriteAsync(responseBytes,0,responseBytes.Length,timeout.Token).ConfigureAwait(false);
+            sent=true;
             return;
           }
           string app=AppScope.Caller(channel);
@@ -457,7 +596,10 @@ namespace EeveeIme {
           bool page=op=='p'||op=='r'||op=='g'&&parts.Length>5;
           if(!page&&parts.Length!=5)return;
           if(page&&(parts.Length<6||parts.Skip(5).Any(s=>s.Length<1||s.Length>260||s.Any(char.IsControl))))return;
-          timeout.CancelAfter(op=='q'?3500:shot!=null?90000:55000);
+          // DeepSeek image completion can choose Max at confirmation time.
+          // Keep the old limits for automatic typing and other providers.
+          bool maxText=op=='g'&&recipient.DeepSeekPro&&imeProThinking==Thinking.Max;
+          timeout.CancelAfter(op=='q'?3500:shot!=null?(recipient.Provider==1?360000:90000):maxText?250000:55000);
           string response;
           if(op!='q')_=ObserveClose(channel,timeout);
           Action<string> progress=null;
@@ -474,12 +616,29 @@ namespace EeveeIme {
 #endif
           };
           try{response=await Candidates(op,full,parts[1],parts[2],timeout.Token,parts[3],parts[4],page?parts.Skip(5).ToArray():null,app,pins,shot,progress,
-              parts[2].StartsWith("<",StringComparison.Ordinal)&&CommandField.Browser(app)?AppScope.CallerId(channel):0).ConfigureAwait(false);}
+              parts[2].StartsWith("<",StringComparison.Ordinal)&&CommandField.Browser(app)?AppScope.CallerId(channel):0,recipient).ConfigureAwait(false);}
           catch(OperationCanceledException){return;}
           catch{response="!\t请求失败，请打开 EEVEE 检查模型设置";}
           var reply=Encoding.Unicode.GetBytes(response);
           if(reply.Length<=4000)await channel.WriteAsync(reply,0,reply.Length,timeout.Token).ConfigureAwait(false);
-        }catch{}finally{clients.Release();}
+        }catch(Exception e){
+          if(command!=null&&!sent&&Volatile.Read(ref detached)==0&&!stop.IsCancellationRequested){
+            sent=true;
+            BrokerLog.Write("failure-"+stage.ToString().ToLowerInvariant(),e);
+            await RejectCommand(channel,BrokerFailure.Describe(stage,e,timeout.IsCancellationRequested),stop).ConfigureAwait(false);
+          }
+        }finally{
+          try{
+            if(command!=null&&!sent&&Volatile.Read(ref detached)==0&&!stop.IsCancellationRequested){
+              BrokerLog.Write("rejected-"+stage.ToString().ToLowerInvariant()+"-"+invalidPart);
+              await RejectCommand(channel,timeout.IsCancellationRequested?BrokerFailure.Label(stage)+"超时，请重试":
+                invalidReason,stop).ConfigureAwait(false);
+            }
+          }finally{
+            if(command!=null&&!sent&&Volatile.Read(ref detached)!=0)BrokerLog.Write("client-closed");
+            command?.Dispose();clients.Release();
+          }
+        }
       }
     }
     internal static string Tail(string value,int count){
@@ -499,18 +658,12 @@ namespace EeveeIme {
       // The separator is metadata, not one of the 2,000+3,000 characters.
       return Tail(joined,limit==5000?5001:limit);
     }
-    internal static ModelProfile VisionProfile(ModelProfile active){
-      if(active.Provider!=1)throw new ArgumentException("请先连接 DeepSeek");
-      active.Validate();
-      var target=ModelProfile.Preset(1);
-      target.Model="deepseek-flash";target.Secret=active.Secret;
-      return target;
-    }
+    internal static ModelProfile VisionProfile(ModelProfile active)=>active.DeepSeekVisionStage(vision:true);
     static string ContextLabel(string caret,string ctx){
       if(ctx.Length==0)return "";
       return caret.Length>0?" · 前文"+caret.Length+"字":" · 上屏"+ctx.Length+"字";
     }
-    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last="",string[] history=null,string app=null,string pins=null,WindowShot shot=null,Action<string> progress=null,uint caller=0){
+    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last="",string[] history=null,string app=null,string pins=null,WindowShot shot=null,Action<string> progress=null,uint caller=0,ModelProfile recipient=null){
       // Reject retired requests before reading the editor, memory or model.
       if(op=='t'||op=='T')return "!\t请在 AI 指令里输入翻译要求";
 #if CHECK
@@ -525,13 +678,14 @@ namespace EeveeIme {
         }
       }
       if(raw=="qwnb"&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"&&Environment.GetEnvironmentVariable("EEVEE_REAL")=="0"){
-        if(op=='q')return "+\t快选\t千问内部\t请问您把\t\t\t\t原句甲\t原句乙";
-        if(op=='p'&&history!=null&&history.SequenceEqual(new[]{"千问内部","请问您把","原句甲","原句乙"}))return "+\t重新生成\t前往南边";
+        if(op=='q')return "+\t快选\t前往南部\t请问您把\t\t\t\t原句甲\t原句乙";
+        if(op=='p'&&history!=null&&history.SequenceEqual(new[]{"前往南部","请问您把","原句甲","原句乙"}))return "+\t重新生成\t前往南边";
       }
 #endif
       // A cold start can receive its first key before ONNX finishes loading.
       for(int i=0;i<80&&!await Window.Dispatcher.InvokeAsync(()=>ready);i++)await Task.Delay(20,ct).ConfigureAwait(false);
       var snapshot=await Window.Dispatcher.InvokeAsync(()=>new{Words=memory.Snapshot(),Profile=profile,Quick=engine,UseContext=imeContext,Auto=imeAuto,ProThinking=imeProThinking});
+      if(recipient!=null&&recipient!=snapshot.Profile)return "!\t模型已切换，请重试";
       if(pins!=null&&(full||snapshot.Quick==null||!snapshot.Quick.ValidPins(raw,pins)))return "!\t锁定位置与拼音不符";
       // "<" identifies draft composition, including refreshes and manual
       // pages ("<5"). "<u" restricts URL fields to the draft itself.
@@ -546,17 +700,17 @@ namespace EeveeIme {
         if(privateDraft&&(op=='a'||op=='g'||op=='r'))return "!\t指令疑似含敏感信息，已暂停补全";
       }
       full=Lexicon.UsesSyllables(raw,full);
-      bool expanded=shot==null&&snapshot.Profile.Codex()&&(op=='g'||op=='a'||op=='r');
+      bool expanded=shot==null&&snapshot.Profile.ContextEnabled&&(op=='g'||op=='a'||op=='r');
       int budget=!expanded?200:op=='g'?5000:512;
       string caret=!snapshot.UseContext?"":Tail(Clean(before),expanded?Math.Min(2000,budget):144);
       string ctx=!snapshot.UseContext?"":CombineContext(caret,expanded?last:Tail(last,120),budget);
       // A new draft in a reused chat field may follow a different message.
       // Keep the immediate caret text authoritative for the short decoder.
       string near=Tail(caret.Length==0?ctx:caret,200);
-      bool local=op=='a'||op=='r';
-      bool automatic=!privateDraft&&snapshot.Auto&&(snapshot.Profile.Codex()?CodexText.Installed:ModelService.Installed)&&raw.Length>=(ctx.Length>0||app!=null?2:3);
+      var model=snapshot.Profile;
+      bool automatic=!privateDraft&&snapshot.Auto&&model.Configured&&(!model.Codex()||CodexText.Installed)&&
+        raw.Length>=(ctx.Length>0||app!=null?2:3);
       if((op=='a'||op=='r')&&!automatic)return "!\t";
-      var model=local&&!snapshot.Profile.Codex()?ModelProfile.Preset(3):snapshot.Profile;
       // Some browser toolbars report a generic text field. Keep the fast
       // path local and only attach a topic after confirming a page editor.
       if(draft&&!address&&!privateDraft&&CommandField.Browser(app)){
@@ -564,25 +718,25 @@ namespace EeveeIme {
         address=target==null||target.Process!=caller||target.App!=app||!await CommandField.PageEditor(target).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
       }
-      var task=shot==null&&model.Extended()&&!privateDraft&&!address?taskBook.TypingHint(app,near):null;
-      var textEffort=shot==null&&op=='g'&&model.Provider==1&&model.Model=="deepseek-v4-pro"
+      var task=shot==null&&model.ContextEnabled&&!privateDraft&&!address?taskBook.TypingHint(app,near):null;
+      var textEffort=shot==null&&op=='g'&&model.DeepSeekPro
         ?snapshot.ProThinking:Thinking.Off;
       var route=VisionMode.Cancel;
       byte[] jpeg=null;
       if(shot!=null){
-        if(op!='g'||!model.Codex()&&(model.Provider!=1||string.IsNullOrWhiteSpace(model.Secret)))return "!\t请先在设置中连接 DeepSeek";
-        if(!model.Codex())model=VisionProfile(model);
+        if(op!='g'||!model.SupportsPictures)return "!\t请先在设置中连接支持图片的模型";
+        if(model.Provider==1)model=VisionProfile(model);
         jpeg=await shot.Capture(ct).ConfigureAwait(false);
         if(jpeg==null)return "!\t无法截取当前窗口，未发送";
         try{
-          var confirm=await Window.Dispatcher.InvokeAsync(()=>WindowShot.Review(jpeg,raw,ctx,pins,shot.Current,ct,model.Codex()));
+          var confirm=await Window.Dispatcher.InvokeAsync(()=>WindowShot.Review(jpeg,raw,ctx,pins,()=>snapshot.Profile==profile&&shot.Current(),ct,model.Codex(),model.Provider!=1&&!model.Codex()?model.Name():null));
           route=await confirm.ConfigureAwait(false);
           if(route==VisionMode.Cancel||!shot.Current())return "!\t已取消截图，未发送";
         }catch(OperationCanceledException){throw;}
          catch{return "!\t预览失败，未发送";}
       }
       string source="快选",taskTerm=null;
-      QwenReadings readings=null;
+      ModelReadings readings=null;
       var guesses=new List<string>();
       var priority=new List<Candidate>();
       if(op=='p'){
@@ -634,40 +788,37 @@ namespace EeveeIme {
         finally{gate.Release();}
       }
       if(op!='q'){
-        if(model.Provider<=1&&string.IsNullOrEmpty(model.Secret))return "!\t请在 EEVEE 设置里连接模型";
-        if(model.Local()&&!ModelService.Installed)return "!\t未安装本机千问，请在设置中选择可用模型";
+        if(!model.Configured)return "!\t请在 EEVEE 设置里连接模型";
         await smart.WaitAsync(ct).ConfigureAwait(false);
         try{
           ct.ThrowIfCancellationRequested();
+          if(snapshot.Profile!=profile||((op=='a'||op=='r')&&!imeAuto))return "!\t模型或补全设置已变化，未发送";
           if(shot!=null&&!shot.Current())return "!\t窗口已切换，未发送";
-          source=route==VisionMode.Codex?"Codex 看图":route==VisionMode.Deep?"Flash + Pro 深度":route==VisionMode.Light?"Flash + Pro 轻量":route==VisionMode.Pro?"Flash + Pro":
-            route==VisionMode.Flash?"Flash 看图":textEffort==Thinking.High?"Pro 深度":textEffort==Thinking.Low?"Pro 轻量":model.Local()?"本机千问":model.Name();
-          // Learned suggestions may guide local inference only, never cloud hints.
-          var hints=rejected!=null&&!model.Local()?Array.Empty<string>():(drafts.Count>0?drafts:guesses).ToArray();
-          var examples=model.Local()?habits.Examples(raw,full,app,rejected):null;
+          source=route==VisionMode.Selected?model.Name()+" 看图":route==VisionMode.Codex?"Codex 看图":route==VisionMode.Max?"Flash + Pro 最高":route==VisionMode.Deep?"Flash + Pro 深度":route==VisionMode.Light?"Flash + Pro 轻量":route==VisionMode.Pro?"Flash + Pro":
+            route==VisionMode.Flash?"Flash 看图":textEffort==Thinking.Max?"Pro 最高":textEffort==Thinking.High?"Pro 深度":textEffort==Thinking.Low?"Pro 轻量":model.Name();
+          // Never forward a prior page, user dictionary or learned choices to a provider.
           bool published=false;
-          void Publish(List<string> lines,QwenReadings early){
-            if(published||progress==null||ct.IsCancellationRequested||lines.Count==0||
+          void Publish(List<string> lines,ModelReadings early){
+            if(snapshot.Profile!=profile||published||progress==null||ct.IsCancellationRequested||lines.Count==0||
                 (shot!=null&&!shot.Current()))return;
             var pageText=Render(lines,early);
             if(!pageText.StartsWith("+\t",StringComparison.Ordinal))return;
             published=true;
             progress(pageText);
           }
-          Action<QwenReadings> first=null;
+          Action<ModelReadings> first=null;
           Action<List<string>> firstVision=null;
-          if(progress!=null&&model.Codex()){
+          if(progress!=null){
             first=early=>Publish(early.Best,early);
             firstVision=lines=>Publish(lines,null);
           }
-          if(model.Extended()&&shot==null){
-            readings=await service.ExtendedReadings(model,raw,ctx,hints,full,ct,true,rejected,app,examples,caret,
-                grammatical,pins,snapshot.Quick,guesses,first,task,draft).ConfigureAwait(false);
-            if(readings.Corrected)source="千问纠错";
-          }
-          var more=readings!=null?readings.Best:shot!=null
-            ? await service.VisionExpand(route,model,jpeg,raw,ctx,full,pins,shot.Current,ct,firstVision).ConfigureAwait(false)
-            : await service.Expand(model,raw,ctx,hints,full,ct,true,rejected,segments:grammatical?.Segments,pins:pins,effort:textEffort).ConfigureAwait(false);
+          List<string> more;
+          if(shot==null){
+            readings=await service.ExtendedReadings(model,raw,ctx,full,ct,true,rejected,caret,
+                grammatical,pins,snapshot.Quick,first,task,draft,textEffort,()=>snapshot.Profile==profile&&((op!='a'&&op!='r')||imeAuto)).ConfigureAwait(false);
+            more=readings.Best;
+          }else more=await service.VisionExpand(route,model,jpeg,raw,ctx,full,pins,()=>snapshot.Profile==profile&&shot.Current(),ct,firstVision).ConfigureAwait(false);
+          if(snapshot.Profile!=profile||((op=='a'||op=='r')&&!imeAuto))return "!\t";
           return Render(more,readings);
         }catch(OperationCanceledException){throw;}
          catch(Exception e){return "!\t"+Clean(ModelService.Error(e));}finally{smart.Release();}
@@ -677,7 +828,7 @@ namespace EeveeIme {
       // Both the first useful line and the completed page must obey the
       // same ranking, lock, history and spelling rules. Never mutate the
       // quick candidates while calculating the provisional page.
-      string Render(List<string> generated,QwenReadings current){
+      string Render(List<string> generated,ModelReadings current){
         var pageWords=guesses;
         string label=source,contextual=null;
         if(generated!=null){
@@ -696,7 +847,7 @@ namespace EeveeIme {
           if(grammatical!=null&&textEffort==Thinking.Off){
             if(more.Count==0)label="语法快选";
             else if(!model.Codex()&&Lexicon.Identity(more[0])!=Lexicon.Identity(grammatical.Text)){
-              label="语法+"+(model.Local()?"千问":model.Name());
+              label="语法+"+model.Name();
               more.Insert(0,grammatical.Text);
             }
           }else if(more.Count==0)label="快选";
@@ -723,7 +874,7 @@ namespace EeveeIme {
         }
         if(task!=null){
           if(!task.Current())return "!\t任务已变更，请重试";
-          label+=(!draft&&task.Files!=null&&model.Codex()?" · 项目 ":" · 任务 ")+(task.Title.Length>8?task.Title.Substring(0,8)+"…":task.Title);
+          label+=(!draft&&task.Files!=null&&model.ContextEnabled?" · 项目 ":" · 任务 ")+(task.Title.Length>8?task.Title.Substring(0,8)+"…":task.Title);
         }
         label+=ContextLabel(caret,ctx);
         var output=pageWords.Select(Clean).Where(x=>x.Length>0&&x.Length<=260&&ReverseLexicon.Accept(pins,x))

@@ -79,10 +79,12 @@ namespace EeveeIme {
     internal bool Unbind(string id,string path)=>path!=null&&RemoveSource(id,path);
     bool RemoveSource(string id,string path){
       string[] legacy;
+      DialogueBook log;
       lock(sync){
         var row=state.Projects.Find(t=>t.Id==id);
         if(row==null||path!=null&&!row.Files.Any(f=>f.Path==path))return false;
         legacy=state.Items.Where(t=>t.LegacyProjectId==id).Select(t=>t.Id).ToArray();
+        log=Dialogues;
         if(!ChangeLibrary(s=>{
           var entry=s.Projects.Find(t=>t.Id==id);
           if(path==null)s.Projects.Remove(entry);
@@ -105,8 +107,8 @@ namespace EeveeIme {
       }
       // DialogueBook takes its own lock and validates hints via TaskBook.
       // Never call it while holding the state lock.
-      foreach(var key in legacy)Dialogues.Unbind(key);
-      Dialogues.Clear(id);
+      foreach(var key in legacy)log.Unbind(key);
+      log.Clear(id);
       return true;
     }
     static string[] Without(string[] ids,string id)=>ids.Where(x=>x!=id).ToArray();

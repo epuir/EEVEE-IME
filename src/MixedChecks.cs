@@ -41,8 +41,8 @@ namespace EeveeIme {
         "Mixed: task terms must respect the supplied vowels");
       Assert(!Lexicon.Guess("tigaizql","",true,new Dictionary<string,string>(),engine,CancellationToken.None)
         .Any(c=>c.Text=="提高准确率"),"Mixed: incompatible full syllables block phrase replacement");
-      var model=new QwenReadings();
-      model.Accept(new[]{"你很帅气","你好世界"},"nihaosj",true,engine,null,null,new HashSet<string>(),false);
+      var model=new ModelReadings();
+      model.Accept(new[]{"你很帅气","你好世界"},"nihaosj",true,engine,null,null,new HashSet<string>());
       Assert(model.Best.Single()=="你好世界"&&model.Extras(model.Best).Single()=="你很帅气","Mixed: keep unchecked output in extra slots");
     }
 

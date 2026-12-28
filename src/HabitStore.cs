@@ -173,31 +173,6 @@ namespace EeveeIme {
         }catch{Problem="部分学习记录无法读取。";return Array.Empty<string>();}
       }
     }
-    // Only look up matching spellings. A short expression learned in one app
-    // can guide a longer sentence there, without reading the entire archive.
-    public string[] Examples(string raw,bool full,string app,string[] rejected=null){
-      string code=Code(raw);
-      if(string.IsNullOrEmpty(app)||code==null)return Array.Empty<string>();
-      var keys=new HashSet<string>{code};
-      if(!full&&code.Length>=3&&code.All(c=>c>='a'&&c<='z')){
-        for(int length=2;length<=Math.Min(4,code.Length-1);length++)
-          for(int i=0;i+length<=code.Length;i++)keys.Add(code.Substring(i,length));
-      }
-      var banned=new HashSet<string>((rejected??Array.Empty<string>()).Select(Lexicon.Identity));
-      lock(sync){
-        if(!enabled||db==IntPtr.Zero)return Array.Empty<string>();
-        try{
-          var tags=keys.Select(k=>Index(k,full,app)).ToArray();
-          var rows=Run("SELECT data FROM habits WHERE tag IN ("+string.Join(",",tags.Select(t=>"?"))+")",tags);
-          var now=DateTime.UtcNow.Ticks;
-          return rows.SelectMany(Decode).Where(e=>e.App==app&&e.Full==full&&keys.Contains(e.Code)&&Eligible(e.Text)
-              &&!banned.Contains(Lexicon.Identity(e.Text))&&(e.Code==code||e.Text.Length<=e.Code.Length+2))
-            .OrderByDescending(e=>e.Code==code).ThenByDescending(e=>e.Score(now)).ThenByDescending(e=>e.Code.Length)
-            .ThenByDescending(e=>e.Last).GroupBy(e=>e.Code).SelectMany(g=>g.Take(g.Key==code?2:1))
-            .Take(4).Select(e=>e.Code+" → "+e.Text).ToArray();
-        }catch{Problem="部分学习记录无法读取。";return Array.Empty<string>();}
-      }
-    }
     public const string Label="习惯";
     // Manual entries and explicit context rules win. Reserve room for a fresh
     // suggestion so that an old preference can always be corrected.

@@ -68,11 +68,13 @@ namespace EeveeIme {
 
     internal sealed class Failure:Exception {internal Failure(string message):base(message){}}
     internal static async Task<TaskBrief> Generate(TaskBook book,string project,string task,string site,long captured,
-        bool once,CodexText worker,CancellationToken token){
-      bool Current()=>!token.IsCancellationRequested&&book.BriefCurrent(project,task,site,captured)&&
+        bool once,ModelService client,ModelProfile writer,long epoch,CancellationToken token){
+      bool Current()=>!token.IsCancellationRequested&&book.ModelCurrent(writer,epoch)&&
+        (book.Service==null||book.Service(writer)==client)&&book.BriefCurrent(project,task,site,captured)&&
         (once||book.BriefAllowed(project,task));
       void Check(){
         token.ThrowIfCancellationRequested();
+        if(!book.ModelCurrent(writer,epoch))throw new Failure("模型或工作空间授权已变化，请重新打开快照。");
         if(!Current())throw new Failure("快照或授权已变化，请重新打开快照。");
       }
       Check();
@@ -82,6 +84,7 @@ namespace EeveeIme {
       var body=string.Join("\n",m.Snapshot.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries)
         .Select(line=>line.Trim()).Where(line=>line.Length>0&&!ProjectDocuments.SensitivePageLine(line)));
       var images=new List<AttachedPicture>();
+      if(m.Pictures.Length>0&&!writer.SupportsPictures)throw new Failure("当前模型不支持图片，请检查模型设置后再总结。");
       foreach(var id in m.Pictures){
         Check();
         var jpeg=book.LoadTaskPicture(project,task,site,id);
@@ -91,7 +94,7 @@ namespace EeveeIme {
       if(body.Length==0&&images.Count==0)throw new Failure("没有可供总结的文字或图片，请检查快照内容。");
       var input=new JavaScriptSerializer().Serialize(new{正文=body,图片数量=images.Count});
       Check();
-      var answer=await worker.Generate(Instructions,input,null,token,canSend:Current,
+      var answer=await client.Chat(writer,Instructions,input,4096,token,canSend:Current,
         longCommand:true,codexEffort:2,pictures:images.ToArray()).ConfigureAwait(false);
       Check();
       var brief=Parse(answer,body,images.Count);

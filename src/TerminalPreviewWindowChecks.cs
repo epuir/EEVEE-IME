@@ -67,6 +67,9 @@ namespace EeveeIme {
         allow=true;Press("RunScript");Press("FavoriteScript");Press("FavoriteScript");
         Assert(runs==1&&executed==first&&stars==1&&star==first&&!favorite.IsEnabled,
           "Script preview: confirm and favorite act on the entire selection exactly once");
+        Assert(AutomationProperties.GetName(ButtonAt("ScriptOption2")).Contains("待修复")&&
+          !AutomationProperties.GetName(ButtonAt("ScriptOption1")).Contains("待修复"),
+          "Script preview: flag an invalid neighbour without selecting it");
         Press("ScriptOption2");Press("RunScript");Press("FavoriteScript");
         Assert(!run.IsEnabled&&!favorite.IsEnabled&&repair.IsEnabled&&runs==1&&stars==1&&
           confirmations==2&&Element<TextBlock>("ScriptStatus").Text==broken.Error,
@@ -141,8 +144,9 @@ namespace EeveeIme {
         Assert(requested==choices[6]&&body.Text==seventh.Text&&versions.SelectedIndex==1,
           "Script preview: repair on page two affects only that page's selection");
         Wheel(ButtonAt("ScriptOption2"),120);Press("ScriptOption2");
-        Assert(body.Text==repaired.Text&&versions.SelectedIndex==1,
-          "Script preview: slot two on page one keeps its own repaired version");
+        Assert(body.Text==repaired.Text&&versions.SelectedIndex==1&&
+          !AutomationProperties.GetName(ButtonAt("ScriptOption2")).Contains("待修复"),
+          "Script preview: a repaired option clears its own pending label");
         KeyDown(Key.PageDown);Press("ScriptOption2");Press("CopyAll");
         Assert(copied==seventh.Text&&versions.SelectedIndex==1,"Script preview: later-page repair history persists");
         response=new TaskCompletionSource<TerminalOption>();

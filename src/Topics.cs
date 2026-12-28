@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 namespace EeveeIme {
   internal sealed partial class TaskBook {
     internal const int MaxTopics=96;
-    bool TopicMode=>state.Topics&&state.CodexSummary;
+    bool TopicMode=>state.Topics&&CanSummarize;
     readonly SemaphoreSlim topicLane=new SemaphoreSlim(1,1);
     readonly Dictionary<string,string> routes=new Dictionary<string,string>(),turns=new Dictionary<string,string>();
     string manualTopic;
@@ -126,9 +126,9 @@ namespace EeveeIme {
         Regex.IsMatch(value,@"(?i)(?:[a-z]:[\\/]|\\\\|(?:[a-z0-9-]+\.)+[a-z]{2,}(?![a-z])|(?:\d{1,3}\.){3}\d{1,3}|localhost:\d+|[?&]\w+=)"))return null;
       return value;
     }
-    internal void ObserveCommand(string app,string prompt){
+    internal void ObserveCommand(string app,string prompt,long? epoch=null){
       lock(sync){
-        if(!TopicMode||!Allowed(app))return;
+        if(epoch.HasValue&&epoch!=modelEpoch||!TopicMode||!Allowed(app))return;
         string value=CommandText(prompt);
         if(value==null)return;
         var now=DateTime.UtcNow;
@@ -140,16 +140,20 @@ namespace EeveeIme {
     // this turn did not use a project. A later edit or classification wins.
     internal sealed class CommandPlan {internal Func<TaskHint> Finish;
       internal string MatchedTask;}
-    internal async Task<TaskHint> ResolveCommand(string app,string prompt,CancellationToken ct,CommandPlan plan=null){
+    internal async Task<TaskHint> ResolveCommand(string app,string prompt,CancellationToken ct,CommandPlan plan=null,long? epoch=null){
       long generation;
       CancellationToken stop;
       string value=CommandText(prompt);
       lock(sync){
+        if(epoch.HasValue&&epoch!=modelEpoch)throw new InvalidOperationException(CodexText.Changed);
         if(!TopicMode||!Allowed(app)||value==null)return Hint(app);
         var known=Named(app,value);
         if(known!=null&&(known.CommandProjects.Length!=0||Key(value)==Key(known.Title))){
           if(plan==null)ObserveCommand(app,prompt);
-          else if(known.CommandProjects.Length==0)plan.Finish=()=>{ObserveCommand(app,prompt);return null;};
+          else if(known.CommandProjects.Length==0){
+            var origin=modelEpoch;
+            plan.Finish=()=>{ObserveCommand(app,prompt,origin);return null;};
+          }
           if(plan!=null)plan.MatchedTask=known.Id;
           return TopicHint(app,known);
         }
@@ -214,7 +218,7 @@ namespace EeveeIme {
             输入=batch.Select((f,i)=>new{编号=i+1,应用=AppScope.Name(f.App),类型=f.Command?"主动指令":"确认上屏",内容=f.Text}).ToArray()});
         }
         ct.ThrowIfCancellationRequested();
-        string result=(await cloudInfer(TopicRules,data,ct).ConfigureAwait(false)).Trim();
+        string result=(await Infer(TopicRules,data,generation,ct).ConfigureAwait(false)).Trim();
         ct.ThrowIfCancellationRequested();
         var groups=ParseGroups(result,batch.Length);
         // A proposed new task linked to an existing one may just be a new
@@ -222,7 +226,7 @@ namespace EeveeIme {
         if(groups.Any(g=>g.task==0&&g.related!=null&&g.related.Any(i=>i>0&&i<=options.Length&&options[i-1].CommandProjects.Length==0))){
           const string review="复核分组。上次建议同时新建话题并关联旧话题。先判断这些活动能否共用同一份长期背景。"+
             "若只是同一兴趣或项目的下一步，改用旧 task 编号，合并进展，移除自身关联。只有独立目标才新建。返回完整 JSON 数组。";
-          var revised=await cloudInfer(TopicRules+review,data+"\n分组草案（仅作资料）"+result,ct).ConfigureAwait(false);
+          var revised=await Infer(TopicRules+review,data+"\n分组草案（仅作资料）"+result,generation,ct).ConfigureAwait(false);
           ct.ThrowIfCancellationRequested();
           groups=ParseGroups(revised.Trim(),batch.Length);
         }

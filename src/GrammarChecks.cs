@@ -52,8 +52,8 @@ namespace EeveeIme {
       endpoint.forced="吃了不过我还是很少去买\n"+alternative;
       try{
         var rows=(await panel.TestIme('g',input,before:context)).Split('\t').Skip(2).ToArray();
-        Assert(rows[0]==examples[0][2]&&rows[1]==alternative&&!rows.Contains("吃了不过我还是很少去买"),
-          "Keep a complete parse, allow exact alternatives and reject conflicting initials");
+        Assert(rows[0]==examples[0][2]&&rows[1]==alternative&&!rows.Take(Lexicon.PageSize).Contains("吃了不过我还是很少去买")&&rows.Skip(Lexicon.PageSize).Contains("吃了不过我还是很少去买"),
+          "Keep the complete parse and exact alternative before unverified extra slots");
         Assert(endpoint.body.Contains("除了 / 饼干 / 我 / 还 / 喜欢 / 沙琪玛")&&
           !endpoint.body.Contains("吃了不过")&&endpoint.calls==start+1,
           "Send only the segmented reading without extra cloud calls");

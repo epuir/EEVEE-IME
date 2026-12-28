@@ -23,7 +23,7 @@ namespace EeveeIme {
       InitGitNames();
       InitTaskMaterials();
       var cloud=Get<CheckBox>("WorkCloud");
-      cloud.Click+=(s,e)=>{taskBook.UseCodex(cloud.IsChecked==true);TaskChanged();};
+      cloud.Click+=(s,e)=>{taskBook.UseSummary(cloud.IsChecked==true);TaskChanged();};
       var access=Get<CheckBox>("ProjectAccess");
       access.Click+=(s,e)=>{
         bool ok=taskBook.EnableProjectAccess(access.IsChecked==true);
@@ -212,6 +212,7 @@ namespace EeveeIme {
     }
     void DrawProjects(TaskBook.State s,TaskBook.Entry active){
       lastReport=taskBook.ProjectReport;
+      Get<CheckBox>("WorkCloud").Content="把近期确认的选词交给 "+profile.Name()+" 整理任务";
       Get<CheckBox>("WorkCloud").IsChecked=s.CodexSummary;
       Get<CheckBox>("ProjectAccess").IsChecked=s.ProjectAccess;
       if(editingProject!=null&&(!s.Projects.Any(p=>p.Id==editingProject)||
@@ -259,7 +260,7 @@ namespace EeveeIme {
       try{
         string[] paths;
         if(folder){
-          using(var dialog=new Forms.FolderBrowserDialog{Description="选择允许 Codex 参考的本地项目文件夹。相关文件名和原文片段会发送给 OpenAI。",ShowNewFolderButton=false}){
+          using(var dialog=new Forms.FolderBrowserDialog{Description="选择本地项目文件夹。授权查询后，相关文件名和原文片段会发送给 "+profile.Name()+"。",ShowNewFolderButton=false}){
             if(dialog.ShowDialog(new ProjectOwner{Handle=new WindowInteropHelper(Window).Handle})!=Forms.DialogResult.OK)return;
             paths=new[]{dialog.SelectedPath};
           }
@@ -267,7 +268,7 @@ namespace EeveeIme {
           var formats=string.Join(";",ProjectDocuments.Extensions.Split(' ').Select(ext=>"*"+ext));
           var pick=new Microsoft.Win32.OpenFileDialog{Multiselect=true,CheckFileExists=true,DereferenceLinks=false,
             Filter="支持的项目资料|"+formats+"|文档和表格|*.docx;*.xlsx;*.md;*.csv;*.tsv;*.txt",
-            Title="绑定本地文件，相关文件名和原文片段将发送给 OpenAI"};
+            Title="绑定本地文件，授权查询后相关文件名和原文片段将发送给 "+profile.Name()};
           if(pick.ShowDialog(Window)!=true)return;
           paths=pick.FileNames;
         }

@@ -119,8 +119,7 @@ namespace EeveeIme {
       }
     }
 
-    static async Task CheckPagedChoices(ModelService client){
-      var id=Guid.NewGuid().ToString("N");
+    static void CheckChoiceEnvelopes(){
       foreach(var header in new[]{"i~k\t","i~m\t","i~y\t","i~z\t","i~n\t"}){
         var body=header+"i3\t示例";
         var packet="i~E2\t"+LongReply.PagedPrefix+body;
@@ -131,19 +130,23 @@ namespace EeveeIme {
       }
       string invalid=LongReply.PagedPrefix+"i~V\ti3\tinvalid";
       Assert(!LongReply.Unwrap(ref invalid,out _,out _),"Paged: wrapper does not authorize terminal commands");
-      foreach(char op in "zyVWXY"){
-        bool console=op=='z'||op=='y',edit=op=='y'||op=='W'||op=='Y';
+      foreach(char op in "zyVWXYFG"){
+        bool console=op=='z'||op=='y',edit=op=='y'||op=='W'||op=='Y'||op=='G';
         string packet="i~E2\t"+LongReply.ScriptPrefix+"i~"+op+"\ti3\t示例"+(edit?"\tS原文":"");
         Assert(LongReply.HasPrefix(packet,5)&&CodexEffort.Unwrap(ref packet,out var level)&&level==2&&
           LongReply.Unwrap(ref packet,out var segmented,out var multi,out var scripts)&&multi&&scripts&&!segmented&&
-          PanelApp.UnwrapTerminal(ref packet,out var managed,out var large,out var team)==!console&&managed==!console&&large==!console&&
-          team==(op=='X'||op=='Y')&&PanelApp.UnwrapConsole(ref packet)==console&&FieldEdit.Unwrap(ref packet,out var old)&&
+          PanelApp.UnwrapTerminal(ref packet,out var managed,out var large,out var team,out var effects)==!console&&managed==!console&&large==!console&&
+          team==("XYFG".Contains(op))&&effects==("FG".Contains(op))&&PanelApp.UnwrapConsole(ref packet)==console&&FieldEdit.Unwrap(ref packet,out var old)&&
           old==(edit?"S原文":null)&&packet=="i~k\ti3\t示例","Paged: script envelope preserves field and terminal capabilities "+op);
       }
-      foreach(string type in new[]{"i~k","i~n","i~P","i~Q","i~u","i3","iz","i~Vextra"}){
+      foreach(string type in new[]{"i~k","i~n","i~P","i~Q","i~u","i3","iz","i~Vextra","iF","iG","i~Fextra","i~Gextra"}){
         string bad=LongReply.ScriptPrefix+type+"\tinvalid";
         Assert(!LongReply.Unwrap(ref bad,out _,out _,out _),"Paged: no script wrapper on "+type);
       }
+    }
+    static async Task CheckPagedChoices(ModelService client){
+      var id=Guid.NewGuid().ToString("N");
+      CheckChoiceEnvelopes();
       var jsRequest=new Discussion{CanChoose=true,PagedChoices=true,ScriptChoices=true};
       var selected=id+"#2731";
       Assert(Discussion.ReadParent(ref selected,jsRequest)&&selected==id&&jsRequest.ParentChoice==2731,

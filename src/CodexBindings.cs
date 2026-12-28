@@ -62,6 +62,7 @@ namespace EeveeIme {
     }
     internal CodexTarget[] CodexTargets(){
       lock(sync){
+        if(!ContextAllowed||!taskModel.Codex())return Array.Empty<CodexTarget>();
         var targets=new List<CodexTarget>();
         foreach(var task in state.Items.Where(t=>!t.Archived).OrderByDescending(t=>t.Last)){
           var parents=state.Projects.Where(p=>LinkedTask(state,p.Id,task.Id)!=null).ToArray();
@@ -77,7 +78,7 @@ namespace EeveeIme {
       }
     }
     internal CodexBinding[] CodexBindings(){
-      lock(sync)return state.CodexLinks.Select(b=>b.Copy()).ToArray();
+      lock(sync)return !ContextAllowed||!taskModel.Codex()?Array.Empty<CodexBinding>():state.CodexLinks.Select(b=>b.Copy()).ToArray();
     }
     internal bool BindCodex(CodexTarget target,CodexThreadItem item){
       if(target==null||item==null||!CodexThreadApi.ValidId(item.Id)||string.IsNullOrWhiteSpace(item.Title)||
@@ -101,7 +102,10 @@ namespace EeveeIme {
         throw new InvalidOperationException("请检查摘要，移除敏感信息或无效字符，最多 3,000 字。");
       var selected=link.Copy();
       long generation;
-      lock(sync)generation=revision;
+      lock(sync){
+        if(!ContextAllowed||!taskModel.Codex())throw new InvalidOperationException(CodexText.Changed);
+        generation=revision;
+      }
       bool Valid(){
         if(!current()||ct.IsCancellationRequested)return false;
         lock(sync)return !closed&&!unreadable&&generation==revision&&state.CodexLinks.Any(b=>!b.Paused&&b.Same(selected))&&
@@ -114,7 +118,7 @@ namespace EeveeIme {
     internal CodexLinkContext CodexContext(string app,TaskHint hint){
       if(hint==null||hint.Comparison!=null)return null;
       lock(sync){
-        if(state.CodexLinks.Count==0||!Allowed(app)||!hint.Current())return null;
+        if(state.CodexLinks.Count==0||!Allowed(app)||!taskModel.Codex()||!hint.Current())return null;
         string task=hint.MaterialTask??hint.Id;
         var row=state.Items.Find(t=>t.Id==task&&!t.Archived);
         if(row==null)return null;

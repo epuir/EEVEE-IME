@@ -84,7 +84,7 @@ namespace EeveeIme {
       var book=taskBook;
       var task=book.Hint(AppScope.Panel);
       var host=Get<StackPanel>("ChatHub");
-      bool active=profile.Codex();
+      bool active=profile.Configured;
       bool Current()=>!closing&&revision==chatRevision&&currentPage=="ChatPage"&&page.IsVisible&&book==taskBook;
       bool Allowed()=>task!=null&&task.Current()&&book.Hint(AppScope.Panel)?.Id==task.Id;
       host.Children.Clear();
@@ -103,7 +103,7 @@ namespace EeveeIme {
       var title=ChatLine(task?.Title??"独立对话",17,SkinUI.Ink,true);
       title.ToolTip=title.Text;
       scope.Children.Add(title);
-      var about=ChatLine(!active?"选择 Codex 后即可在独立窗口中聊天。":
+      var about=ChatLine(!active?"配置模型后即可在独立窗口中聊天。":
         task==null?"使用独立窗口聊天，不会自动上屏。":"同一任务共用聊天窗，最小化后仅提醒。",12,SkinUI.Muted);
       about.Margin=new Thickness(0,4,0,0);scope.Children.Add(about);
       header.Children.Add(scope);host.Children.Add(header);
@@ -132,7 +132,7 @@ namespace EeveeIme {
         manage.HorizontalAlignment=HorizontalAlignment.Center;rows.Children.Add(manage);
         return;
       }
-      if(!active){Status("切换到 Codex 后可以继续当前任务的问答。",true);return;}
+      if(!active){Status("配置模型后可以继续当前任务的问答。",true);return;}
       DialogueBook.PanelTurn[] turns;
       try{turns=await Task.Run(()=>book.Dialogues.PanelHistory(task));}
       catch{if(Current())Status("暂时无法读取本机记录，请刷新重试。");return;}

@@ -218,7 +218,7 @@ namespace EeveeIme {
       B("Save").ToolTip="保存词条  "+KeyHint("DictionarySave");
       Label("RejectShortcut").Text=KeyHint("Reject")+"    都不是我想要的";
       Label("ThinkingShortcut").Text=KeyHint("Complete")+"  ·  DeepSeek Pro 纯文字补全";
-      if(providers.SelectedIndex>=0)ProviderUseHint(providers.SelectedIndex);
+      if(providers.SelectedIndex>=0)ProviderUseHint(ModelProfile.Providers[providers.SelectedIndex]);
       if(currentPage=="HelpPage")Label("HelpText").Text=ShortcutHelp();
       foreach(var room in discussions)room.RefreshShortcutHints();
       TaskBadge();

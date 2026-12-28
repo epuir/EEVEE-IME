@@ -147,7 +147,7 @@ struct EditCheckSession final:ITfEditSession{
   ComPtr<ITfContext> ctx;
   FieldEdit edit;
   wstring from,to;
-  bool confirm=false,inspectLine=false,lineEmpty=false;
+  bool confirm=false,inspectLine=false,lineEmpty=false,inspectAddress=false;
   METHOD(QueryInterface)(REFIID id,void** p) override{
     if(!p)return E_POINTER;
     *p=nullptr;
@@ -160,6 +160,7 @@ struct EditCheckSession final:ITfEditSession{
     TF_SELECTION sel={};ULONG n=0;
     if(ctx->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&sel,&n)!=S_OK||n!=1||!sel.range)return E_FAIL;
     ComPtr<ITfRange> range;range.Attach(sel.range);
+    if(inspectAddress)return WritingDraft::wholeAddress(range.Get(),cookie)?S_OK:S_FALSE;
     if(confirm)return edit.apply(ctx.Get(),cookie,range.Get(),from,to);
     if(inspectLine){
       BOOL empty=FALSE;
@@ -179,6 +180,21 @@ template<class Check>
 void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   ComPtr<EditCheckSession> session;session.Attach(new EditCheckSession);
   session->ctx=ctx;
+  session->inspectAddress=true;
+  const wstring url=L"https://example.org/";
+  const LONG end=LONG(url.size());
+  store->replace(L"",0,0);
+  check(session->request(id),"an empty address bar accepts a destination");
+  store->replace(url,0,end);
+  check(session->request(id)&&store->a==0&&store->b==end&&store->text==url,
+        "a fully selected URL can be replaced without changing the selection during validation");
+  store->replace(url,end,end);
+  check(!session->request(id)&&store->text==url,"a URL cannot be appended to the previous address");
+  store->replace(url,0,end-1);
+  check(!session->request(id),"a partial URL selection cannot be overwritten");
+  store->replace(url,1,end);
+  check(!session->request(id),"an unselected URL prefix prevents insertion");
+  session->inspectAddress=false;
   store->replace(L"前文冗余后文",2,4);
   check(session->request(id)&&session->edit.selection&&session->edit.text==L"冗余",
         "edit reads only the highlighted range");
@@ -969,7 +985,11 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   draft.turn[0]=L'G';check(blocked(),"bad turn refused");draft.turn=id;
   draft.depth=2;check(blocked(),"no page from a nested command");draft.depth=1;
   draft.asking=true;check(blocked(),"no page for a clarification");draft.asking=false;
-  draft.codex=false;check(blocked(),"local mode cannot start a page");draft.codex=true;
+  draft.codex=false;check(blocked(),"an unconfigured API cannot start a page");
+  draft.apiConfigured=true;draft.modelLabel=L"OpenAI";draft.modelSession.emplace();paint();
+  check(generationOnly()&&draft.pageWire(WritingDraft::generateButton)==L"iw\t"+id,
+        "configured API receives the same page tool for a verified address turn");
+  draft.codex=true;draft.apiConfigured=false;draft.modelLabel=L"Codex";
   const auto first=L"~#\t"+id+L"\t网址 · 官网直达\t专注计时\thttps://example.org/\t设置专注时间和休息间隔。";
   const auto more=first+L"\t番茄钟\thttps://example.org/timer\t自定义每轮时长，记录今天完成的专注轮次。";
   const auto three=more+L"\t专注记录\thttps://example.org/stats\t查看每周专注时长。";
@@ -1140,6 +1160,14 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     hit(draft.removePicture[1])==DraftPictures::removeButton+1&&draft.removePicture[1].bottom<draft.draftView.top&&
     !draft.applyInputSettings(true,0)&&!draft.attach&&labels.find(L"不截窗口")!=wstring::npos,"reopening settings with manual pictures cannot add a window capture");
   if(preview&&previewCount==3)check(saveCard(preview,canvas.dc,pictureHeight),"save synthetic picture card");
+  draft.codex=false;draft.apiConfigured=true;draft.modelLabel=L"DeepSeek";draft.modelSession.emplace();paint();
+  check(!draft.applyInputSettings(true,0)&&!draft.attach&&draft.pictures.suffix()==suffix&&
+    hit(draft.removePicture[0])==DraftPictures::removeButton&&labels.find(L"2 次调用")!=wstring::npos&&
+    labels.find(L"不截窗口")!=wstring::npos,"manual DeepSeek pictures disclose two calls and suppress automatic capture");
+  draft.modelLabel=L"兼容 API";paint();
+  check(hit(draft.removePicture[1])==DraftPictures::removeButton+1&&labels.find(L"需支持识图")!=wstring::npos,
+        "other APIs keep the same picture controls and indicate required vision support");
+  draft.codex=true;draft.apiConfigured=false;draft.modelLabel=L"Codex";
   draft.omitWindow=true;
   draft.previous.pictures=draft.pictures;
   draft.pictures.items.clear();
@@ -1375,8 +1403,380 @@ int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount,DWORD
   return errors?1:0;
 }
 template<class Check>
+void backgroundWritingChecks(Check check){
+  // Check the actual nonblocking reader without a broker or desktop input.
+  auto name=L"\\\\.\\pipe\\Eevee.Check.Pending."+to_wstring(GetCurrentProcessId());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,32768,4096,0,nullptr);
+  if(server==INVALID_HANDLE_VALUE){check(false,"create background test pipe");return;}
+  HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+  if(reader==INVALID_HANDLE_VALUE){CloseHandle(server);check(false,"open background test pipe");return;}
+  DWORD mode=PIPE_READMODE_MESSAGE|PIPE_NOWAIT;
+  ReplyIssue issue=ReplyIssue::Invalid;
+  wstring response;
+  LongReplyReader parts;bool slice=false;
+  auto read=[&](){
+    return readReply(reader,true,response,ReplyKind::Ordinary,nullptr,&parts,false,false,&issue,GetCurrentProcess(),&slice);
+  };
+  auto send=[&](const wstring& value){
+    DWORD written=0,size=DWORD(value.size()*sizeof(wchar_t));
+    return WriteFile(server,value.data(),size,&written,nullptr)&&written==size;
+  };
+  check(SetNamedPipeHandleState(reader,&mode,nullptr,nullptr)&&read()==0&&issue==ReplyIssue::None&&!slice&&
+        read()==0&&issue==ReplyIssue::None,"an idle nonblocking pipe is not a disconnect");
+  const wstring warning=L"模型服务暂时不可用，请稍后重试";
+  check(send(L"~\tteam\t正在生成")&&send(L"!\t"+warning)&&read()==2&&issue==ReplyIssue::None&&
+        read()==1&&WritingDraft::replyFailure(1,response,issue)==warning,"a service failure after progress keeps its reason");
+  response.clear();
+  const auto large=L"+\t"+wstring(8198,L'a');
+  check(send(L"~L\t0\t8200\t"+large.substr(0,8000))&&send(L"~L\t8000\t8200\t"+large.substr(8000))&&
+        read()==0&&slice&&issue==ReplyIssue::None&&response.empty()&&read()==1&&!slice&&response==large,
+        "queued slices can drain on a late timer without a partial result");
+  CloseHandle(server);
+  response.clear();
+  check(read()==-1&&issue==ReplyIssue::Disconnected&&!slice&&response.empty()&&
+        pipeIssue(ERROR_IO_PENDING,GetCurrentProcess())==ReplyIssue::None&&
+        pipeIssue(ERROR_BROKEN_PIPE,GetCurrentProcess())==ReplyIssue::Disconnected,
+        "a closed pipe with live peer is not misreported as an exited process");
+  CloseHandle(reader);
+  check(WritingDraft::replyFailure(1,L"+\t  \n",ReplyIssue::None)==replyProblem(ReplyIssue::Empty)&&
+        WritingDraft::replyFailure(1,L"",ReplyIssue::None)==replyProblem(ReplyIssue::Empty)&&
+        WritingDraft::replyFailure(-1,L"",ReplyIssue::Timeout)==replyProblem(ReplyIssue::Timeout)&&
+        WritingDraft::replyFailure(-1,L"",ReplyIssue::Exited)==replyProblem(ReplyIssue::Exited)&&
+        WritingDraft::replyFailure(1,L"+\t有效正文",ReplyIssue::None).empty(),
+        "empty model output, timeout, process exit and valid text are different outcomes");
+  for(auto unsafe:{L"令牌 sk-example",L"Authorization: Bearer secret",L"https://example.test/private",
+                   L"Exception: raw",L"输入\t泄漏",L"输入\u202E泄漏",L"[[内部指令]]"}){
+    auto message=WritingDraft::safeFailure(unsafe);
+    check(!message.empty()&&message.find(unsafe)==wstring::npos,"unsafe or non-displayable errors are never echoed");
+  }
+  auto bounded=WritingDraft::safeFailure(wstring(118,L'长')+L"🌟请重试");
+  check(bounded.size()<=120&&WireText::plain(bounded),"a bounded diagnostic never splits a surrogate pair");
+  SkinBuffer canvas(nullptr,480,540);
+  if(!canvas.dc){check(false,"create failure card surface");return;}
+  BuddySpeech voice;voice.enabled=true;voice.say(BuddySpeech::Edit,2000);
+  ShortcutMap keys;RECT art={};wstring labels;
+  auto text=[&](const wstring& s,auto...){labels+=s;};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  for(auto provider:{L"Codex",L"DeepSeek",L"OpenAI",L"兼容 API"}){
+    WritingDraft draft;draft.active=draft.floating=true;draft.modelLabel=provider;
+    draft.codex=draft.modelLabel==L"Codex";draft.apiConfigured=!draft.codex;draft.modelSession.emplace();
+    draft.body=L"原指令";draft.spelling=L"py";draft.attach=true;
+    auto paint=[&](bool waiting,const wstring& temporary=L""){
+      labels.clear();
+      int h=draft.height(nullptr,375,96,true);
+      draft.draw(canvas,{0,0,375,h},text,font,[](int n){return n;},375,h,waiting,temporary,voice,art,keys);
+    };
+    paint(false);
+    check(labels.find(L"草稿已保留")!=wstring::npos&&draft.restoreSpelling(),"an unsubmitted draft still resumes normally");
+    paint(true);
+    check(labels.find(L"草稿已保留")==wstring::npos&&labels.find(L"请求失败")==wstring::npos,
+          "a pending request is not described as an idle draft");
+    draft.failure=warning+L"。"+wstring(33,L'长')+L"末尾";
+    auto original=draft.draftText();
+    for(bool floating:{true,false,true}){
+      draft.floating=floating;paint(false,floating?L"":L"已复制");
+      check(!draft.restoreSpelling()&&labels.find(draft.failure)!=wstring::npos&&labels.find(L"请求失败")!=wstring::npos&&
+            labels.find(L"草稿已保留")==wstring::npos&&labels.find(L"再改两笔")==wstring::npos&&
+            draft.draftText()==original&&draft.answer.empty()&&!draft.clickToFill(),
+            "failure survives return, notice changes and another focus loss without resending spelling");
+    }
+    draft.spelling.clear();draft.setCaret(0);
+    check(draft.failed()&&draft.append(L"补充")&&!draft.failed(),"only editing, not moving the caret, clears the failure");
+    draft.failure=warning;draft.erase();
+    check(!draft.failed(),"deleting prompt text clears the failure");
+  }
+}
+
+template<class Check>
+void effectChoiceChecks(Check check,const wstring& packet,const wstring& script,const vector<wstring>& tickets){
+  WritingDraft draft;
+  draft.active=draft.codex=draft.terminalPreview=true;
+  auto& choices=draft.picks;
+  if(!choices.readEffects(packet,draft.turn,draft.dialogue,tickets)||!choices.choose(0,draft.answer)){
+    check(false,"read paired terminal effects");return;
+  }
+  check(draft.clickToFill()&&draft.answer==script&&choices.rows.size()==2&&choices.rows[0].label==L"樱花"&&
+        choices.insertion(draft.answer)==&choices.launches[0]&&draft.turn==wstring(32,L'c')&&
+        draft.dialogue==L"终端特效"&&!choices.read(packet,draft.turn,draft.dialogue,true)&&
+        !choices.extend(packet,draft.turn,draft.answer),"full effect preview is never its own insertion payload");
+  SkinBuffer canvas(nullptr,480,540);
+  if(!canvas.dc){check(false,"create terminal effect card surface");return;}
+  BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
+  auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  auto paint=[&](){
+    labels.clear();
+    int h=draft.height(nullptr,480,96,false);
+    draft.draw(canvas,{0,0,480,h},text,font,[](int n){return n;},480,h,false,L"",voice,art,keys);
+  };
+  auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+  paint();
+  auto& ends=choices.rows[0].ends;
+  check(!ends.empty()&&ends.size()<=64&&ends.back()<int(script.size())&&choices.rows[1].ends.empty()&&
+        draft.maxOffset>0&&labels.size()<1024&&labels.find(L"单击填入启动命令，不自动执行")!=wstring::npos&&
+        labels.find(L"樱花")!=wstring::npos&&labels.find(L"雨滴")!=wstring::npos&&hit(draft.copyBox)==5,
+        "draw only the first visible block of the selected effect and keep copy separate");
+  auto measured=ends.size();
+  draft.scroll(draft.maxOffset);paint();
+  check(ends.size()>measured&&ends.size()<=measured+64&&draft.answer==script,
+        "scrolling grows the measured script without altering the preview");
+  const int button=hit(choices.rows[1].hit);
+  check(button==11&&choices.choose(choices.atSlot(button-10),draft.answer)&&draft.clickToFill()&&
+        draft.answer==L"echo rain"&&!choices.insertion(script)&&choices.insertion(draft.answer)==&choices.launches[1]&&
+        choices.launches[1]==tickets[1],"a click on the second effect targets only its own exact ticket");
+  draft.floating=true;paint();
+  check(hit(choices.rows[0].hit)==10&&choices.choose(0,draft.answer)&&draft.supportsChoiceFill()&&!draft.clickToFill()&&
+        labels.find(L"当前仅预览")!=wstring::npos&&labels.find(L"单击填入")==wstring::npos,
+        "a floating terminal card can preview a different effect without filling");
+  draft.floating=false;
+  for(bool* flag:{&draft.parked,&draft.navigation,&draft.editPending,&draft.childPending,&draft.chatOnly,&choices.scripts}){
+    *flag=true;check(!draft.supportsChoiceFill()&&!draft.clickToFill(),"special card state blocks effect clicks");*flag=false;
+  }
+  draft.depth=2;check(!draft.clickToFill(),"a nested draft cannot insert an effect");draft.depth=1;
+  draft.terminalPreview=false;check(!draft.clickToFill(),"effects need a terminal");draft.terminalPreview=true;
+  swap(choices.launches[0],choices.launches[1]);
+  check(!draft.clickToFill()&&!choices.insertion(draft.answer),"swapped tickets invalidate the card");
+  choices.launches.clear();
+  check(!draft.clickToFill()&&!choices.insertion(draft.answer)&&!choices.readEffects(packet,draft.turn,draft.dialogue,{}),
+        "lost launchers never turn a preview into literal script insertion");
+  draft.codex=false;draft.apiConfigured=true;draft.modelLabel=L"DeepSeek";draft.modelSession.emplace();
+  check(choices.readEffects(L"~V\t\t\t甲\techo A\t乙\techo B",draft.turn,draft.dialogue,tickets)&&
+        draft.turn.empty()&&choices.choose(1,draft.answer)&&draft.clickToFill()&&
+        choices.insertion(draft.answer)==&choices.launches[1],"a configured API can offer effects without history");
+  check(choices.read(L"~@\t\t终端\t甲\techo A\t乙\techo B",draft.turn,draft.dialogue)&&!choices.effects&&
+        choices.choose(0,draft.answer)&&!draft.clickToFill(),"a normal terminal response resets effect click permission");
+}
+
+template<class Check>
+void choiceClickChecks(Check check){
+  WritingDraft draft;draft.active=draft.apiConfigured=true;draft.modelLabel=L"DeepSeek";draft.modelSession.emplace();
+  auto& choices=draft.picks;
+  wstring packet=L"~#\t\t候选";
+  for(int i=1;i<=7;i++){
+    auto n=to_wstring(i);
+    packet+=L"\t标题"+n+L"\t填入"+n+L"\t说明"+n;
+  }
+  if(!choices.read(packet,draft.turn,draft.dialogue)||!choices.choose(0,draft.answer)){
+    check(false,"load multi-page API result without a turn id");return;
+  }
+  SkinBuffer canvas(nullptr,480,540);
+  if(!canvas.dc){check(false,"create choice card surface");return;}
+  BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
+  auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  auto paint=[&](){
+    labels.clear();
+    int h=draft.height(nullptr,480,96,false);
+    draft.draw(canvas,{0,0,480,h},text,font,[](int n){return n;},480,h,false,L"",voice,art,keys);
+  };
+  auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+  paint();
+  check(draft.turn.empty()&&draft.clickToFill()&&labels.find(L"单击填入")!=wstring::npos&&
+        IsRectEmpty(&draft.follow)&&hit(choices.rows[3].hit)==13&&
+        hit(draft.nextChoiceBox)==WritingDraft::nextChoices&&!WritingDraft::choiceButton(hit(draft.nextChoiceBox)),
+        "ordinary API choices advertise click-to-fill and preserve distinct pager and row hits without history");
+  if(!choices.choose(choices.pageTarget(1),draft.answer)){check(false,"preview next page");return;}
+  paint();
+  auto button=hit(choices.rows[6].hit);
+  check(button==11&&WritingDraft::choiceButton(button)&&choices.choose(choices.atSlot(button-10),draft.answer)&&
+        choices.current==6&&draft.answer==L"填入7"&&choices.insertion(draft.answer)==&draft.answer&&
+        !choices.insertion(L"标题7")&&!choices.insertion(L"说明7")&&!choices.insertion(L"填入6")&&
+        !choices.choose(choices.atSlot(2),draft.answer)&&draft.answer==L"填入7",
+        "a partial last page inserts only the clicked global value and rejects labels, descriptions and stale values");
+  const auto compact=L"~@\t"+wstring(32,L'a')+L"\t普通文本\t甲\t第一项\t乙\t第二项";
+  check(choices.read(compact,draft.turn,draft.dialogue)&&choices.choose(1,draft.answer)&&draft.clickToFill()&&
+        draft.canReject(),"API text with a turn allows rejection and direct click-to-fill");
+  paint();
+  check(hit(draft.follow)==6&&hit(draft.chatBox)==7,"API answer has separate follow-up and chat transfer buttons");
+  draft.codex=true;draft.modelLabel=L"Codex";
+  check(choices.read(compact,draft.turn,draft.dialogue)&&choices.choose(1,draft.answer)&&draft.clickToFill()&&
+        draft.answer==L"第二项"&&draft.canReject(),"Codex choices use the same click action and keep follow-up controls");
+  draft.floating=true;paint();
+  check(!draft.clickToFill()&&labels.find(L"单击填入")==wstring::npos&&hit(choices.rows[1].hit)==11,
+        "a floating click can browse answers without inserting them");
+  for(bool codex:{false,true}){
+    draft.codex=codex;draft.modelLabel=codex?L"Codex":L"DeepSeek";
+    bool extended=choices.read(compact,draft.turn,draft.dialogue)&&choices.choose(1,draft.answer)&&
+      choices.extend(compact+L"\t丙\t第三项",draft.turn,draft.answer);
+    paint();
+    check(extended&&choices.current==1&&draft.answer==L"第二项"&&hit(choices.rows[2].hit)==12&&
+          !draft.clickToFill(),codex?"floating Codex refill stays preview-only":"floating API refill stays preview-only");
+  }
+  draft.floating=false;
+  for(bool* flag:{&draft.parked,&draft.navigation,&draft.editPending,&draft.childPending,&draft.chatOnly,
+                  &draft.terminalPreview,&choices.scripts}){
+    *flag=true;
+    check(!draft.clickToFill(),"special-purpose card keeps the explicit confirmation step");
+    *flag=false;
+  }
+  choices.launches={L"ticket1",L"ticket2"};
+  bool task=!draft.clickToFill();
+  choices.launches.clear();draft.field=L'u';bool url=!draft.clickToFill();
+  draft.field=L'd';draft.dialogue=L"网址 · 官网直达";
+  check(task&&url&&!draft.clickToFill(),"a task, text in a URL field or address label alone cannot enable a click");
+  draft.codex=false;draft.modelLabel=L"DeepSeek";draft.field=L'u';
+  const wstring bare=L"~@\t\t网址 · 已查证\t甲\thttps://example.org/a";
+  const wstring described=L"~#\t\t网址 · 已查证\t甲\thttps://example.org/a\t简介甲";
+  check(choices.read(bare,draft.turn,draft.dialogue)&&draft.turn.empty()&&choices.choose(0,draft.answer)&&
+        draft.clickToFill()&&!draft.canMakePage()&&draft.addressReceipt(draft.answer).empty()&&
+        choices.read(described,draft.turn,draft.dialogue)&&choices.rows.size()==1&&choices.rows[0].intro==L"简介甲",
+        "a single verified API address needs no turn id or page actions in either wire format");
+  check(!choices.read(L"~@\t\t文本\t甲\t普通结果",draft.turn,draft.dialogue)&&
+        !choices.read(L"~#\t\t网页链接\t甲\thttps://example.org/\t简介",draft.turn,draft.dialogue)&&
+        !choices.read(bare+L"\t乙\tfile:///tmp",draft.turn,draft.dialogue),
+        "the one-link exception excludes ordinary text, non-navigation links and mixed invalid lists");
+  for(const auto* invalid:{L"javascript:alert(1)",L"https://",L"http:///empty",L"file:///x",L"https://bad host",L"https://u@host/"}){
+    check(!choices.read(wstring(L"~@\t\t网址 · 已查证\t甲\t")+invalid,draft.turn,draft.dialogue),
+          "invalid destinations cannot become address choices");
+  }
+  if(!choices.read(described+L"\t乙\thttp://example.net/b\t简介乙",draft.turn,draft.dialogue)||
+     !choices.choose(0,draft.answer)){check(false,"two verified API addresses");return;}
+  paint();
+  button=hit(choices.rows[1].hit);
+  check(button==11&&choices.choose(choices.atSlot(button-10),draft.answer)&&draft.clickToFill()&&
+        draft.answer==L"http://example.net/b"&&choices.insertion(draft.answer)==&draft.answer&&
+        labels.find(L"单击填入，不自动打开")!=wstring::npos&&hit(draft.copyBox)==5,
+        "the clicked API address inserts only the URL and keeps Copy separate");
+  draft.floating=true;check(!draft.clickToFill(),"a detached address result is preview only");draft.floating=false;
+  draft.field=L'd';
+  check(!draft.clickToFill()&&!WritingDraft::browserHost(L"notchrome.exe"),"text hosts cannot claim a browser by a label or suffix");
+  draft.browser=WritingDraft::browserHost(L"C:\\Browser\\MSEdge.exe");
+  check(draft.clickToFill(),"broker-detected browser omnibox can use the API packet without a streaming status");
+  draft.navigation=true;draft.turn=wstring(32,L'a');paint();
+  check(hit(draft.generateBox)==WritingDraft::generateButton&&draft.toggleSite(0)&&draft.toggleSite(1)&&
+        draft.pageWire(WritingDraft::joinButton).rfind(L"iZ\t",0)==0&&draft.addressReceipt(draft.answer)==L"ic\t"+draft.turn+L"\t1",
+        "verified API turns support selection, page tools and addressed URL receipts");
+  draft.selection.clear();
+  draft.codex=true;draft.modelLabel=L"Codex";draft.navigation=true;draft.turn=wstring(32,L'a');paint();
+  check(draft.clickToFill()&&hit(choices.rows[1].hit)==11&&hit(draft.siteBoxes[1])==WritingDraft::siteButton+1&&
+        !WritingDraft::choiceButton(hit(draft.siteBoxes[1]))&&draft.toggleSite(0)&&draft.answer==L"http://example.net/b"&&
+        draft.addressReceipt(draft.answer)==L"ic\t"+draft.turn+L"\t1",
+        "Codex row clicks and checkbox toggles use independent hits and keep the chosen URL receipt");
+  draft.dialogue=L"网页链接 · 本输入框";
+  check(!draft.clickToFill(),"a web-link answer cannot override the address action guard");
+}
+template<class Check>
 void effortChecks(Check check){
+  TestShortcutHive profiles;
+  if(!profiles.start(false)){check(false,"create isolated provider settings");return;}
+  check(WritingDraft::selectedLabel(false)==L"AI","missing provider name uses a neutral label");
+  for(const auto* label:{L"OpenAI",L"兼容 API",L"DeepSeek"}){
+    check(profiles.setting(L"ModelLabel",REG_SZ,label,DWORD((wcslen(label)+1)*sizeof(wchar_t)))&&
+          WritingDraft::selectedLabel(false)==label&&WritingDraft::selectedLabel(true)==L"Codex",
+          "API name follows settings without changing Codex capabilities");
+  }
+  DWORD off=0,on=1;
+  auto flag=[&](const wchar_t* key,DWORD value){return profiles.setting(key,REG_DWORD,&value,sizeof(value));};
+  auto provider=[&](const wchar_t* name){return profiles.setting(L"ModelLabel",REG_SZ,name,DWORD((wcslen(name)+1)*sizeof(wchar_t)));};
+  WritingDraft shot;shot.active=true;shot.modelLabel=WritingDraft::selectedLabel(false);
+  wstring packet=L"i~P\ti~k\ti3\t正文";
+  check(flag(L"UseCodex",off)&&flag(L"CodexWritingShot",on)&&!shot.configured()&&!shot.wrapApi(packet)&&
+        !shot.writingShotEnabled()&&!shot.acceptsPictures()&&!shot.contextEnabled()&&
+        flag(L"ModelConfigured",on),"API requires an explicitly configured provider");
+  shot.bindProvider();
+  check(shot.modelSession&&shot.modelSession->empty(),"only a missing ModelSession permits the legacy API envelope");
+  check(shot.configured()&&shot.sameProvider()&&!shot.writingShotEnabled()&&
+        flag(L"DeepSeekWritingShot",on)&&shot.writingShotEnabled()&&
+        flag(L"UseCodex",on)&&!shot.writingShotEnabled()&&flag(L"UseCodex",off),
+        "DeepSeek capture requires its own explicit permission and matching provider");
+  check(shot.applyInputSettings(shot.writingShotEnabled(),1)&&shot.attach&&!shot.terminalControls()&&
+        shot.acceptsPictures()&&wstring(shot.commandHeader(true,true))==L"iD4+\t"&&
+        wstring(shot.commandHeader(false,false))==L"i3\t",
+        "DeepSeek screenshot has a distinct header and never sends caret coordinates or grants terminal access");
+  check(!shot.contextEnabled()&&shot.terminalSuffix(true)==L"\t@term:0"&&shot.terminalSuffix().empty()&&
+        flag(L"ModelContext",on)&&shot.contextEnabled(),
+        "editor and terminal access require independent API context permission");
+  shot.terminalContext=shot.contextEnabled();
+  check(shot.applyInputSettings(true,1)&&shot.previewMode()&&shot.terminalControls()&&
+        shot.applyInputSettings(true,2)&&shot.terminalSuffix()==L"\t@term:0"&&
+        flag(L"ModelContext",off)&&!shot.contextEnabled()&&shot.writingShotEnabled(),
+        "terminal preview and opt-out remain independent of the screenshot switch");
+  shot.terminalContext=false;
+  for(auto inner:{L"i~P\ti~k\ti3\t",L"i~L\ti~n\t子指令\tiD+\t",L"i~Q\ti~X\ti3\t",L"i~Q\ti~Y\ti3\t",
+                  L"i~Q\ti~z\ti3\t",L"if\ti3\t",L"it\t",L"iR\t",L"iw\t",L"iZ\t",L"a~\t",L"G~:a\t",L"r~\t",L"V~\t"}){
+    packet=inner;
+    check(shot.wrapApi(packet)&&packet==wstring(L"i~A\tDeepSeek\t")+inner,
+          "API frame wraps the complete original request without a Codex effort");
+  }
+  check(!shot.wrapApi(packet)&&!shot.wrapApi(packet=L"i~E3\ti~k\ti3\t"),
+        "API framing rejects duplicate providers and any effort frame");
+  {
+    const wstring initial=L"0123456789abcdef0123456789abcdef",next(32,L'b');
+    auto session=[&](const wstring& value){
+      return profiles.setting(L"ModelSession",REG_SZ,value.c_str(),DWORD((value.size()+1)*sizeof(wchar_t)));
+    };
+    auto removeSession=[&](){return profiles.setting(L"ModelSession",REG_SZ,nullptr,0);};
+    WritingDraft missing;missing.apiConfigured=true;missing.modelLabel=L"DeepSeek";
+    packet=L"G~\tpinyin";
+    check(!missing.configured()&&!missing.sameProvider()&&!missing.wrapApi(packet)&&
+          wstring(missing.connectionNotice()).find(L"未就绪")!=wstring::npos,
+          "an uninitialized composition cannot masquerade as a legacy API");
+    check(session(initial)&&!shot.sameProvider()&&!shot.wrapApi(packet)&&!shot.writingShotEnabled()&&
+          packet==L"G~\tpinyin","publishing a session invalidates a legacy composition before a manual completion");
+    WritingDraft first;first.bindProvider();
+    check(first.configured()&&first.sameProvider()&&first.modelSession==initial&&first.wrapApi(packet)&&
+          packet==L"i~A\tDeepSeek\t"+initial+L"\tG~\tpinyin",
+          "ordinary spelling binds the provider session before the first manual completion");
+    first.active=true;
+    const wstring prefix=L"i~A\tDeepSeek\t"+initial+L"\t";
+    for(auto inner:{L"i~P\ti~k\tiD+\t",L"i~Q\ti~Y\ti3\t",L"i~L\ti~n\t父\tiD+\t",L"it\t",L"if\ti3\t",
+                    L"iw\t",L"iZ\t",L"iR\t",L"a~\t",L"G~\t",L"r~\t",L"V~\t"}){
+      packet=inner;
+      check(first.wrapApi(packet)&&packet==prefix+inner,
+            "all model requests carry the session outside optional protocol frames");
+    }
+    packet=L"i~L\ti~n\t";packet.resize(WritingDraft::packetLimit+WritingDraft::limit+4,L'文');
+    auto oversized=packet+L"x";
+    check(first.wrapApi(packet)&&prefix.size()==WritingDraft::apiHeaderLimit&&packet.size()==WritingDraft::wireLimit&&
+          !first.wrapApi(oversized),"session header preserves the entire nested payload without increasing its body limit");
+    check(provider(L"兼容 API")&&flag(L"ModelContext",on)&&flag(L"ModelWritingShot",on),
+          "publish a configured compatible API with separate permissions");
+    WritingDraft prior;prior.active=true;prior.bindProvider();
+    const ModelBinding edit=prior;
+    check(prior.contextEnabled()&&prior.writingShotEnabled()&&session(next),"change the endpoint with the same service label");
+    WritingDraft child,queued;
+    child.depth=2;child.active=true;child.bindProvider(&prior);queued.bindProvider(&edit);
+    packet=L"i~P\ti~m\tiA+\t";
+    check(!prior.sameProvider()&&!edit.contextEnabled()&&!prior.contextEnabled()&&!prior.writingShotEnabled()&&
+          !prior.wrapApi(packet)&&!child.wrapApi(packet)&&!queued.wrapApi(packet)&&packet==L"i~P\ti~m\tiA+\t",
+          "stale drafts, TSF edits, child requests and buffered spelling stay pinned to the original session");
+    WritingDraft fresh;fresh.bindProvider();
+    check(fresh.sameProvider()&&fresh.wrapApi(packet)&&packet==L"i~A\t兼容 API\t"+next+L"\ti~P\ti~m\tiA+\t"&&
+          removeSession()&&!fresh.sameProvider()&&!fresh.contextEnabled()&&!fresh.writingShotEnabled(),
+          "only a fresh composition uses a new same-label profile and removal never downgrades an active request");
+    for(auto bad:{wstring{},wstring(31,L'0'),wstring(33,L'0'),wstring(32,L'A'),wstring(32,L'g'),wstring(32,L'\0')}){
+      check(session(bad),"write malformed model session");
+      fresh.bindProvider();packet=L"a~\tpinyin";
+      check(!fresh.configured()&&!fresh.sameProvider()&&!fresh.wrapApi(packet)&&!fresh.contextEnabled(),
+            "malformed session never falls back to a name-only completion");
+    }
+    check(flag(L"ModelSession",on)&&!ModelBinding::selectedSession()&&removeSession()&&provider(L"DeepSeek")&&
+          flag(L"ModelContext",off)&&flag(L"ModelWritingShot",off)&&shot.sameProvider(),
+          "a wrong registry type is invalid, while a truly absent key uses the legacy wire");
+  }
+  shot.field=L'u';shot.applyInputSettings(true,0);bool restricted=!shot.attach;
+  shot.field=L'd';shot.navigation=true;shot.applyInputSettings(true,0);
+  check(restricted&&!shot.attach&&!shot.acceptsPictures(),"address and navigation commands cannot carry DeepSeek images");
+  shot.navigation=false;shot.depth=2;shot.applyInputSettings(true,0);
+  check(shot.attach&&wstring(shot.commandHeader(true,false))==L"iD+\t","nested command keeps the DeepSeek image header");
+  packet=L"i~P\ti~k\tiD+\t";
+  check(provider(L"OpenAI")&&!shot.sameProvider()&&!shot.wrapApi(packet)&&packet==L"i~P\ti~k\tiD+\t"&&
+        shot.applyInputSettings(shot.writingShotEnabled(),0)&&!shot.attach,"changing API cannot forward a previous screenshot");
+  for(auto name:{L"OpenAI",L"兼容 API"}){
+    shot.modelLabel=name;packet=L"i~P\ti~m\tiA+\t";
+    check(provider(name)&&shot.sameProvider()&&!shot.writingShotEnabled()&&flag(L"ModelWritingShot",on)&&
+          shot.writingShotEnabled()&&wstring(shot.commandHeader(true,true))==L"iA4+\t"&&wstring(shot.commandHeader(true,false))==L"iA+\t"&&
+          shot.wrapApi(packet)&&packet==wstring(L"i~A\t")+name+L"\ti~P\ti~m\tiA+\t"&&
+          flag(L"ModelWritingShot",off),"API screenshot requires its own permission and no caret coordinates");
+  }
+  shot.codex=true;shot.modelLabel=L"Codex";
+  check(provider(L"DeepSeek")&&flag(L"UseCodex",on)&&shot.writingShotEnabled()&&!shot.wrapApi(packet)&&
+        wstring(shot.commandHeader(true,true))==L"i4+\t"&&
+        wstring(shot.commandHeader(true,false))==L"i3+\t"&&flag(L"UseCodex",off),
+        "Codex keeps its separate permission and image headers");
   WritingDraft draft;draft.active=draft.codex=draft.attach=true;
+  draft.modelLabel=WritingDraft::selectedLabel(true);
   draft.append(L"用原来的方案再检查一下");
   auto& e=draft.effort;
   auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
@@ -1388,10 +1788,10 @@ void effortChecks(Check check){
     BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
     auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
     auto font=[&](int size,int weight){return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
-    auto paint=[&](){
+    auto paint=[&](bool waiting=false){
       labels.clear();
       int h=draft.height(nullptr,px(width),dpi,voice.enabled);
-      draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,e.running,L"",voice,art,keys);
+      draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,waiting||e.running,L"",voice,art,keys);
       return h;
     };
     auto height=paint();
@@ -1434,10 +1834,29 @@ void effortChecks(Check check){
     e.begin(7000);
     check(e.progress.empty(),"next request clears team status");
     e.running=false;
-    draft.codex=false;paint();
-    check(IsRectEmpty(&e.chip)&&hit(settings)==WritingDraft::settingsButton&&
-          !e.receive(L"~\teffort\t4")&&!e.receiveTeam(L"~\tteam\t完成"),"local model keeps settings and ignores effort status");
-    draft.codex=true;
+    draft.bindProvider();
+    draft.applyInputSettings(false,1);paint();
+    check(labels.find(L"DeepSeek")!=wstring::npos&&labels.find(L"文字补全")!=wstring::npos&&
+          !draft.attach&&draft.acceptsPictures()&&hit(draft.chatBox)==7&&hit(draft.addPicture)==DraftPictures::addButton&&
+          IsRectEmpty(&e.chip)&&hit(settings)==WritingDraft::settingsButton&&
+          !e.receive(L"~\teffort\t4")&&!e.receiveTeam(L"~\tteam\t完成"),"API drafts show provider, attachments and chat without Codex effort");
+    paint(true);
+    check(labels.find(L"DeepSeek 正在处理指令")!=wstring::npos,"waiting state identifies the selected API");
+    draft.applyInputSettings(draft.writingShotEnabled(),1);paint();
+    check(labels.find(L"提交时发送整窗截图")!=wstring::npos&&labels.find(L"Flash 识图")!=wstring::npos&&
+          labels.find(L"Pro")!=wstring::npos&&labels.find(L"2 次调用")!=wstring::npos&&
+          hit(settings)==WritingDraft::settingsButton&&hit(draft.addPicture)==DraftPictures::addButton&&hit(draft.chatBox)==7,
+          "DeepSeek card discloses whole-window capture and two requests alongside attachment and chat controls");
+    paint(true);
+    check(labels.find(L"正在处理整窗截图")!=wstring::npos&&labels.find(L"2 次调用")!=wstring::npos&&hit(draft.back)==2&&
+          hit(settings)==WritingDraft::settingsButton,"DeepSeek waiting card retains stop and settings controls");
+    check(e.receiveTeam(L"~\tteam\t"+progress,true)&&!e.receive(L"~\teffort\t4")&&paint(true)==height&&
+          labels.find(progress)!=wstring::npos&&labels.find(L"推理")==wstring::npos&&labels.find(L"High")==wstring::npos&&
+          !e.running&&hit(draft.back)==2,"API team progress never impersonates Codex reasoning");
+    e.progress.clear();
+    check(flag(L"DeepSeekWritingShot",off)&&draft.applyInputSettings(draft.writingShotEnabled(),0)&&
+          !draft.attach&&flag(L"DeepSeekWritingShot",on),"turning off screenshot capture refreshes an existing draft");
+    draft.codex=true;draft.apiConfigured=false;draft.modelLabel=WritingDraft::selectedLabel(true);draft.applyInputSettings(true,0);
     draft.turn=wstring(32,L'a');draft.answer=L"result";paint();
     check(hit(settings)==WritingDraft::settingsButton&&hit(draft.follow)==6&&
           (width<480||hit(draft.chatBox)==7&&draft.follow.right<draft.chatBox.left&&draft.chatBox.right<settings.left),
@@ -1646,7 +2065,7 @@ int run(int argc,wchar_t** argv){
     if(dir.empty()||_wcsicmp(modulePath(nullptr).c_str(),(dir+L"EEVEE-IME.exe").c_str())||
        GetFileAttributesW((dir+L"test-only.flag").c_str())==INVALID_FILE_ATTRIBUTES)return 15;
     DWORD off=0;
-    if(!chatProfile.start(false)||!chatProfile.setting(L"AutoLocal",REG_DWORD,&off,sizeof(off)))return 2;
+    if(!chatProfile.start(false)||!chatProfile.setting(L"AutoSelected",REG_DWORD,&off,sizeof(off)))return 2;
   }
   auto mod=LoadLibraryW(argv[1]);if(!mod)return 2;
   auto get=(HRESULT(__stdcall*)(REFCLSID,REFIID,void**))GetProcAddress(mod,"DllGetClassObject");
@@ -1708,7 +2127,8 @@ int run(int argc,wchar_t** argv){
   auto less=[&](){return modified(VK_OEM_COMMA);};
   const bool caretCheck=argc==3&&!wcscmp(argv[2],L"caret");
   const bool nestedCheck=argc==3&&!wcscmp(argv[2],L"nested");
-  if(caretCheck||nestedCheck||(argc==3&&!wcscmp(argv[2],L"return-focus"))){
+  const bool backgroundCheck=argc==3&&!wcscmp(argv[2],L"background-writing");
+  if(caretCheck||nestedCheck||backgroundCheck||(argc==3&&!wcscmp(argv[2],L"return-focus"))){
     // Real HWND focus and TSF document focus can change independently.
     // Dispatch mouse messages only to this thread's command card. Numeric
     // drafts need no candidate service. Only the private Store receives text.
@@ -1749,6 +2169,74 @@ int run(int argc,wchar_t** argv){
       VERIFY(mgr->CreateDocumentMgr(&second));
       VERIFY(second->CreateContext(id,0,other.Get(),&alt,&cookie));VERIFY(second->Push(alt.Get()));
       auto literal=[&](){return modified(VK_RETURN,VK_CONTROL);};
+      if(backgroundCheck){
+        // The private core has a separate pipe, executable and test marker.
+        // Verify all three before allowing a single synthetic submission.
+        auto dir=modulePath(mod);
+        dir=dir.substr(0,dir.find_last_of(L"\\/")+1);
+        if(dir.empty()||GetFileAttributesW((dir+L"test-only.flag").c_str())==INVALID_FILE_ATTRIBUTES||
+           GetFileAttributesW((dir+L"EEVEE-IME.exe").c_str())!=INVALID_FILE_ATTRIBUTES)return 15;
+        DWORD sid=0;ProcessIdToSessionId(GetCurrentProcessId(),&sid);
+        const auto pipeName=L"\\\\.\\pipe\\EeveeIme.2.2.1."+to_wstring(sid)+L".test";
+        auto pipe=CreateFileW(pipeName.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+                              SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
+        if(pipe==INVALID_HANDLE_VALUE)return 15;
+        ULONG pid=0;GetNamedPipeServerProcessId(pipe,&pid);CloseHandle(pipe);
+        auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        wchar_t path[MAX_PATH]={};DWORD size=MAX_PATH;
+        bool verified=process&&QueryFullProcessImageNameW(process,0,path,&size)&&
+                      !_wcsicmp(path,(dir+L"EeveeImeCheck.exe").c_str());
+        if(process)CloseHandle(process);
+        if(!verified)return 15;
+        auto mock=OpenEventW(SYNCHRONIZE,FALSE,(L"Local\\EEVEE.TestBroker."+to_wstring(pid)).c_str());
+        if(!mock)return 15;
+        CloseHandle(mock);
+        auto accepted=CreateEventW(nullptr,FALSE,FALSE,(L"Local\\EEVEE.TestBackground."+to_wstring(pid)).c_str());
+        if(!accepted)return 15;
+        struct CloseEvent{HANDLE event;~CloseEvent(){CloseHandle(event);}} close{accepted};
+        TestShortcutHive hive;DWORD on=1,off=0;
+        if(!hive.start(false)||!hive.setting(L"UseCodex",REG_DWORD,&on,sizeof(on))||
+           !hive.setting(L"AutoSelected",REG_DWORD,&off,sizeof(off)))return 2;
+        VERIFY(mgr->SetFocus(doc.Get()));
+        keys->OnSetFocus(TRUE);
+        if(!less())return 12;
+        auto card=candidateWindow();
+        auto state=[&](){return reinterpret_cast<UINT_PTR>(GetPropW(card,L"EEVEE.Check.Background"));};
+        if(!card||state()!=1)return 15;
+        away=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 切换测试",WS_POPUP|WS_CAPTION,
+                             320,80,190,68,nullptr,nullptr,app,nullptr);
+        if(!away)return 9;
+        auto unchanged=[&](){return candidateWindow()==card&&store->text.empty()&&other->text.empty();};
+        auto runWhileAway=[&](UINT_PTR expected){
+          if(!idle()||GetForegroundWindow()!=host||GetFocus()!=first||!modified(VK_OEM_PERIOD)||state()!=2)return false;
+          bool started=false;
+          for(int i=0;i<300&&idle()&&state()==2;++i){
+            if(WaitForSingleObject(accepted,0)==WAIT_OBJECT_0){started=true;break;}
+            pump(10);
+          }
+          if(!started||!idle())return false;
+          ShowWindow(away,SW_SHOW);SetForegroundWindow(away);keys->OnSetFocus(FALSE);
+          for(int i=0;i<300&&idle()&&state()==2;++i)pump(10);
+          if(!idle()||GetForegroundWindow()!=away||state()!=expected||!unchanged())return false;
+          keys->OnSetFocus(FALSE);pump(60);
+          if(!idle()||GetForegroundWindow()!=away||state()!=expected||!unchanged())return false;
+          SetForegroundWindow(host);SetActiveWindow(host);SetFocus(first);
+          if(FAILED(mgr->SetFocus(doc.Get())))return false;
+          keys->OnSetFocus(TRUE);pump(50);
+          return idle()&&GetForegroundWindow()==host&&GetFocus()==first&&state()==expected&&unchanged();
+        };
+        check(type(L"777123")&&runWhileAway(3),"a mock service error reaches the same floating card without stealing focus");
+        if(errors||!idle())return idle()?1:11;
+        check(key(VK_HOME)&&key(VK_END)&&state()==3&&unchanged()&&WaitForSingleObject(accepted,0)==WAIT_TIMEOUT,
+              "returning and moving the caret retain the failure and never resubmit");
+        check(key(VK_BACK)&&key('4')&&state()==1&&unchanged(),"editing the draft clears its failure");
+        if(errors||!idle())return idle()?1:11;
+        check(runWhileAway(4),"a retry completes on the original card while the second window remains focused");
+        if(errors||!idle())return idle()?1:11;
+        check(key(VK_RETURN)&&store->text==L"意外输入"&&other->text.empty()&&!candidateWindow(),
+              "only explicit confirmation in the original editor inserts the retry result");
+        return errors?1:0;
+      }
       if(caretCheck||nestedCheck){
         // Only this process sees factory shortcuts. A user binding for a
         // navigation key must never turn a test stroke into Generate or Paste.
@@ -1993,7 +2481,7 @@ int run(int argc,wchar_t** argv){
       return errors?1:0;
     };
     int result=exercise();
-    if(result==11)printf("Desktop busy or focus unavailable, aborting %s check\n",nestedCheck?"nested":caretCheck?"caret":"return-focus");
+    if(result==11)printf("Desktop busy or focus unavailable, aborting %s check\n",backgroundCheck?"background-writing":nestedCheck?"nested":caretCheck?"caret":"return-focus");
     if(result==12)printf("FAIL could not park a numeric draft\n");
     tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
     mgr->SetFocus(nullptr);
@@ -2033,7 +2521,8 @@ int run(int argc,wchar_t** argv){
     // Exercise the actual reader on a local disposable pipe. Nothing is
     // submitted to the broker, the desktop or a real shell.
     const wstring wire=L"+@\t"+wstring(32,L'a')+L"\t"+wstring(64,L'T')+L"\techo "+wstring(7994,L'x')+L"尾";
-    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false,ReplyKind kind=ReplyKind::Ordinary,bool reject=false,bool paged=false){
+    auto replyTest=[&](bool streaming,const wstring& payload,bool odd=false,ReplyKind kind=ReplyKind::Ordinary,
+                       bool reject=false,bool paged=false,bool effects=false){
       auto name=L"\\\\.\\pipe\\Eevee.Check.Reply."+to_wstring(GetCurrentProcessId())+L"."+to_wstring(GetTickCount64());
       HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,UINT((payload.size()+128)*sizeof(wchar_t)),4096,0,nullptr);
@@ -2055,7 +2544,10 @@ int run(int argc,wchar_t** argv){
       if(ok){
         out.clear();
         vector<wstring> launches;
-        int status=readReply(reader,streaming,out,kind,&launches,nullptr,paged);
+        // Malformed frames can fail at PeekNamedPipe before any bytes
+        // are consumed. Just like Channel, discard this request's pipe.
+        ReplyIssue issue=ReplyIssue::None;
+        int status=readReply(reader,streaming,out,kind,&launches,nullptr,paged,effects,&issue);
         wstring prefix;
         if(!launches.empty()){
           prefix=L"~T\t";
@@ -2063,7 +2555,8 @@ int run(int argc,wchar_t** argv){
           prefix+=L"\n";
         }
         ok=(odd||reject||(kind==ReplyKind::Ordinary&&payload.size()>8192))?
-          status==-1&&out.empty()&&launches.empty():status==1&&prefix+out==payload;
+          status==-1&&issue==ReplyIssue::Invalid&&out.empty()&&launches.empty():
+          status==1&&issue==ReplyIssue::None&&prefix+out==payload;
       }
       if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
       CloseHandle(server);
@@ -2077,15 +2570,20 @@ int run(int argc,wchar_t** argv){
           TerminalWire::caller(L"WindowsTerminal.exe")&&TerminalWire::caller(L"conhost.exe")&&
           !TerminalWire::caller(L"notcmd.exe")&&!TerminalWire::caller(L"powershell.exe.old")&&
           !TerminalWire::caller(L"CocosCreator.exe"),"only exact terminal hosts opt in to long commands");
-    check(scriptReplyMs>31ULL*60*1000&&codexScriptRequest(L"i~V\ti3\t",true)&&codexScriptRequest(L"i~W\ti3\t",true)&&
-          codexScriptRequest(L"i~y\ti3\t",true)&&codexScriptRequest(L"i~z\ti3\t",true)&&
-          !codexScriptRequest(L"i~k\ti3\t",true)&&!codexScriptRequest(L"i~n\ti3\t",true)&&
-          !codexScriptRequest(L"iV\ti3\t",false)&&!codexScriptRequest(L"i~V\ti3\t",false),
-          "Codex terminal and Cocos replies outlive the broker pipe with or without team progress");
+    check(scriptReplyMs>31ULL*60*1000&&scriptRequest(L"i~V\ti3\t",true)&&scriptRequest(L"i~W\ti3\t",true)&&
+          scriptRequest(L"i~y\ti3\t",true)&&scriptRequest(L"i~z\ti3\t",true)&&
+          !scriptRequest(L"i~k\ti3\t",true)&&!scriptRequest(L"i~n\ti3\t",true)&&
+          !scriptRequest(L"iV\ti3\t",false)&&!scriptRequest(L"i~V\ti3\t",false),
+          "terminal and Cocos replies outlive the broker pipe for every configured model");
     {
       const auto pid=GetCurrentProcessId();
       const auto name=L"Local\\EEVEE.TeamProgress."+to_wstring(pid);
       auto marker=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+      auto effects=CreateEventW(nullptr,TRUE,FALSE,(L"Local\\EEVEE.EffectChoices."+to_wstring(pid)).c_str());
+      check(effects&&TerminalWire::teamHeader(L"i~V\ti3\t",pid)==L'F'&&TerminalWire::teamHeader(L"i~W\ti3\t",pid)==L'G'&&
+            !TerminalWire::teamHeader(L"iV\t",pid)&&!TerminalWire::teamHeader(L"i~z\t",pid)&&!TerminalWire::teamHeader(L"i~U\t",pid),
+            "effect capability supersedes progress only for streamed extended terminal requests");
+      if(effects)CloseHandle(effects);
       check(marker&&TerminalWire::teamHeader(L"i~V\ti3\t",pid)==L'X'&&TerminalWire::teamHeader(L"i~W\ti3\t",pid)==L'Y'&&
             !TerminalWire::teamHeader(L"iV\t",pid)&&!TerminalWire::teamHeader(L"i~U\t",pid)&&!TerminalWire::teamHeader(L"i~k\t",pid),
             "only streamed managed terminal clients negotiate team progress");
@@ -2116,6 +2614,54 @@ int run(int argc,wchar_t** argv){
     const auto taskBody=L"echo "+wstring(199992,L'x')+L"🌟尾";
     const auto taskWire=L"+@\t"+wstring(32,L'b')+L"\t"+wstring(64,L'T')+L"\t"+taskBody;
     const auto taskReplacement=L"!E\tR\t"+wstring(512,L'o')+L"\t"+taskBody;
+    {
+      const vector<wstring> tickets={ps,cmd};
+      const auto prefix=L"~V\t"+wstring(32,L'c')+L"\t终端特效";
+      const auto packet=prefix+L"\t樱花\t"+taskBody+L"\t雨滴\techo rain";
+      const wstring rows=L"\t甲\techo A\t乙\techo B",shortList=L"~V\t\t"+rows;
+      const auto extended=ReplyKind::ExtendedTask,editing=ReplyKind::ExtendedTaskEdit;
+      check(replyTest(true,pair+packet,false,extended,false,true,true)&&
+            replyTest(true,pair+packet,false,editing,false,false,true)&&
+            replyTest(true,pair+shortList,false,editing,false,true,true)&&
+            replyTest(true,pair+options,false,extended,false,true,true)&&
+            replyTest(true,one+taskReplacement,false,editing,false,true,true),
+            "F/G accept paired long effects and preserve normal managed choices and edit previews");
+      check(replyTest(true,pair+shortList,false,extended,true,true)&&
+            replyTest(false,pair+shortList,false,extended,true,true,true)&&
+            replyTest(true,pair+shortList,false,ReplyKind::TerminalTask,true,true,true)&&
+            replyTest(true,shortList,false,extended,true,true,true)&&
+            replyTest(true,shortList,false,ReplyKind::Ordinary,true)&&
+            replyTest(true,shortList,false,ReplyKind::Console,true,true,true)&&
+            replyTest(true,one+shortList,false,editing,true,true,true)&&
+            replyTest(true,pair+shortList+L"\t丙\techo C",false,editing,true,true,true)&&
+            replyTest(true,L"~T\t"+ps+L"\t"+wrapped+L"\t\n"+shortList,false,extended,true,true,true),
+            "effect lists require negotiated streaming, exact row counts and distinct task IDs");
+      const auto full=packet+wstring(TerminalWire::previewPacketLimit-packet.size(),L'a');
+      check(TerminalWire::effectFields(full,tickets)&&!TerminalWire::effectFields(full+L"x",tickets)&&
+            !TerminalWire::effectFields(prefix+L"\t甲\t"+taskBody+L"x\t乙\techo B",tickets)&&
+            TerminalWire::effectFields(L"~V\t\t"+wstring(64,L'c')+L"\t"+wstring(30,L'n')+L"\tx\t乙\ty",tickets)&&
+            !TerminalWire::effectFields(L"~V\t\t"+wstring(65,L'c')+rows,tickets)&&
+            !TerminalWire::effectFields(prefix+L"\t"+wstring(31,L'n')+L"\tx\t乙\ty",tickets),
+            "effect packet, command, context and name budgets use exact UTF-16 boundaries");
+      check(!TerminalWire::effectFields(L"~V\tbad\t"+rows,tickets)&&
+            !TerminalWire::effectFields(L"~V\t"+wstring(32,L'g')+L"\t"+rows,tickets)&&
+            !TerminalWire::effectFields(prefix+L"\t\tx\t乙\ty",tickets)&&
+            !TerminalWire::effectFields(prefix+L"\t　\tx\t乙\ty",tickets)&&
+            !TerminalWire::effectFields(prefix+L"\t甲\tx\t乙\t ",tickets)&&
+            !TerminalWire::effectFields(shortList+L"\t",tickets)&&!TerminalWire::effectFields(shortList+L"\r",tickets)&&
+            !TerminalWire::effectFields(shortList+wchar_t(0xd800),tickets)&&
+            !TerminalWire::effectFields(shortList,{ps,cmd+L" & exit"})&&
+            !TerminalWire::effectFields(prefix+L"\t甲\tx",{ps}),
+            "reject malformed effect IDs, blank fields, non-plain scripts, injected launchers and singletons");
+      auto many=tickets;
+      auto body=shortList;
+      for(int i=3;i<=6;++i){
+        many.push_back(L"& '"+helperPath()+L"' --task "+wstring(31,L'0')+to_wstring(i)+L" run");
+        body+=L"\t特效"+to_wstring(i)+L"\techo "+to_wstring(i);
+        check(TerminalWire::effectFields(body,many)==(i<=5),"accept up to five paired terminal effects");
+      }
+      effectChoiceChecks(check,packet,taskBody,tickets);
+    }
     CommandChoices tasks;wstring taskTurn,taskScope,preview=command;
     tasks.launches={ps};
     check(tasks.insertion(preview)==&tasks.launches[0]&&preview==command,"single terminal task preserves the raw command");
@@ -2202,6 +2748,8 @@ int run(int argc,wchar_t** argv){
             replyTest(stream,linked,false,ReplyKind::Console,true),
             "no oversized, incomplete, multiline or cross-protocol terminal replies");
     }
+    backgroundWritingChecks(check);
+    choiceClickChecks(check);
     effortChecks(check);
     fieldEditChecks(ctx.Get(),id,store.Get(),check);
     WritingDraft nav;
@@ -2939,7 +3487,7 @@ int run(int argc,wchar_t** argv){
     SendMessageW(w,WM_LBUTTONUP,0,target);pump(120);
     check(store->text==L"原句乙","click on restored seventh row");
     start();
-    check(key(VK_SPACE)&&store->text==L"千问内部","space keeps the regular first candidate");
+    check(key(VK_SPACE)&&store->text==L"前往南部","space keeps the regular first candidate");
   }else if(argc>2&&!wcscmp(argv[2],L"stable")){
     // Only run against an isolated broker and disposable learning store.
     keys->OnSetFocus(FALSE);keys->OnSetFocus(TRUE);store->replace(L"",0,0);

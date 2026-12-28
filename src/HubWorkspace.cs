@@ -7,8 +7,8 @@ namespace EeveeIme {
   internal partial class PanelApp {
     System.Action OpenTaskMemory;
     void InitHubWorkspace(){
-      var tabs=new[]{B("WorkspaceProjects"),B("WorkspaceTasks"),B("WorkspaceTopics"),B("WorkspaceScope")};
-      var panes=new[]{"WorkspaceProjectPane","WorkspaceTaskPane","WorkspaceTopicPane","WorkspaceScopePane"};
+      var tabs=new[]{B("WorkspaceProjects"),B("WorkspaceTasks"),B("WorkspaceTopics"),B("WorkspaceExternal"),B("WorkspaceScope")};
+      var panes=new[]{"WorkspaceProjectPane","WorkspaceTaskPane","WorkspaceTopicPane","WorkspaceExternalPane","WorkspaceScopePane"};
       var body=Get<ScrollViewer>("WorkspaceBody");
       int selected=-1;
       void Select(int next){
@@ -29,7 +29,8 @@ namespace EeveeIme {
           AutomationProperties.SetItemStatus(tabs[i],active?"已选择":"");
           Show(panes[i],active);
         }
-        Show("WorkStatus",next!=0);
+        Show("WorkStatus",next!=0&&panes[next]!="WorkspaceExternalPane");
+        Show("ExternalFooter",panes[next]=="WorkspaceExternalPane");
         body.ScrollToTop();
       }
       for(int i=0;i<tabs.Length;i++){

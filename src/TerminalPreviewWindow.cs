@@ -76,13 +76,13 @@ namespace EeveeIme {
     internal static Window Create(IReadOnlyList<TerminalOption> choices,
         Func<TerminalOption,CancellationToken,Task<TerminalOption>> repair,
         Func<TerminalOption,string> run,Func<TerminalOption,string> favorite,
-        Func<TerminalOption,bool> isFavorite,Action openCenter,string sampleHint=null)=>
-        CreateCore(choices,repair,run,favorite,isFavorite,openCenter,Clipboard.SetText,Confirm,sampleHint);
+        Func<TerminalOption,bool> isFavorite,Action openCenter,string sampleHint=null,string provider="当前模型")=>
+        CreateCore(choices,repair,run,favorite,isFavorite,openCenter,Clipboard.SetText,Confirm,sampleHint,provider);
     internal static Window CreateCore(IReadOnlyList<TerminalOption> choices,
         Func<TerminalOption,CancellationToken,Task<TerminalOption>> repair,
         Func<TerminalOption,string> run,Func<TerminalOption,string> favorite,
         Func<TerminalOption,bool> isFavorite,Action openCenter,
-        Action<string> copyText,Func<Window,TerminalOption,string,bool> confirm,string sampleHint=null){
+        Action<string> copyText,Func<Window,TerminalOption,string,bool> confirm,string sampleHint=null,string provider="当前模型"){
       if(choices==null||choices.Count<1)throw new ArgumentException(nameof(choices));
       var work=SystemParameters.WorkArea;
       double width=Math.Min(880,work.Width-20),height=Math.Min(684,work.Height-20);
@@ -171,7 +171,7 @@ namespace EeveeIme {
       Register("ScriptStatus",status);AutomationProperties.SetLiveSetting(status,AutomationLiveSetting.Polite);
       var messages=new ScrollViewer{Content=status,MaxHeight=51,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
       footer.Children.Add(messages);
-      var disclosure=Label(sampleHint??"一键修复会将当前版本的完整脚本和报错发给 Codex。修复后请先核对，再决定是否运行。",12,SkinUI.Muted);
+      var disclosure=Label(sampleHint??"一键修复会将当前版本的完整脚本和报错发给 "+provider+"。修复后请先核对，再决定是否运行。",12,SkinUI.Muted);
       disclosure.TextWrapping=TextWrapping.Wrap;disclosure.Margin=new Thickness(0,3,0,7);footer.Children.Add(disclosure);
       var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);
       var selection=Add(actions,"CopySelection","复制选中");
@@ -244,7 +244,7 @@ namespace EeveeIme {
           int target=First()+i;
           button.Visibility=target<entries.Length?Visibility.Visible:Visibility.Collapsed;
           if(target>=entries.Length)continue;
-          string caption=entries[target].Label;
+          string caption=(entries[target].Current.Item.Ready?"":"待修复 · ")+entries[target].Label;
           labels[i].Text=caption;
           button.ToolTip=caption+"  ·  按 "+(i+1)+" 切换";
           AutomationProperties.SetName(button,"方案 "+(target+1)+" "+caption);
@@ -351,7 +351,7 @@ namespace EeveeIme {
       };
       window.Activated+=(s,e)=>Refresh();
       window.Closed+=(s,e)=>{closed=true;pending?.Cancel();};
-      Select(0,0);
+      Select(Math.Max(0,Array.FindIndex(entries,x=>x.Current.Item.Ready)),0);
       return window;
     }
   }

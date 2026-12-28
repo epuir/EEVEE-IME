@@ -74,7 +74,7 @@ namespace EeveeIme {
         button.Name="ResumeScript";
         DockPanel.SetDock(button,Dock.Right);
         bar.Children.Add(button);
-        var hint=Label("继续时只将原指令和这里的片段发给 Codex，重新生成完整脚本供检查。",13,SkinUI.Muted);
+        var hint=Label("继续时只将原指令和这里的片段发给当前模型，重新生成完整脚本供检查。",13,SkinUI.Muted);
         bar.Children.Add(hint);
         CancellationTokenSource active=null;
         window.Closed+=(s,e)=>active?.Cancel();

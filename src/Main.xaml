@@ -391,7 +391,7 @@
     </Border>
     <Border x:Name="PanelPictureBar" Visibility="Collapsed" Background="{DynamicResource Wash}" CornerRadius="9" Padding="8,5" Margin="0,6,0,0">
      <DockPanel>
-      <Button DockPanel.Dock="Right" x:Name="PanelPictureSend" Padding="12,5" Style="{StaticResource primary}" VerticalAlignment="Center" FontSize="13" Content="生成" ToolTip="把指令和附图发送给 Codex"/>
+      <Button DockPanel.Dock="Right" x:Name="PanelPictureSend" Padding="12,5" Style="{StaticResource primary}" VerticalAlignment="Center" FontSize="13" Content="生成" ToolTip="把指令和附图发送给当前模型"/>
       <CheckBox DockPanel.Dock="Right" x:Name="PanelPictureShot" Margin="6,0,14,0" VerticalAlignment="Center" FontSize="13" Content="附整窗截图" Visibility="Collapsed" ToolTip="同时发送原窗口的完整截图，仅本次有效"/>
       <StackPanel x:Name="PanelPictures" Orientation="Horizontal"/>
      </DockPanel>
@@ -594,11 +594,28 @@
          <TextBlock x:Name="DefaultCodexEffortHint" Style="{StaticResource label}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
        </DockPanel>
-       <CheckBox x:Name="ImeAuto" Content="停顿后自动用本机千问补全，未安装时只用快选" VerticalContentAlignment="Center" Margin="0,12,0,0"/>
-       <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对 deepseek-v4-pro 生效。截图补全在预览中单独选择，自动快选不变。">
+       <CheckBox x:Name="ImeAuto" Content="停顿后用所选模型自动补全，可能产生费用" VerticalContentAlignment="Center" Margin="0,12,0,0"/>
+       <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对手动补全的 DeepSeek Pro 生效，选择后立即保存。截图补全在预览中单独选择，自动快选不变。">
         <TextBlock x:Name="ThinkingShortcut" Text="DeepSeek Pro 纯文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
-        <ComboBox x:Name="ImeProThinking" Width="126" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
+        <ComboBox x:Name="ImeProThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
        </WrapPanel>
+       <StackPanel x:Name="DeepSeekShotOptions" Visibility="Collapsed">
+        <WrapPanel Margin="0,6,0,0" ToolTip="仅在 Pro 回答指令或聊天时生效。点击「保存并启用」应用档位。最高思考可能增加用时和费用。">
+         <TextBlock Text="DeepSeek Pro 指令和聊天" VerticalAlignment="Center" Margin="0,0,12,0"/>
+         <ComboBox x:Name="ProCommandThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 指令和聊天思考强度"/>
+        </WrapPanel>
+        <Border Style="{StaticResource HubLine}"/>
+        <CheckBox x:Name="DeepSeekWritingShot" Content="提交 AI 指令时，自动截取当前应用的完整窗口" VerticalContentAlignment="Center"/>
+        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,0"
+          Text="提交时不再预览。Flash 接收指令和截图，Pro 根据指令和识图文字回答，分别计费。截图可能包含聊天、账号等隐私信息。"/>
+       </StackPanel>
+       <StackPanel x:Name="ModelContextOptions" Visibility="Collapsed">
+        <Border Style="{StaticResource HubLine}"/>
+        <CheckBox x:Name="ModelWritingShot" Content="提交 AI 指令时，自动将完整窗口截图发给当前模型" Margin="0,0,0,10" VerticalContentAlignment="Center"/>
+        <CheckBox x:Name="ModelContext" Content="允许当前模型使用任务、项目及应用上下文" VerticalContentAlignment="Center"/>
+        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,0"
+          Text="保存并启用后生效。按各功能设置发送语气偏好、任务记录、项目资料、选区、网页摘录或终端文本。截图可能包含账号和聊天。各服务的工作空间分开保存。多轮查询和团队协作可能产生多次费用。"/>
+       </StackPanel>
        <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed">
         <Border Style="{StaticResource HubLine}"/>
         <CheckBox x:Name="WritingShot" Content="提交 AI 指令时，向 Codex 附上当前应用的完整窗口截图" VerticalContentAlignment="Center"/>
@@ -618,7 +635,7 @@
         <TextBlock Grid.Column="2" x:Name="CommandLengthHint" VerticalAlignment="Center" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
         <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 200000 个字符"/>
        </Grid>
-       <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂终端任务自动分给 2～3 个 Codex 智能体" ToolTip="智能体会交换接口约定并复核合并结果。只生成一份脚本供你确认，不自动运行。"/>
+       <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂终端任务自动分给 2～3 个使用当前模型的智能体" ToolTip="智能体会交换接口约定并复核合并结果。只生成一份脚本供你确认，不自动运行。"/>
        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="默认由单个智能体生成。手动开启后，复杂任务可协作完成，会额外消耗额度。"/>
        <Border Style="{StaticResource HubLine}"/>
        <DockPanel>
@@ -723,7 +740,7 @@
       </ListBox>
       <StackPanel Grid.Row="2">
        <Border Style="{StaticResource HubLine}" Margin="0,8"/>
-       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Text="开启任务记忆后，仅在允许的软件中为当前任务提交 AI 指令时，EEVEE 才会将对话标题和按需读取的近期文字发给 OpenAI。项目任务还需授权该软件查询项目。若关联多个项目，请先在对应项目下「打开并固定」。"/>
+       <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Text="开启任务记忆后，仅在允许的软件中为当前任务提交 AI 指令时，EEVEE 才会将对话标题和按需读取的近期文字发给当前模型。项目任务还需授权该软件查询项目。若关联多个项目，请先在对应项目下「打开并固定」。"/>
        <DockPanel Margin="0,10,0,0">
         <Button DockPanel.Dock="Right" x:Name="ConfirmCodexLink" Content="确认联通" Style="{StaticResource primary}" Padding="16,7"/>
         <Button DockPanel.Dock="Right" x:Name="CancelCodexLink" Content="取消" Margin="10,0"/>
@@ -772,7 +789,7 @@
        <CheckBox x:Name="ImeHints" Content="点击输入框时提示用途" Margin="0,14,0,0"/>
        <TextBlock Text="在本机识别，开始打字后收起。不截图，也不调用模型。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
        <Border Style="{StaticResource HubLine}"/>
-       <CheckBox x:Name="ImeContext" Content="参考光标前的文字和近 2 分钟的上屏内容" ToolTip="提交 Codex 指令时可附单行选区或光标前最多 512 个字符。删除和替换需单独点击确认。"/>
+       <CheckBox x:Name="ImeContext" Content="参考光标前的文字和近 2 分钟的上屏内容" ToolTip="提交 AI 指令时可附单行选区或光标前最多 512 个字符。删除和替换需单独点击确认。"/>
        <TextBlock Text="补全时可随请求发送前文。提交 AI 指令时还可以附上选中的文字。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
        <TextBlock x:Name="HubInputStatus" FontSize="12" Margin="0,10,0,0" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
@@ -996,7 +1013,7 @@
           </StackPanel>
           <StackPanel>
            <CheckBox x:Name="RememberPages" Content="网页短期记忆" FontWeight="SemiBold" ToolTip="在微信输入 &lt;介绍一下上一页&gt;。关闭后立即清空网页短期记忆。"/>
-           <TextBlock Text="最近两页在内存保留 10 分钟。仅当微信指令明确引用时，才把标题和摘录交给 Codex。" TextWrapping="Wrap" Style="{StaticResource label}" LineHeight="19" Margin="0,4,0,0"/>
+           <TextBlock Text="最近两页在内存保留 10 分钟。仅当微信指令明确引用时，才把标题和摘录交给当前模型。" TextWrapping="Wrap" Style="{StaticResource label}" LineHeight="19" Margin="0,4,0,0"/>
           </StackPanel>
          </DockPanel>
          <StackPanel x:Name="PageExclusions" Visibility="Collapsed" Margin="0,10,0,0">
@@ -1141,7 +1158,7 @@
       <Button x:Name="WorkBack" DockPanel.Dock="Right" Content="返回" Foreground="{DynamicResource Accent}" Padding="11,5"/>
       <Button x:Name="WorkingTasks" DockPanel.Dock="Right" Content="伊布记忆" Padding="11,5" Margin="0,0,6,0" Foreground="{DynamicResource Accent}"/>
       <StackPanel Orientation="Horizontal">
-       <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="在允许的软件中，Codex 可按需查询已启用的项目。关闭后保留本地资料库。"/>
+       <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="在允许的软件中，当前模型可按需查询已启用的项目。关闭后保留本地资料库。"/>
        <CheckBox x:Name="WorkEnabled" Content="跨软件任务记忆" Margin="18,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="整理并引用最近的任务。此开关不影响项目查询。"/>
       </StackPanel>
      </DockPanel>
@@ -1149,10 +1166,141 @@
       <Button x:Name="WorkspaceProjects" Content="项目资料库" Style="{StaticResource WorkspaceTab}"/>
       <Button x:Name="WorkspaceTasks" Content="任务记忆" Style="{StaticResource WorkspaceTab}" Margin="6,0,0,0"/>
       <Button x:Name="WorkspaceTopics" Content="自动话题" Style="{StaticResource WorkspaceTab}" Margin="6,0"/>
+      <Button x:Name="WorkspaceExternal" Content="外部连接" Style="{StaticResource WorkspaceTab}" Margin="0,0,6,0"/>
       <Button x:Name="WorkspaceScope" Content="使用权限" Style="{StaticResource WorkspaceTab}"/>
      </StackPanel>
      <ScrollViewer Grid.Row="2" x:Name="WorkspaceBody" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Grid>
+       <StackPanel x:Name="WorkspaceExternalPane" Visibility="Collapsed">
+        <StackPanel.Resources>
+         <Style x:Key="ExternalField" TargetType="TextBox" BasedOn="{StaticResource field}">
+          <Setter Property="Height" Value="34"/><Setter Property="IsUndoEnabled" Value="False"/>
+          <Setter Property="MaxLength" Value="32768"/>
+         </Style>
+         <Style x:Key="ExternalTools" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+          <Setter Property="Height" Value="34"/><Setter Property="Margin" Value="0,0,8,0"/>
+          <Setter Property="MaxDropDownHeight" Value="210"/>
+         </Style>
+        </StackPanel.Resources>
+        <DockPanel Margin="0,0,0,10">
+         <StackPanel x:Name="ExternalActions" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+          <Button x:Name="ExternalEdit" Content="设置" Style="{StaticResource LibraryAction}" Margin="6,0"/>
+          <Button x:Name="ExternalAdd" Content="＋ 添加连接" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}"/>
+         </StackPanel>
+         <Border DockPanel.Dock="Left" Background="{DynamicResource Wash}" CornerRadius="7" Padding="10,5" Margin="0,0,10,0">
+          <TextBlock Text="MCP  ·  只读" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+         </Border>
+         <TextBlock x:Name="ExternalHeading" Style="{StaticResource HubCaption}" VerticalAlignment="Center" Text="添加任务系统"/>
+         <ComboBox x:Name="ExternalPicker" Visibility="Collapsed" Height="34" MaxDropDownHeight="210" AutomationProperties.Name="选择外部连接"/>
+        </DockPanel>
+        <StackPanel x:Name="ExternalEditor">
+         <Border Style="{StaticResource HubCard}">
+          <StackPanel>
+           <TextBlock Text="填写服务提供的 MCP 地址和只读令牌。连接信息仅在这台电脑上加密保存。" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="43"/><RowDefinition Height="43"/><RowDefinition Height="43"/></Grid.RowDefinitions>
+            <TextBlock Text="连接名称" VerticalAlignment="Center"/>
+            <TextBox x:Name="ExternalName" Grid.Column="1" Style="{StaticResource ExternalField}" MaxLength="64" AutomationProperties.Name="连接名称"/>
+            <TextBlock Text="服务地址" Grid.Row="1" VerticalAlignment="Center"/>
+            <TextBox x:Name="ExternalEndpoint" Grid.Row="1" Grid.Column="1" Style="{StaticResource ExternalField}" MaxLength="4096" AutomationProperties.Name="HTTPS MCP 服务地址" ToolTip="使用 HTTPS 的 Streamable HTTP 地址，不能带查询参数。" InputMethod.IsInputMethodEnabled="False"/>
+            <TextBlock Text="访问令牌" Grid.Row="2" VerticalAlignment="Center"/>
+            <Border Grid.Row="2" Grid.Column="1" Height="34" Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="7,4">
+             <PasswordBox x:Name="ExternalSecret" MaxLength="16384" VerticalContentAlignment="Center" Background="Transparent" Foreground="{DynamicResource Ink}" BorderThickness="0" AutomationProperties.Name="只读访问令牌" ToolTip="仅粘贴令牌本身，无需填写 Bearer 前缀。"/>
+            </Border>
+           </Grid>
+           <CheckBox x:Name="ExternalReadonly" Content="我已在服务端为此令牌设置只读权限" Margin="86,10,0,12"/>
+           <DockPanel>
+            <Button x:Name="ExternalTest" Content="测试连接" DockPanel.Dock="Right" Style="{StaticResource primary}"/>
+            <Button x:Name="ExternalBack" Content="取消" DockPanel.Dock="Right" Margin="0,0,6,0"/>
+            <Button x:Name="ExternalRemove" Content="删除本机连接" Style="{StaticResource LibraryAction}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+           </DockPanel>
+          </StackPanel>
+         </Border>
+         <Border x:Name="ExternalBindings" Style="{StaticResource HubCard}" Visibility="Collapsed">
+          <StackPanel>
+           <DockPanel>
+            <Button x:Name="ExternalToggle" Content="手动设置" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="Collapsed"/>
+            <TextBlock x:Name="ExternalBindingTitle" Text="选择查询工具" Style="{StaticResource HubCaption}" VerticalAlignment="Center"/>
+           </DockPanel>
+           <TextBlock x:Name="ExternalDiscovery" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+           <StackPanel x:Name="ExternalManual">
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="11*"/><ColumnDefinition Width="10*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="22"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/></Grid.RowDefinitions>
+            <TextBlock Text="服务端工具" Grid.Column="1" Style="{StaticResource label}"/>
+            <TextBlock Text="参数模板（JSON）" Grid.Column="2" Style="{StaticResource label}"/>
+            <TextBlock Text="当前用户" VerticalAlignment="Center" Grid.Row="1"/>
+            <ComboBox x:Name="ExternalUserTool" Grid.Row="1" Grid.Column="1" Style="{StaticResource ExternalTools}" AutomationProperties.Name="当前用户工具"/>
+            <TextBox x:Name="ExternalUserArgs" Grid.Row="1" Grid.Column="2" Style="{StaticResource ExternalField}" AutomationProperties.Name="当前用户参数"/>
+            <TextBlock Text="任务列表" VerticalAlignment="Center" Grid.Row="2"/>
+            <ComboBox x:Name="ExternalListTool" Grid.Row="2" Grid.Column="1" Style="{StaticResource ExternalTools}" AutomationProperties.Name="任务列表工具"/>
+            <TextBox x:Name="ExternalListArgs" Grid.Row="2" Grid.Column="2" Style="{StaticResource ExternalField}" AutomationProperties.Name="任务列表参数"/>
+            <TextBlock Text="任务详情" VerticalAlignment="Center" Grid.Row="3"/>
+            <ComboBox x:Name="ExternalDetailTool" Grid.Row="3" Grid.Column="1" Style="{StaticResource ExternalTools}" AutomationProperties.Name="任务详情工具"/>
+            <TextBox x:Name="ExternalDetailArgs" Grid.Row="3" Grid.Column="2" Style="{StaticResource ExternalField}" AutomationProperties.Name="任务详情参数"/>
+           </Grid>
+           <TextBlock Text="模板可填 {query} 关键词、{id} 任务编号、{userId} 当前用户编号。留空时传空对象。" TextWrapping="Wrap" Style="{StaticResource label}" Margin="0,4,0,10"/>
+           <TextBlock Text="自定义字段映射（可选）" FontWeight="SemiBold" FontSize="13"/>
+           <TextBlock Text="默认自动识别。示例  {&quot;items&quot;:&quot;data.rows&quot;,&quot;title&quot;:&quot;summary&quot;,&quot;assignee&quot;:&quot;owner.name&quot;}" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,3,0,5"/>
+           <TextBox x:Name="ExternalMapping" Style="{StaticResource ExternalField}" TextWrapping="Wrap" Height="54" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务字段映射 JSON"/>
+           </StackPanel>
+           <Button x:Name="ExternalSave" Content="保存连接" Style="{StaticResource primary}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+          </StackPanel>
+         </Border>
+        </StackPanel>
+        <Border x:Name="ExternalReader" Style="{StaticResource HubCard}" Visibility="Collapsed" Margin="0" Padding="16,12">
+         <StackPanel>
+          <DockPanel>
+           <CheckBox x:Name="ExternalAi" Content="允许当前 AI 在我提问时查询" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,10,0"/>
+           <Button x:Name="ExternalAiRevoke" Content="撤销旧授权" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Padding="6,1" Visibility="Collapsed"/>
+           <TextBlock x:Name="ExternalAiTarget" Style="{StaticResource label}" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+          <TextBlock x:Name="ExternalAiHint" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,3,0,9"/>
+          <DockPanel>
+           <Button x:Name="ExternalFetch" Content="查询任务" DockPanel.Dock="Right" Style="{StaticResource primary}" Margin="8,0,0,0"/>
+           <ComboBox x:Name="ExternalKind" DockPanel.Dock="Left" Width="104" Height="34" Visibility="Collapsed" Margin="0,0,8,0" AutomationProperties.Name="查询类型"/>
+           <TextBox x:Name="ExternalQuery" Style="{StaticResource ExternalField}" MaxLength="256" AutomationProperties.Name="搜索任务关键词"/>
+          </DockPanel>
+          <TextBlock x:Name="ExternalHint" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+          <DockPanel>
+           <ComboBox x:Name="ExternalDue" Width="120" Height="32" SelectedIndex="0" DockPanel.Dock="Right" AutomationProperties.Name="按截止日期筛选">
+            <ComboBoxItem Content="全部日期"/><ComboBoxItem Content="今天到期"/><ComboBoxItem Content="本周到期"/><ComboBoxItem Content="已过截止日"/>
+           </ComboBox>
+           <CheckBox x:Name="ExternalMine" Content="只看我的" VerticalAlignment="Center" Margin="0,0,10,0" DockPanel.Dock="Left"/>
+           <TextBlock x:Name="ExternalIdentity" TextTrimming="CharacterEllipsis" Style="{StaticResource label}" Margin="0,0,6,0"/>
+          </DockPanel>
+          <Border Style="{StaticResource HubLine}" Margin="0,7"/>
+          <Grid Height="210">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="46*"/><ColumnDefinition Width="1"/><ColumnDefinition Width="54*"/></Grid.ColumnDefinitions>
+           <ListBox x:Name="ExternalResults" Margin="0,0,7,0" AutomationProperties.Name="只读任务列表">
+            <ListBox.ItemTemplate>
+             <DataTemplate>
+              <StackPanel Margin="0,2">
+               <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+               <TextBlock Text="{Binding Caption}" TextTrimming="CharacterEllipsis" Style="{StaticResource label}" Margin="0,3,0,0"/>
+              </StackPanel>
+             </DataTemplate>
+            </ListBox.ItemTemplate>
+           </ListBox>
+           <Border Grid.Column="1" Background="{DynamicResource HubRule}"/>
+           <DockPanel Grid.Column="2" Margin="12,0,0,0">
+            <Button x:Name="ExternalReadDetail" Content="读取详情" DockPanel.Dock="Bottom" Style="{StaticResource LibraryAction}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+            <ScrollViewer x:Name="ExternalDetailScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+             <StackPanel>
+              <TextBlock x:Name="ExternalTitle" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="15"/>
+              <TextBlock x:Name="ExternalInfo" TextWrapping="Wrap" Style="{StaticResource label}" Margin="0,6,0,9"/>
+              <TextBlock x:Name="ExternalBody" TextWrapping="Wrap" LineHeight="21"/>
+             </StackPanel>
+            </ScrollViewer>
+           </DockPanel>
+           <Border x:Name="ExternalEmpty" Grid.ColumnSpan="3" Background="{DynamicResource Card}">
+            <TextBlock x:Name="ExternalEmptyText" Text="点击「查询任务」读取列表" Style="{StaticResource label}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
+           </Border>
+          </Grid>
+         </StackPanel>
+        </Border>
+       </StackPanel>
        <StackPanel x:Name="WorkspaceTaskPane" Visibility="Collapsed">
         <Border Style="{StaticResource HubCard}" Padding="16,14">
          <StackPanel>
@@ -1187,7 +1335,7 @@
         <Border x:Name="OtherCommandProjects" Style="{StaticResource HubCard}" Visibility="Collapsed">
          <StackPanel>
           <TextBlock Text="关联项目（可选）" Style="{StaticResource HubCaption}"/>
-          <TextBlock Text="关联提示 Codex 优先查询的项目，仍须软件授权。固定任务只手动关联一个项目时，普通补全也可引用文件片段。取消勾选可解除关联，删除任务仍保留项目。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,6,0,3"/>
+          <TextBlock Text="关联提示当前模型优先查询的项目，仍须软件授权。固定任务只手动关联一个项目时，普通补全也可引用文件片段。取消勾选可解除关联，删除任务仍保留项目。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,6,0,3"/>
           <WrapPanel x:Name="CommandProjectChoices"/>
          </StackPanel>
         </Border>
@@ -1261,7 +1409,7 @@
            <TextBox x:Name="TaskSiteUrl" Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Padding="9,3" MinHeight="35" AutomationProperties.Name="完整网址"/>
            <Button x:Name="TaskSiteSave" Grid.Row="1" Grid.Column="2" Content="绑定网页" Style="{StaticResource primary}" Margin="8,0,0,0" Padding="13,6" FontSize="13"/>
           </Grid>
-          <TextBlock Text="绑定网页只保存链接。打开后可预览正文、勾选图片，确认后加密保存在本机。AI 指令可自动匹配子任务，首次自动读取前会询问。授权或手动固定后，相关资料和图片会按需发给 OpenAI。" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0"/>
+          <TextBlock Text="绑定网页只保存链接。打开后可预览正文、勾选图片，确认后加密保存在本机。AI 指令可自动匹配子任务，首次自动读取前会询问。授权或手动固定后，相关资料和图片会按需发给当前模型。" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0"/>
          </StackPanel>
         </Border>
         <DockPanel x:Name="LibraryNotice" Visibility="Collapsed" Margin="2,0,0,10">
@@ -1402,7 +1550,7 @@
                       <Button x:Name="RemoveMaterial" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Foreground="{DynamicResource Muted}" Content="解绑"/>
                       <Button x:Name="ClearSnapshot" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowClear}" Content="清除快照"/>
                       <Button x:Name="OpenTaskSite" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowOpen}" Content="打开网页"/>
-                      <Button x:Name="ViewTaskSnapshot" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowClear}" Content="{Binding ViewCaption}" ToolTip="打开任务概览、原文与图片。查看已保存的摘要不再调用 Codex。"/>
+                      <Button x:Name="ViewTaskSnapshot" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Visibility="{Binding ShowClear}" Content="{Binding ViewCaption}" ToolTip="打开任务概览、原文与图片。查看已保存的摘要不再调用模型。"/>
                       <Border Background="{DynamicResource Paper}" CornerRadius="5" VerticalAlignment="Center" Width="50" Padding="0,3" Margin="0,0,9,0">
                        <TextBlock Text="{Binding Kind}" Style="{StaticResource label}" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
                       </Border>
@@ -1425,17 +1573,17 @@
          </ItemsControl.ItemTemplate>
         </ItemsControl>
         <Border Background="{DynamicResource Wash}" CornerRadius="11" Padding="14,11">
-         <TextBlock x:Name="LibraryHelp" Text="在允许的软件中使用 AI 指令时，项目名、来源标签和子任务名会发给 OpenAI 做匹配，无需固定。首次自动读取子任务资料前会询问。查询时按需发送快照摘要、原文、图片、Git 记录或代码差异。新项目默认允许查询，可单独关闭。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}"/>
+         <TextBlock x:Name="LibraryHelp" Text="在允许的软件中使用 AI 指令时，项目名、来源标签和子任务名会发给当前模型 做匹配，无需固定。首次自动读取子任务资料前会询问。查询时按需发送快照摘要、原文、图片、Git 记录或代码差异。新项目默认允许查询，可单独关闭。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}"/>
         </Border>
        </StackPanel>
        <StackPanel x:Name="WorkspaceTopicPane" Visibility="Collapsed">
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
           <Grid>
-           <CheckBox x:Name="TopicEnabled" Content="用 Codex 自动归类话题" VerticalContentAlignment="Center" FontWeight="SemiBold"/>
+           <CheckBox x:Name="TopicEnabled" Content="用当前模型自动归类话题" VerticalContentAlignment="Center" FontWeight="SemiBold"/>
            <CheckBox x:Name="TopicRelated" Content="参考相关话题短摘要" HorizontalAlignment="Right" VerticalContentAlignment="Center"/>
           </Grid>
-          <TextBlock Text="启用后，EEVEE 会将已确认的选词和主动提交的指令发给 OpenAI 归类，消耗 Codex 额度。普通打字不截图，地址栏只用指令文字。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,8,0,0"/>
+          <TextBlock Text="启用后，EEVEE 会将已确认的选词和主动提交的指令发给当前模型 归类，可能产生费用。普通打字不截图，地址栏只用指令文字。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,8,0,0"/>
           <StackPanel x:Name="TopicBody">
            <Border Style="{StaticResource HubLine}"/>
            <CheckBox x:Name="TopicAll" Content="归类所有未排除软件和网页的话题" VerticalContentAlignment="Center"/>
@@ -1471,8 +1619,8 @@
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
           <TextBlock Text="任务整理" Style="{StaticResource HubCaption}"/>
-          <CheckBox x:Name="WorkCloud" Content="用 Codex 整理任务，将近期确认的选词发给 OpenAI" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
-          <TextBlock Text="关闭后，任务由本机千问整理，Codex 自动归类话题也会停用。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="23,5,0,0"/>
+          <CheckBox x:Name="WorkCloud" Content="把近期确认的选词交给当前模型整理任务" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
+          <TextBlock Text="关闭后暂停任务整理和自动归类。切换服务后，可切回原服务查看其记录。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="23,5,0,0"/>
          </StackPanel>
         </Border>
         <Border Style="{StaticResource HubCard}">
@@ -1501,6 +1649,10 @@
       </Grid>
      </ScrollViewer>
      <TextBlock Grid.Row="3" x:Name="WorkStatus" Foreground="{DynamicResource Muted}" LineHeight="19" FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+     <DockPanel Grid.Row="3" x:Name="ExternalFooter" Visibility="Collapsed" Margin="0,8,0,0">
+      <Button x:Name="ExternalStop" DockPanel.Dock="Right" Content="取消请求" Style="{StaticResource LibraryAction}" Visibility="Collapsed"/>
+      <TextBlock x:Name="ExternalStatus" Style="{StaticResource label}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     </DockPanel>
     </Grid>
    </ScrollViewer>
    <StackPanel Grid.Row="1" x:Name="DictionaryPage" Visibility="Collapsed" Margin="22,0,22,18">

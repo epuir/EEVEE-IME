@@ -16,10 +16,13 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.95.2.0")]
+[assembly: AssemblyVersion("2.99.5.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
+#if !CHECK
+      bool started=false;
+#endif
       try{
         if(args.Length>0&&args[0]=="--task")return PanelApp.RequestTask(args);
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
@@ -51,8 +54,6 @@ namespace EeveeIme{
             return 0;
           }
           var newFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"EEVEE-IME");
-          var userModel=Path.Combine(newFolder,"llm");
-          if(!ModelService.Installed&&File.Exists(Path.Combine(userModel,"llama-server.exe")))ModelService.Folder=userModel;
           // An imported JianYu API profile stays available as an alternative
           // without changing a new EEVEE user's selected provider.
           PanelApp.InitializeDefaults(newFolder);
@@ -64,36 +65,45 @@ namespace EeveeIme{
               p.Save(newFolder);File.WriteAllText(Path.Combine(newFolder,".migrated"),"1");
             }catch{}
           }
+          BrokerLog.Open(newFolder);
+          AppDomain.CurrentDomain.UnhandledException+=(s,e)=>BrokerLog.Write("unhandled",e.ExceptionObject as Exception);
+          app.DispatcherUnhandledException+=(s,e)=>BrokerLog.Write("dispatcher",e.Exception);
+          AppDomain.CurrentDomain.ProcessExit+=(s,e)=>BrokerLog.Write("process-exit");
           var root=new PanelApp(newFolder,true);
           var handle=ThreadPool.RegisterWaitForSingleObject(signal,(o,t)=>app.Dispatcher.BeginInvoke(new Action(root.Reveal)),null,-1,false);
           var terminalHandle=ThreadPool.RegisterWaitForSingleObject(terminalSignal,(o,t)=>app.Dispatcher.BeginInvoke(new Action(root.RevealTerminal)),null,-1,false);
           app.MainWindow=root.Window;
           new WindowInteropHelper(root.Window).EnsureHandle();
           root.StartIme();
+          started=true;
           if(login)root.QueueTerminalLogin();
           // The installer leaves a visible settings or input window alone.
           // Finish a deferred update once the panel is hidden and backfill ends.
           var deferred=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+          root.UpdateDeferred+=()=>deferred.Start();
           root.Window.IsVisibleChanged+=(s,e)=>{
             if(root.Window.IsVisible)deferred.Stop();else deferred.Start();
           };
           root.LastDiscussionClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           LongResultWindow.LastClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           deferred.Tick+=(s,e)=>{
-            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||LongResultWindow.InUse)return;
+            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||root.Commands.Busy||LongResultWindow.InUse)return;
             deferred.Stop();
             try{
               if(!File.Exists(Path.Combine(Path.GetDirectoryName(exe),"EeveeLive.v1")))return;
               var disk=AssemblyName.GetAssemblyName(exe);
               var loaded=Assembly.GetExecutingAssembly().GetName();
               if(disk.Name==loaded.Name&&disk.Version>loaded.Version){
-                restart=true;root.Window.Close();
+                BrokerLog.Write("upgrade");
+                root.Window.Close();
+                restart=root.closingForUpdate;
               }
             }catch(IOException){}catch(UnauthorizedAccessException){}catch(BadImageFormatException){}
           };
           if(terminal)root.RevealTerminal();
           else if(!background)root.Window.Show();
           code=app.Run();
+          BrokerLog.Write("loop-end");
           deferred.Stop();handle.Unregister(null);terminalHandle.Unregister(null);
         }
         if(restart)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe,"--ime"){
@@ -105,7 +115,19 @@ namespace EeveeIme{
 #if CHECK
         Console.WriteLine(e.ToString());
 #else
-        if(!args.Contains("--ime")&&!args.Contains(TerminalLoginLink.Argument))MessageBox.Show("EEVEE输入法启动失败。请将整个文件夹解压后再试。\n"+e.GetBaseException().Message,"EEVEE输入法");
+        BrokerLog.Write(started?"loop-failure":"startup-failure",e);
+        // The mutex was released when the failed dispatcher unwound. Recover
+        // once in a clean process. Never replay a model call or a task ticket.
+        if(started&&!args.Contains("--recover")){
+          try{
+            string exe=Assembly.GetExecutingAssembly().Location;
+            using(var next=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe,"--ime --recover"){
+              WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false,CreateNoWindow=true
+            })){}
+            BrokerLog.Write("recovered-once");
+          }catch(Exception restartError){BrokerLog.Write("recover-failed",restartError);}
+        }
+        if(!started&&!args.Contains("--ime")&&!args.Contains(TerminalLoginLink.Argument))MessageBox.Show("EEVEE输入法启动失败。请将整个文件夹解压后再试。\n"+e.GetBaseException().Message,"EEVEE输入法");
 #endif
         return 1;
       }
@@ -113,6 +135,14 @@ namespace EeveeIme{
   }
   internal partial class PanelApp{
     public readonly Window Window;
+    internal readonly BrokerActivity Commands=new BrokerActivity();
+    internal event Action UpdateDeferred;
+    internal bool closingForUpdate=>closing&&!explicitQuit;
+    bool explicitQuit;
+    void QuitPanel(){
+      explicitQuit=true;
+      try{Window.Close();}finally{if(!closing)explicitQuit=false;}
+    }
     internal T Get<T>(string name) where T:FrameworkElement{return (T)Window.FindName(name);}
     Button B(string id)=>Get<Button>(id);
     TextBlock Label(string id)=>Get<TextBlock>(id);
@@ -130,7 +160,7 @@ namespace EeveeIme{
     readonly DispatcherTimer clearNote=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};
     CancellationTokenSource pending;
     Forms.NotifyIcon tray;
-    Native.Target target;
+    volatile Native.Target target;
     IntPtr hwnd;
     bool full=true,ready=false,busy=false,closing=false,transferring=false,fromEdit=false;
     string shortcut;
@@ -168,23 +198,35 @@ namespace EeveeIme{
         InternalIme.Allow(Get<TextBox>(name));
       choices=Get<ListBox>("Options");entries=Get<ListBox>("Entries");
       InitAI(folder);InitHabits();InitTasks(folder);InitShortcutPage();InitSkins();
-      if(system)RecentPages.UseCodex(profile.Codex());
+      if(system)RecentPages.SetContextAllowed(profile.ContextEnabled);
       InitRecentPageSettings();InitSiteMemorySettings();
       InitOwnerPanel();InitWorkingPanel();
-      Window.Deactivated+=(s,e)=>commandTarget=null;
+      Window.Deactivated+=(s,e)=>{commandTarget=null;CancelChoicePress();};
       Get<Grid>("TitleArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       Window.SourceInitialized+=(s,e)=>{hwnd=new WindowInteropHelper(Window).Handle;if(system)Attach();};
       // The embedded view is only a client. Closing the panel cannot dispose
       // tasks running on the host's dispatcher.
       Window.Closing+=(s,e)=>{
-        if(!LongResultWindow.InUse)return;
+        // A window close during a request must leave it running. Setup can
+        // also close the hidden window while a native card is still generating.
+        if(!LongResultWindow.InUse&&(!system||explicitQuit||
+           !transferring&&!InDiscussion)&&Commands.Retire(explicitQuit)){
+          BrokerLog.Write(explicitQuit?"quit-requested":"window-close");
+          return;
+        }
         e.Cancel=true;
+        if(system&&!Window.IsVisible){
+          BrokerLog.Write("close-deferred");
+          UpdateDeferred?.Invoke();
+        }
         if(Window.IsVisible)Window.Dispatcher.BeginInvoke(new Action(()=>{
-          if(!closing&&Window.IsVisible)Window.Hide();
+          if(closing||!Window.IsVisible)return;
+          if(Commands.Busy&&currentPage=="Compose"&&WritingMode)Window.WindowState=WindowState.Minimized;
+          else Window.Hide();
         }));
       };
       Window.Closed+=(s,e)=>{
-        if(system)RecentPages.UseCodex(false);
+        if(system)RecentPages.SetContextAllowed(false);
         closing=true;CloseTerminalPage();effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
         PauseGlobalShortcuts();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
@@ -193,7 +235,7 @@ namespace EeveeIme{
       clearNote.Tick+=(s,e)=>{clearNote.Stop();Footer();};
       Window.Loaded+=(s,e)=>{FocusKeys();if(memory.Problem!=null)Note(memory.Problem);};
       InitPanelPictures();
-      Window.PreviewKeyDown+=KeyPress;
+      Window.PreviewKeyDown+=(s,e)=>{CancelChoicePress();KeyPress(s,e);};
       On("Quit",Window.Close);On("Hide",Dismiss);On("Help",ToggleHelp);
       On("Book",()=>{if(currentPage=="DictionaryPage")Page("Compose");else OpenBook(false);});
       On("Back",()=>GoHub(dictOrigin));On("HelpBack",ToggleHelp);
@@ -228,14 +270,13 @@ namespace EeveeIme{
         if(WritingMode&&choices.SelectedItem is Candidate item)
           B("Confirm").Content=WritingAction(item);
       };
-      choices.PreviewMouseDoubleClick+=(s,e)=>{if(choices.SelectedIndex>=0){e.Handled=true;Confirm(false);}};
-      choices.PreviewMouseLeftButtonUp+=(s,e)=>Window.Dispatcher.BeginInvoke(new Action(FocusKeys));
+      InitChoiceClicks();
       entries.SelectionChanged+=(s,e)=>{
         if(entries.SelectedIndex<0)return;
         var p=(KeyValuePair<string,string>)entries.SelectedItem;
         newKey.Text=p.Key;newText.Text=p.Value;B("Delete").IsEnabled=true;
       };
-      Mode(full);RefreshShortcutHints();InitCenter();Window.Dispatcher.BeginInvoke(new Action(InitModel));
+      Mode(full);RefreshShortcutHints();InitCenter();InitExternalConnections(folder);Window.Dispatcher.BeginInvoke(new Action(InitModel));
     }
     async void InitModel(){
       try{
@@ -265,7 +306,7 @@ namespace EeveeIme{
         terminal.Text=(count>0?"终端任务中心  ·  "+count+" 项运行中":"终端任务中心")+"    "+GlobalHint("Terminal");
       };
       menu.Items.Add("输入面板",null,(s,e)=>{if(!Window.IsVisible)target=commandTarget=null;compactInput=true;Display();});
-      menu.Items.Add("新建 Codex 聊天",null,(s,e)=>NewDiscussion());
+      menu.Items.Add("新建 AI 聊天",null,(s,e)=>NewDiscussion());
       menu.Items.Add("继续最近的任务问答",null,(s,e)=>ResumeLatest());
       taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
       menu.Items.Add("伊布记忆",null,(s,e)=>OpenCenter("MemoryPage"));
@@ -278,7 +319,7 @@ namespace EeveeIme{
           tray.ShowBalloonTip(3500,"EEVEE 仍在运行","长结果仅保留在预览窗口中，请先复制所需内容并关闭预览。",Forms.ToolTipIcon.Info);
           return;
         }
-        Window.Close();
+        QuitPanel();
       });
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
@@ -369,12 +410,11 @@ namespace EeveeIme{
         case "Compose":buddy.Say("回来啦！","开工啦！");break;
         }
       }
-      if(name!="Compose"){pending?.Cancel();CancelExpand();ClearPanelPictures();}
+      if(name!="Compose"){CancelChoicePress();clickList=null;pending?.Cancel();CancelExpand();ClearPanelPictures();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
       if(currentPage=="SettingsPage"&&name!=currentPage){
         testRequest?.Cancel();editingSettings=true;
         try{Get<PasswordBox>("ApiKey").Clear();}finally{editingSettings=false;}
-        if(!taskBook.Busy&&(profile.Codex()||!profile.Local()&&!imeAuto))service.Release();
       }
       if(currentPage=="MemoryPage"&&name!=currentPage)CloseHabits();
       if(currentPage=="TasksPage"&&name!=currentPage){
@@ -416,6 +456,7 @@ namespace EeveeIme{
     }
     async void Refresh(bool edited=false,bool submitted=false){
       if(closing)return;
+      CancelChoicePress();clickList=null;
       CancelExpand();
       pending?.Cancel();
       if(currentPage!="Compose")return;
@@ -461,7 +502,7 @@ namespace EeveeIme{
         Note("本次未能补全，已保留原文。");Label("EngineState").ToolTip=ex.GetBaseException().Message;
       }
       if(token.IsCancellationRequested||closing)return;
-      var task=!embedded&&profile.Extended()?taskBook.TypingHint(CurrentApp,ctx):null;
+      var task=!embedded&&profile.ContextEnabled?taskBook.TypingHint(CurrentApp,ctx):null;
       string term=task?.Match(engine,raw,isFull,null);
       if(term!=null){
         int pos=result.TakeWhile(c=>c.Kind=="个人"||c.Kind=="语境").Count();
@@ -476,7 +517,154 @@ namespace EeveeIme{
       B("Confirm").IsEnabled=B("Copy").IsEnabled=result.Count>0;
       Label("Caption").Text=ctx.Length>0?"结合上文的候选":"候选";
       UpdatePager();
-      if(!embedded&&edited&&aiRequest==null&&profile.Auto&&raw.Length>=(profile.Extended()&&target?.App!=null?2:3)&&result.Count>0&&result[0].Kind!="个人"&&raw.Any(char.IsLetter)&&!raw.All(c=>char.IsUpper(c)||char.IsDigit(c)))Expand(true);
+      if(!embedded&&edited&&aiRequest==null&&profile.Auto&&raw.Length>=(profile.Configured&&target?.App!=null?2:3)&&result.Count>0&&result[0].Kind!="个人"&&raw.Any(char.IsLetter)&&!raw.All(c=>char.IsUpper(c)||char.IsDigit(c)))Expand(true);
+    }
+    // Only ordinary answers, verified browser links and managed effect choices opt in.
+    // Selection, including the initial selection and keyboard preview, never commits.
+    sealed class ChoiceClick {
+      internal object Source;
+      internal Native.Target Target;
+      internal ModelProfile Model;
+      internal CancellationTokenSource Generation;
+      internal string FieldKey;
+      internal (Candidate Row,string Url)[] Links;
+      internal (Candidate Row,string Text,string Launch,TaskTicket Ticket)[] Effects;
+      internal (string App,IntPtr Window,IntPtr Focus,uint Process) Terminal;
+      internal Candidate Pressed;
+      internal Point Start;
+    }
+    ChoiceClick clickList;
+    bool ClickList=>clickList!=null&&ReferenceEquals(clickList.Source,choices.ItemsSource);
+    void EnablePanelChoiceClick(bool verifiedLinks=false,bool effectChoices=false){
+      string shell=target==null?null:TerminalCommand.Host(target.App,target.Field);
+      if(choices.Items.Count<(verifiedLinks?1:2)||!WritingMode||panelAsking||embeddedDraft||
+         verifiedLinks!=(target?.Field==FieldKind.Address)||target?.Field==FieldKind.Protected||target?.CocosConsole==true||
+         effectChoices!=(shell!=null)||choices.Items.Cast<Candidate>().Any(c=>c==null||c.ConsoleCode||(c.TaskLaunch!=null)!=effectChoices))return;
+      if(effectChoices){
+        if(ClickList||verifiedLinks||target!=commandTarget||target.Embedded!=null||pending?.IsCancellationRequested!=false||
+           target.Window==IntPtr.Zero||target.Focus==IntPtr.Zero||target.Process==0||choices.Items.Count>TerminalSubmission.TicketCapacity)return;
+        var list=new ChoiceClick{Source=choices.ItemsSource,Target=target,FieldKey=target.DialogueField,Model=profile,Generation=pending,
+          Terminal=(target.App,target.Window,target.Focus,target.Process)};
+        list.Effects=choices.Items.Cast<Candidate>().Select(c=>(Row:c,Text:c.Text,Launch:c.TaskLaunch,
+          Ticket:taskTickets.FirstOrDefault(t=>t.Program!=null&&t.Program.Command==c.Text&&TaskLauncher(shell,t.Text)==c.TaskLaunch))).ToArray();
+        if(list.Effects.Select(x=>x.Launch).Distinct().Count()==list.Effects.Length&&CurrentEffects(list))clickList=list;
+        return;
+      }
+      (Candidate Row,string Url)[] links=null;
+      if(verifiedLinks){
+        if(!CommandField.Browser(target.App)||target.Embedded!=null)return;
+        // Streaming may append verified URLs. It cannot replace the destination
+        // of a row already under the pointer, or authorize later UI edits.
+        links=choices.Items.Cast<Candidate>().Select(c=>(Row:c,Url:c.Text)).ToArray();
+        if(links.Any(x=>!PublicSearch.PublicUrl(x.Url)))return;
+        if(ClickList){
+          if(clickList.Links!=null&&clickList.Links.SequenceEqual(links.Take(clickList.Links.Length)))clickList.Links=links;
+          return;
+        }
+      }else if(ClickList)return;
+      clickList=new ChoiceClick{Source=choices.ItemsSource,Target=target,FieldKey=target?.DialogueField,
+        Model=profile,Generation=pending,Links=links};
+    }
+    // Effect batches are final. Unlike streaming links, they can never grow,
+    // reorder, or change which local ticket belongs to a displayed command.
+    bool CurrentEffects(ChoiceClick list){
+      if(target==null||target.Embedded!=null||target.CocosConsole==true||target.DialogueField!=list.FieldKey||
+         (target.App,target.Window,target.Focus,target.Process)!=list.Terminal||choices.Items.Count!=list.Effects.Length)return false;
+      string shell=TerminalCommand.Host(target.App,target.Field);
+      if(shell==null)return false;
+      for(int i=0;i<list.Effects.Length;i++){
+        var entry=list.Effects[i];
+        var ticket=entry.Ticket;
+        if(choices.Items[i]!=entry.Row||entry.Row.ConsoleCode||entry.Row.Text!=entry.Text||string.IsNullOrWhiteSpace(entry.Text)||
+           entry.Row.TaskLaunch!=entry.Launch||ticket?.Program==null||ticket.Plan!=null||ticket.Program.SavedBody!=null||
+           ticket.Program.Command!=entry.Text||!taskTickets.Contains(ticket)||
+           ticket.Lifetime.Elapsed.TotalMinutes>=30||TaskLauncher(shell,ticket.Text)!=entry.Launch||
+           PanelInsertion(target,entry.Row)!=entry.Launch)return false;
+      }
+      return true;
+    }
+    bool ClickReady()=>ClickList&&currentPage=="Compose"&&WritingMode&&!busy&&!closing&&!transferring&&!generating&&
+      !panelAsking&&!embeddedDraft&&choices.IsVisible&&choices.IsHitTestVisible&&B("Confirm").IsEnabled&&
+      (clickList.Links!=null?target?.Field==FieldKind.Address&&target.DialogueField==clickList.FieldKey&&
+        CommandField.Browser(target.App)&&target.Embedded==null:target?.Field!=FieldKind.Address&&choices.Items.Count>1)&&
+      clickList.Model==profile&&clickList.Target==target&&(target==null||target==commandTarget)&&
+      clickList.Generation==pending&&pending?.IsCancellationRequested==false&&
+      (clickList.Effects==null||CurrentEffects(clickList));
+    Candidate HitChoice(Point point){
+      var hit=choices.InputHitTest(point) as DependencyObject;
+      var row=hit==null?null:ItemsControl.ContainerFromElement(choices,hit) as ListBoxItem;
+      if(row==null||!row.IsEnabled||!(row.Content is Candidate item)||item.ConsoleCode||
+         (item.TaskLaunch!=null)!=(clickList?.Effects!=null))return null;
+      var links=clickList?.Links;
+      if(links!=null){
+        int index=choices.ItemContainerGenerator.IndexFromContainer(row);
+        if(index<0||index>=links.Length||item!=links[index].Row||item.Text!=links[index].Url)return null;
+      }else if(clickList?.Effects!=null){
+        int index=choices.ItemContainerGenerator.IndexFromContainer(row);
+        if(index<0||index>=clickList.Effects.Length||item!=clickList.Effects[index].Row)return null;
+      }
+      return item;
+    }
+    bool BeginChoicePress(Point point,int count,bool active){
+      if(!active||count!=1||!ClickReady())return false;
+      var item=HitChoice(point);
+      if(item==null)return false;
+      clickList.Pressed=item;clickList.Start=point;
+      return true;
+    }
+    void CancelChoicePress(){
+      if(clickList?.Pressed==null)return;
+      clickList.Pressed=null;
+      if(choices.IsMouseCaptured)choices.ReleaseMouseCapture();
+    }
+    void TrackChoicePress(Point point){
+      if(clickList?.Pressed!=null&&(Math.Abs(point.X-clickList.Start.X)>SystemParameters.MinimumHorizontalDragDistance||
+         Math.Abs(point.Y-clickList.Start.Y)>SystemParameters.MinimumVerticalDragDistance))CancelChoicePress();
+    }
+    bool EndChoicePress(Point point,bool active){
+      TrackChoicePress(point);
+      var item=clickList?.Pressed;
+      CancelChoicePress();
+      if(item==null||!active||!ClickReady()||item!=HitChoice(point))return false;
+      choices.SelectedItem=item;
+      return choices.SelectedItem==item&&ClickReady();
+    }
+    void InitChoiceClicks(){
+      choices.PreviewMouseDoubleClick+=(s,e)=>{
+        if(ClickList||WritingMode&&target?.Field==FieldKind.Address&&!panelAsking){e.Handled=true;return;}
+        if(choices.SelectedIndex>=0){e.Handled=true;Confirm(false);}
+      };
+      choices.PreviewMouseLeftButtonDown+=(s,e)=>{
+        if(!ClickList||!BeginChoicePress(e.GetPosition(choices),e.ClickCount,Window.IsActive))return;
+        // Keep focus in the draft. A ListBoxItem would select and scroll on
+        // mouse down, which can move a different row under the pointer.
+        e.Handled=true;
+        if(!choices.CaptureMouse())CancelChoicePress();
+      };
+      choices.PreviewMouseMove+=(s,e)=>{if(clickList?.Pressed!=null)TrackChoicePress(e.GetPosition(choices));};
+      choices.PreviewMouseWheel+=(s,e)=>CancelChoicePress();
+      choices.LostMouseCapture+=(s,e)=>{if(!choices.IsMouseCaptured)CancelChoicePress();};
+      choices.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((s,e)=>{
+        if(e.VerticalChange!=0||e.HorizontalChange!=0)CancelChoicePress();
+      }));
+      choices.PreviewMouseLeftButtonUp+=(s,e)=>{
+        if(clickList?.Pressed!=null){
+          e.Handled=true;
+          if(!EndChoicePress(e.GetPosition(choices),Window.IsActive))return;
+          // Background browsers may temporarily report no focused HWND. Insert
+          // rechecks their original address control after restoring focus.
+          if(target!=null&&clickList.Links==null&&!Native.SameTarget(target)){
+            Note("原输入框焦点已变化，请复制所选或重新唤起面板。");return;
+          }
+          Confirm(false);
+          return;
+        }
+        if(ClickList)return;
+        var list=choices.ItemsSource;
+        Window.Dispatcher.BeginInvoke(new Action(()=>{
+          if(!closing&&!transferring&&Window.IsActive&&ReferenceEquals(choices.ItemsSource,list))FocusKeys();
+        }));
+      };
     }
     string Selected(){return busy?null:(choices.SelectedItem as Candidate)?.Text;}
     void Move(int n){
@@ -518,7 +706,10 @@ namespace EeveeIme{
       transferring=true;
       var anchor=target;target=null;Window.Hide();
       bool ok=false;
-      try{ok=await Native.Insert(anchor,insertion,consoleCode);}catch{ok=false;}
+      try{
+        ok=await Native.Insert(anchor,insertion,consoleCode,verifiedAddress:writing&&!raw&&
+          anchor.Field==FieldKind.Address&&CommandField.Browser(anchor.App)&&PublicSearch.PublicUrl(insertion));
+      }catch{ok=false;}
       transferring=false;
       if(ok){
         if(!writing&&anchor.Embedded==null)Remember(txt,anchor);

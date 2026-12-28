@@ -15,8 +15,17 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID){
 // This GUID is declared by InputScope.h and is not exported by uuid.lib.
 EXTERN_C const GUID GUID_PROP_INPUTSCOPE={0x1713dd5a,0x68e7,0x4a5b,{0x9a,0xf6,0x59,0x2a,0x59,0x5c,0x77,0x8d}};
 static DWORD contextEpoch();
-static bool codexEnabled();
 static bool disabled(ITfContext* c);
+static bool focusedDocument(ITfContext* expected){
+  // A single Chromium HWND can host multiple independent text fields.
+  // Verify the focused TSF document, not just the top-level window.
+  using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
+  auto mod=GetModuleHandleW(L"msctf.dll");
+  auto current=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
+  ComPtr<ITfThreadMgr> mgr;ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
+  return expected&&current&&SUCCEEDED(current(&mgr))&&mgr&&SUCCEEDED(mgr->GetFocus(&doc))&&doc&&
+    SUCCEEDED(doc->GetTop(&top))&&top.Get()==expected&&!disabled(expected);
+}
 
 // Edit sessions operate only on the context supplied by TSF. No clipboard or simulated keys.
 class Session final:public ITfEditSession {
@@ -29,7 +38,8 @@ public:
   // an empty payload must never fall through to InsertTextAtSelection.
   FieldEdit edit;
   wstring expected;
-  bool captureEdit=false,applyEdit=false,guardInsert=false,selectionConflict=false,consoleLine=false;
+  ModelBinding editModel;
+  bool captureEdit=false,applyEdit=false,guardInsert=false,guardAddress=false,guardEffect=false,selectionConflict=false,consoleLine=false;
   wchar_t expectedField=0;
   DWORD editEpoch=0;
   HWND originalWindow=nullptr,originalFocus=nullptr;
@@ -50,6 +60,7 @@ public:
   ULONG STDMETHODCALLTYPE Release() override{auto n=InterlockedDecrement(&refs);if(!n)delete this;return n;}
   HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override{
     TF_SELECTION sel={};ULONG fetched=0;
+    bool addressChecked=false;
     if(SUCCEEDED(ctx->GetSelection(ec,TF_DEFAULT_SELECTION,1,&sel,&fetched))&&fetched&&sel.range){
       canLearn=true;
       ComPtr<ITfRange> range;range.Attach(sel.range);
@@ -81,12 +92,20 @@ public:
         VariantClear(&v);
       }
       if(blocked)return E_ACCESSDENIED;
+      if(guardAddress){
+        // IS_URL deliberately disables learning. Only this explicit URL
+        // insertion can replace a complete selection without edit mode.
+        if(!canCommand()||field!=expectedField||sel.style.fInterimChar||applyEdit||
+           !WritingDraft::addressValue(payload))return E_ACCESSDENIED;
+        if(!WritingDraft::wholeAddress(range.Get(),ec)){selectionConflict=true;return E_ABORT;}
+        addressChecked=true;
+      }
       if(applyEdit||guardInsert){
         if(!canCommand()||!canLearn||sel.style.fInterimChar||field!=expectedField||
-           !FieldEdit::eligible(field)||disabled(ctx.Get()))return E_ACCESSDENIED;
+           ((applyEdit||consoleLine)&&!FieldEdit::eligible(field))||disabled(ctx.Get()))return E_ACCESSDENIED;
         if(applyEdit){
           auto current=[this](){
-            return editEpoch&&editEpoch==contextEpoch()&&codexEnabled()&&originalFocus&&
+            return editEpoch&&editEpoch==contextEpoch()&&editModel.contextEnabled()&&originalFocus&&
               originalWindow==GetForegroundWindow()&&originalFocus==GetFocus();
           };
           if(!current())return E_ABORT;
@@ -99,7 +118,7 @@ public:
       }
       if(payload.empty()){
         if(captureEdit&&!sel.style.fInterimChar&&canCommand()&&canLearn&&field==expectedField&&
-           FieldEdit::eligible(field)&&editEpoch&&editEpoch==contextEpoch()&&codexEnabled())
+           FieldEdit::eligible(field)&&editEpoch&&editEpoch==contextEpoch()&&editModel.contextEnabled())
           edit.read(ctx.Get(),ec,range.Get(),consoleLine);
         // Work on a clone. Never include a selection, anything following it,
         // or a preceding embedded object. Unsupported stores simply yield no prefix.
@@ -127,6 +146,11 @@ public:
     if(applyEdit||(guardInsert&&!canLearn))return E_ABORT;
     if(payload.empty())return S_OK;
     ComPtr<ITfInsertAtSelection> insert;HRESULT hr=ctx.As(&insert);if(FAILED(hr))return hr;
+    if(guardAddress&&(!addressChecked||!focusedDocument(ctx.Get())||!originalWindow||!originalFocus||
+       originalWindow!=GetForegroundWindow()||originalFocus!=GetFocus()))return E_ABORT;
+    if(guardEffect&&(!guardInsert||!canLearn||field!=L'd'||!TerminalWire::launcher(payload)||
+       !editModel.sameProvider()||!focusedDocument(ctx.Get())||!originalWindow||!originalFocus||
+       originalWindow!=GetForegroundWindow()||originalFocus!=GetFocus()))return E_ABORT;
     ComPtr<ITfRange> r;
     hr=insert->InsertTextAtSelection(ec,0,payload.c_str(),LONG(payload.size()),&r);
     inserted=hr==S_OK;
@@ -169,15 +193,6 @@ static DWORD contextEpoch(){
   return err==ERROR_SUCCESS?flags:0;
 }
 constexpr int pageSize=5,totalSlots=pageSize+2;
-static bool codexEnabled(){
-  DWORD enabled=0,size=sizeof(enabled);
-  return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"UseCodex",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
-}
-static bool writingShotEnabled(){
-  DWORD enabled=0,size=sizeof(enabled);
-  return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"CodexWritingShot",RRF_RT_REG_DWORD,
-                     nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
-}
 static bool terminalContextEnabled(){
   DWORD enabled=0,size=sizeof(enabled);
   auto result=RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"TerminalContext",RRF_RT_REG_DWORD,
@@ -193,18 +208,10 @@ static int terminalReadMode(){
   if(result==ERROR_FILE_NOT_FOUND||result==ERROR_PATH_NOT_FOUND)return 0;
   return result==ERROR_SUCCESS&&preview<=1?int(preview):2;
 }
-static bool reserveModelSlots(bool cloud){
-  DWORD enabled=1,size=sizeof(enabled);
-  if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"AutoLocal",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&!enabled)return false;
-  if(cloud)return true;
-  auto exists=[](const wstring& dir){
-    return GetFileAttributesW((dir+L"\\llm\\llama-server.exe").c_str())!=INVALID_FILE_ATTRIBUTES;
-  };
-  auto exe=helperPath();
-  if(!exe.empty()&&exists(exe.substr(0,exe.find_last_of(L"\\/"))))return true;
-  wchar_t local[MAX_PATH]={};
-  auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
-  return n&&n<MAX_PATH&&exists(wstring(local)+L"\\EEVEE-IME");
+static bool automaticEnabled(){
+  DWORD enabled=0,size=sizeof(enabled);
+  return RegGetValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"AutoSelected",RRF_RT_REG_DWORD,
+                     nullptr,&enabled,&size)==ERROR_SUCCESS&&enabled==1;
 }
 struct WordEntry{const wchar_t* key;const wchar_t* words[pageSize];};
 static const WordEntry dict[]={
@@ -219,6 +226,9 @@ static vector<wstring> quick(const wstring& text){
   return {};
 }
 static void startHelper(){
+#ifdef EEVEE_BROKER_TEST
+  return; // The fixture must supply its own isolated, pre-started peer.
+#endif
   if(privileged())return;
   auto exe=helperPath();
   if(exe.empty()||GetFileAttributesW(exe.c_str())==INVALID_FILE_ATTRIBUTES)return;
@@ -231,21 +241,28 @@ static void startHelper(){
 }
 class Channel {
   HANDLE h=INVALID_HANDLE_VALUE;
+  HANDLE server=nullptr;
+  bool writeFailed=false;
   bool streaming=false,modeError=false,longWriteError=false,team=false;
-  bool longText=false,pagedScripts=false;
+  bool longText=false,pagedScripts=false,effects=false;
   LongReplyReader chunks;
   ReplyKind kind=ReplyKind::Ordinary;
 public:
   ~Channel(){close();}
   bool connected()const{return h!=INVALID_HANDLE_VALUE;}
-  void close(){if(connected())CloseHandle(h);h=INVALID_HANDLE_VALUE;team=longText=pagedScripts=false;chunks.reset();}
+  void close(){
+    if(connected())CloseHandle(h);
+    if(server)CloseHandle(server);
+    server=nullptr;h=INVALID_HANDLE_VALUE;team=longText=pagedScripts=effects=false;chunks.reset();
+  }
   bool teamEnabled()const{return team;}
   bool unsupported()const{return modeError;}
   bool longWriteFailed()const{return longWriteError;}
-  bool connect(const wstring& request,const CommandEffort* effort=nullptr){
+  bool sendFailed()const{return writeFailed;}
+  bool connect(const wstring& request,const CommandEffort* effort=nullptr,const WritingDraft* api=nullptr){
     close();
-    modeError=false;longWriteError=false;
-    streaming=effort||(request.size()>1&&request[1]==L'~');
+    modeError=longWriteError=writeFailed=false;
+    streaming=effort||api||(request.size()>1&&request[1]==L'~');
     // Select the allowed reply size from the original inner request.
     kind=replyKind(request);
     h=CreateFileW(endpoint().c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
@@ -253,16 +270,17 @@ public:
     if(!connected())return false;
     ULONG pid=0;
     if(!GetNamedPipeServerProcessId(h,&pid)){close();return false;}
-    HANDLE server=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    server=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
     WCHAR path[MAX_PATH]={};DWORD n=MAX_PATH;
     bool trusted=server&&QueryFullProcessImageNameW(server,0,path,&n)&&!_wcsicmp(path,helperPath().c_str());
-    if(server)CloseHandle(server);
     if(!trusted){close();return false;}
     // Ask only a verified, compatible helper for segmented plain text.
     // This envelope never grants permission to edit a field or run a task.
     const bool child=request.rfind(L"i~n\t",0)==0;
     if(child||request.rfind(L"i~k\t",0)==0||request.rfind(L"i~m\t",0)==0||
-       request.rfind(L"i3\t",0)==0||request.rfind(L"i3+\t",0)==0||request.rfind(L"i4+\t",0)==0){
+       request.rfind(L"i3\t",0)==0||request.rfind(L"i3+\t",0)==0||request.rfind(L"i4+\t",0)==0||
+       request.rfind(L"iD4+\t",0)==0||request.rfind(L"iA4+\t",0)==0||
+       request.rfind(WritingDraft::deepSeekHeader,0)==0||request.rfind(WritingDraft::apiShotHeader,0)==0){
       const auto marker=L"Local\\EEVEE.LongReply."+to_wstring(pid);
       if(auto event=OpenEventW(SYNCHRONIZE,FALSE,marker.c_str())){
         CloseHandle(event);longText=streaming=true;chunks.reset(child);
@@ -277,26 +295,28 @@ public:
     if(streaming){
       DWORD mode=PIPE_READMODE_MESSAGE;
       if(!SetNamedPipeHandleState(h,&mode,nullptr,nullptr)){
-        // Dropping the wrapper would silently change a manual effort choice.
-        if(effort||longText){close();modeError=true;return false;}
+        // Never retry without the chosen provider or manual effort.
+        if(effort||longText||api){close();modeError=true;return false;}
         return connect(request.substr(0,1)+request.substr(2));
       }
     }
     wstring framed;
-    if(effort){
-      framed=effort->frame(request);
+    if(effort||api){
+      framed=effort?effort->frame(request):request;
       if(auto op=TerminalWire::teamHeader(request,pid)){
-        framed[CommandEffort::headerSize+2]=op;
-        team=true;
+        framed[(effort?CommandEffort::headerSize:0)+2]=op;
+        team=true;effects=op==L'F'||op==L'G';
       }
     }
     const auto envelope=choiceEnvelope(request,pid,longText);
     pagedScripts=envelope==L'Q';
     if(envelope){
-      if(!effort)framed=request;
+      if(!effort&&!api)framed=request;
       framed.insert(effort?CommandEffort::headerSize:0,wstring(L"i~")+envelope+L"\t");
     }
-    const auto& wire=effort||envelope?framed:request;
+    if(api&&(effort||!api->wrapApi(framed))){close();modeError=true;return false;}
+    const auto& wire=effort||envelope||api?framed:request;
+    if(wire.size()>WritingDraft::wireLimit){close();longWriteError=true;return false;}
     DWORD wrote=0;DWORD size=DWORD(wire.size()*sizeof(wchar_t));
     // TSF runs on the host UI thread. Above the legacy pipe budget, require
     // an atomic message write with enough room now. A full message pipe can
@@ -309,13 +329,13 @@ public:
       }
     }
     if(!WriteFile(h,wire.c_str(),size,&wrote,nullptr)||wrote!=size){
-      close();longWriteError=large;return false;
+      close();writeFailed=true;longWriteError=large;return false;
     }
     return true;
   }
-  int poll(wstring& result,vector<wstring>* launches=nullptr){
+  int poll(wstring& result,vector<wstring>* launches=nullptr,ReplyIssue* issue=nullptr,bool* receivedSlice=nullptr){
     if(!connected())return -1;
-    int status=readReply(h,streaming,result,kind,launches,longText?&chunks:nullptr,pagedScripts);
+    int status=readReply(h,streaming,result,kind,launches,longText?&chunks:nullptr,pagedScripts,effects,issue,server,receivedSlice);
     if(status==1||status<0)close();
     return status;
   }
@@ -539,7 +559,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   bool writingBusy()const{return writing.active&&querying(L'i')&&!streamed;}
   bool refilling()const{return writing.active&&querying(L'i')&&streamed;}
   bool emptyWriting()const{
-    return writingCard()&&!writing.childPending&&!writing.nested()&&!writingBusy()&&!writing.choosingPictures&&writing.pictures.empty()&&writing.answer.empty()&&writing.spelling.empty()&&
+    return writingCard()&&!writing.failed()&&!writing.childPending&&!writing.nested()&&!writingBusy()&&!writing.choosingPictures&&writing.pictures.empty()&&writing.answer.empty()&&writing.spelling.empty()&&
       writing.body.find_first_not_of(L" \t\r\n　")==wstring::npos;
   }
   wstring prefix,recent,source;
@@ -565,9 +585,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   ULONGLONG previewSince=0;
   int selected=0,scale=96,widthDip=400,regionDpi=0;
   const vector<wstring>& visibleRows()const{return preview.empty()?choices:preview;}
-  bool modelSlots=false,cloud=false,streamed=false;
+  bool modelSlots=false,streamed=false,queryNeedsContext=false;
+  bool canComplete()const{return learnableField||(writing.active&&writing.configured());}
+  const WritingDraft* apiSender()const{return writing.apiConfigured&&!writing.codex?&writing:nullptr;}
   size_t excludedBeforeStream=0;
-  int extraLabelWidth()const{return cloud?98:76;}
+  static constexpr int extraLabelWidth=112;
   int rowSlots()const{
     if(!allowHelper)return int(choices.size());
     return modelSlots||visibleRows().size()>pageSize?totalSlots:pageSize;
@@ -827,7 +849,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!keepPreview)preview.clear();
     if(popup)KillTimer(popup,1);
     channel.close();query.clear();queued=-1;queuedSuffix=0;autoDue=0;streamed=false;
-    writing.effort.running=false;
+    queryNeedsContext=false;writing.effort.running=false;writing.effort.progress.clear();
   }
   void clear(){
     ahead.clear();
@@ -835,6 +857,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(writing.active&&popup){
       WritingWindows::observe(popup,false);
       RemovePropW(popup,WritingWindows::card);
+#ifdef EEVEE_BROKER_TEST
+      RemovePropW(popup,L"EEVEE.Check.Background");
+#endif
     }
     parents.clear();writing={};edit={};priorEdit={};editEpoch=priorEditEpoch=0;
     stopMotion();endSelection();pins.clear();resetPages();widthDip=400;lastFooter.clear();rowsPresented=false;
@@ -1121,8 +1146,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       bool active=i==selected;
       int end=rowEnd(y);
       if(i>=pageSize){
-        end=width-extraLabelWidth();
-        text(cloud?L"Codex 原句":L"千问原句",end,y,width-12,33,12,skin.ink(RGB(77,105,61)),500,true);
+        end=width-extraLabelWidth;
+        text(writing.modelLabel+L" 原句",end,y,width-12,33,12,skin.ink(RGB(77,105,61)),500,true);
       }
       text(to_wstring(i+1),14,y,35,33,13,active?skin.onAccent(RGB(255,251,240)):muted,600,true,L"Segoe UI");
       text(rows[i].substr(firstShown(i)),41,y,end-5,33,16,active?skin.ink(RGB(84,39,16)):cocoa,active?600:400);
@@ -1142,12 +1167,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       }
     }
     if(bottom>regularBottom&&rows.size()<=pageSize){
-      wstring status=querying(L'a')||querying(L'r')?L"千问正在推断…":autoDue||querying(L'q')?L"停顿后显示千问原句":
-        code.size()<2?L"继续输入，停顿后显示千问原句":L"暂无其他千问原句";
-      if(cloud)status=querying(L'a')||querying(L'r')?L"Codex 正在补全…":autoDue?L"停顿后发送至 Codex":
-        querying(L'q')||code.size()<2?L"Codex 云端补全":L"暂无其他 Codex 原句";
-      if(writing.active&&cloud){
-        if(querying(L'g')||querying(L'a')||querying(L'r'))status=L"Codex 正在补全指令 · 仅文字";
+      const auto& label=writing.modelLabel;
+      wstring status=querying(L'a')||querying(L'r')?label+L" 正在补全…":autoDue?L"停顿后发送至 "+label:
+        querying(L'q')||code.size()<2?label+L" 云端补全":L"暂无其他 "+label+L" 原句";
+      if(writing.active){
+        if(querying(L'g')||querying(L'a')||querying(L'r'))status=label+L" 正在补全指令 · 仅文字";
         else if(code.size()<2)status=L"再输入一个字母自动补全，或按 "+keyLabel(Shortcut::Complete);
         else if(autoDue)status=L"停顿后补全指令 · 仅文字";
       }
@@ -1156,7 +1180,6 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     }
     y=bottom;
     auto label=source;
-    if(pagerVisible()&&label.rfind(L"本机千问 · ",0)==0)label.erase(0,2);
     const auto confirm=keyLabel(Shortcut::Confirm),complete=keyLabel(Shortcut::Complete);
     auto footer=label.empty()?confirm+L"上屏   "+keyLabel(Shortcut::Spelling)+L" 切换拼音":
       label+L"   "+complete+L" 补全";
@@ -1167,9 +1190,12 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(label.find(L" · 任务 ")!=wstring::npos||label.find(L" · 项目 ")!=wstring::npos)footer=label;
     if(writing.active){
       footer=confirm+L"选字";
-      if(cloud)footer=source.rfind(L"Codex",0)==0?L"Codex · 仅文字   "+footer:footer+L"   "+complete+L" 文字补全";
+      if(canComplete())footer=source.rfind(writing.modelLabel,0)==0?writing.modelLabel+L" · 仅文字   "+footer:footer+L"   "+complete+L" 文字补全";
       footer+=L"   "+keyLabel(Shortcut::Generate)+(writing.previewMode()?(writing.terminalReady()?L" 发送预览文本":L" 预览文本"):
         writing.attach?L" 附整窗截图生成":writing.pictures.empty()?L" 生成":L" 附图片生成");
+      if(writing.deepSeek()&&writing.attach&&!writing.previewMode())footer=keyLabel(Shortcut::Generate)+L" 发整窗截图 · Flash→Pro · 2 次调用";
+      if(writing.deepSeek()&&!writing.pictures.empty()&&(!writing.previewMode()||writing.terminalReady()))
+        footer=keyLabel(Shortcut::Generate)+L" 附图片生成 · Flash→Pro · 2 次调用";
     }
     if(!pins.empty())footer=L"已锁定   "+keyLabel(Shortcut::LockWord)+L" 调整   "+keyLabel(Shortcut::Unlock)+L" 全部解锁";
     if(selecting)footer=keyLabel(Shortcut::Left)+L" "+keyLabel(Shortcut::Right)+L" 移动   "+
@@ -1213,7 +1239,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     RECT area=info.rcWork;
     const auto& rows=visibleRows();
     for(int i=0;i<int(rows.size());i++)
-      widthDip=max(widthDip,min(780,(i>=pageSize?extraLabelWidth()+46:70)+int(rows[i].size())*16));
+      widthDip=max(widthDip,min(780,(i>=pageSize?extraLabelWidth+46:70)+int(rows[i].size())*16));
     int cw=min(px(widthDip),int(area.right-area.left));
     int height=writingCard()?writing.height(popup,cw,scale,voice.enabled):78+rowSlots()*34;
     int ch=min(px(height),int(area.bottom-area.top));
@@ -1228,6 +1254,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     bool resized=current.right-current.left!=cw||current.bottom-current.top!=ch;
     if(writing.active){
       if(!visible)SetPropW(popup,WritingWindows::card,reinterpret_cast<HANDLE>(1));
+#ifdef EEVEE_BROKER_TEST
+      // No prompt, reply, or other text is exposed by the fixture.
+      const UINT_PTR state=writingBusy()?2:writing.failed()?3:!writing.answer.empty()?4:1;
+      SetPropW(popup,L"EEVEE.Check.Background",reinterpret_cast<HANDLE>(state));
+#endif
       WritingWindows::observe(popup,emptyWriting());
       if(!writing.dragged&&(!visible||resized)){
         WritingWindows::Placement layout{popup};
@@ -1247,17 +1278,26 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     InvalidateRect(popup,nullptr,FALSE);
     NotifyWinEvent(visible?EVENT_OBJECT_IME_CHANGE:EVENT_OBJECT_IME_SHOW,popup,OBJID_CLIENT,CHILDID_SELF);
   }
-  // Reread only when entering/resuming a command or committing it. No extra
-  // registry work in the ordinary typing or repaint path.
+  // Pin the displayed provider to this composition. A draft can remain
+  // open across a settings change, including a change of recipient.
+  bool sameProvider()const{return writing.sameProvider();}
   bool refreshInputSettings(){
-    if(!writing.active||!writing.codex||!writing.answer.empty()||writing.editPending||writingBusy())return false;
+    if(!writing.active||!writing.answer.empty()||writing.editPending||writingBusy())return false;
+    const bool allowed=!writing.nested()&&learnableField&&writing.contextEnabled();
+    const bool editAllowed=allowed&&epoch&&FieldEdit::eligible(writing.field);
+    const bool terminalAllowed=allowed&&writing.field==L'd'&&TerminalWire::caller(modulePath(nullptr));
+    const bool changed=writing.editContext!=editAllowed||writing.terminalContext!=terminalAllowed;
+    writing.editContext=editAllowed;writing.terminalContext=terminalAllowed;
     const int mode=writing.terminalControls()?terminalReadMode():0;
     if(mode!=writing.terminalMode)stopTerminal();
-    return writing.applyInputSettings(learnableField&&writingShotEnabled(),mode);
+    return writing.applyInputSettings(learnableField&&writing.writingShotEnabled(),mode)||changed;
   }
-  bool begin(ITfContext* c){
+  bool begin(ITfContext* c,const ModelBinding* pending=nullptr){
     foreground=GetForegroundWindow();focusWindow=GetFocus();
     if(!foreground||!c||disabled(c)){forget();return false;}
+    // Pin the recipient before the first TSF read can pump host messages.
+    // A word typed ahead already belongs to the previous composition.
+    writing.bindProvider(pending);
     checkScope(c);
     scale=GetDpiForWindow(focusWindow?focusWindow:foreground);if(!scale)scale=96;
     ComPtr<Session> s;s.Attach(new Session(c,L""));
@@ -1269,14 +1309,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(writing.active){
       if(!allowHelper||!s->canCommand())return false;
       writing.field=s->field;
+      writing.browser=WritingDraft::browserHost(modulePath(nullptr));
     }
     voice.begin();
-    writing.codex=cloud=codexEnabled();
-    writing.editContext=writing.active&&cloud&&learnableField&&epoch&&FieldEdit::eligible(writing.field);
-    writing.terminalContext=writing.active&&cloud&&learnableField&&writing.field==L'd'&&
-      TerminalWire::caller(modulePath(nullptr));
     refreshInputSettings();
-    modelSlots=allowHelper&&(!cloud||learnableField||writing.active)&&reserveModelSlots(cloud);
+    modelSlots=allowHelper&&writing.configured()&&canComplete()&&automaticEnabled();
     prefix=move(s->prefix);
     if(s->hasRect)anchor=s->caret;
     else{
@@ -1302,6 +1339,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!originalDocument()){if(writing.active)floatWriting();else clear();return;}
     const auto doc=context;
     const bool draft=writing.active;
+    const ModelBinding pendingModel=writing;
     PinyinAhead pending;
     pending.words.swap(ahead.words);
     bool accepted=commit(move(text),move(choice));
@@ -1312,20 +1350,25 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     }
     // Restart through the normal first-letter path, with fresh caret,
     // prefix, learning scope and draft guards. No simulated keyboard input.
-    if(!draft&&(context||!begin(doc.Get())))return;
+    if(!draft&&(context||!begin(doc.Get(),&pendingModel)))return;
     if(context!=doc||!originalDocument()){if(draft)floatWriting();else clear();return;}
     auto next=pending.take();
     ahead.words.swap(pending.words);
     code=move(next.code);
     request(L'q',true,&next);
   }
-  bool commit(wstring text,wstring chosen=L"",bool finalWriting=false){
+  bool commit(wstring text,wstring chosen=L"",bool finalWriting=false,bool clickedChoice=false){
     if(writing.editPending||(finalWriting&&(writing.nested()||!parents.empty())))return false;
+    const bool effect=finalWriting&&writing.picks.effects;
     if(!context||text.empty()||!sameFocus()||disabled(context.Get())){
       if(writing.active)floatWriting();else clear();
       return false;
     }
     if(writing.active&&!finalWriting){addWriting(text);return true;}
+    if(effect){
+      auto ticket=writing.picks.insertion(writing.answer);
+      if(!writing.clickToFill()||!ticket||*ticket!=text)return false;
+    }
     auto ctx=context;
     // Snapshot before the synchronous edit. The host may change focus during insertion.
     const auto address=finalWriting?writing.addressReceipt(text):wstring{};
@@ -1336,7 +1379,14 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     stop();
     ComPtr<Session> s;s.Attach(new Session(ctx.Get(),text));
     s->consoleLine=finalWriting&&writing.picks.scripts;
-    s->guardInsert=finalWriting&&!writing.answer.empty()&&(eligibleEdit()||s->consoleLine);
+    s->guardAddress=finalWriting&&!writing.answer.empty()&&writing.addressTarget();
+    s->guardEffect=effect;
+    if(effect)s->editModel=writing;
+    if(s->guardAddress||effect){s->originalWindow=foreground;s->originalFocus=focusWindow;}
+    // A response label alone must never relax TSF selection checks on a
+    // submission that can edit the host document.
+    s->guardInsert=finalWriting&&!writing.answer.empty()&&
+      ((clickedChoice&&!s->guardAddress)||eligibleEdit()||s->consoleLine||effect);
     s->expectedField=scope;
     HRESULT result=E_FAIL;
     HRESULT hr=ctx->RequestEditSession(client,s.Get(),TF_ES_SYNC|TF_ES_READWRITE,&result);
@@ -1357,7 +1407,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     }
     if(s->blocked){clear();return false;}
     if(s->selectionConflict){
-      note=s->consoleLine?L"请清空后重新生成，或复制":L"选区已变化或无法核对，请重新生成";
+      note=s->guardAddress?L"请按 Ctrl+A 全选原网址，再点选":s->guardEffect?L"请取消终端选区后再点选":s->consoleLine?L"请清空后重新生成，或复制":
+        clickedChoice&&!eligibleEdit()?L"原框有选区，按回车确认替换或复制候选":L"选区已变化或无法核对，请重新生成";
       refreshWriting();return false;
     }
     note=L"当前文本框未接受输入，请重试或按 "+keyLabel(Shortcut::Cancel)+L" 取消";show();SetTimer(popup,1,180,nullptr);return false;
@@ -1400,7 +1451,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!writing.active)return;
     // A confirmation never follows the user into a different input field.
     writing.childPending=false;
-    if(refilling()&&!writing.navigation)stop();
+    // Keep polling submitted choices while floating. Insertion still requires the original editor.
     // A drag out of Explorer can temporarily move focus off an empty card.
     if(emptyWriting()&&!(writing.acceptsPictures()&&(GetAsyncKeyState(VK_LBUTTON)&0x8000))){
       if(!writing.following()){clear();return;}
@@ -1413,7 +1464,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(writing.dragSelect&&GetCapture()==popup)ReleaseCapture();
     writing.dragSelect=false;
     writing.pressed=0;
-    if(!code.empty()){
+    if(!code.empty()&&!writingBusy()&&!refilling()){
       // Preserve the unconfirmed pinyin but never deliver a queued choice
       // from a control that is no longer the active input target.
       writing.spelling=code+ahead.letters();
@@ -1425,22 +1476,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     cancelReturn();
     if(!writing.floating)return;
     writing.floating=false;writing.pressed=0;
+    if(!writingBusy()&&!sameProvider())note=writing.connectionNotice();
     refreshInputSettings();
     writing.revealCaret=true;
-    if(!writingBusy()&&writing.answer.empty()&&!writing.spelling.empty()){
+    if(!writingBusy()&&!refilling()&&writing.restoreSpelling()){
       code=move(writing.spelling);writing.spelling.clear();request(L'q');
     }else refreshWriting();
   }
   bool originalDocument()const{
-    if(!sameFocus()||!context)return false;
-    // A single Chromium HWND can host multiple independent text fields.
-    // Resolve the actual TSF input context again for mouse-only actions.
-    using CurrentManager=HRESULT (WINAPI*)(ITfThreadMgr**);
-    auto mod=GetModuleHandleW(L"msctf.dll");
-    auto current=mod?reinterpret_cast<CurrentManager>(GetProcAddress(mod,"TF_GetThreadMgr")):nullptr;
-    ComPtr<ITfThreadMgr> mgr;ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> top;
-    return current&&SUCCEEDED(current(&mgr))&&mgr&&SUCCEEDED(mgr->GetFocus(&doc))&&doc&&
-      SUCCEEDED(doc->GetTop(&top))&&top==context&&!disabled(top.Get());
+    return sameFocus()&&focusedDocument(context.Get());
   }
   void cancelReturn(){
     if(returning.until&&popup)KillTimer(popup,returnTimer);
@@ -1519,11 +1563,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   bool eligibleEdit()const{
     // Only the separately framed address status can narrow the TSF scope.
     // A purpose label in a model response cannot bypass click confirmation.
-    return !writing.nested()&&writing.editContext&&writing.codex&&!writing.chatOnly&&!writing.navigation&&FieldEdit::eligible(writing.field);
+    return !writing.nested()&&writing.editContext&&writing.configured()&&!writing.chatOnly&&!writing.navigation&&FieldEdit::eligible(writing.field);
   }
   bool currentEdit()const{
     return eligibleEdit()&&edit.document==context&&!edit.text.empty()&&editEpoch&&
-      editEpoch==contextEpoch()&&codexEnabled();
+      editEpoch==contextEpoch()&&writing.contextEnabled();
   }
   void previewEdit(wstring original,wstring replacement,wstring launch={}){
     // Discard the request and every old hit target. An in-flight mouse-up
@@ -1531,6 +1575,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     stopPage();stop();writing.pressed=0;writing.moving=false;rowsPresented=false;
     if(popup&&GetCapture()==popup)ReleaseCapture();
     writing.previous={};priorEdit={};priorEditEpoch=0;
+    writing.editEffect=writing.picks.effects;
     writing.picks={};writing.asking=false;writing.turn.clear();
     writing.editOriginal=move(original);writing.editReplacement=move(replacement);writing.editLaunch=move(launch);
     writing.editSelection=edit.selection;writing.editPending=true;writing.editFailed=false;
@@ -1538,7 +1583,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   }
   void confirmEdit(){
     if(confirming||!writing.editPending||writing.editFailed)return;
-    if(!currentEdit()||!originalDocument()){
+    if(!currentEdit()||!originalDocument()||(writing.editEffect&&!TerminalWire::launcher(writing.editLaunch))){
       writing.editFailed=true;
       note=L"原输入框或设置已变化，请重新生成";refreshWriting();return;
     }
@@ -1547,7 +1592,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     auto ctx=context;
     ComPtr<Session> s;s.Attach(new Session(ctx.Get(),writing.editLaunch.empty()?writing.editReplacement:writing.editLaunch));
     s->applyEdit=true;s->edit=edit;s->expected=writing.editOriginal;
-    s->expectedField=writing.field;s->editEpoch=editEpoch;
+    s->expectedField=writing.field;s->editEpoch=editEpoch;s->editModel=writing;
     s->originalWindow=foreground;s->originalFocus=focusWindow;
     HRESULT result=E_FAIL;
     auto hr=ctx->RequestEditSession(client,s.Get(),TF_ES_SYNC|TF_ES_READWRITE,&result);
@@ -1597,7 +1642,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     WritingDraft child;
     child.active=true;child.depth=writing.depth+1;
     child.replacing=writing.hasSelection();child.hasParentText=!writing.body.empty();
-    child.codex=writing.codex;child.field=writing.field;child.directInput=writing.directInput;
+    child.bindProvider(&writing);
+    child.field=writing.field;child.browser=writing.browser;child.directInput=writing.directInput;
     child.effort.choice=writing.effort.choice;
     writing.effort.expanded=false;
     child.navigation=writing.navigation||writing.field==L'u';
@@ -1641,6 +1687,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   }
   void followWriting(bool reject=false){
     if(writing.nested()||writing.editPending||writing.turn.empty()||writing.answer.empty())return;
+    writing.failure.clear();
     stopPage();
     priorEdit=move(edit);priorEditEpoch=editEpoch;edit={};editEpoch=0;
     writing.previous={move(writing.body),move(writing.spelling),move(writing.answer),move(writing.parent),move(writing.dialogue),writing.attach,writing.asking,move(writing.picks),writing.rejected,writing.cursor,writing.mark};
@@ -1670,22 +1717,27 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     writing.dialogue=move(old.dialogue);writing.asking=old.asking;writing.picks=move(old.picks);
     old={};writing.offset=0;react(writing.picks.rows.empty()?BuddySpeech::Result:BuddySpeech::Options);refreshWriting();
   }
-  void editWriting(){
+  void editWriting(wstring failure={}){
     if(writing.editPending)return;
+    writing.failure=move(failure);
     if(writing.previous.changingSites){restorePreview();return;}
     stopPage();
     if(!writing.following())writing.selection.clear();
     edit={};editEpoch=0;
-    react(BuddySpeech::Edit);
+    if(!writing.failed())react(BuddySpeech::Edit);
     stop();writing.turn.clear();writing.answer.clear();writing.picks={};writing.asking=false;writing.offset=0;writing.revealCaret=true;note.clear();
     refreshInputSettings();
+    // Keep the original spelling on the failed card. Do not send a new
+    // spelling/autocomplete request on failure or simply on returning.
+    if(writing.failed()){refreshWriting();return;}
     code=move(writing.spelling);writing.spelling.clear();
     if(writing.floating){writing.spelling=move(code);code.clear();refreshWriting();}
     else if(!code.empty())request(L'q');else refreshWriting();
   }
   void addPictures(bool paste,HDROP drop=nullptr){
     if(!writingCard()||writingBusy()||writing.choosingPictures||!writing.acceptsPictures()||
-       !writing.spelling.empty()||!learnableField||!codexEnabled())return;
+       !writing.spelling.empty()||!learnableField)return;
+    if(!sameProvider()){note=writing.connectionNotice();refreshWriting();return;}
     if(writing.pictures.items.size()>=DraftPictures::limit){note=DraftPictures::tooMany;refreshWriting();return;}
     auto original=context;
     writing.choosingPictures=true;
@@ -1701,7 +1753,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!writing.choosingPictures||context!=original||!writing.active)return;
     writing.choosingPictures=false;
     if(!writing.acceptsPictures()||writingBusy())return;
+    if(!sameProvider()){note=writing.connectionNotice();refreshWriting();return;}
     if(success){
+      writing.failure.clear();
       writing.omitWindow=true;writing.attach=false;
       writing.pictures=move(batch);note.clear();
     }else note=move(error);
@@ -1712,6 +1766,14 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(writingBusy()||!writing.answer.empty()||writing.choosingPictures)return;
     if(!ahead.empty()){note=L"请先确认正在拼写的文字";show();return;}
     if(!sameFocus()||disabled(context.Get())){floatWriting();return;}
+    if(!sameProvider()){
+      note=writing.connectionNotice();refreshWriting();return;
+    }
+    if(!writing.configured()){
+      note=writing.modelLabel==L"兼容 API"?L"请在设置中填写兼容 API 地址和模型":
+        writing.modelLabel==L"AI"?L"请在设置中连接模型":L"请在设置中填写 "+writing.modelLabel+L" 的 API 密钥";
+      refreshWriting();return;
+    }
     if(refreshInputSettings()){
       note=L"设置已更新，请核对后再提交";refreshWriting();return;
     }
@@ -1734,25 +1796,28 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     const auto caller=!writing.nested()&&writing.field==L'd'&&
       !writing.navigation?modulePath(nullptr):wstring{};
     const bool terminalHost=TerminalWire::caller(caller);
-    const bool console=!writing.chatOnly&&writing.codex&&ConsoleWire::caller(caller),terminal=!writing.chatOnly&&terminalHost;
+    const bool console=!writing.chatOnly&&ConsoleWire::caller(caller),terminal=!writing.chatOnly&&terminalHost;
     check->consoleLine=console;
     check->captureEdit=!writing.nested()&&writing.editContext&&!writing.chatOnly&&!writing.navigation&&
-      !(writing.terminalControls()&&writing.terminalMode)&&writing.codex&&epoch&&epoch==contextEpoch()&&codexEnabled()&&originalDocument();
-    check->expectedField=writing.field;check->editEpoch=epoch;
+      !(writing.terminalControls()&&writing.terminalMode)&&epoch&&epoch==contextEpoch()&&writing.contextEnabled()&&originalDocument();
+    check->expectedField=writing.field;check->editEpoch=epoch;check->editModel=writing;
     HRESULT result=E_FAIL;
     auto hr=original->RequestEditSession(client,check.Get(),TF_ES_READ|TF_ES_SYNC,&result);
     if(context!=original||!sameFocus()||!writing.active||disabled(original.Get())){floatWriting();return;}
     if(FAILED(hr)||FAILED(result)||!check->canCommand()||check->field!=writing.field||!focusWindow){
       note=L"输入框已变化或受保护，请重新打开";refreshWriting();return;
     }
-    if(!writing.pictures.empty()&&(!writing.acceptsPictures()||!check->canLearn||!codexEnabled())){
-      note=L"请在普通 Codex 指令中添加图片";refreshWriting();return;
+    if(!sameProvider()){
+      note=writing.connectionNotice();refreshWriting();return;
     }
-    if(writing.codex&&terminalHost&&(!check->canLearn||!codexEnabled()||!writing.terminalContext||
-       writing.terminalMode!=terminalReadMode())){
+    if(!writing.pictures.empty()&&(!writing.acceptsPictures()||!check->canLearn)){
+      note=L"请在普通输入框中添加图片";refreshWriting();return;
+    }
+    if(terminalHost&&(!check->canLearn||writing.terminalContext!=writing.contextEnabled()||
+       (writing.terminalContext&&writing.terminalMode!=terminalReadMode()))){
       note=L"终端或设置已变化，请重新打开指令";refreshWriting();return;
     }
-    if(attach&&(!check->canLearn||!codexEnabled()||!writingShotEnabled())){
+    if(attach&&(!check->canLearn||!writing.writingShotEnabled())){
       note=L"当前窗口无法附图，请在设置中关闭截图";refreshWriting();return;
     }
     // Keep the displayed interpretation, including a streamed first choice.
@@ -1762,7 +1827,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       if(!writing.append(choices[selected])){note=WritingDraft::tooLong;show();return;}
     }else if(withPreview&&!writing.terminalReady()&&!code.empty()){
       note=L"先确认拼音，再预览终端文本";show();return;
-    }else if(!writing.previous.changingSites)writing.spelling=code;
+    }else if(!writing.previous.changingSites&&!code.empty())writing.spelling=code;
+    writing.failure.clear();
     finishWord();
     // A persistent preview preference never starts collection on focus.
     // The first click is local. Only a second submission can use the token.
@@ -1772,42 +1838,51 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     wstring mark;
     RECT bounds={};
     const auto& r=check->caret;
-    if(attach&&check->visibleRange&&GetWindowRect(foreground,&bounds)&&
+    if(attach&&writing.configured()&&check->visibleRange&&GetWindowRect(foreground,&bounds)&&
        bounds.right>bounds.left&&bounds.bottom>bounds.top&&r.left>=bounds.left&&r.right>=r.left&&
        r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom){
       auto x=[&](LONG p){return to_wstring(MulDiv(p-bounds.left,10000,bounds.right-bounds.left));};
       auto y=[&](LONG p){return to_wstring(MulDiv(p-bounds.top,10000,bounds.bottom-bounds.top));};
       mark=x(r.left)+L","+y(r.top)+L","+x(r.right)+L","+y(r.bottom);
     }
-    query=(attach?(mark.empty()?L"i3+\t":L"i4+\t"):L"i3\t")+writing.commandBody()+L"\t"+writing.spelling+(full?L"\tf\t":L"\ts\t")+writing.parent;
+    query=writing.commandHeader(attach,!mark.empty())+writing.commandBody()+L"\t"+writing.spelling+(full?L"\tf\t":L"\ts\t")+writing.parent;
     if(writing.previous.changingSites)query+=L"#0:"+writing.selectionFrame();
-    else if(writing.codex&&!writing.parent.empty()&&writing.rejected)query+=L"#0";
-    else if(writing.codex&&!writing.parent.empty()&&!writing.previous.picks.rows.empty())
+    else if(!writing.parent.empty()&&writing.rejected)query+=L"#0";
+    else if(!writing.parent.empty()&&!writing.previous.picks.rows.empty())
       query+=L"#"+to_wstring(1+writing.previous.picks.current);
     query+=L"\t"+wstring(1,writing.field)+L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(foreground))+
            L"\t"+to_wstring(reinterpret_cast<UINT_PTR>(focusWindow));
     if(!mark.empty())query+=L"\t"+mark;
     query+=writing.pictures.suffix();
-    query+=writing.terminalSuffix();
+    query+=writing.terminalSuffix(terminal);
     edit={};editEpoch=0;writing.dialogue.clear();
     if(writing.nested()){
       query=L"i~n\t"+parents.back().draft.childContext(writing.navigation)+L"\t"+query;
     }else if(check->captureEdit&&!check->edit.text.empty()&&check->editEpoch==contextEpoch()&&
-       codexEnabled()&&originalDocument()){
+       writing.contextEnabled()&&originalDocument()){
       edit=move(check->edit);editEpoch=check->editEpoch;
       query=(console?L"i~y\t":terminal?L"i~W\t":L"i~m\t")+query+(edit.selection?L"\tS":L"\tL")+edit.text;
-    }else if(writing.codex)query=(writing.chatOnly?L"if\t":console?L"i~z\t":terminal?L"i~V\t":L"i~k\t")+query;
-    else if(terminal)query=L"iV\t"+query;
+    }else query=(writing.chatOnly?L"if\t":console?L"i~z\t":terminal?L"i~V\t":L"i~k\t")+query;
     if(query.size()+(writing.codex?CommandEffort::headerSize:0)>WritingDraft::packetLimit+(writing.nested()?WritingDraft::limit:0)){
-      editWriting();note=writing.nested()?L"选区和子指令过长，请缩短后再试":L"指令和附加信息过长，请用独立聊天";refreshWriting();return;
+      editWriting(writing.nested()?L"选区和子指令过长，请缩短后再试":L"指令和附加信息过长，请用独立聊天");return;
     }
     if(withPreview)stopTerminal(); // Only the single-use reference is in the request.
+    queryNeedsContext=terminalHost&&writing.terminalContext;
     react(BuddySpeech::Working);
     since=GetTickCount64();lastTry=0;
     if(writing.codex)writing.effort.begin(since);
+    else writing.effort.progress.clear();
     refreshWriting();tick();
   }
-  void writingResponse(int status,const wstring& response,vector<wstring> launches={}){
+  void writingResponse(int status,const wstring& response,vector<wstring> launches={},ReplyIssue issue=ReplyIssue::None){
+    const bool transfer=query.rfind(L"it\t",0)==0;
+    auto failure=WritingDraft::replyFailure(status,response,issue);
+    if(!failure.empty()){
+      if(transfer){
+        stop();note.clear();writing.failure=move(failure);refreshWriting();
+      }else editWriting(move(failure));
+      return;
+    }
     // A batch change can only replace the card with another address offer.
     // Retain the previous card on cancellation, stale focus or no new hits.
     const bool changing=writing.previous.changingSites;
@@ -1820,23 +1895,25 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       bool single=status>0&&writing.selection.empty()&&response.rfind(L"+@\t",0)==0&&
         WritingDraft::turnAt(response,3)&&response.compare(35,3,L"\t网址")==0;
       if(!list&&!single){
-        restorePreview();
-        note=status>0&&response.rfind(L"!\t",0)==0?response.substr(2):L"换批未完成，已保留原列表";
-        refreshWriting();return;
+        editWriting(L"未收到可用的新网址，已保留原列表");return;
       }
     }
     if(writing.nested()&&status>0&&response.rfind(L"+\t",0)!=0&&response.rfind(L"~#\t\t",0)!=0&&
        response.rfind(L"~@\t\t",0)!=0&&response.rfind(L"!\t",0)!=0){
-      editWriting();note=L"子指令未返回可用文本，请重试";refreshWriting();return;
+      editWriting(L"子指令未返回可用文本，请重试");return;
     }
     if(status>0&&response==L"~\tchat"){clear();return;}
-    if(query.rfind(L"it\t",0)==0){
-      stop();note=status>0&&response.rfind(L"!\t",0)==0?response.substr(2):L"转聊天失败，请重试";
+    if(transfer){
+      stop();note.clear();writing.failure=L"转聊天未收到有效确认，请重试";
       refreshWriting();return;
     }
     const bool console=ConsoleWire::enabled(query),terminal=TerminalWire::enabled(query);
+    const bool effects=response.rfind(L"~V\t",0)==0;
+    if(effects&&(status!=1||!TerminalWire::extended(query)||launches.empty()||writing.field!=L'd')){
+      editWriting(L"特效与当前终端不匹配，请重新生成");return;
+    }
     if(!launches.empty()&&(status!=1||!TerminalWire::managed(query)||writing.nested()||writing.navigation||writing.chatOnly)){
-      editWriting();note=L"终端任务与当前窗口不匹配";refreshWriting();return;
+      editWriting(L"终端任务与当前窗口不匹配");return;
     }
     bool editRequest=query.rfind(L"i~m\t",0)==0||query.rfind(L"i~y\t",0)==0||TerminalWire::editing(query);
     edit.terminalCommand=terminal&&editRequest;
@@ -1847,20 +1924,22 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
          (launches.empty()||edit.matches(original,launches.front())))
         previewEdit(move(original),move(next),launches.empty()?wstring{}:move(launches.front()));
       else{
-        editWriting();note=L"无法核对原文，请重新生成";refreshWriting();
+        editWriting(L"无法核对原文，请重新生成");
       }
       return;
     }
-    if(status==2&&(!writing.floating||writing.navigation)){streamed=true;since=GetTickCount64();}
+    if(status==2){streamed=true;since=GetTickCount64();}
     else stop();
     writing.offset=0;writing.picks={};
-    if(status>0&&writing.picks.read(response,writing.turn,writing.dialogue,console&&status==1)){
+    if(status>0&&(effects?writing.picks.readEffects(response,writing.turn,writing.dialogue,launches):
+                          writing.picks.read(response,writing.turn,writing.dialogue,console&&status==1))){
       if(!launches.empty()&&(launches.size()!=writing.picks.rows.size()||
          any_of(writing.picks.rows.begin(),writing.picks.rows.end(),[](const auto& row){return !FieldEdit::plain(row.value);}))){
-        editWriting();note=L"终端命令与启动项不匹配，请重新生成";refreshWriting();return;
+        editWriting(L"终端命令与启动项不匹配，请重新生成");return;
       }
-      writing.picks.launches=move(launches);
-      writing.terminalPreview=writing.picks.managed();
+      if(effects)writing.pressed=0;
+      else writing.picks.launches=move(launches);
+      writing.terminalPreview=terminal||writing.picks.managed();
       edit.consoleScript=writing.picks.scripts;
       // The broker snapshots the pinned prefix on the new turn. Use the
       // new row handles so repeated changes need no unbounded history.
@@ -1879,11 +1958,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     size_t labelEnd=linked?response.find(L'\t',36):wstring::npos;
     linked=linked&&labelEnd>36&&labelEnd<=100;
     size_t start=linked?labelEnd+1:2;
+    if(linked&&response.find_first_not_of(L" \r\n\t　",start)==wstring::npos){
+      editWriting(replyProblem(ReplyIssue::Empty));return;
+    }
     if(status>0&&response.size()>start&&(linked||response.rfind(L"+\t",0)==0)&&
+       WritingDraft::displayable(response.data()+start,response.size()-start,true)&&
        none_of(response.begin()+start,response.end(),[](wchar_t c){return c<32&&c!=L'\n';})){
       auto value=response.substr(start);
       if(terminal&&response[0]==L'+'&&!FieldEdit::plain(value)){
-        editWriting();note=L"终端只接受完整的单行命令，请重新生成";refreshWriting();return;
+        editWriting(L"终端只接受完整的单行命令，请重新生成");return;
       }
       writing.asking=linked&&response[0]==L'?';
       writing.selection.clear();
@@ -1897,11 +1980,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       writing.previous={};priorEdit={};priorEditEpoch=0;
       writing.answer=move(value);note.clear();refreshWriting();return;
     }
-    editWriting();
-    if(!writing.active)return;
-    note=status>0&&response.rfind(L"!\t",0)==0?response.substr(2):
-      editRequest&&status<0?L"后台未响应，请检查更新后重试，原文未改":L"指令未完成，按 "+keyLabel(Shortcut::Generate)+L" 重试";
-    show();
+    editWriting(replyProblem(ReplyIssue::Invalid));
   }
   // Keep the URL stream and selection live while the broker opens its own
   // window. Its acknowledgement can never reach writingResponse or commit.
@@ -1912,8 +1991,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   void pollPage(){
     if(!pageUntil)return;
     if(!writing.samePageRequest()){stopPage();return;}
+    if(!sameProvider()){stopPage();note=writing.connectionNotice();refreshWriting();return;}
     bool expired=GetTickCount64()>=pageUntil;
-    if(!expired&&!page.connected()&&!page.connect(writing.pageRequest))return;
+    if(!expired&&!page.connected()&&!page.connect(writing.pageRequest,nullptr,apiSender()))return;
     wstring reply;
     int status=page.poll(reply);
     if(!status&&!expired)return;
@@ -1934,16 +2014,17 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     const auto now=GetTickCount64();
     wstring reply;
     if(!sameFocus()||!context||disabled(context.Get()))reply=L"!\t终端焦点已变化";
+    else if(!writing.contextEnabled()||terminalReadMode()!=1)reply=L"!\t终端或设置已变化";
     else if(now>=terminalUntil)reply=L"!\t读取超时，请重新读取";
     else{
-      if(!terminalRead.connected()&&!terminalRead.connect(terminalRequest)){
+      if(!terminalRead.connected()&&!terminalRead.connect(terminalRequest,nullptr,apiSender())){
         if(!inHelper&&(!lastLaunch||now-lastLaunch>5000)){lastLaunch=now;startHelper();}
         return;
       }
       int status=terminalRead.poll(reply);
       if(!status)return;
       if(status!=1)reply=L"!\t读取中断，请重新读取";
-      else if(terminalReadMode()!=1||!codexEnabled()||!originalDocument())
+      else if(terminalReadMode()!=1||!writing.contextEnabled()||!originalDocument())
         reply=L"!\t终端或设置已变化";
     }
     if(!terminalUntil)return;
@@ -1956,7 +2037,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   void beginTerminalRead(){
     stopTerminal();note.clear();
     auto original=context;
-    if(!allowHelper||!learnableField||terminalReadMode()!=1||!codexEnabled()||
+    if(!allowHelper||!learnableField||terminalReadMode()!=1||!writing.contextEnabled()||
        !TerminalWire::caller(modulePath(nullptr))||!focusWindow||!originalDocument()){
       writing.terminalError=L"请回到原终端输入区";
     }else{
@@ -1966,7 +2047,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       auto hr=original->RequestEditSession(client,check.Get(),TF_ES_READ|TF_ES_SYNC,&result);
       if(context!=original||!writing.terminalControls()||writing.terminalMode!=1||writing.floating)return;
       if(FAILED(hr)||FAILED(result)||!check->canLearn||!check->canCommand()||
-         check->field!=writing.field||!sameFocus()||disabled(original.Get())){
+         check->field!=writing.field||!sameFocus()||disabled(original.Get())||!writing.contextEnabled()){
         writing.terminalError=L"输入区已切换或受保护";
       }else if(!popup||!SetTimer(popup,terminalTimer,45,nullptr)){
         writing.terminalError=L"无法启动读取，请重试";
@@ -1980,17 +2061,18 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     refreshWriting();
     if(terminalUntil)pollTerminal();
   }
-  void chooseAnswer(int index){
-    if(writingBusy()||writing.editPending||writing.childPending)return;
+  bool chooseAnswer(int index){
+    if(writingBusy()||writing.editPending||writing.childPending)return false;
     auto& rows=writing.picks;
     int first=rows.first(),last=rows.current;
-    if(!rows.choose(index,writing.answer))return;
+    if(!rows.choose(index,writing.answer))return false;
     if(last!=rows.current)react(BuddySpeech::Browse);
     writing.offset=0;note.clear();
     if(first!=rows.first()){
       writing.pressed=0;
       refreshWriting();
     }else InvalidateRect(popup,nullptr,FALSE);
+    return true;
   }
   void writingAction(int button,bool mouse=false){
     if(!writing.active||writing.choosingPictures)return;
@@ -2008,6 +2090,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       int i=button-DraftPictures::removeButton;
       if(i>=0&&i<int(writing.pictures.items.size())){
         writing.pictures.items.erase(writing.pictures.items.begin()+i);
+        writing.failure.clear();
         note.clear();refreshWriting();return;
       }
     }
@@ -2033,9 +2116,13 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       chooseAnswer(writing.picks.pageTarget(button==WritingDraft::nextChoices?1:-1));
       return;
     }
-    if(button>=10&&button<10+CommandChoices::perPage){
-      chooseAnswer(writing.picks.atSlot(button-10));
-      return;
+    int clickedIndex=-1;
+    if(WritingDraft::choiceButton(button)){
+      clickedIndex=writing.picks.atSlot(button-10);
+      if(!chooseAnswer(clickedIndex)||!mouse||!writing.clickToFill())return;
+      // Continue through the same focus, selection and replacement checks
+      // as the explicit Insert button. Keys and the wheel only chooseAnswer.
+      button=1;
     }
     if(button==4){if(writing.nested())popDraft();else clear();return;}
     if(WritingDraft::pageAction(button)){
@@ -2043,8 +2130,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       // No editor access, even on a floating card. Never steal focus back
       // from the progress window or insert anything in the address bar.
       note.clear();
-      if(!allowHelper||!codexEnabled()||!SetTimer(popup,pageTimer,45,nullptr)){
-        stopPage();note=L"无法打开网页工具，请检查 Codex 设置";
+      if(!allowHelper||!sameProvider()||!SetTimer(popup,pageTimer,45,nullptr)){
+        stopPage();note=L"无法打开网页工具，请检查模型设置";
       }else{
         pageUntil=GetTickCount64()+5000;
         pollPage();
@@ -2057,12 +2144,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       else note=L"复制失败，请重试";
       InvalidateRect(popup,nullptr,FALSE);return;
     }
-    if(button==7&&!writingBusy()&&writing.codex){
+    if(button==7&&!writingBusy()&&writing.configured()){
+      if(!sameProvider()){note=writing.connectionNotice();refreshWriting();return;}
       if(!writing.turn.empty()&&!writing.answer.empty()){
+        writing.failure.clear();
         stop();query=L"it\t"+writing.turn+writing.pictures.suffix();since=GetTickCount64();lastTry=0;
         note=L"正在打开聊天…";refreshWriting();tick();return;
       }
       if(!writing.floating&&writing.answer.empty()){
+        writing.failure.clear();
         writing.chatOnly=!writing.chatOnly;react(writing.chatOnly?BuddySpeech::Chat:BuddySpeech::Insert);note.clear();refreshWriting();
       }
       return;
@@ -2072,12 +2162,22 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return;
     }
     if(button==2&&writingBusy()){editWriting();return;}
-    if(writing.floating||!sameFocus()||disabled(context.Get())||(mouse&&!originalDocument())){
+    // Checking TSF focus may dispatch another action. Keep a copy of the
+    // selected launch command, never a row pointer across the focus check.
+    wstring effectTicket;
+    if(button==1&&writing.picks.effects){
+      const auto* selected=writing.picks.insertion(writing.answer);
+      if(!selected){note=L"特效启动命令已失效，请重新生成";refreshWriting();return;}
+      effectTicket=*selected;
+    }
+    if(writing.floating||!sameFocus()||disabled(context.Get())||((mouse||writing.picks.effects)&&!originalDocument())){
       floatWriting();
       if(!writing.active)return;
-      if(mouse&&(button==1||button==6)&&!writingBusy())returnToEditor(button==6);
+      if(mouse&&clickedIndex<0&&(button==1||button==6)&&!writingBusy())returnToEditor(button==6);
       return;
     }
+    // Resolving the original TSF document can pump messages.
+    if(clickedIndex>=0&&(!writing.clickToFill()||writing.picks.current!=clickedIndex))return;
     if(button==8){
       if(!writing.canReject()||writingBusy()||!writing.pageRequest.empty())return;
       if(!writing.canMakePage()){followWriting(true);return;}
@@ -2100,6 +2200,13 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(button==6){followWriting();return;}
     if(button==2){editWriting();return;}
     if(button!=1||writingBusy())return;
+    if(writing.picks.effects||!effectTicket.empty()){
+      const auto* selected=writing.picks.insertion(writing.answer);
+      if(!writing.picks.effects||!selected||*selected!=effectTicket||!writing.clickToFill()||
+         !sameProvider()||!TerminalWire::caller(modulePath(nullptr))){
+        note=L"终端、模型或特效已变化，请重新生成";refreshWriting();return;
+      }
+    }
     if(writing.nested()){
       if(writing.answer.empty())submitWriting();else popDraft(&writing.answer);
       return;
@@ -2112,7 +2219,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     // selection, only a verifiable full line can enter the replacement UI.
     auto insert=writing.picks.insertion(writing.answer);
     if(!insert||(writing.terminalPreview&&insert->size()>TerminalWire::commandLimit)){
-      note=L"任务候选已变化，请重新生成";refreshWriting();return;
+      note=L"候选已变化，请重新生成";refreshWriting();return;
     }
     if(!writing.answer.empty()&&eligibleEdit()&&(edit.selection||(writing.picks.scripts&&!edit.text.empty()))){
       edit.requireLine=writing.picks.scripts&&!edit.selection;
@@ -2123,7 +2230,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       }
       previewEdit(edit.text,writing.answer,writing.picks.managed()?*insert:wstring{});return;
     }
-    if(!writing.answer.empty())commit(*insert,L"",true);
+    if(!writing.answer.empty())commit(*insert,L"",true,clickedIndex>=0);
     else submitWriting();
   }
   bool writingWindow(HWND w,UINT msg,WPARAM a,LPARAM b){
@@ -2173,7 +2280,18 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       }
       cancelReturn();
       if(rowsPresented){
-        writing.pressed=writing.hit(b);
+        const int hit=writing.hit(b);
+        // Returning by mouse/Alt+Tab may not have routed a key through the
+        // original TSF document yet. Only resume an already focused card.
+        // Do not bring any window forward or turn a parked preview into input.
+        if(WritingDraft::choiceButton(hit)&&writing.floating&&writing.supportsChoiceFill()&&
+           !writingBusy()&&!(owner&&owner->composing())&&sameProvider()&&originalDocument()){
+          if(!writing.floating||!writing.supportsChoiceFill()||!sameFocus())return true;
+          resumeWriting();
+          UpdateWindow(w); // Repaint before checking the same row after resume.
+          if(!writing.clickToFill()||!rowsPresented||writing.hit(b)!=hit||!sameFocus())return true;
+        }
+        writing.pressed=hit;
         if(writing.pressed==WritingDraft::settingsButton)InvalidateRect(w,&writing.settingsBox,FALSE);
         if(!writing.pressed&&draft){
           UpdateWindow(w);
@@ -2200,6 +2318,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       if(GetCapture()==w)ReleaseCapture();
       if(pressed&&pressed==writing.hit(b)&&rowsPresented){
         if(writing.childPending||WritingDraft::pageAction(pressed)||(writing.floating&&(pressed==1||pressed==6))||
+           (WritingDraft::choiceButton(pressed)&&writing.clickToFill())||
            (writing.nested()&&(pressed==4||(pressed==1&&!writing.answer.empty())))){
           returnClick=GetTickCount64();
           returnPoint={short(LOWORD(b)),short(HIWORD(b))};ClientToScreen(w,&returnPoint);
@@ -2314,7 +2433,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
           show();
         }else request(L'g');
       }else if(!repeat&&k==VK_RETURN){
-        auto literal=writing.withSpelling(code+ahead.letters());
+        auto literal=writing.withSpelling(code.empty()?writing.spelling:code+ahead.letters());
         if(writing.nested())popDraft(&literal);
         else commit(literal.empty()?L"<":L"<"+literal+L">",L"",true);
       }
@@ -2369,6 +2488,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     bool paging=querying(L'p'),firstPage=querying(L'q');
     bool fast=settings||firstPage;
     bool automatic=querying(L'a')||querying(L'r');
+    const bool modelOp=querying(L'i')||automatic||querying(L'g')||querying(L'v');
+    auto unavailable=[&](const wstring& reason){
+      if(writingBusy()){writingResponse(1,L"!\t"+reason);return;}
+      if(refilling()){stop();writing.failure=reason;refreshWriting();return;}
+      stop();note=reason;show();SetTimer(popup,1,180,nullptr);
+    };
+    if(modelOp&&(!sameProvider()||(queryNeedsContext&&!writing.contextEnabled()))){
+      unavailable(writing.connectionNotice());return;
+    }
     if(firstPage&&!preview.empty()){
       // Measure from the first edit, not the most recent keystroke. A slow
       // or disconnected helper must not leave a stale page up indefinitely.
@@ -2386,43 +2514,54 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     }
     // Never move a button between pointer-down and pointer-up.
     if(refilling()&&(writing.pressed||writing.moving))return;
-    if(refilling()&&now-since>(writing.navigation?54000:11000)){stop();refreshWriting();return;}
-    const bool script=writingBusy()&&codexScriptRequest(query,writing.effort.running);
-    const ULONGLONG timeout=fast?4200:writingBusy()?(script&&channel.connected()?scriptReplyMs:
-      writing.effort.running||writing.nested()||TerminalWire::enabled(query)?308000:108000):querying(L'v')?91000:56000;
-    if(now-since>timeout){
-      if(writingBusy()){writingResponse(-1,L"");return;}
+    const bool script=writingBusy()&&scriptRequest(query,writing.configured());
+    const ULONGLONG timeout=fast?4200:refilling()?(writing.navigation?54000:11000):writingBusy()?(!channel.connected()?15000:script?scriptReplyMs:
+      writing.effort.running||writing.nested()||TerminalWire::enabled(query)||apiSender()?308000:108000):
+      // The broker knows the selected Pro effort. Leave room for Max on
+      // explicit DeepSeek requests, without extending automatic completion.
+      querying(L'v')?(writing.deepSeek()?365000:91000):querying(L'g')&&writing.deepSeek()?255000:56000;
+    const bool expired=now-since>timeout;
+    auto timedOut=[&](){
+      if(refilling()){stop();refreshWriting();return;} // supplemental choices are optional
+      if(writingBusy()){writingResponse(-1,L"",{},channel.connected()?ReplyIssue::Timeout:ReplyIssue::ConnectTimeout);return;}
       stop();note=L"服务未就绪，"+keyLabel(Shortcut::Raw)+L" 保留原文，"+keyLabel(Shortcut::Cancel)+L" 取消";show();SetTimer(popup,1,180,nullptr);return;
-    }
+    };
+    // A window switch (or a blocked host UI thread) can delay WM_TIMER.
+    // Read an already queued reply before declaring this request overdue.
+    if(expired&&(!querying(L'i')||!channel.connected())){timedOut();return;}
     if(!channel.connected()){
       if(now-lastTry<45)return;
       lastTry=now;
       if((query.rfind(L"i~m\t",0)==0||query.rfind(L"i~y\t",0)==0||TerminalWire::editing(query))&&!currentEdit()){
         writingResponse(1,L"!\t设置已变化，未发送原文");return;
       }
-      if(!channel.connect(query,writing.effort.running?&writing.effort:nullptr)){
-        if(channel.unsupported()){writingResponse(1,L"!\t无法接收推理进度，未发送指令");return;}
+      if(!channel.connect(query,writing.effort.running?&writing.effort:nullptr,modelOp?apiSender():nullptr)){
+        if(channel.unsupported()){unavailable(!sameProvider()?writing.connectionNotice():L"服务不兼容，未发送请求");return;}
         if(channel.longWriteFailed()){writingResponse(1,L"!\t长指令未发送，请更新或重启 EEVEE 后重试");return;}
+        if(channel.sendFailed()&&writingBusy()){writingResponse(-1,L"",{},ReplyIssue::Send);return;}
         if(!inHelper&&now-since>=100&&(now-lastLaunch>5000||lastLaunch==0)){lastLaunch=now;startHelper();}
         return;
       }
       // Start the pipe budget at dispatch. The on-screen effort timer still
       // counts from submission, and progress frames never extend this cap.
-      if(script)since=now;
+      if(writingBusy())since=now;
     }
     vector<wstring> launches;
-    wstring response;int status=channel.poll(response,&launches);
-    if(!status)return;
+    ReplyIssue issue=ReplyIssue::None;bool receivedSlice=false;
+    wstring response;int status=channel.poll(response,&launches,&issue,&receivedSlice);
+    if(!status){if(expired&&!receivedSlice)timedOut();return;}
+    if(modelOp&&!sameProvider()){unavailable(writing.connectionNotice());return;}
     if(status==2&&response.rfind(L"~\tteam",0)==0){
       // Progress never enters the preview, choice, edit or insertion paths.
-      if(channel.teamEnabled()&&writing.effort.receiveTeam(response)){
+      if(channel.teamEnabled()&&writing.effort.receiveTeam(response,apiSender()!=nullptr)){
         RECT bar={};GetClientRect(popup,&bar);bar.top=bar.bottom-px(45);
         InvalidateRect(popup,&bar,FALSE);
       }
       return;
     }
-    if(status==2&&writing.effort.receive(response)){
-      InvalidateRect(popup,nullptr,FALSE);return;
+    if(status==2&&response.rfind(L"~\teffort\t",0)==0){
+      if(writing.codex&&writing.effort.receive(response))InvalidateRect(popup,nullptr,FALSE);
+      return;
     }
     if(refilling()){
       if(status==2){
@@ -2432,7 +2571,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         return;
       }
       stop();
-      if(status==1)writing.picks.extend(response,writing.turn,writing.answer);
+      if(status<0)writing.failure=replyProblem(issue);
+      else if(response.rfind(L"!\t",0)==0)writing.failure=WritingDraft::safeFailure(wstring_view(response).substr(2));
+      else if(status==1)writing.picks.extend(response,writing.turn,writing.answer);
       refreshWriting();return;
     }
     if(writingBusy()){
@@ -2443,7 +2584,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         refreshWriting();return;
       }
       if(status==2&&response!=L"~\tchat")response.erase(0,2);
-      writingResponse(status,response,move(launches));return;
+      writingResponse(status,response,move(launches),issue);return;
     }
     if(settings){
       if(status>0&&response==L"ok"){clear();return;}
@@ -2482,8 +2623,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         if(end==wstring::npos)break;start=end+1;
       }
       if(!result.empty()){
-        // A manual cloud answer replaces the regular candidates only. Keep
-        // this spelling's local alternatives on the client, out of the prompt.
+        // Preserve this spelling's extra rows when a manual request returns
+        // only regular candidates. Do not add the extra rows to the prompt.
         if(manual&&result.size()<=pageSize){
           for(size_t i=pageSize;i<choices.size();i++){
             const auto& s=choices[i];
@@ -2500,8 +2641,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         streamed=partial;
         source=response.substr(2,split-2);
         choices=move(result);selected=0;note.clear();
-        if(ahead.empty()&&(firstPage||paging)&&response[0]==L'*'&&(!cloud||learnableField||writing.active))
-          autoDue=GetTickCount64()+(cloud?600:380);
+        if(ahead.empty()&&(firstPage||paging)&&response[0]==L'*'&&canComplete())
+          autoDue=GetTickCount64()+600;
         if(follow){turnPage(1);return;}
         if(choose>=0&&choose<int(choices.size())&&!choices[choose].empty()){
           chooseCandidate(choose,suffix);return;
@@ -2514,13 +2655,13 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   bool refreshPrefix(bool extended){
     // The host may finish its previous edit after our first keystroke.
     // Re-read only this composition's TSF selection on the input thread.
-    if(!context||(!writing.active&&!epoch))return true;
+    if(!context)return false;
     bool draft=writing.active;
     auto original=context;auto spelling=code;
     ComPtr<Session> s;s.Attach(new Session(original.Get(),L""));
     // A command borrows the host field only to check its privacy scope.
     // Its prefix is the draft, never text in the host or a previous commit.
-    s->readPrefix=!draft;s->prefixOnly=true;
+    s->readPrefix=!draft&&epoch!=0;s->prefixOnly=true;
     if(extended)s->prefixLimit=2000;
     HRESULT result=E_FAIL;
     auto hr=original->RequestEditSession(client,s.Get(),TF_ES_READ|TF_ES_SYNC,&result);
@@ -2560,14 +2701,24 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!allowHelper){note=L"当前应用仅支持内置词库";show();SetTimer(popup,1,150,nullptr);return;}
     checkScope(context.Get());
     bool vision=op==L'v';
-    if((op==L'a'||op==L'g'||op==L'r'||vision)&&!refreshPrefix(cloud&&!vision))return;
+    const bool completing=op==L'a'||op==L'g'||op==L'r';
+    if((completing||vision)&&!refreshPrefix(completing&&writing.contextEnabled()))return;
     if(writing.active&&vision)return;
-    if(cloud&&(op==L'a'||op==L'r')&&!learnableField&&!writing.active)return;
+    if((completing||vision)&&!sameProvider()){
+      note=writing.connectionNotice();show();SetTimer(popup,1,140,nullptr);return;
+    }
+    if((completing||vision)&&!writing.configured()){
+      note=L"请在设置中连接 "+writing.modelLabel;show();SetTimer(popup,1,140,nullptr);return;
+    }
+    if(completing&&!canComplete()){
+      if(op==L'g')note=L"此输入框不支持模型补全";
+      show();SetTimer(popup,1,140,nullptr);return;
+    }
     if(vision&&(!learnableField||!sameFocus()||disabled(context.Get()))){
       note=L"无法在此处截图";show();SetTimer(popup,1,140,nullptr);return;
     }
     query=wstring(1,full?towupper(op):op);
-    if(cloud&&(op==L'a'||op==L'r'||op==L'g'||vision))query+=L'~';
+    if(completing||vision)query+=L'~';
     if(!pins.empty())query+=L":"+pins;
     query+=L"\t"+code+L"\t";
     // The draft marker precedes an optional page count, so pagination
@@ -2579,8 +2730,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(op==L'r'||manualPage)query+=to_wstring(regular);
     if(writing.active)query+=L"\t"+writing.completionContext()+L"\t";
     else{
-      // Keep the cheap candidate path and non-Codex providers on short context.
-      bool extended=cloud&&(op==L'a'||op==L'g'||op==L'r');
+      // Only the current recipient may receive extended editor context.
+      bool extended=completing&&writing.contextEnabled();
+      queryNeedsContext=extended;
       auto tail=[](const wstring& s,size_t limit){
         size_t begin=s.size()>limit?s.size()-limit:0;
         if(begin&&IS_LOW_SURROGATE(s[begin]))++begin;
@@ -2607,13 +2759,12 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       note=L"正在等待候选…";
     }else if(basic)note=preview.empty()&&choices.empty()?L"正在拼写…":L"";
     else if(op==L'p')note=L"正在生成新候选…";
-    else if(!cloud&&op==L'r')note=L"本机千问正在尝试其他说法…";
     else if(op!=L'a'){
-      note=vision?L"截图补全 · 请确认或等待":cloud?L"Codex 正在补全…":L"正在补全整句…";
+      note=vision?L"截图补全 · 请确认或等待":writing.modelLabel+L" 正在补全…";
       note+=L"   "+keyLabel(Shortcut::Cancel)+L" 取消";
     }
     if(op==L'a'){
-      note=cloud?L"Codex 补全中":L"千问补全中";
+      note=writing.modelLabel+L" 补全中";
       if(writing.active)note+=L" · 仅文字";
       else if(!prefix.empty())note+=L" · 前文"+to_wstring(prefix.size())+L"字";
       else if(!recent.empty())note+=L" · 上屏"+to_wstring(recent.size())+L"字";
@@ -2674,6 +2825,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(disabled(c)){forget();if(writing.active)floatWriting();else clear();return false;}
     const auto k=mapped.key;
     const bool shift=mapped.shift(),ctrl=mapped.ctrl(),repeat=(param&(1LL<<30))!=0;
+    if(writing.failed()&&writing.answer.empty()&&!writing.spelling.empty()&&!mapped.language){
+      // Failed prompts keep their unresolved spelling. Revive pinyin only
+      // when the user actually changes it, never on focus or a retry.
+      if(!ctrl&&((k>='A'&&k<='Z')||k==VK_BACK)){
+        code=move(writing.spelling);writing.spelling.clear();writing.failure.clear();
+      }else if(k!=VK_RETURN&&k!=VK_ESCAPE&&k!=VK_PRIOR&&k!=VK_NEXT&&!(shift&&k==VK_OEM_PERIOD)){
+        note=L"按退格修改拼音，或重新提交";show();return true;
+      }
+    }
     if(mapped.unbound){
       if(writing.childPending)return true;
       addWriting(wstring(1,writing.literalSymbol(k,shift)));return true;
@@ -2756,6 +2916,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!context&&!begin(c))return false;
     if(code.size()>=PinyinAhead::maxLetters){note=L"请先确认这段文字";show();return true;}
     if(!pins.empty())pins+=L'.';
+    if(writing.active)writing.failure.clear();
     onLetter();
     code+=k==VK_OEM_7?L'\'':wchar_t(L'a'+(k-'A'));request(L'q',true);return true;
   }

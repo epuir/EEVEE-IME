@@ -168,7 +168,7 @@ namespace EeveeIme {
         Press("ReselectSheet");
         await Wait(()=>Action("ReselectSheet").IsEnabled);
         Assert(Action("WriteSheet").IsEnabled&&((TextBlock)preview.FindName("Destination")).Text.Contains("M20:O21")&&
-          (object)sheet.Range["O21"].Value2==null&&calls==1,prog+" reselect changes only the preview, without another request");
+          (object)sheet.Range["O21"].Value2==null&&calls==1,prog+" reselect changes only the preview, without another request "+((TextBlock)preview.FindName("SheetStatus")).Text+" "+((TextBlock)preview.FindName("Destination")).Text+" calls="+calls);
         Press("WriteSheet");
         await Wait(()=>!preview.IsVisible||Action("ReselectSheet").IsEnabled);
         Assert(!preview.IsVisible&&(string)sheet.Range["O21"].Formula=="=M21-N21"&&

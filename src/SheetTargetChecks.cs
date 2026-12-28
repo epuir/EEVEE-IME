@@ -11,9 +11,24 @@ namespace EeveeIme {
     [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr root,SheetEnum cb,IntPtr arg);
     [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr w,uint id);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr w,StringBuilder buffer,int length);
+    internal sealed class ArrayApiProbe {
+      internal bool Metadata,DynamicArrays,Broken;
+      static COMException Unavailable()=>new COMException("Unavailable",unchecked((int)0x800A03EC));
+      public bool SavedAsArray=>Metadata?false:throw Unavailable();
+      public double Sequence(int rows,int columns,int start,int step)=>DynamicArrays?1d:throw Unavailable();
+      public double Sum(int a,int b)=>Broken?0d:a+b;
+    }
     // Opt-in fixtures only. The new process must be hidden, own no
     // documents and have a PID which did not exist before activation.
     static async System.Threading.Tasks.Task CheckSheetTarget(){
+      var probe=new ArrayApiProbe();
+      Assert(SheetTarget.LegacyArrayApi(probe,probe),"Sheets: legacy Excel needs two unavailable dynamic array probes and a healthy control");
+      probe.Metadata=true;
+      Assert(!SheetTarget.LegacyArrayApi(probe,probe),"Sheets: supported range metadata blocks the legacy fallback");
+      probe.Metadata=false;probe.DynamicArrays=true;
+      Assert(!SheetTarget.LegacyArrayApi(probe,probe),"Sheets: a working SEQUENCE blocks the legacy fallback");
+      probe.DynamicArrays=false;probe.Broken=true;
+      Assert(!SheetTarget.LegacyArrayApi(probe,probe),"Sheets: an unreliable calculation engine cannot authorize a write");
       foreach(string prog in new[]{"Excel.Application","KET.Application"}){
         var type=Type.GetTypeFromProgID(prog);
         if(type==null){Console.WriteLine("SKIP "+prog+" not installed");continue;}

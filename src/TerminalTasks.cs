@@ -23,6 +23,25 @@ namespace EeveeIme {
     // A desktop client that can hand off to the local script chooser.
     // Background and older callers keep their original single-result contract.
     internal bool Interactive;
+    // Capability belongs to this request. Only a checked visual batch may
+    // opt in to single-click insertion; ordinary programs still need confirmation.
+    internal bool EffectChoices,EffectPacket;
+    internal const string EffectWire="~V\t";
+    internal const int EffectLimit=TerminalCommand.Limit+768;
+    internal static string EncodeEffects(string id,string context,CommandChoice[] rows)=>
+      EffectWire+id+"\t"+context+"\t"+string.Join("\t",rows.SelectMany(r=>new[]{r.Label,r.Value}));
+    bool ValidEffects(string reply){
+      if(!EffectChoices||!EffectPacket||!Interactive||!LargePreview||reply.Length>EffectLimit||
+         Launchers==null||Launchers.Length<2||Launchers.Length>5||
+         Launchers.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=Launchers.Length)return false;
+      var parts=reply.Split('\t');
+      if(parts.Length!=3+2*Launchers.Length||parts[0]!="~V"||
+         parts[1].Length>0&&!Guid.TryParseExact(parts[1],"N",out _)||parts[2].Length>64)return false;
+      for(int i=0;i<Launchers.Length;i++)
+        if(!TerminalCommand.SingleLine(parts[3+i*2],30)||!TerminalCommand.SingleLine(parts[4+i*2])||
+           !TerminalCommand.SingleLine(Launchers[i],512))return false;
+      return true;
+    }
     // The panel has no pipe deadline. A native caller needs time to receive
     // the failure notice even if a repair runs up against the pipe timeout.
     internal Func<int> RemainingMs;
@@ -44,7 +63,10 @@ namespace EeveeIme {
       return shell;
     }
     internal string Frame(string reply){
-      if(Launchers==null||reply.StartsWith("!\t",StringComparison.Ordinal))return reply;
+      if(reply.StartsWith("!\t",StringComparison.Ordinal))return reply;
+      if((EffectPacket||reply.StartsWith(EffectWire,StringComparison.Ordinal))&&!ValidEffects(reply))
+        return "!\t特效脚本与启动命令不匹配，请重新生成";
+      if(Launchers==null)return reply;
       var result="~T\t"+string.Join("\t",Launchers)+"\t\n"+reply;
       return result.Length<=(LargePreview?MaxPacket:36864)?result:"!\t任务预览超出容量，未截断";
     }

@@ -6,9 +6,11 @@ namespace EeveeIme {
   // evaluates a control definition or reparents another process's windows.
   internal static class ScriptPanelPolicy {
     const string Visuals=
+      "\n生成桌面悬浮特效时默认背景完全透明，只有用户明确指定时才添加底色。不要把透明规则应用到普通窗口、终端文字或画面滤镜。"+
       "\n自定义持续视觉效果有可调参数时，默认把设置放进伊布终端任务中心。用户不用专门要求。保留实际画面、交互和预览，不另建设置窗、托盘或独立滑杆面板。"+
-      "用户明确要求独立设置窗、纯命令行输出、不要控件，或程序本身就是普通应用时按原需求，不套用此协议。内置效果继续用内置任务协议。";
-    internal const string Rules=Visuals+
+      "用户明确要求独立设置窗、纯命令行输出、不要控件，或程序本身就是普通应用时按原需求，不套用此协议。";
+    internal const string VisualRules=Visuals+"如需可调参数，每个候选都必须包含自己的完整声明和绑定。"+Declaration;
+    internal const string Rules=Visuals+"内置效果继续用内置任务协议。"+
       "带调节功能时，每个独立方案都给完整 PowerShell 正文和自己的调节声明，不生成协作计划，不包装成 cmd 或 powershell.exe。多方案按终端候选格式逐行输出。CMD 来源每条都使用 "+TerminalCommand.ScriptTag+
       " 标注 PowerShell。若需 Shell 标记放在它之前。"+Declaration;
     internal const string RevisionRules=Visuals+"参数面板使用原生 PowerShell。"+Declaration;
@@ -17,7 +19,7 @@ namespace EeveeIme {
       "只声明效果实际使用的 1 至 16 项，用英文分号、竖线分隔。标签简短、不重复。range 依次是名称、下限、上限、步长、对齐的默认值，支持小数。"+
       "toggle 用 0 或 1，color 用 #RRGGBB，choice 用从 0 开始的默认序号、2 至 12 个选项。"+
       "运行时读 EEVEE_PANEL 环境变量取得映射名。只打开一次，进程退出时释放。每帧或定时读取，每个声明按顺序占 8 字节，依次 ReadDouble(0)、ReadDouble(8)、ReadDouble(16)…。"+
-      "开关值为 0/1，颜色为 RGB 整数，选项序号从 0 起。绑定每一项到真实效果，不用文件轮询。无环境变量时用相同默认值。"+
+      "开关值为 0/1，颜色为 0xRRGGBB 整数，按 R、G、B 分量创建不透明画笔，不能将 24 位值直接传给 FromArgb(int)，选项序号从 0 起。绑定每一项到真实效果，不用文件轮询。无环境变量时用相同默认值。"+
       "PowerShell 示例（假定变量存在）：$m=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting($env:EEVEE_PANEL,[IO.MemoryMappedFiles.MemoryMappedFileRights]::Read);"+
       "$v=$m.CreateViewAccessor(0,0,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read);$x=$v.ReadDouble(0);"+
       "嵌入 C# 可用 System.IO.MemoryMappedFiles 命名空间和 Environment.GetEnvironmentVariable(\"EEVEE_PANEL\")，同样显式指定两处 Read，使用可兼容的 C# 语法。";

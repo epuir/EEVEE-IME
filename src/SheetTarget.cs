@@ -187,6 +187,19 @@ namespace EeveeIme {
         return VerifiedNoSpill(second,below,across,ref budget);
       }
     }
+    const uint ExcelGeneralError=0x800A03ECu;
+    // Some editions expose the newer COM members even though their Excel
+    // engine has no dynamic arrays. A failed HasSpill alone is ambiguous.
+    // Probe only metadata on this range and built-ins with literal arguments.
+    internal static bool LegacyArrayApi(object source,object functions){
+      bool Unavailable(Func<object> probe){
+        try{probe();return false;}
+        catch(COMException e)when((uint)e.HResult==ExcelGeneralError){return true;}
+      }
+      dynamic range=source,fn=functions;
+      return Unavailable(()=>range.SavedAsArray)&&Unavailable(()=>fn.Sequence(1,1,1,1))&&
+        3d.Equals((object)fn.Sum(1,2));
+    }
     void Writable(References refs,object source,int height,int width){
       dynamic range=source;
       if(!false.Equals((object)range.MergeCells)||!false.Equals((object)range.HasArray))
@@ -196,6 +209,11 @@ namespace EeveeIme {
         spill=range.HasSpill;
       }catch(RuntimeBinderException){} // Older Excel releases have no dynamic arrays.
       catch(COMException e)when((uint)e.HResult==0x80020003u||(uint)e.HResult==0x80020006u){}
+      catch(COMException e)when((uint)e.HResult==ExcelGeneralError&&
+          string.Equals(target.App,"excel.exe",StringComparison.OrdinalIgnoreCase)){
+        if(!LegacyArrayApi(source,(object)refs.Keep((object)app.WorksheetFunction)))
+          throw new InvalidOperationException("无法核实选区是否包含溢出公式，请更换区域",e);
+      }
       if(!false.Equals(spill)){
         int budget=128;
         if(!(spill is DBNull)||!SheetCommand.Wps(target.App)||!VerifiedNoSpill(source,height,width,ref budget))

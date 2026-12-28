@@ -95,7 +95,7 @@ namespace EeveeIme{
           w.Show();
           first.Get<Button>("ModelMenu").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           w.UpdateLayout();
-          Assert(first.Get<ComboBox>("Provider").SelectedIndex==4&&
+          Assert(first.Get<ComboBox>("Provider").SelectedIndex==3&&
             first.Get<CheckBox>("Automatic").IsChecked==true&&first.Get<CheckBox>("Remember").IsChecked==true,
             "Fresh profile: Codex is selected with panel completion and context");
           var terminal=first.Get<ComboBox>("TerminalContext");
@@ -118,7 +118,7 @@ namespace EeveeIme{
       Start(home);
       Assert(values.Count==0&&!new OwnerMemory(home).View().Enabled,"Upgrade: legacy habit database prevents reseeding");
       var old=Path.Combine(folder,"existing-profile");
-      ModelProfile.Preset(2).Save(old);
+      var compatible=ModelProfile.Preset(2);compatible.Model="test-model";compatible.Save(old);
       Start(old);
       Assert(values.Count==0&&!new OwnerMemory(old).View().Enabled,"Upgrade: retain saved provider without registry settings");
       values["UseCodex"]=1;
@@ -143,7 +143,7 @@ namespace EeveeIme{
         var hint=probe.Get<TextBlock>("TerminalContextHint");
         var shot=probe.Get<CheckBox>("WritingShot");
         var provider=probe.Get<ComboBox>("Provider");
-        provider.SelectedIndex=0;provider.SelectedIndex=4;
+        provider.SelectedIndex=0;provider.SelectedIndex=3;
         Assert(picker.Items.Count==3&&picker.SelectedIndex==2&&probe.TestTerminalReading(false,false)&&
           shot.IsChecked==false&&writes.Count==0,"Terminal settings: opt-out wins over stale preview and provider changes");
         picker.SelectedIndex=1;
@@ -303,21 +303,26 @@ namespace EeveeIme{
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="writing-qa-demo")return WritingQuestionDemo().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="topics-demo")return TopicDemo().GetAwaiter().GetResult();
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-demo-codex")return CheckExampleTaskCodex().GetAwaiter().GetResult();
-      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-memory"){
-        ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR");
-        return CheckRealTaskMemory().GetAwaiter().GetResult();
-      }
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
-        if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")ModelService.Folder=Environment.GetEnvironmentVariable("EEVEE_LLM_DIR");
+
         panel=new PanelApp(folder,false);app.MainWindow=panel.Window;
         new WindowInteropHelper(panel.Window).EnsureHandle();
         if(Environment.GetEnvironmentVariable("EEVEE_REAL")=="0")
           panel.TestWriter=async (body,tail,ct)=>{
+            if(body=="777123"||body=="777124"){
+              if(EventWaitHandle.TryOpenExisting(@"Local\EEVEE.TestBackground."+Process.GetCurrentProcess().Id,out var marker))
+                using(marker)marker.Set();
+              await Task.Delay(350,ct);
+            }
             await Task.Delay(135,ct);
+            if(body=="777123")throw new InvalidOperationException("模型服务暂时不可用，请稍后重试");
             if(body=="你好"&&tail=="")return "风吹树梢\n月照小桥";
             if(body=="生成一首诗歌")return "微光\n\n花开";
             return "意外输入";
           };
+        if(panel.TestWriter!=null)panel.SwapTestProfile(ModelProfile.Preset(ModelProfile.CodexId));
+        using var brokerMarker=panel.TestWriter==null?null:
+          new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\EEVEE.TestBroker."+Process.GetCurrentProcess().Id);
         panel.StartIme();
         var runTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};int life=90;
         runTimer.Tick+=(s,e)=>{
@@ -394,6 +399,48 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="external"){
+            await CheckExternal();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="models-offline"){
+            Click("NavHome");Click("QuickCompose");Click("Initials");await CheckModels();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-providers"){
+            await CheckTaskProviders();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="model-parity"){
+            await CheckTerminalProviders();await CheckModelParity();await CheckBackgroundWriting();
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="selected-pages"){
+            CheckResearchDocument();CheckPageCandidates();CheckPageText();
+            await CheckSelectedPages();
+            await CheckResearchPage(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="page-read-live"){
+            await CheckPublicPageLive();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="address-index"){
+            await CheckLiveAddressIndex();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="address-choices"){
+            await CheckPanelChoiceClick();
+            await CheckProviderAddresses();
+            void ToggleNavigationShot(bool enabled){
+              var opt=panel.Get<CheckBox>("WritingShot");
+              opt.IsChecked=enabled;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            await CheckNavigationRecovery(panel.TestPictureService(),ToggleNavigationShot);
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="provider-choices"){
+            await CheckPanelChoiceClick();await CheckProviderChoices();await CheckDeepSeekWriting();
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="deepseek-writing"){
+            await CheckDeepSeekWriting();w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="internal-ime"){
             CheckInternalIme();w.Close();app.Shutdown(0);return;
           }
@@ -458,10 +505,28 @@ namespace EeveeIme{
             w.Close();app.Shutdown(0);return;
           }
           await CheckTerminalReader();
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="background-recovery"){
+            await CheckBrokerActivity();
+            await CheckBackgroundWriting();
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-effects"){
+            await CheckTerminalEffects();
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-options"){
             CheckCommandLength();
             await CheckTerminalPreviewWindow();
             await CheckTerminalOptionFlow(panel.TestPictureService());
+            await CheckTerminalChoiceProviders();
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-commands"){
+            void ShotToggle(bool active){
+              var opt=panel.Get<CheckBox>("WritingShot");
+              opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            await CheckTerminalCommands(panel.TestPictureService(),ShotToggle);
             w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-context"){
@@ -496,6 +561,7 @@ namespace EeveeIme{
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="skins"){CheckSkins();w.Close();app.Shutdown(0);return;}
           await CheckHub();
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="hub"){w.Close();app.Shutdown(0);return;}
+          await CheckExternal();
           CheckFirstUse();
           CheckTerminalSettings();
           CheckSkins();
@@ -523,7 +589,8 @@ namespace EeveeIme{
           await Test("nihaosj","你好世界");
           Click("Clear");Click("Initials");
           Assert(panel.Get<TextBlock>("Placeholder").Text.Contains("首字母"),"Initials still selectable");
-          await TestQwenReadings(panel.TestDecoder);
+          TestModelReadings(panel.TestDecoder);
+          await CheckPanelChoiceClick();
           await CheckWriting();
           var speech=panel.Get<CheckBox>("BuddySpeech");
           Assert(speech.IsChecked==true&&PanelMotion.Talk,"Buddy: local speech enabled by default");
@@ -578,6 +645,10 @@ namespace EeveeIme{
           Assert(!await Native.Insert(invalid,"不发送\r\n"),"Line breaks blocked");
           await CheckPaging();
           await CheckHabits();
+          await CheckDeepSeekWriting();
+          await CheckProviderChoices();
+          await CheckProviderAddresses();
+          await CheckTaskProviders();await CheckTerminalProviders();await CheckModelParity();await CheckBackgroundWriting();
           await CheckModels();
           w.Close();app.Shutdown(0);
         }catch(Exception ex){Console.WriteLine(ex.ToString());app.Shutdown(2);}

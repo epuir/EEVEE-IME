@@ -31,7 +31,11 @@ inline wstring modulePath(HINSTANCE mod){
 }
 inline wstring helperPath(){
   auto p=modulePath(instance);
+#ifdef EEVEE_BROKER_TEST
+  return p.empty()?L"":p.substr(0,p.find_last_of(L"\\/")+1)+L"EeveeImeCheck.exe";
+#else
   return p.empty()?L"":p.substr(0,p.find_last_of(L"\\/")+1)+L"EEVEE-IME.exe";
+#endif
 }
 inline bool privileged(){
   HANDLE token;TOKEN_ELEVATION elevation={};DWORD size;
@@ -41,5 +45,9 @@ inline bool privileged(){
 }
 inline wstring endpoint(){
   DWORD sid=0;ProcessIdToSessionId(GetCurrentProcessId(),&sid);
+#ifdef EEVEE_BROKER_TEST
+  return L"\\\\.\\pipe\\EeveeIme.2.2.1."+to_wstring(sid)+L".test";
+#else
   return L"\\\\.\\pipe\\EeveeIme.2.2.1."+to_wstring(sid);
+#endif
 }

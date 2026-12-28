@@ -86,7 +86,7 @@ namespace EeveeIme {
     }
     // Reuse is explicit. A later text-only question never resends a picture.
     void OfferPictures(DockPanel heading,Discussion turn){
-      var use=new Button{Name="ReusePictures",Content="用图追问",ToolTip="将本轮图片放回输入框，确认发送后再交给 Codex",
+      var use=new Button{Name="ReusePictures",Content="用图追问",ToolTip="将本轮图片放回输入框，确认发送后再交给当前模型",
         Background=SkinUI.Soft,Foreground=SkinUI.Accent,Padding=new Thickness(9,3,9,3),Margin=new Thickness(0,0,5,0)};
       DockPanel.SetDock(use,Dock.Right);heading.Children.Add(use);
       use.Click+=(s,e)=>{

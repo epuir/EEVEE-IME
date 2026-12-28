@@ -110,7 +110,7 @@ namespace EeveeIme {
       "旧查证不能证明当前状态，涉及最新代码、分支、是否提交等问题应重新查证。引用旧答案时不要声称刚做过检查。";
     // A parent is an opaque answer id, never a client-provided task or file path.
     // The selected task is always resolved by the broker from the caller.
-    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false,int selectedChoice=0){
+    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false,int selectedChoice=0,Action<string> pending=null){
       if(task==null&&parent.Length==0)return "";
       if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
       Turn[] rows;
@@ -128,6 +128,11 @@ namespace EeveeIme {
         // Only the user's own recent questions in this exact reply chain can
         // supply terms such as a city for a follow-up. Never answers or snippets.
         if(chain.Count<=3&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))priorQuestion?.Invoke(found.ShortQuestion);
+        if(pending!=null){
+          if(!automatic&&chain.Count<=3&&found.Asking&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))
+            pending(found.ShortQuestion);
+          else pending=null;
+        }
         cursor=found.Parent;
       }
       if(parent.Length>0&&!chain.Contains(parent))throw new InvalidOperationException(Expired);

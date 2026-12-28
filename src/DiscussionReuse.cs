@@ -14,13 +14,13 @@ namespace EeveeIme {
     // of model history; each follow-up still uses its own authorized turn.
     readonly Tuple<string,string,string,string,bool> scope;
     static Tuple<string,string,string,string,bool> ScopeOf(Discussion turn){
-      if(turn.LocalProfile||turn.Answer==null||string.IsNullOrEmpty(turn.Id))return null;
+      if(turn.LocalProfile||turn.ExternalQuery||turn.Answer==null||string.IsNullOrEmpty(turn.Id))return null;
       if(!turn.Navigation&&!string.IsNullOrEmpty(turn.TaskId))
         return Tuple.Create(turn.TaskId,"","","",false);
       if(string.IsNullOrEmpty(turn.App)||string.IsNullOrEmpty(turn.Owner)||string.IsNullOrEmpty(turn.FieldKey))return null;
       return Tuple.Create("",turn.App,turn.Owner,turn.FieldKey,turn.Navigation);
     }
-    internal bool Accepts(Discussion turn)=>!closed&&scope!=null&&scope.Equals(ScopeOf(turn));
+    internal bool Accepts(Discussion turn)=>!closed&&last.Recipient==turn.Recipient&&scope!=null&&scope.Equals(ScopeOf(turn));
 
     Discussion draftParent;
     Border pendingQuestion;

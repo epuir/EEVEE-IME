@@ -46,6 +46,8 @@ namespace EeveeIme {
       return note;
     }
     internal Discussion Explanation;
+    internal ModelProfile Recipient;
+    internal bool InteractiveApi;
     // Verified address rows may arrive during search. The optional Refill
     // still runs at most once, after the primary generation has finished.
     internal Action<string,CommandChoice[]> Progress;
@@ -81,6 +83,7 @@ namespace EeveeIme {
       "回答用易读的纯文本和自然段，不要输出字段、聊天或追问协议标记。若只有文字历史，不得声称看到新截图。";
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
     internal bool LocalProfile;
+    internal bool ExternalQuery;
     internal CommandChoice[] Options;
     // Deliberately excluded from Next(), the draft and dialogue records.
     internal CommandChoice[] FormulaChoices;
@@ -115,7 +118,7 @@ namespace EeveeIme {
       return Guid.TryParseExact(id,"N",out _);
     }
     internal string Owner,App,FieldKey,TaskId,Title,Id,Question,Answer,Status;
-    internal Discussion Next()=>new Discussion{Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey};
+    internal Discussion Next()=>new Discussion{Recipient=Recipient,InteractiveApi=true,Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey};
     // The prefix tells us how to dismiss the card, not whether to ask
     // Codex for an answer for the operator. i3/i4 already carry field scope.
     internal static bool Unwrap(ref string message,out Discussion request){
@@ -124,7 +127,7 @@ namespace EeveeIme {
       bool tagged=choices||message.StartsWith("ia\t",StringComparison.Ordinal)||message.StartsWith("ic\t",StringComparison.Ordinal);
       bool force=tagged&&(message[1]=='c'||message[1]=='d'||message[1]=='f');
       if(tagged)message=message.Substring(3);
-      bool scoped=message.StartsWith("i3\t",StringComparison.Ordinal)||message.StartsWith("i3+\t",StringComparison.Ordinal)||message.StartsWith("i4+\t",StringComparison.Ordinal);
+      bool scoped=Writing.ScopedCommand(message);
       request=scoped?new Discussion{Force=force,CanChoose=choices,CanDescribe=detailed}:null;
       return tagged;
     }
@@ -198,18 +201,19 @@ namespace EeveeIme {
        catch{return "!\t无法恢复原问答，请检查对话任务";}
     }
     async void ResumeLatest(){
-      if(!profile.Codex()){OpenSettings();return;}
+      if(!profile.Configured){OpenSettings();return;}
       var answer=await ResumeDiscussion(null,CancellationToken.None);
       if(answer!=Discussion.Opened&&!closing)MessageBox.Show(answer.Substring(2),"EEVEE");
     }
     void NewDiscussion(){
-      if(!profile.Codex()){OpenSettings();return;}
-      var task=taskBook.Hint(AppScope.Panel);
+      if(!profile.Configured){OpenSettings();return;}
+      var task=profile.ContextEnabled?taskBook.Hint(AppScope.Panel):null;
       try{Present(new Discussion{App=AppScope.Panel,Owner="panel",TaskId=task?.Id,Title=task?.Title,Id=""},true);}
       catch{MessageBox.Show("聊天窗口未打开，请确认当前任务和模型后重试","EEVEE");}
     }
     internal DiscussionWindow Present(Discussion first,bool activate){
-      if(closing||!profile.Codex()||(first.Navigation?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
+      if(first.Recipient==null)first.Recipient=profile;
+      if(closing||!profile.Configured||first.Recipient!=profile||(first.Navigation||!profile.ContextEnabled?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
       BindPage(first);
       // The dispatcher owns both lookup and creation, even when several
       // background commands finish at once. Never bypass the grant check above.
@@ -253,7 +257,7 @@ namespace EeveeIme {
       return result;
     }
     async Task<Discussion> Discuss(Discussion previous,string input,CancellationToken ct){
-      if(!profile.Codex()||closing)throw new InvalidOperationException("当前模型已切换，请重新打开聊天");
+      if(!profile.Configured||closing||previous.Recipient!=null&&previous.Recipient!=profile)throw new InvalidOperationException("当前模型已切换，请重新打开聊天");
       var next=previous.Next();
       next.Documents=previous.Documents;
       next.Pictures=previous.Pictures;

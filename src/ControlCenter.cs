@@ -154,7 +154,7 @@ namespace EeveeIme {
       Label("HomeDate").Text=now.ToString("M 月 d 日")+"    星期"+"日一二三四五六"[(int)now.DayOfWeek];
       Label("HomeGreeting").Text=time+(who.Enabled?"，"+who.Nickname:"")+"！";
       Label("HomeLine").Text=PanelMotion.Talk?"我是"+SkinUI.Current.Name+"，今天想一起做点什么？":"欢迎回到伊布小屋。";
-      Label("HomeChatLabel").Text=profile.Codex()?"和伊布聊聊":"设置对话模型";
+      Label("HomeChatLabel").Text=profile.Configured?"和伊布聊聊":"设置对话模型";
       Label("HomeKeysHint").Text=shortcut+"   打开输入面板";
       B("QuickCompose").ToolTip="打开独立输入面板   "+shortcut;
       var task=taskBook.Hint(AppScope.Panel);

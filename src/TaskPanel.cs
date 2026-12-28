@@ -9,8 +9,6 @@ using System.Windows.Threading;
 namespace EeveeIme {
   internal partial class PanelApp {
     internal TaskBook taskBook;
-    // A separate lazy worker keeps summary generation off the typing queue.
-    readonly CodexText taskCodex=new CodexText();
     readonly DispatcherTimer workTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
     bool drawingTasks,taskOverlay;
     string deleteId,forgetId;
@@ -20,6 +18,7 @@ namespace EeveeIme {
     }
     async Task RecordTopic(string app,string text,uint caller){
       var book=taskBook;
+      long epoch=book.ModelEpoch;
       if(book.ActiveTopics&&CommandField.Browser(app)){
         // The host's URL input scope already blocks learning. In browsers
         // without this hint, require the original focused page as well.
@@ -27,27 +26,40 @@ namespace EeveeIme {
         if(t==null||caller!=0&&t.Process!=caller||t.App!=app||!await CommandField.PageEditor(t).ConfigureAwait(false))return;
         if(!book.ActiveTopics)return;
       }
-      book.Record(app,text);
+      book.Record(app,text,epoch);
     }
     void InitTasks(string directory){
-      taskBook=new TaskBook(directory,
-        (rules,data,ct)=>service.Chat(ModelProfile.Preset(3),rules,data,240,ct,localGrammar:TaskBook.Format),
-        (rules,data,ct)=>taskCodex.Generate(rules,data,null,ct));
+      taskBook=new TaskBook(directory,profile){Service=writer=>!closing&&profile==writer?service:null};
 #if !CHECK
       // Import a per-user provider choice made while a previous release was
       // still running. Only the new broker migrates its own encrypted store.
-      if(system)try{
+      if(system&&profile.Codex())try{
         using(var options=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ImeOptions,true)){
           if(options?.GetValue("PendingTopics248") is int topics&&topics==1&&taskBook.ConfigureTopics(true,true,true))
             options.DeleteValue("PendingTopics248",false);
-          if(options?.GetValue("PendingCodexTaskSummary") is int requested&&requested==1&&taskBook.UseCodex(true))
+          if(options?.GetValue("PendingCodexTaskSummary") is int requested&&requested==1&&taskBook.UseSummary(true))
             options.DeleteValue("PendingCodexTaskSummary",false);
         }
       }catch{}
 #endif
       InitProjectControls();InitTopics();
-      taskBook.Changed=()=>{
-        if(!closing)Window.Dispatcher.BeginInvoke(new Action(()=>{if(!closing)DrawTasks();}));
+      var book=taskBook;
+      var log=book.Dialogues;
+      book.Changed=()=>{
+        if(!closing)Window.Dispatcher.BeginInvoke(new Action(()=>{
+          if(closing||book!=taskBook)return;
+          var epoch=book.ModelEpoch;
+          foreach(var job in briefJobs.Values.Where(j=>j.Epoch!=epoch).ToArray())job.Stop?.Cancel();
+          if(log!=book.Dialogues){
+            // Do not offer a pending file selection or draft from another service.
+            log=book.Dialogues;
+            CancelProjectDelete();CloseProjectEditor();
+            appChoices.Clear();appChoices.AddRange(TaskBook.WorkApps);
+            topicSelection=topicEdit=topicDelete=deleteId=forgetId=null;
+            foreach(string name in new[]{"WorkTitle","TopicTitle","TopicSummary","TopicPreference"})Get<TextBox>(name).Clear();
+          }
+          DrawTasks();
+        }));
       };
       workTimer.Tick+=(s,e)=>{
         taskBook.ExpireWork();
@@ -158,9 +170,11 @@ namespace EeveeIme {
         Label("WorkCurrent").Text=active==null?"等待工作线索":(s.Pinned?"已固定  ":expired?"已过期  ":"自动  ")+active.Title+
           (project==null?"":"  ·  "+project.Title);
         Label("WorkSummary").Text=active==null?"选择已有任务即可固定，也可以创建一个新任务。":
-          string.IsNullOrEmpty(active.Summary)?"暂时按任务名理解输入，"+(s.CodexSummary?"Codex":"本机千问")+" 会根据后续选词补充摘要。":active.Summary;
-        Label("WorkDialogue").Text=!s.Enabled||active==null?"启用后，同一任务的指令框可共享对话。":
-          "同任务共享问答 · 每次最多参考 20 轮。记录在本机加密保存，相关内容会发给 Codex。";
+          !string.IsNullOrEmpty(active.Summary)?active.Summary:
+          s.Enabled&&s.CodexSummary&&taskBook.ContextReady?"暂时按任务名理解输入，"+profile.Name()+" 会根据后续选词补充摘要。":"暂无摘要，可手动编辑任务。";
+        Label("WorkDialogue").Text=!taskBook.ContextReady?"当前模型未获工作空间授权。任务保存在本机，仍可手动管理。":
+          !s.Enabled||active==null?"启用后，同一任务的指令框可共享对话。":
+          "同任务共享问答 · 每次最多参考 20 轮。记录在本机加密保存，相关内容会发给 "+profile.Name()+"。";
         B("WorkForget").IsEnabled=active!=null;
         B("WorkForget").Content=forgetId!=null&&forgetId==s.Active?"确认清空":"清空对话";
         Label("WorkStatus").Text=taskBook.Status;
@@ -185,7 +199,7 @@ namespace EeveeIme {
       CloseGitNames();
       CloseBriefs();
       workTimer.Stop();
-      taskBook.Changed=null;taskBook.Dispose();taskCodex.Dispose();
+      taskBook.Changed=null;taskBook.Dispose();
     }
   }
 }

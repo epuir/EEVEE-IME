@@ -30,7 +30,7 @@ namespace EeveeIme {
           isolated=role.Contains("不可信")&&image==null&&client.TestSearch==null&&client.TestAgent==null;
           return Task.FromResult(result);
         };
-        RecentPages.UseCodex(true);RecentPages.Enabled=true;
+        RecentPages.SetContextAllowed(true);RecentPages.Enabled=true;
         Assert((await panel.TestFollow("weixin.exe",prompt)).StartsWith("!\t")&&calls==0,"Recent pages: no guessing on empty history");
         RecentPages.Seed(a);RecentPages.Seed(b);
         var wire=await panel.TestFollow("weixin.exe",prompt,field:FieldKind.Chat);
@@ -50,7 +50,7 @@ namespace EeveeIme {
         RecentPages.Seed(b);RecentPages.Enabled=false;
         Assert(RecentPages.Get(false)==null&&(await panel.TestFollow("weixin.exe",prompt)).StartsWith("!\t"),"Recent pages: disable clears history");
       }finally{
-        RecentPages.Enabled=false;RecentPages.UseCodex(false);RecentPages.ExcludedHosts="";
+        RecentPages.Enabled=false;RecentPages.SetContextAllowed(false);RecentPages.ExcludedHosts="";
         client.TestCodex=mock;
       }
     }

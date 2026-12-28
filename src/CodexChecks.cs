@@ -160,7 +160,7 @@ namespace EeveeIme {
       var old=File.ReadAllText(ModelProfile.SettingsPath(folder));
       Click("ModelMenu");
       var providers=panel.Get<ComboBox>("Provider");
-      providers.SelectedIndex=4;
+      providers.SelectedIndex=3;
       Assert(panel.Get<FrameworkElement>("ApiFields").Visibility==Visibility.Collapsed&&
         panel.Get<PasswordBox>("ApiKey").Password==""&&Box("ModelId").Text==CodexText.Model,
         "Codex selection never inherits an API key");

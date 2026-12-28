@@ -65,7 +65,7 @@ namespace EeveeIme {
       pageIndex=dest;choices.ItemsSource=pageCache[dest];choices.SelectedIndex=0;
       choices.ScrollIntoView(choices.Items[0]);Label("Caption").Text=dest==0?"候选":"新候选";
       UpdatePager();ModelHint();FocusKeys();
-      if(fresh&&profile.Extended()&&profile.Auto&&keys.Text.Trim().Length>=(target?.App!=null?2:3)){
+      if(fresh&&profile.Auto&&keys.Text.Trim().Length>=(target?.App!=null?2:3)){
         userPicked=false;Expand(true);
       }
     }

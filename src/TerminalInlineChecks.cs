@@ -66,8 +66,8 @@ namespace EeveeIme {
           PanelApp.FitReply(wire,true,terminal:true)==wire,
           "Terminal inline: named alternatives keep each pipeline and only its own command");
         first=options.Replace("Get-Process | Sort-Object CPU","Get-Process | Select-Object -First 3");
-        Assert((await Probe()).StartsWith("!\t")&&reviews==0&&!Directory.Exists(directory),
-          "Terminal inline: duplicate command choices cannot trigger a dialog or a save");
+        Assert((await Probe()).EndsWith("\tGet-Process | Select-Object -First 3")&&reviews==0&&!Directory.Exists(directory),
+          "Terminal inline: duplicate alternatives collapse into one complete command without saving");
         first=options.Replace("Get-Process | Select-Object -First 3",body);
         var oversizedList=await Probe();
         Assert(oversizedList.StartsWith("+@\t")&&oversizedList.EndsWith("\t"+body,StringComparison.Ordinal)&&

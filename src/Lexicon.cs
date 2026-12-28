@@ -106,6 +106,10 @@ namespace EeveeIme{
         default:return c.ToString();
       }
     }
+    // Personal phrases can also occur inside a combined candidate.
+    internal static bool HasPersonalSpelling(string raw,Dictionary<string,string> custom)=>
+      custom.Count>0&&custom.Keys.Any(k=>raw.IndexOf(k,StringComparison.OrdinalIgnoreCase)>=0);
+
     static string Prepare(string s,Dictionary<string,string> custom,bool full){
       string t=Regex.Replace(s,@"[a-zA-Z0-9]+|.",m=>{
         string piece=m.Value;
@@ -121,7 +125,7 @@ namespace EeveeIme{
       return t;
     }
     // The character model recognizes Chinese field names much more reliably
-    // than short Latin abbreviations. Keep the original caret text for Qwen.
+    // than short Latin abbreviations. Keep the original caret text for the selected model.
     internal static string DecoderContext(string ctx){
       if(string.IsNullOrEmpty(ctx)||ctx.IndexOf("ui",StringComparison.OrdinalIgnoreCase)<0)return ctx??"";
       var expanded=Regex.Replace(ctx,@"(?<![a-zA-Z0-9_])g?ui(?![a-zA-Z0-9_])","界面",

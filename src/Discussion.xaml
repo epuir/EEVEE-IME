@@ -50,7 +50,7 @@
       <StackPanel Name="BuddyHeading" Orientation="Horizontal">
        <TextBlock Text="EEVEE 聊天" FontSize="17" FontWeight="SemiBold"/>
        <Border Background="{DynamicResource SuccessSurface}" CornerRadius="7" Margin="10,1,0,1" Padding="8,2">
-        <TextBlock Text="Codex" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Success}"/>
+        <TextBlock x:Name="ChatService" Text="当前模型" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Success}"/>
        </Border>
       </StackPanel>
       <Grid Name="BuddyCallout" Visibility="Hidden" VerticalAlignment="Center" Height="28">
@@ -102,7 +102,7 @@
        <Button DockPanel.Dock="Right" Name="Send" Content="发送" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
          FontWeight="SemiBold" FontSize="14" Padding="14,6" MinWidth="80"/>
        <Button Name="Attach" Style="{StaticResource Icon}" Content="&#xE723;" Background="{DynamicResource Soft}" Margin="0,0,7,0"
-         AutomationProperties.Name="添加附件" ToolTip="添加图片、文本或代码文件，可多选。仅在发送时提供给 Codex。"/>
+         AutomationProperties.Name="添加附件" ToolTip="添加图片、文本或代码文件，可多选。仅在发送时提供给当前模型。"/>
        <StackPanel VerticalAlignment="Center" Margin="0,0,4,0">
         <TextBlock Name="Usage" FontSize="12" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis"
           ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>

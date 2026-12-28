@@ -125,16 +125,16 @@ namespace EeveeIme {
     }
 
     internal static string Check(string host,string command,Action<string> addCSharp)=>Check(host,command,addCSharp,out _);
-    internal static string Check(string host,string command,Action<string> addCSharp,out string scope){
+    internal static string Check(string host,string command,Action<string> addCSharp,out string scope,Action<ScriptBlockAst> parsed=null){
       scope=null;
       if(string.IsNullOrWhiteSpace(command)||command.Length>TerminalCommand.Limit)return null;
       string line=command.Trim();
       if(host=="Windows PowerShell"||host=="PowerShell 7")
-        return PowerShell(line,host=="PowerShell 7",addCSharp,out scope);
+        return PowerShell(line,host=="PowerShell 7",addCSharp,out scope,parsed:parsed);
       if(host!="CMD"&&host!="终端")return null;
       string wrapped=Wrapped(line,out bool modern);
-      if(wrapped!=null)return PowerShell(wrapped,modern,addCSharp,out scope);
-      if(host=="终端")return PowerShell(line,true,addCSharp,out scope,identify:true);
+      if(wrapped!=null)return PowerShell(wrapped,modern,addCSharp,out scope,parsed:parsed);
+      if(host=="终端")return PowerShell(line,true,addCSharp,out scope,identify:true,parsed:parsed);
       if(host=="CMD"&&!line.Contains("^")&&!line.Contains("\"")){
         scope="CMD 运算符";
         if(line.EndsWith("|")||line.EndsWith("&&")||line.EndsWith(">")||line.EndsWith("<"))
@@ -188,7 +188,7 @@ namespace EeveeIme {
       return SourceLiteral(command,source);
     }
 
-    static string PowerShell(string script,bool modern,Action<string> addCSharp,out string scope,bool nested=false,bool identify=false){
+    static string PowerShell(string script,bool modern,Action<string> addCSharp,out string scope,bool nested=false,bool identify=false,Action<ScriptBlockAst> parsed=null){
       scope=null;
       if(string.IsNullOrWhiteSpace(script)){scope="PowerShell 语法";return "PowerShell 的 -Command 缺少脚本";}
       if(script=="-"||directive.IsMatch(script))return null;
@@ -204,6 +204,7 @@ namespace EeveeIme {
         return "PowerShell 第 "+error.Extent.StartColumnNumber+" 列语法错误 "+error.ErrorId;
       }
       scope="PowerShell 语法";
+      parsed?.Invoke(root);
       foreach(CommandAst call in root.FindAll(a=>a is CommandAst,true)){
         string name=call.GetCommandName();
         if(string.IsNullOrEmpty(name))continue;
@@ -219,7 +220,7 @@ namespace EeveeIme {
         if(parts.Count<3||!commandFlag.IsMatch(parts[parts.Count-2].Extent.Text))continue;
         var inner=Literal(parts[parts.Count-1]);
         if(inner==null)continue;
-        var diagnostic=PowerShell(inner,Is(shellName.Match(name).Groups[1].Value,"pwsh"),addCSharp,out _,true);
+        var diagnostic=PowerShell(inner,Is(shellName.Match(name).Groups[1].Value,"pwsh"),addCSharp,out _,true,parsed:parsed);
         if(diagnostic!=null)return diagnostic;
       }
       return null;

@@ -150,7 +150,7 @@ namespace EeveeIme {
         try{Clipboard.SetText(script);copy.Content="已复制全文";}
         catch(System.Runtime.InteropServices.ExternalException){copy.Content="剪贴板忙，点击重试";}
       };
-      // The user may already be typing in another app by the time Codex
+      // The user may already be typing in another app by the time generation
       // finishes. Don't take focus until they interact with this preview.
       bool firstActivation=true;
       dialog.Activated+=(s,e)=>{
