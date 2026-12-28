@@ -11,7 +11,8 @@ static NSString *sourceID(TISInputSourceRef source) {
     return source ? (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : nil;
 }
 static void describe(TISInputSourceRef source) {
-    for (id key in @[(__bridge id)kTISPropertyInputSourceType, (__bridge id)kTISPropertyInputSourceIsEnabled,
+    for (id key in @[(__bridge id)kTISPropertyInputSourceType, (__bridge id)kTISPropertyInputSourceIsEnableCapable,
+                     (__bridge id)kTISPropertyInputSourceIsEnabled,
                      (__bridge id)kTISPropertyInputSourceIsSelectCapable, (__bridge id)kTISPropertyInputSourceLanguages]) {
         NSLog(@"%@ = %@", key, (__bridge id)TISGetInputSourceProperty(source, (__bridge CFStringRef)key));
     }
@@ -39,7 +40,9 @@ static int exercise(NSString *path, BOOL registration) {
     TISInputSourceRef eevee = (__bridge TISInputSourceRef)list.firstObject;
     describe(eevee);
     NSArray *languages = (__bridge NSArray *)TISGetInputSourceProperty(eevee, kTISPropertyInputSourceLanguages);
+    NSString *bundleID = (__bridge NSString *)TISGetInputSourceProperty(eevee, kTISPropertyBundleID);
     if (![[sourceID(eevee) lowercaseString] isEqual:identifier.lowercaseString] ||
+        ![bundleID.lowercaseString isEqual:identifier.lowercaseString] ||
         ![languages containsObject:@"zh-Hans"] ||
         TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsSelectCapable) != kCFBooleanTrue) return 1;
     if (registration) {
@@ -59,9 +62,11 @@ static int exercise(NSString *path, BOOL registration) {
     [field.inputContext activate];
     spin(.5);
     int result = 1;
+    BOOL enabledForTest = NO, selectedForTest = NO;
     @try {
         // Try from a real foreground input context, with fresh snapshots.
-        if (TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled) != kCFBooleanTrue) {
+        BOOL wasEnabled = TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
+        if (!wasEnabled) {
             status = TISEnableInputSource(eevee);
             printf("Enable with active NSTextView: %d\n", (int)status);
             if (status != noErr) return 3;
@@ -73,9 +78,17 @@ static int exercise(NSString *path, BOOL registration) {
             enabled = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
             if (enabled.count) break;
         }
-        if (!enabled.count) { describe(eevee); fprintf(stderr, "Source not in enabled list\n"); return 9; }
+        if (!enabled.count) {
+            NSArray *latest __attribute__((objc_precise_lifetime)) =
+                CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
+            if (latest.count) describe((__bridge TISInputSourceRef)latest.firstObject);
+            fprintf(stderr, "%s\n", latest.count ? "Registered, absent from enabled list" : "Input source no longer registered");
+            return latest.count ? 9 : 1;
+        }
         TISInputSourceRef available = (__bridge TISInputSourceRef)enabled.firstObject;
         describe(available);
+        if (TISGetInputSourceProperty(available, kTISPropertyInputSourceIsEnabled) != kCFBooleanTrue) return 9;
+        enabledForTest = !wasEnabled;
         for (int n = 0; n < 10; ++n) {
             status = TISSelectInputSource(available);
             if (status != paramErr) break;
@@ -83,6 +96,7 @@ static int exercise(NSString *path, BOOL registration) {
         }
         printf("Select input method: %d\n", (int)status);
         if (status != noErr) return 4;
+        selectedForTest = YES;
         spin(1.5);
         TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
         BOOL active = [sourceID(current) isEqual:identifier];
@@ -106,8 +120,8 @@ static int exercise(NSString *path, BOOL registration) {
         puts("InputMethodKit to NSTextView: nihao -> 你好, Escape cancelled second composition.");
         result = 0;
     } @finally {
-        TISSelectInputSource(previous);
-        TISDisableInputSource(eevee);
+        if (selectedForTest) TISSelectInputSource(previous);
+        if (enabledForTest) TISDisableInputSource(eevee);
         CFRelease(previous);
         [window orderOut:nil];
         (void)list;

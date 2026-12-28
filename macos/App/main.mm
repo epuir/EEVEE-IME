@@ -3,6 +3,8 @@
 #import "EECandidates.h"
 #import "EEModel.h"
 #import "EEActivation.h"
+#import "EEChat.h"
+#import "EEWork.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
 #include <cstring>
@@ -25,7 +27,7 @@ void configureAPI() {
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"AI 指令 · 兼容 API";
-    alert.informativeText = @"按 > 后，指令和应用名会发送到下方服务。密钥存入本机钥匙串。地址不变时可留空沿用密钥。";
+    alert.informativeText = @"指令、聊天及主动附加的图片会发送到下方服务。自动截图和查单需另行开启。密钥存入本机钥匙串，地址不变时可留空沿用。";
     NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0,0,390,112)];
     NSTextField *url = [NSTextField textFieldWithString:[EEModel apiEndpoint] ?: @""];
     url.placeholderString = @"https://…/v1/chat/completions";
@@ -108,6 +110,10 @@ void configureAPI() {
     }
     option(menu, @"外观", nullptr).submenu = skins;
     [menu addItem:NSMenuItem.separatorItem];
+    option(menu, @"新建独立聊天…", @selector(openChat:));
+    option(menu, @"指令附当前窗口", @selector(toggleWindow:), EEAttachWindow());
+    option(menu, @"外部连接…", @selector(workSettings:));
+    [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"使用 Codex", @selector(codex:), ![EEModel usesAPI]);
     option(menu, @"设置兼容 API…", @selector(showPreferences:), [EEModel usesAPI]);
     if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
@@ -116,6 +122,9 @@ void configureAPI() {
     return menu;
 }
 - (NSMenu *)menu { return [EEInputController inputMenu]; }
+- (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
+- (void)toggleWindow:(id)sender { [self endSession]; EEToggleWindow(); }
+- (void)workSettings:(id)sender { [self endSession]; [EEWork settings]; }
 - (void)toggleLatin:(id)sender {
     [self endSession];
     [settings() setBool:![settings() boolForKey:@"Latin"] forKey:@"Latin"];
@@ -154,7 +163,7 @@ void configureAPI() {
 }
 - (void)help:(id)sender {
     [NSApp activateIgnoringOtherApps:YES];
-    notice(@"EEVEE 输入法 · macOS 预览版\n\n全拼、简拼可以混用。空格选字，回车保留拼音，− 和 = 翻页。\n\n输入 < 开始 AI 指令，再按 > 发送指令和应用名。空格填入所选结果，Esc 返回修改。输入 << 可打出 <。\n\n普通拼音只在本机处理。");
+    notice(@"EEVEE 输入法 · macOS 预览版\n\n全拼、简拼可以混用。空格选字，回车保留拼音，− 和 = 翻页。普通拼音仅在本机处理。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。空格填入候选，Esc 返回修改。输入 << 可打出 <。\n\n在「外部连接」授权后可以问「我有哪些需求」「张三还有什么 Bug」。在单聊中问「他还有什么任务」还需要开启「指令附当前窗口」。查单结果仅在独立聊天中显示。");
 }
 @end
 

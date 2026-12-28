@@ -76,7 +76,7 @@ NSInteger EESelfTest(void) {
     }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeVolatileDomainForName:NSArgumentDomain];
-    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO} forName:NSArgumentDomain];
+    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@""} forName:NSArgumentDomain];
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];
     EECandidates *panel = [EECandidates new];
@@ -133,6 +133,9 @@ NSInteger EESelfTest(void) {
     VERIFY(NSClassFromString(cls) == EEInputController.class);
     VERIFY([EEInputController instancesRespondToSelector:@selector(handleEvent:client:)]);
     VERIFY(EEInputController.inputMenu.numberOfItems > 5);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"新建独立聊天…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"指令附当前窗口"].state == NSControlStateValueOff);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"外部连接…"]);
     puts("IMKServer startup, controller class and native menu passed.");
     puts("IMK metadata, AppKit presentation, pinyin, selection, draft, retry and cancellation passed.");
     return 0;

@@ -1,6 +1,9 @@
 #import "EEComposer.h"
 #import "EECandidates.h"
 #import "EEModel.h"
+#import "EEChat.h"
+#import "EEWork.h"
+#import "EECapture.h"
 #import <Carbon/Carbon.h>
 #include "Engine.hpp"
 #include <cmath>
@@ -107,6 +110,7 @@ BOOL EELoadPinyin(void) {
     if (_mode != Mode::Typing) {
         NSString *service = [EEModel usesAPI] ? @"API" : @"Codex";
         title = [NSString stringWithFormat:@"AI 指令   ·   %@", service];
+        if (EEAttachWindow()) title = [title stringByAppendingString:@"   ·   已开启窗口截图"];
         line = _draft.length || _spelling.length ?
             [NSString stringWithFormat:@"%@%@│%@", [_draft substringToIndex:_caret],
              _spelling, [_draft substringFromIndex:_caret]] : @"输入要求，按 > 生成候选";
@@ -114,7 +118,7 @@ BOOL EELoadPinyin(void) {
         else if (_mode == Mode::Answer) hint = @"空格填入    ↑ ↓ 选择    Esc 修改";
         else if (_status.length) hint = _status;
         else if (_spelling.length) hint = @"空格选字    回车保留拼音    > 提交";
-        else hint = @"仅提交指令和应用名    ⌘V 粘贴    Esc 取消";
+        else hint = @"> 生成候选    ⌘↩ 独立聊天    ⌘V 粘贴    Esc 取消";
     }
     [_panel presentAt:[self anchor] title:title draft:line items:_choices selected:_index
                  hint:hint preview:_mode == Mode::Answer];
@@ -199,7 +203,7 @@ BOOL EELoadPinyin(void) {
     _index = 0;
     [self refresh];
 }
-- (void)submit {
+- (void)submit:(BOOL)chat {
     if (![self resolveSpelling:NO]) return;
     NSString *request = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!request.length) { _status = @"先输入要求，再按 > 生成"; [self refresh]; return; }
@@ -207,16 +211,53 @@ BOOL EELoadPinyin(void) {
     [self refresh];
     NSUInteger token = ++_generation;
     __weak EEComposer *weak = self;
-    [_model answer:[request copy] application:[self application]
-        completion:^(NSArray<NSString *> *choices, NSString *message) {
+    NSString *recipient = EERecipient();
+    EEInquiry *query = [EEInquiry parse:request];
+    EEWork *work = query ? [EEWork loadConnection] : nil;
+    NSString *identifier = nil;
+    @try { identifier = [_client bundleIdentifier]; } @catch (NSException *exception) {}
+    BOOL capture = EEAttachWindow() && (!query ||
+        (work.allowed && query.contact && [EEInquiry isMessenger:identifier]));
+    BOOL (^current)(void) = ^BOOL {
+        EEComposer *owner = weak;
+        return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
+    };
+    BOOL (^valid)(void) = ^BOOL {
+        return current() && [recipient isEqual:EERecipient()] &&
+            (!capture || (EEAttachWindow() && (!query || work.allowed)));
+    };
+    void (^result)(NSArray *,NSString *) = ^(NSArray *choices, NSString *message) {
+        EEComposer *owner = weak;
+        if (!current()) return;
+        owner->_choices = choices;
+        owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
+        owner->_index = 0;
+        owner->_status = message.length ? message : @"未得到候选，按 > 重试";
+        [owner refresh];
+    };
+    void (^ready)(NSData *,NSString *) = ^(NSData *image, NSString *error) {
+        if (!current()) return;
+        if (!valid() || (capture && !image)) {
+            result(@[],error.length ? error : @"截图或授权已变化，请重新提交");
+            return;
+        }
+        if (chat || query) {
+            // Finish composition before activating a new key window. If the
+            // user cancels or moves to another client first, discard the job.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!valid()) { result(@[],@"授权已变化，请重新提交"); return; }
+                [weak finish:NO];
+                [EEChat start:request inquiry:query work:work image:image];
+            });
+        } else {
             EEComposer *owner = weak;
-            if (!owner || owner->_generation != token || owner->_mode != Mode::Waiting) return;
-            owner->_choices = choices;
-            owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
-            owner->_index = 0;
-            owner->_status = message.length ? message : @"未得到候选，按 > 重试";
-            [owner refresh];
-        }];
+            NSString *app = [owner application];
+            if (image) [owner->_model answer:request application:app jpeg:image valid:valid completion:result];
+            else [owner->_model answer:request application:app completion:result];
+        }
+    };
+    if (capture) [EECapture captureApplication:identifier headerOnly:query.contact valid:valid completion:ready];
+    else ready(nil,nil);
 }
 - (BOOL)handle:(NSEvent *)event {
     if (event.type != NSEventTypeKeyDown) return NO;
@@ -224,6 +265,11 @@ BOOL EELoadPinyin(void) {
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCapsLock);
     BOOL composing = _mode != Mode::Typing || _spelling.length;
+    BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
+    if (_mode == Mode::Draft && enter && flags == NSEventModifierFlagCommand) {
+        [self submit:YES];
+        return YES;
+    }
     if (_mode == Mode::Draft && key == kVK_ANSI_V && flags == NSEventModifierFlagCommand) {
         NSString *paste = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
         if (paste.length && [self resolveSpelling:NO]) [self write:paste];
@@ -235,7 +281,6 @@ BOOL EELoadPinyin(void) {
         return NO;
     }
     NSString *text = event.characters ?: @"";
-    BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
     if (key == kVK_Escape && composing) {
         if (_mode == Mode::Answer || _mode == Mode::Waiting) [self edit];
         else if (_mode == Mode::Draft && _spelling.length) [self spell:@""];
@@ -275,7 +320,7 @@ BOOL EELoadPinyin(void) {
         [self commit:@"<"];
         return YES;
     }
-    if (_mode == Mode::Draft && ch == '>') { [self submit]; return YES; }
+    if (_mode == Mode::Draft && ch == '>') { [self submit:NO]; return YES; }
     if (!_spelling.length && _mode == Mode::Typing && [prefs() boolForKey:@"Latin"]) return NO;
     if ((ch >= 'a' && ch <= 'z' && !(flags & (NSEventModifierFlagShift | NSEventModifierFlagCapsLock))) ||
         (ch == '\'' && _spelling.length)) {

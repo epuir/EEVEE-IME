@@ -35,6 +35,23 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     -framework Foundation -framework Security -DEE_MODEL_TESTS \
     macos/Model/EEModel.m macos/Model/ModelTests.m -o "$work/ModelTests"
 "$work/ModelTests"
+test_flags=(-std=c++17 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -Imacos/App -framework Foundation)
+xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_TASK_TESTS \
+    macos/App/EETasks.mm macos/Tests/Tasks.mm -o "$work/Tasks"
+"$work/Tasks"
+xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_CAPTURE_TESTS \
+    macos/App/EECapture.mm macos/Tests/Capture.mm -framework AppKit -framework ScreenCaptureKit \
+    -framework CoreGraphics -framework ImageIO -o "$work/Capture"
+"$work/Capture"
+xcrun --sdk macosx clang++ "${test_flags[@]}" \
+    macos/App/EEInquiry.mm macos/Tests/Inquiry.mm -framework AppKit -o "$work/Inquiry"
+"$work/Inquiry"
+xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
+    macos/Model/EEModel.m -o "$work/EEModel.o"
+xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
+    macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
+    -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"
+"$work/Chat"
 "$exe" --self-test
 
 # Install twice into an isolated home, checking both the new and backed-up copies.

@@ -7,6 +7,16 @@ NS_ASSUME_NONNULL_BEGIN
 @interface EEModel : NSObject
 - (void)answer:(NSString *)prompt application:(NSString *)application
     completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
+/// Pass a normalized in-memory JPEG (up to 2 MiB) or nil. The validity
+/// check runs on the main thread before sending and accepting a response.
+- (void)answer:(NSString *)prompt application:(NSString *)application jpeg:(nullable NSData *)jpeg
+         valid:(BOOL (^)(void))valid
+    completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
+/// Independent, single-turn plain text. No application, history or candidate
+/// formatting is supplied. On failure reply is empty and message explains why.
+- (void)chat:(NSString *)prompt instructions:(NSString *)instructions jpeg:(nullable NSData *)jpeg
+       valid:(BOOL (^)(void))valid
+  completion:(void (^)(NSString *reply, NSString *message))completion;
 - (void)cancel;
 
 /// API mode uses the complete HTTPS Chat Completions URL. Leave key empty to
@@ -18,6 +28,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)apiModel;
 + (void)useCodex;       // Preserve the API configuration.
 + (BOOL)forgetAPIKey;   // Remove the API configuration and switch to Codex.
+#ifdef EE_MODEL_TESTS
++ (void)testAPI:(NSData * (^ _Nullable)(NSURLRequest *request))responder;
+#endif
 @end
 
 NS_ASSUME_NONNULL_END

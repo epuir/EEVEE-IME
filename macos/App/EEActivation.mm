@@ -54,6 +54,7 @@ int EERunActivation(BOOL enable) {
     }
 
     bool registered = false;
+    int limit = enable ? 24 : 4;
     for (int attempt = 0; ; ++attempt) {
         if (findSource(false)) {
             std::puts("EEVEE 已启用。请从菜单栏的输入法菜单切换到 EEVEE。");
@@ -65,11 +66,13 @@ int EERunActivation(BOOL enable) {
             if (enable && registered) {
                 OSStatus status = TISEnableInputSource((__bridge TISInputSourceRef)item);
                 if (status != noErr) std::fprintf(stderr, "系统启用 EEVEE 时返回 %d。\n", (int)status);
+                // A delayed registration still gets a full verification window.
+                limit = attempt + 24;
             }
         }
         // Allow TIS notifications to arrive. Never repeatedly request consent
         // or infer success from registration or TISEnableInputSource alone.
-        if (attempt >= (enable ? 24 : 4)) break;
+        if (attempt >= limit) break;
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
     }
     std::fprintf(stderr, "%s\n", registered ? "已注册 EEVEE，尚未确认启用。" : "系统尚未列出可用的 EEVEE 输入法。");

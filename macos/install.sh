@@ -2,7 +2,7 @@
 # Install from an extracted package or after running bash macos/build.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
-if (( $# > 1 )) || [[ $# -eq 1 && "$1" != --no-activate ]]; then
+if (( $# > 1 )) || [[ $# -eq 1 && "${1:-}" != --no-activate ]]; then
     echo "用法：bash install.sh [--no-activate]" >&2
     exit 2
 fi
@@ -63,7 +63,23 @@ fi
 # Run only the verified, installed copy. The app checks its own location
 # before requesting registration and never changes the selected keyboard.
 status=0
-"$destination/Contents/MacOS/EEVEE" --enable-input-source || status=$?
+installed="$destination/Contents/MacOS/EEVEE"
+"$installed" --enable-input-source || status=$?
+if (( status == 9 )) && [[ -t 0 && -t 1 && -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" ]]; then
+    # Opening the pane does not authorize anything. Check from a new process
+    # after the user has finished, without reinstalling or selecting a source.
+    if read -r -p "现在打开键盘设置，手动添加 EEVEE？[y/N] " answer && [[ "$answer" == [yY] ]]; then
+        if /usr/bin/open 'x-apple.systempreferences:com.apple.Keyboard-Settings.extension?InputSources' ||
+           /usr/bin/open -b com.apple.systempreferences; then
+            if read -r -p "添加完成后回到终端，按回车检查启用状态。" answer; then
+                status=0
+                "$installed" --check-input-source || status=$?
+            fi
+        else
+            echo "请手动打开「系统设置 → 键盘 → 文字输入 → 编辑」。" >&2
+        fi
+    fi
+fi
 if (( status == 9 )); then
     echo "应用已安装，输入法仍待启用。可在添加后运行以下命令检查状态：" >&2
     echo '"$HOME/Library/Input Methods/EEVEE.app/Contents/MacOS/EEVEE" --check-input-source' >&2

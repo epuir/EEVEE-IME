@@ -1,0 +1,551 @@
+#import "EETasks.h"
+#import <dispatch/dispatch.h>
+
+namespace {
+NSString *const invalid = @"任务服务返回格式异常，请检查连接。";
+NSString *const incomplete = @"返回的任务列表不完整，请缩小范围或在原系统核对。";
+NSString *const revoked = @"查询授权已变化，已停止读取。";
+NSString *const unavailable = @"所需只读工具不可用，请重新测试连接。";
+NSString *const ambiguous = @"存在同名负责人，无法可靠区分。";
+NSString *const unknownOwner = @"无法核对部分事项的负责人，请在原系统确认。";
+constexpr NSUInteger maxBytes = 2 * 1024 * 1024;
+struct Failure { NSString *message; };
+struct Expired {};
+void checkTask(bool condition, NSString *message = invalid) {
+    if (!condition) throw Failure{message};
+}
+NSDictionary *dict(id x) { return [x isKindOfClass:NSDictionary.class] ? x : nil; }
+NSArray *array(id x) { return [x isKindOfClass:NSArray.class] ? x : nil; }
+NSString *str(id x) { return [x isKindOfClass:NSString.class] ? x : @""; }
+bool flag(id x, BOOL b) { return x == (b ? (__bridge id)kCFBooleanTrue : (__bridge id)kCFBooleanFalse); }
+NSString *value(id x) {
+    if ([x isKindOfClass:NSNumber.class] && !flag(x,YES) && !flag(x,NO)) return [x stringValue];
+    return [str(x) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+bool matches(NSString *s, NSString *pattern) {
+    return [s rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound;
+}
+id parse(NSData *data) {
+    return data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+}
+NSData *encode(id object) { return [NSJSONSerialization dataWithJSONObject:object options:0 error:nullptr]; }
+NSURL *address(NSString *url, NSString *token) {
+    checkTask(url.length <= 4096 && !matches(url,@"[\\s\\p{Cc}\\\\@]"),@"请填写完整的 HTTPS MCP 地址。");
+    NSURLComponents *parts = [NSURLComponents componentsWithString:url];
+    checkTask([parts.scheme.lowercaseString isEqual:@"https"] && parts.host.length && parts.URL &&
+            !parts.user && !parts.password && !parts.query && !parts.fragment &&
+            (!parts.port || (parts.port.integerValue > 0 && parts.port.integerValue <= 65535)),
+            @"请填写不带账号、查询参数或片段的 HTTPS MCP 地址。");
+    checkTask(token.length <= 16384 && matches(token,@"\\A[A-Za-z0-9._~+/-]+=*\\z"),@"请填写只读令牌，不含 Bearer 前缀。");
+    return parts.URL;
+}
+}
+
+// One bounded POST. The serial delegate queue signals once, including for SSE
+// servers which leave their stream open after the matching JSON-RPC reply.
+@interface EETaskReply : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic) NSInteger identifier;
+@property(nonatomic) BOOL notification;
+@property(nonatomic, strong) dispatch_semaphore_t done;
+@property(nonatomic, copy) NSString *error;
+@property(nonatomic, copy) NSDictionary *result;
+@property(nonatomic, copy) NSString *sessionID;
+@property(nonatomic) NSInteger status;
+@end
+
+@implementation EETaskReply {
+    NSMutableData *_bytes;
+    NSMutableString *_event;
+    NSUInteger _line;
+    BOOL _complete;
+}
+- (void)finish:(NSString *)error {
+    if (_complete) return;
+    _complete = YES;
+    self.error = error;
+    dispatch_semaphore_signal(self.done);
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest *))completion {
+    completion(nil);
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+    completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion {
+    BOOL trust = [challenge.protectionSpace.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust];
+    completion(trust ? NSURLSessionAuthChallengePerformDefaultHandling : NSURLSessionAuthChallengeCancelAuthenticationChallenge,nil);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response
+    completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
+    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+    self.status = http.statusCode;
+    self.sessionID = [http valueForHTTPHeaderField:@"Mcp-Session-Id"];
+    NSString *type = http.MIMEType.lowercaseString;
+    if (self.status == 401 || self.status == 403) [self finish:@"访问被拒绝，请核对只读令牌及有效期。"];
+    else if (self.status < 200 || self.status >= 300) [self finish:@"任务请求失败，请检查服务地址及权限。"];
+    else if (self.notification) [self finish:nil];
+    else if (response.expectedContentLength > (int64_t)maxBytes) [self finish:incomplete];
+    else if ([type isEqual:@"text/event-stream"]) _event = [NSMutableString string];
+    else if (![type isEqual:@"application/json"]) [self finish:invalid];
+    _bytes = [NSMutableData data];
+    completion(_complete ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+}
+- (void)consume:(NSData *)body {
+    NSDictionary *frame = dict(parse(body));
+    if (_event && frame[@"method"]) return; // Never execute server requests.
+    if (![frame[@"jsonrpc"] isEqual:@"2.0"] || frame[@"method"] || flag(frame[@"id"],YES) ||
+        ![frame[@"id"] isEqual:@(self.identifier)] || !dict(frame[@"result"])) {
+        [self finish:frame[@"error"] ? @"服务拒绝了查询，请检查只读权限及参数。" : invalid];
+        return;
+    }
+    if (frame[@"error"]) { [self finish:invalid]; return; }
+    self.result = frame[@"result"];
+    [self finish:nil];
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    if (_complete) return;
+    NSUInteger start = _bytes.length;
+    if (data.length > maxBytes-start) { [self finish:incomplete]; return; }
+    [_bytes appendData:data];
+    if (!_event) return;
+    auto p = (const uint8_t *)_bytes.bytes;
+    for (NSUInteger i=start; i<_bytes.length && !_complete; ++i) {
+        if (p[i] != '\n' && p[i] != '\r') continue;
+        if (p[i] == '\n' && i && p[i-1] == '\r') { _line = i+1; continue; }
+        NSString *line = [[NSString alloc] initWithBytes:p+_line length:i-_line encoding:NSUTF8StringEncoding];
+        _line = i+1;
+        if (!line) { [self finish:invalid]; return; }
+        if ([line hasPrefix:@"data:"]) [_event appendFormat:@"%@\n",[line substringFromIndex:5]];
+        if (!line.length && _event.length) {
+            [self consume:[_event dataUsingEncoding:NSUTF8StringEncoding]];
+            [_event setString:@""];
+        }
+    }
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (_complete) return;
+    if (error) [self finish:@"无法连接任务服务，请检查网络、证书和地址。"];
+    else if (_event) [self finish:incomplete];
+    else [self consume:_bytes];
+}
+@end
+
+// Accessed only on the main thread, including the check immediately before
+// starting each POST and after every response.
+@interface EETaskGrant : NSObject
+@property(nonatomic, copy) BOOL (^valid)(void);
+@property(nonatomic, strong) NSURLSessionTask *task;
+@property(nonatomic) BOOL cancelled;
+@end
+@implementation EETaskGrant
+@end
+
+namespace {
+bool approved(EETaskGrant *grant) {
+    return !grant.cancelled && (!grant.valid || grant.valid()) && !grant.cancelled;
+}
+struct Client {
+    NSURL *url;
+    NSString *token;
+    EETaskGrant *grant;
+    NSString *version = nil, *session = nil;
+    NSInteger sequence = 0;
+    NSMutableDictionary *tools = [NSMutableDictionary dictionary];
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC);
+
+    NSDictionary *post(NSString *method, NSDictionary *params = nil) {
+        BOOL notify = [method isEqual:@"notifications/initialized"];
+        EETaskReply *reply = [EETaskReply new];
+        reply.done = dispatch_semaphore_create(0);
+        reply.notification = notify;
+        reply.identifier = ++sequence;
+        NSMutableDictionary *body = [@{@"jsonrpc":@"2.0",@"method":method} mutableCopy];
+        if (!notify) body[@"id"] = @(sequence);
+        if (params) body[@"params"] = params;
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+        request.HTTPMethod = @"POST";
+        request.HTTPBody = encode(body);
+        checkTask(request.HTTPBody.length && request.HTTPBody.length <= 32768);
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [request setValue:@"application/json, text/event-stream" forHTTPHeaderField:@"Accept"];
+        [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+        if (version) [request setValue:version forHTTPHeaderField:@"MCP-Protocol-Version"];
+        if (session) [request setValue:session forHTTPHeaderField:@"Mcp-Session-Id"];
+        NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        config.HTTPShouldSetCookies = NO;
+        config.HTTPCookieStorage = nil;
+        config.URLCredentialStorage = nil;
+        config.URLCache = nil;
+        config.timeoutIntervalForRequest = 15;
+#ifdef EE_TASK_TESTS
+        Class fixture = NSClassFromString(@"EETaskFixture");
+        checkTask(fixture != Nil);
+        config.protocolClasses = @[fixture];
+#endif
+        NSURLSession *transport = [NSURLSession sessionWithConfiguration:config delegate:reply delegateQueue:nil];
+        NSURLSessionDataTask *task = [transport dataTaskWithRequest:request];
+        __block BOOL allowed = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            if ((allowed = approved(grant))) {
+                grant.task = task;
+                [task resume];
+            }
+        });
+        bool timeout = allowed && dispatch_semaphore_wait(reply.done,deadline) != 0;
+        [transport invalidateAndCancel];
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            grant.task = nil;
+            allowed = allowed && approved(grant);
+        });
+        checkTask(allowed,revoked);
+        checkTask(!timeout,@"任务服务连接超时。");
+        if (reply.status == 404 && session) throw Expired{};
+        checkTask(!reply.error,reply.error);
+        if ([method isEqual:@"initialize"] && reply.sessionID) {
+            checkTask(matches(reply.sessionID,@"\\A[!-~]{1,2048}\\z"));
+            session = reply.sessionID;
+        }
+        return reply.result;
+    }
+    void discover() {
+        version = session = nil;
+        [tools removeAllObjects];
+        NSDictionary *hello = post(@"initialize",@{@"protocolVersion":@"2025-11-25",@"capabilities":@{},
+            @"clientInfo":@{@"name":@"eevee-ime",@"version":@"1.0"}});
+        version = str(hello[@"protocolVersion"]);
+        checkTask(([version isEqual:@"2025-11-25"] || [version isEqual:@"2025-06-18"]) &&
+                dict(dict(hello[@"capabilities"])[@"tools"]),unavailable);
+        post(@"notifications/initialized");
+        NSMutableSet *names = [NSMutableSet set], *cursors = [NSMutableSet set];
+        NSString *cursor = nil;
+        NSUInteger bytes = 0;
+        for (;;) {
+            NSDictionary *page = post(@"tools/list",cursor ? @{@"cursor":cursor} : nil);
+            NSArray *entries = array(page[@"tools"]);
+            bytes += encode(page).length;
+            checkTask(entries && bytes <= maxBytes && names.count+entries.count <= 512);
+            for (id entry in entries) {
+                NSDictionary *tool = dict(entry);
+                NSString *name = str(tool[@"name"]);
+                checkTask(name.length && ![names containsObject:name]);
+                [names addObject:name];
+                if (![@[@"current_user",@"requirement_list",@"defect_list"] containsObject:name]) continue;
+                NSDictionary *hints = dict(tool[@"annotations"]), *schema = dict(tool[@"inputSchema"]);
+                if ((tool[@"annotations"] && !hints) || ![schema[@"type"] isEqual:@"object"] ||
+                    (hints[@"readOnlyHint"] && !flag(hints[@"readOnlyHint"],YES)) ||
+                    (hints[@"destructiveHint"] && !flag(hints[@"destructiveHint"],NO))) continue;
+                tools[name] = schema;
+            }
+            if (!page[@"nextCursor"] || page[@"nextCursor"] == NSNull.null) break;
+            cursor = str(page[@"nextCursor"]);
+            checkTask(cursor.length && cursor.length <= 4096 && ![cursors containsObject:cursor] && cursors.count<31);
+            [cursors addObject:cursor];
+        }
+    }
+    id call(NSString *name, NSDictionary *args) {
+        NSDictionary *schema = tools[name];
+        checkTask(schema,unavailable);
+        if (schema[@"required"]) checkTask(array(schema[@"required"]));
+        for (id key in schema[@"required"]) checkTask(str(key).length && args[key],@"查询需要其他参数，请在原系统核对。");
+        NSDictionary *result = post(@"tools/call",@{@"name":name,@"arguments":args});
+        checkTask(!result[@"isError"] || flag(result[@"isError"],NO),@"查询失败，请核对只读权限和参数。");
+        id data = result[@"structuredContent"];
+        if (dict(data) || array(data)) return data;
+        NSMutableArray *parts = [NSMutableArray array];
+        for (id block in array(result[@"content"])) {
+            if (![dict(block)[@"type"] isEqual:@"text"]) continue;
+            id item = parse([str(dict(block)[@"text"]) dataUsingEncoding:NSUTF8StringEncoding]);
+            checkTask(dict(item) || array(item));
+            [parts addObject:item];
+        }
+        checkTask(parts.count > 0);
+        return parts.count == 1 ? parts.firstObject : parts;
+    }
+};
+
+id field(NSDictionary *row, NSArray *keys) {
+    for (NSString *key in keys) if (row[key] && row[key] != NSNull.null) return row[key];
+    return nil;
+}
+NSString *label(id item) {
+    return dict(item) ? value(field(item,@[@"name",@"displayName",@"label",@"text",@"value",@"state"])) : value(item);
+}
+NSDictionary *identity(id obj) {
+    for (int i=0;i<6;++i) {
+        if (array(obj).count==1) { obj = [obj firstObject]; continue; }
+        id next = field(dict(obj),@[@"user",@"currentUser",@"me",@"data",@"result"]);
+        if (!dict(next) && !array(next)) break;
+        obj = next;
+    }
+    return @{@"name":dict(obj) ? value(field(obj,@[@"displayName",@"name",@"fullName",@"username",@"login"])) : str(obj),
+             @"id":value(field(dict(obj),@[@"userId",@"id",@"uid",@"accountId"]))};
+}
+NSArray *people(NSDictionary *row, BOOL req) {
+    NSString *role = req ? @"owner" : @"assignee";
+    id direct = row[role];
+    if (direct == NSNull.null && !field(row,@[[role stringByAppendingString:@"Id"],[role stringByAppendingString:@"Name"]])) return @[];
+    id raw = field(row,req ? @[@"owner",@"owners",@"assignee",@"assignees",@"responsible",@"assignedTo"] :
+                                @[@"assignee",@"assignees",@"assignedTo",@"owner"]);
+    if (array(raw)) {
+        checkTask(array(raw).count <= 50,unknownOwner);
+        NSMutableArray *result = [NSMutableArray array];
+        for (id item in raw) [result addObject:identity(item)];
+        return result;
+    }
+    NSMutableDictionary *p = [identity(raw) mutableCopy];
+    id name = field(row,req ? @[@"ownerName",@"assigneeName",@"responsibleName"] : @[@"assigneeName",@"assignedToName",@"ownerName"]);
+    id uid = field(row,req ? @[@"ownerId",@"assigneeId",@"responsibleId"] : @[@"assigneeId",@"assignedToId",@"ownerId"]);
+    if (name) p[@"name"] = value(name);
+    if (uid) p[@"id"] = value(uid);
+    return @[p];
+}
+bool option(NSDictionary *fields, NSString *key, NSString *choice) {
+    NSDictionary *s = dict(fields[key]);
+    return s && (!s[@"type"] || [s[@"type"] isEqual:@"string"]) &&
+           (!s[@"enum"] || [array(s[@"enum"]) containsObject:choice]);
+}
+NSInteger number(id x) {
+    NSString *s = value(x);
+    return matches(s,@"\\A[0-9]{1,9}\\z") ? s.integerValue : -1;
+}
+NSString *day(id x) {
+    NSString *s = value(x);
+    return matches(s,@"\\A[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:[T ]|\\z)") ?
+        [s substringToIndex:10] : @"";
+}
+
+struct Report {
+    NSDictionary *target;
+    BOOL selfOnly;
+    NSMutableArray *rows = [NSMutableArray array];
+    NSMutableSet *names = [NSMutableSet set], *hidden = [NSMutableSet set];
+    bool uncertain = false;
+
+    void add(NSDictionary *row, BOOL req, bool mine, bool open) {
+        checkTask(row,incomplete);
+        id raw = field(row,req ? @[@"currentStateName",@"currentState",@"statusName",@"status",@"state",@"stage"] :
+                                 @[@"statusName",@"status",@"state",@"stage"]);
+        for (NSString *key in @[@"done",@"completed",@"closed",@"isDone",@"isClosed",@"isCompleted",@"isTerminal",@"isArchived"])
+            if (flag(row[key],YES) || flag(dict(raw)[key],YES)) return;
+        if (field(row,@[@"closedAt",@"completedAt",@"archivedAt"])) return;
+        NSString *status = label(raw);
+        NSString *state = [status stringByReplacingOccurrencesOfString:@"[\\s_-]" withString:@""
+            options:NSRegularExpressionSearch range:NSMakeRange(0,status.length)].lowercaseString;
+        if (matches(state,@"^(closed|resolved|fixed|completed|done|archived|cancelled|canceled|rejected|duplicate|invalid|"
+                           "已?(完成|关闭|修复|解决|取消|上线|归档|作废|拒绝|废弃)|无效|重复|无需处理|无需修复|不予解决)$")) return;
+        bool keep = false;
+        for (NSDictionary *owner in people(row,req)) {
+            NSString *uid = owner[@"id"], *name = owner[@"name"];
+            [hidden addObjectsFromArray:@[uid,name]];
+            if (name.length && [name isEqual:target[@"name"]] && uid.length) [names addObject:uid];
+            if (uid.length && str(target[@"id"]).length) {
+                keep |= [uid isEqual:target[@"id"]];
+            } else if (name.length && str(target[@"name"]).length) {
+                if ([name isEqual:target[@"name"]]) { keep = true; uncertain = true; }
+            } else { checkTask(mine,unknownOwner); keep = true; }
+        }
+        if (!keep) return;
+        checkTask(open || flag(row[@"isDone"],NO) ||
+            matches(state,@"^(open|active|new|pending|assigned|inprogress|todo|reopened|backlog|doing|testing|"
+                          "未(开始|完成|关闭|解决|处理)|待(办|处理|完成|确认|排期|开发|修复|解决|测试|验证|验收|上线|评审|跟进)|"
+                          "(进行|处理|开发|评审|测试|验证|修复|验收|设计|联调)中|新建|已(分配|确认|激活|重开)|重新打开)$"),
+            @"部分事项的完成状态不明确，请在原系统核对。");
+        checkTask(rows.count<200,@"符合条件的事项过多，请分开查询需求和 Bug。");
+        [rows addObject:@{@"类型":req ? @"需求" : @"Bug", @"编号":value(field(row,@[@"displayId",@"number"])),
+            @"标题":str(field(row,@[@"title",@"summary",@"subject",@"name"])), @"状态":status,
+            @"优先级":label(field(row,@[@"priorityName",@"priority",@"severity"])),
+            @"开始日期":day(field(row,@[@"startAt",@"startDate",@"startTime"])),
+            @"截止日期":day(field(row,@[@"dueAt",@"dueDate",@"deadline",@"endAt",@"endDate"]))}];
+    }
+    void load(Client &client, BOOL req) {
+        NSString *tool = req ? @"requirement_list" : @"defect_list";
+        NSDictionary *schema = client.tools[tool], *fields = dict(schema[@"properties"]);
+        NSMutableDictionary *args = [NSMutableDictionary dictionary];
+        NSString *role = req ? @"owned" : @"assigned", *key = req ? @"ownerId" : @"assigneeId";
+        bool open = option(fields,@"scope",@"open"), mine = selfOnly && option(fields,@"mine",role);
+        if (open) args[@"scope"] = @"open";
+        if (req && option(fields,@"view",@"all")) args[@"view"] = @"all";
+        if (mine) args[@"mine"] = role;
+        else if (selfOnly && str(target[@"id"]).length) {
+            NSString *type = str(dict(fields[key])[@"type"]);
+            if ([type isEqual:@"string"]) args[key] = target[@"id"];
+            if ([type isEqual:@"array"]) args[key] = @[target[@"id"]];
+        }
+        NSInteger limit = -1, count = 0;
+        if (dict(fields[@"limit"])) {
+            NSInteger top = number(dict(fields[@"limit"])[@"maximum"]);
+            limit = top>0 ? MIN(top,200) : 100;
+            args[@"limit"] = @(limit);
+        }
+        NSMutableSet *cursors = [NSMutableSet set], *ids = [NSMutableSet set];
+        for (int page=0;page<20;page++) @autoreleasepool {
+            id obj = client.call(tool,args);
+            NSMutableDictionary *meta = [NSMutableDictionary dictionary];
+            for (int i=0;i<6 && dict(obj);++i) {
+                [meta addEntriesFromDictionary:obj];
+                NSDictionary *info = dict(field(obj,@[@"pagination",@"pageInfo",@"page"]));
+                if (info) [meta addEntriesFromDictionary:info];
+                obj = field(obj,@[req ? @"requirements" : @"defects",@"items",@"rows",@"records",@"list",@"results",@"nodes",@"data",@"result"]);
+            }
+            NSArray *items = array(obj);
+            count += items.count;
+            checkTask(items && count<=2000,incomplete);
+            for (id item in items) {
+                NSString *uid = value(field(dict(item),@[@"id",@"requirementId",@"defectId"]));
+                if (uid.length) [hidden addObject:uid];
+                else uid = value(dict(item)[@"displayId"]);
+                if (uid.length) { checkTask(![ids containsObject:uid],incomplete); [ids addObject:uid]; }
+                add(dict(item),req,mine,open);
+            }
+            id next = field(meta,@[@"nextCursor",@"nextPageCursor",@"next_cursor"]);
+            id more = field(meta,@[@"hasMore",@"hasNextPage",@"hasNext",@"truncated"]);
+            NSInteger total = number(field(meta,@[@"total",@"totalCount"]));
+            if (!next || [next isEqual:@""]) {
+                NSInteger hint = number(field(meta,@[@"pageSize",@"limit"]));
+                if (hint<=0) hint = limit;
+                bool ended = flag(more,NO) || total==count || meta[@"nextCursor"] || meta[@"next_cursor"];
+                checkTask(!flag(more,YES) && (total<0 || total==count) && !field(meta,@[@"nextPage",@"nextPageToken"]) &&
+                    (ended || (hint>0 ? (NSInteger)items.count<hint : !field(fields,@[@"cursor",@"page",@"pageNumber",@"offset",@"pageSize"]))),incomplete);
+                return;
+            }
+            checkTask(str(next).length && str(next).length<=4096 && dict(fields[@"cursor"]) && items.count &&
+                    ![cursors containsObject:next] && !flag(more,NO),incomplete);
+            [cursors addObject:next];
+            args[@"cursor"] = next;
+        }
+        throw Failure{incomplete};
+    }
+
+    // Produce exactly six presentation fields. Never serialize raw records,
+    // names, IDs, descriptions, tool metadata, endpoints or credentials.
+    NSArray *render(BOOL req, BOOL bugs, NSString *token) {
+        checkTask(names.count<=1 || (selfOnly && !uncertain),ambiguous);
+        if (selfOnly && uncertain && str(target[@"id"]).length && names.count)
+            checkTask([names containsObject:target[@"id"]],ambiguous);
+        if (!rows.count) return @[@"本次返回的列表中未找到符合条件的未完成事项。",@""];
+        [hidden addObjectsFromArray:target.allValues];
+        NSRegularExpression *sensitive = [NSRegularExpression regularExpressionWithPattern:
+            @"(?:[a-z][a-z0-9+.-]{0,24}://|//|www\\.|mailto:|[a-z]:\\\\|\\\\\\\\)[^\\s<>，。；]+|"
+             "[a-z0-9._%+-]*@[^\\s，。；]+|(?:[a-z0-9-]{1,64}\\.)+[a-z]{2,24}\\b[^\\s，。；]*|(?:\\d{1,3}\\.){3}\\d{1,3}|"
+             "Bearer\\s+\\S+|(?:token|secret|password|api[_-]?key)\\s*[:=]\\s*\\S+|[A-Za-z0-9_=-]{24,}|[0-9]{11,}|<[^<>]*>|[\\p{Cc}\\p{Cf}]"
+            options:NSRegularExpressionCaseInsensitive error:nullptr];
+        checkTask(sensitive);
+        auto clean = [&](NSString *s, NSUInteger size) -> NSString * {
+            checkTask(![s containsString:token] && s.length<=4096,@"返回字段可能含敏感信息，已停止处理。");
+            s = [sensitive stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0,s.length) withTemplate:@" "];
+            for (NSString *word in hidden) if (word.length>=2 && [s containsString:word])
+                s = [s stringByReplacingOccurrencesOfString:word withString:@"…"];
+            s = value(s);
+            return s.length<=size ? s : [[s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:size].location] stringByAppendingString:@"…"];
+        };
+        NSMutableDictionary *output = [NSMutableDictionary dictionary];
+        NSMutableArray *lines = [NSMutableArray array];
+        for (NSString *kind in @[@"需求",@"Bug"]) {
+            if ([kind isEqual:@"需求"] ? !req : !bugs) continue;
+            NSMutableArray *cells = [NSMutableArray array], *summary = [NSMutableArray array];
+            for (NSDictionary *row in rows) if ([row[@"类型"] isEqual:kind]) {
+                NSMutableDictionary *cell = [NSMutableDictionary dictionary];
+                NSMutableArray *parts = [NSMutableArray array];
+                for (NSString *key in @[@"编号",@"标题",@"状态",@"优先级",@"开始日期",@"截止日期"]) {
+                    NSString *s = row[key], *prefix = @"";
+                    if ([key isEqual:@"编号"]) {
+                        if (!matches(s,@"\\A(?:[A-Za-z]{1,8}[-_]?)?[0-9]{1,10}\\z")) continue;
+                        prefix = @"#";
+                    } else if ([key isEqual:@"开始日期"]) prefix = @"开始 ";
+                    else if ([key isEqual:@"截止日期"]) prefix = @"截止 ";
+                    else {
+                        BOOL title = [key isEqual:@"标题"];
+                        s = clean(s,title ? 128 : 24);
+                        if (title && !s.length) s = @"未命名";
+                    }
+                    if (s.length) { cell[key] = s; [parts addObject:[prefix stringByAppendingString:s]]; }
+                }
+                [cells addObject:cell];
+                [summary addObject:[@"• " stringByAppendingString:[parts componentsJoinedByString:@" · "]]];
+            }
+            output[kind] = cells;
+            [lines addObject:[NSString stringWithFormat:@"未完成%@ %lu 项",kind,(unsigned long)cells.count]];
+            [lines addObjectsFromArray:summary];
+        }
+        NSString *json = [[NSString alloc] initWithData:encode(output) encoding:NSUTF8StringEncoding];
+        checkTask(json.length && json.length<=24000 && ![json containsString:token],@"请分开查询需求和 Bug，或在原系统中查看。");
+        return @[[lines componentsJoinedByString:@"\n"],json];
+    }
+};
+
+NSArray *perform(NSString *url, NSString *token, EETaskGrant *grant, NSString *name, BOOL requirements, BOOL bugs) {
+    Client client{address(url,token),token,grant};
+    for (int attempt=0;;++attempt) {
+        try {
+            client.discover();
+            if (!name) {
+                checkTask(client.tools[@"requirement_list"] || client.tools[@"defect_list"],unavailable);
+                return @[[client.tools.allKeys sortedArrayUsingSelector:@selector(compare:)],@""];
+            }
+            checkTask((requirements || bugs) && (!requirements || client.tools[@"requirement_list"]) &&
+                    (!bugs || client.tools[@"defect_list"]),unavailable);
+            BOOL mine = !name.length;
+            NSDictionary *owner = mine ? identity(client.call(@"current_user",@{})) : @{@"name":value(name),@"id":@""};
+            checkTask(str(owner[@"name"]).length || str(owner[@"id"]).length,@"无法识别查询对象，请明确指定负责人。");
+            Report report{owner,mine};
+            if (requirements) report.load(client,YES);
+            if (bugs) report.load(client,NO);
+            return report.render(requirements,bugs,token);
+        } catch (const Expired &) {
+            checkTask(!attempt,@"任务会话已过期，请重新查询。");
+        }
+    }
+}
+}
+
+@implementation EETasks {
+    NSString *_url, *_token;
+    EETaskGrant *_grant;
+}
+- (instancetype)initWithEndpoint:(NSString *)url token:(NSString *)token {
+    if ((self = [super init])) { _url = [url copy]; _token = [token copy]; }
+    return self;
+}
+- (void)cancel {
+    _grant.cancelled = YES;
+    [_grant.task cancel];
+    _grant.valid = nil;
+    _grant = nil;
+}
+- (void)dealloc { [self cancel]; }
+- (void)run:(NSString *)name requirements:(BOOL)requirements bugs:(BOOL)bugs valid:(BOOL (^)(void))valid
+    finish:(void (^)(NSArray *, NSString *))finish {
+    [self cancel];
+    EETaskGrant *grant = [EETaskGrant new];
+    grant.valid = valid;
+    _grant = grant;
+    NSString *url = _url, *token = _token, *person = [name copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            NSArray *result = nil;
+            NSString *error = @"";
+            try { result = perform(url,token,grant,person,requirements,bugs); }
+            catch (const Failure &failure) { error = failure.message; }
+            catch (...) { error = invalid; }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                BOOL ok = approved(grant);
+                grant.valid = nil;
+                if (!grant.cancelled) finish(ok ? result : nil,ok ? error : revoked);
+            });
+        }
+    });
+}
+- (void)discover:(void (^)(NSArray<NSString *> *, NSString *))completion {
+    [self run:nil requirements:NO bugs:NO valid:nil finish:^(NSArray *result, NSString *error) {
+        completion(result.firstObject ?: @[],error);
+    }];
+}
+- (void)queryPerson:(NSString *)name requirements:(BOOL)requirements bugs:(BOOL)bugs
+              valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
+    [self run:name ?: @"" requirements:requirements bugs:bugs valid:valid ?: ^BOOL{ return NO; }
+       finish:^(NSArray *result, NSString *error) {
+        completion(result.firstObject ?: error,result.lastObject ?: @"");
+    }];
+}
+@end

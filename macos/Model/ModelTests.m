@@ -26,6 +26,18 @@ static void sendJSON(NSDictionary *frame) {
     fflush(stdout);
 }
 
+static NSData *fixtureJPEG(void) {
+    const unsigned char bytes[] = {0xff, 0xd8, 0xff, 0xd9};
+    return [NSData dataWithBytes:bytes length:sizeof(bytes)];
+}
+
+static void checkImage(id value) {
+    NSString *prefix = @"data:image/jpeg;base64,";
+    CHECK([value isKindOfClass:NSString.class] && [value hasPrefix:prefix]);
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:[value substringFromIndex:prefix.length] options:0];
+    CHECK([data isEqual:fixtureJPEG()]);
+}
+
 static int fakeServer(void) {
     NSArray *args = NSProcessInfo.processInfo.arguments;
     CHECK([args containsObject:@"features.shell_tool=false"]);
@@ -45,19 +57,29 @@ static int fakeServer(void) {
     CHECK([options[@"dynamicTools"] isEqual:@[]] && [options[@"environments"] isEqual:@[]]);
     CHECK([options[@"sandbox"] isEqual:@"read-only"] && [options[@"approvalPolicy"] isEqual:@"never"]);
     CHECK(![options.description containsString:@"离线请求"]);
+    NSString *rules = options[@"baseInstructions"];
+    BOOL chat = [rules hasPrefix:@"离线规则"];
+    CHECK(chat || [rules containsString:@"choices"]);
     CHECK([NSFileManager.defaultManager contentsOfDirectoryAtPath:@"." error:nil].count == 0);
     sendJSON(@{@"id":@4, @"result":@{@"modelProvider":@"openai", @"approvalPolicy":@"never",
         @"thread":@{@"id":@"a", @"ephemeral":@YES}, @"sandbox":@{@"type":@"readOnly"},
         @"isolatedDynamicTools":@YES, @"instructionSources":@[]}});
     NSDictionary *turn = readRequest(@"turn/start");
-    CHECK([turn[@"threadId"] isEqual:@"a"] && [turn[@"input"] count] == 1);
+    CHECK([turn[@"threadId"] isEqual:@"a"] && [turn[@"input"][0][@"type"] isEqual:@"text"]);
     NSString *text = turn[@"input"][0][@"text"];
     BOOL retry = [text hasPrefix:@"请严格"];
     if (retry) text = [text substringFromIndex:[text rangeOfString:@"\n"].location+1];
-    NSDictionary *req = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    CHECK(req.count == 2 && [req[@"application"] isEqual:@"模拟客户端"]);
-    NSString *prompt = req[@"request"];
+    NSString *prompt = text;
+    if (!chat) {
+        NSDictionary *req = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        CHECK(req.count == 2 && [req[@"application"] isEqual:@"模拟客户端"]);
+        prompt = req[@"request"];
+    } else CHECK(!retry);
     CHECK([prompt hasPrefix:@"离线请求"]);
+    if ([prompt containsString:@"带图"]) {
+        CHECK([turn[@"input"] count] == 2 && [turn[@"input"][1][@"type"] isEqual:@"image"]);
+        checkImage(turn[@"input"][1][@"url"]);
+    } else CHECK([turn[@"input"] count] == 1);
     sendJSON(@{@"id":@5, @"result":@{@"turn":@{@"id":@"b"}}});
     if ([prompt hasSuffix:@"挂起"]) {
         sleep(20); return 0;
@@ -67,6 +89,7 @@ static int fakeServer(void) {
         return 0;
     }
     NSString *answer = @"~~~json\n{\"choices\":[\" 甲 \",\"乙\",\"甲\",3,null,\"x\\ny\",\"丙\",\"丁\",\"戊\",\"己\"]}\n~~~";
+    if (chat) answer = [prompt hasSuffix:@"空白"] ? @"  " : @"第一行\n第二行";
     if ([prompt hasSuffix:@"修复"] && !retry) answer = @"[malformed";
     if ([prompt hasSuffix:@"失败"]) answer = @"{\"choices\":[\"a\\nb\"]}";
     sendJSON(@{@"method":@"item/completed", @"params":@{@"threadId":@"a", @"turnId":@"b",
@@ -77,6 +100,13 @@ static int fakeServer(void) {
     sendJSON(@{@"method":@"turn/completed", @"params":@{@"threadId":@"a",
         @"turn":@{@"id":@"b", @"status":status}}});
     return 0;
+}
+
+static void waitFor(BOOL (^done)(void)) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:8];
+    while (!done() && end.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    CHECK(done());
 }
 
 static void checkAnswer(EEModel *model, NSString *prompt, BOOL success) {
@@ -91,10 +121,92 @@ static void checkAnswer(EEModel *model, NSString *prompt, BOOL success) {
         }
         complete = YES;
     }];
-    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:8];
-    while (!complete && end.timeIntervalSinceNow > 0)
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-    CHECK(complete);
+    waitFor(^BOOL{ return complete; });
+}
+
+static void checkChat(EEModel *model, NSString *prompt, NSData *jpeg, BOOL success) {
+    __block BOOL complete = NO;
+    [model chat:prompt instructions:@"离线规则" jpeg:jpeg valid:^BOOL{
+        CHECK(NSThread.isMainThread); return YES;
+    } completion:^(NSString *reply, NSString *message) {
+        CHECK(!complete && NSThread.isMainThread);
+        if (success) CHECK([reply isEqual:@"第一行\n第二行"] && !message.length);
+        else CHECK(!reply.length && message.length);
+        complete = YES;
+    }];
+    waitFor(^BOOL{ return complete; });
+}
+
+static void checkImageChoices(EEModel *model) {
+    __block BOOL complete = NO;
+    [model answer:@"离线请求带图修复" application:@"模拟客户端" jpeg:fixtureJPEG() valid:^BOOL{
+        CHECK(NSThread.isMainThread); return YES;
+    } completion:^(NSArray *choices, NSString *message) {
+        CHECK(!complete && [choices.firstObject isEqual:@"甲"] && !message.length);
+        complete = YES;
+    }];
+    waitFor(^BOOL{ return complete; });
+}
+
+static void checkGuards(EEModel *model) {
+    __block int checks = 0;
+    __block BOOL complete = NO;
+    [model chat:@"离线请求带图" instructions:@"离线规则" jpeg:fixtureJPEG() valid:^BOOL{
+        CHECK(NSThread.isMainThread);
+        return ++checks < 3; // Revoke just before turn/start.
+    } completion:^(NSString *reply, NSString *message) {
+        CHECK(!complete && !reply.length && [message containsString:@"授权"]);
+        complete = YES;
+    }];
+    waitFor(^BOOL{ return complete; });
+    CHECK(checks == 3);
+
+    complete = NO;
+    [EEModel testAPI:^NSData *(NSURLRequest *request) { (void)request; CHECK(NO); return [NSData data]; }];
+    [model chat:@"离线请求" instructions:@"离线规则" jpeg:nil valid:^BOOL{ return YES; }
+        completion:^(NSString *reply, NSString *message) {
+            CHECK(!complete && !reply.length && [message containsString:@"变化"]);
+            complete = YES;
+        }];
+    [EEModel testAPI:nil]; // Before the queued key lookup returns to the main thread.
+    waitFor(^BOOL{ return complete; });
+}
+
+static void checkAPI(EEModel *model) {
+    __block int calls = 0;
+    [EEModel testAPI:^NSData *(NSURLRequest *request) {
+        CHECK([request.HTTPMethod isEqual:@"POST"]);
+        CHECK([[request valueForHTTPHeaderField:@"Authorization"] isEqual:@"Bearer offline-key"]);
+        CHECK([request.URL.host isEqual:@"offline.example.invalid"]);
+        NSDictionary *body = [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
+        CHECK([body[@"model"] isEqual:@"offline-model"] && body.count == 2);
+        NSArray *messages = body[@"messages"];
+        CHECK(messages.count == 2 && [messages[0][@"role"] isEqual:@"system"] && [messages[1][@"role"] isEqual:@"user"]);
+        id user = messages[1][@"content"];
+        BOOL chat = [messages[0][@"content"] hasPrefix:@"离线规则"];
+        if (++calls == 1) CHECK(chat && [user isEqual:@"离线请求"]);
+        else {
+            CHECK([user count] == 2 && [user[0][@"type"] isEqual:@"text"] && [user[0][@"text"] containsString:@"带图"]);
+            CHECK([user[1][@"type"] isEqual:@"image_url"]);
+            checkImage(user[1][@"image_url"][@"url"]);
+        }
+        NSString *text = chat ? @" 第一行\n第二行 " : @"{\"choices\":[\"甲\"]}";
+        return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[
+            @{@"finish_reason":@"stop", @"message":@{@"content":text, @"tool_calls":NSNull.null}}]} options:0 error:nil];
+    }];
+    checkChat(model, @"离线请求", nil, YES);
+    checkChat(model, @"离线请求带图", fixtureJPEG(), YES);
+    checkImageChoices(model);
+    checkChat(model, @"离线请求带图", [NSData data], NO);
+    checkChat(model, @"离线请求带图", [NSMutableData dataWithLength:2 * 1024 * 1024 + 1], NO);
+    CHECK(calls == 3);
+    [EEModel testAPI:^NSData *(NSURLRequest *request) {
+        (void)request;
+        return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[
+            @{@"finish_reason":@"stop", @"message":@{@"content":@"不应显示", @"tool_calls":@[@{}]}}]} options:0 error:nil];
+    }];
+    checkChat(model, @"离线请求", nil, NO);
+    [EEModel testAPI:nil];
 }
 
 int main(int argc, char **argv) {
@@ -114,6 +226,14 @@ int main(int argc, char **argv) {
         checkAnswer(model, @"离线请求失败", NO);
         checkAnswer(model, @"离线请求截断", NO);
         checkAnswer(model, @"离线请求工具", NO);
+        checkImageChoices(model);
+        checkChat(model, @"离线请求", nil, YES);
+        checkChat(model, @"离线请求带图", fixtureJPEG(), YES);
+        checkChat(model, @"离线请求空白", nil, NO);
+        checkChat(model, @"离线请求截断", nil, NO);
+        checkChat(model, @"离线请求工具", nil, NO);
+        checkGuards(model);
+        checkAPI(model);
         puts("EEModel offline tests passed");
     }
     return 0;
