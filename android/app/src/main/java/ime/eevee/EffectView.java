@@ -10,9 +10,11 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
 
 import java.util.Random;
 
@@ -35,6 +37,10 @@ public final class EffectView extends View {
     }
 
     private final int mode;
+    private final boolean overlay;
+    private final float trayScale;
+    private final Runnable nextFrame = this::invalidate;
+    private int insetLeft, insetTop, insetRight, insetBottom;
     private final Random random = new Random(873100);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path shape = new Path();
@@ -54,13 +60,26 @@ public final class EffectView extends View {
     private boolean paused, visible, dragging;
 
     public EffectView(Context context, int effectIndex) {
+        this(context, effectIndex, false);
+    }
+
+    public EffectView(Context context, int effectIndex, boolean overlay) {
         super(context);
+        this.overlay = overlay;
+        trayScale = overlay ? .68f : 1;
         if (effectIndex < RAIN || effectIndex > SNOW) throw new IllegalArgumentException("effectIndex");
         mode = effectIndex;
         // Reserve the maximum once. Slider changes never rebuild a scene or allocate particles.
-        weather = pool(mode == RAIN ? 220 : mode == SNOW ? 296 : 0);
+        int maxWeather = mode == RAIN ? 220 : mode == SNOW ? 296 : 0;
+        weather = pool(overlay ? maxWeather * 3 / 4 : maxWeather);
         weatherCount = weather.length / 2;
         sparks = pool(mode == STARS ? 600 : mode == LIGHT ? 0 : 116);
+        if (overlay) {
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            setFocusable(false);
+            setClickable(false);
+            return;
+        }
         setClickable(true);
         setFocusable(true);
         setContentDescription(switch (mode) {
@@ -85,7 +104,10 @@ public final class EffectView extends View {
 
     public void setPaused(boolean value) {
         paused = value;
-        if (paused) release();
+        if (paused) {
+            removeCallbacks(nextFrame);
+            release();
+        }
         frameTime = 0;
         invalidate();
     }
@@ -112,36 +134,82 @@ public final class EffectView extends View {
         visible = isVisible;
         frameTime = 0;
         if (isVisible) invalidate();
-        else release();
+        else {
+            removeCallbacks(nextFrame);
+            release();
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
         visible = false;
         frameTime = 0;
+        removeCallbacks(nextFrame);
         release();
         super.onDetachedFromWindow();
     }
 
+    @SuppressWarnings("deprecation") // Android 8–10 expose only the legacy system-window accessors.
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (!overlay) return super.onApplyWindowInsets(insets);
+        int left, top, right, bottom;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            left = bars.left;
+            top = bars.top;
+            right = bars.right;
+            bottom = bars.bottom;
+        } else {
+            left = insets.getSystemWindowInsetLeft();
+            top = insets.getSystemWindowInsetTop();
+            right = insets.getSystemWindowInsetRight();
+            bottom = insets.getSystemWindowInsetBottom();
+        }
+        if (left != insetLeft || top != insetTop || right != insetRight || bottom != insetBottom) {
+            insetLeft = left;
+            insetTop = top;
+            insetRight = right;
+            insetBottom = bottom;
+            resize(getWidth(), getHeight());
+            invalidate();
+        }
+        return insets;
+    }
+
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
-        if (width == 0 || height == 0) {
+        resize(width, height);
+    }
+
+    private void resize(int width, int height) {
+        width -= insetLeft + insetRight;
+        height -= insetTop + insetBottom;
+        if (width <= 0 || height <= 0) {
             sky = null;
+            scale = 0;
             return;
         }
         scale = Math.max(Math.min(width / 320f, height / 200f), Math.max(width, height) / 1280f);
         w = width / scale;
         h = height / scale;
         viewport.set(0, 0, w, h);
-        sky = EffectLandscape.create(mode, w, h, scale);
+        sky = overlay ? null : EffectLandscape.create(mode, w, h, scale);
         x = aimX = w * (mode == LIGHT ? .39f : .5f);
         y = aimY = h * (mode == RAIN ? .8f : mode == LIGHT ? .55f : .4f);
+        if (overlay) {
+            floatAt(seconds);
+            x = aimX;
+            y = aimY;
+        }
         for (Dot dot : weather) {
             reset(dot);
             dot.y = random.nextFloat() * h;
         }
         for (Dot dot : sparks) dot.life = 0;
         for (int i = 0; i < depth.length; ++i) {
-            depth[i] = h * (.15f + .028f * sin(i * .13f)) + random.nextFloat() * 1.8f;
+            depth[i] = overlay
+                    ? snowLimit() * (.64f + .14f * sin(i * .2f) + .1f * random.nextFloat())
+                    : h * (.15f + .028f * sin(i * .13f)) + random.nextFloat() * 1.8f;
         }
         water = .28f;
         if (mode == STARS) {
@@ -160,7 +228,7 @@ public final class EffectView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (sky == null) return;
+        if (scale == 0) return;
         if (visible && !paused) {
             long now = getDrawingTime();
             float dt = frameTime == 0 ? 0 : clamp((now - frameTime) * .001f, 0, .05f) * speed;
@@ -171,15 +239,28 @@ public final class EffectView extends View {
                 advance(step);
                 dt -= step;
             }
-            postInvalidateOnAnimation();
+            if (overlay) {
+                // Cap the passive window near 30 fps. At most one frame request survives a slider update.
+                removeCallbacks(nextFrame);
+                postOnAnimationDelayed(nextFrame, 26);
+            } else {
+                postInvalidateOnAnimation();
+            }
         }
         int saved = canvas.save();
+        if (overlay) {
+            canvas.clipRect(insetLeft, insetTop, getWidth() - insetRight, getHeight() - insetBottom);
+            canvas.translate(insetLeft, insetTop);
+        }
         canvas.scale(scale, scale);
         paint.setColor(0xffffffff);
-        canvas.drawBitmap(sky, null, viewport, paint);
+        if (sky != null) canvas.drawBitmap(sky, null, viewport, paint);
         switch (mode) {
             case RAIN -> drawRain(canvas);
-            case LIGHT -> drawLantern(canvas);
+            case LIGHT -> {
+                if (overlay) drawFireflies(canvas);
+                else drawLantern(canvas);
+            }
             case STARS -> glow(canvas, x, y, 22, 133);
             case SNOW -> drawSnow(canvas);
         }
@@ -207,7 +288,9 @@ public final class EffectView extends View {
     private void advance(float dt) {
         seconds += dt;
         quiet += dt;
-        if (mode == STARS && !dragging && quiet > 1) {
+        if (overlay) {
+            floatAt(seconds);
+        } else if (mode == STARS && !dragging && quiet > 1) {
             aimX = w * (.5f + .34f * sin(seconds * .96f));
             aimY = h * (.44f + .19f * sin(seconds * 1.92f));
         }
@@ -230,6 +313,15 @@ public final class EffectView extends View {
             }
         } else if (mode == SNOW) {
             flakes(dt);
+            // A passing gust clears a narrow moving strip, allowing a new bank to form between sweeps.
+            if (overlay) {
+                float phase = seconds % 12 / 4.5f;
+                if (phase < 1) {
+                    float progress = phase * phase * (3 - 2 * phase);
+                    if (wind < 0) progress = 1 - progress;
+                    sweep(progress * (w + 48) - 24, h);
+                }
+            }
         } else {
             drops(dt);
         }
@@ -243,11 +335,56 @@ public final class EffectView extends View {
         }
     }
 
+    // Bounded, incommensurate paths keep the moving subjects away from system bars and screen edges.
+    private void floatAt(float t) {
+        switch (mode) {
+            case RAIN -> {
+                aimX = w * (.5f + .31f * sin(t * .59f));
+                aimY = h * (.81f + .038f * sin(t * .83f));
+            }
+            case LIGHT -> {
+                aimX = w * (.49f + .29f * sin(t * .43f) + .048f * sin(t * .91f));
+                aimY = h * (.46f + .23f * sin(t * .31f + .45f));
+            }
+            case STARS -> {
+                aimX = w * (.5f + .32f * sin(t * .61f));
+                aimY = h * (.44f + .17f * sin(t * .87f) + .06f * sin(t * .43f));
+            }
+        }
+    }
+
+    private void drawFireflies(Canvas c) {
+        float reach = (float) Math.sqrt(intensity);
+        float pulse = sin(seconds * 2.3f);
+        glow(c, x, y, (52 + pulse * 4) * reach, Math.round(135 * reach));
+        glow(c, x, y, (16 - pulse) * reach, Math.round(175 * reach));
+        circle(c, x, y, 4.2f + .35f * pulse, 0xffeaa244);
+        circle(c, x - .4f, y - .4f, 3.2f + .3f * pulse, 0xfffff6cf);
+        for (int i = 0; i < 22; i++) {
+            float phase = i * 2.4f + seconds * (.32f + .05f * (i % 6));
+            float orbit = 13 + i * 2.1f;
+            float sx = x + orbit * sin(phase);
+            float sy = y + .7f * orbit * sin(phase + 1.57f) + 5 * sin(phase * 2.1f);
+            float shine = .64f + .36f * sin(phase * 3.7f);
+            float size = (.55f + shine) * reach;
+            glow(c, sx, sy, size * 5, (int) (shine * 166));
+            circle(c, sx, sy, size, 0xffffbd50);
+            if (i % 4 == 0) {
+                paint.setStrokeWidth(size * .65f);
+                paint.setColor(0xffffdc8b);
+                c.drawLine(sx - 2 * size, sy, sx + 2 * size, sy, paint);
+                c.drawLine(sx, sy - 3 * size, sx, sy + 3 * size, paint);
+            }
+            circle(c, sx, sy, .64f * size, 0xfffffbe6);
+        }
+    }
+
     private void reset(Dot dot) {
         dot.x = random.nextFloat() * w;
         dot.y = -random.nextFloat() * 12;
         dot.radius = .45f + random.nextFloat() * (mode == SNOW ? 1.55f : .85f);
         dot.vy = (mode == SNOW ? 9 : 111) * (1 + dot.radius) * h / 200f;
+        if (overlay) dot.vy *= mode == RAIN ? .63f : .8f;
         dot.vx = random.nextFloat() * 6 - 3;
     }
 
@@ -273,8 +410,8 @@ public final class EffectView extends View {
             float prev = dot.y;
             dot.x = (dot.x + wind * dot.vy * .92f * dt + w) % w;
             dot.y += dot.vy * dt;
-            float level = y - water * 9;
-            if (prev <= level && dot.y >= level && Math.abs(dot.x - x) < 44) {
+            float level = y - water * 9 * trayScale;
+            if (prev <= level && dot.y >= level && Math.abs(dot.x - x) < 44 * trayScale) {
                 water = Math.min(1, water + .012f * dot.radius);
                 wave = 1;
                 for (int i = 0; i < 3; i++) {
@@ -282,7 +419,7 @@ public final class EffectView extends View {
                 }
                 if (water >= 1) {
                     float side = random.nextBoolean() ? -1 : 1;
-                    spark(x + side * 46, y - 7, side * 18, -7, 0xff68d9fc);
+                    spark(x + side * 46 * trayScale, y - 7 * trayScale, side * 18, -7, 0xff68d9fc);
                 }
                 reset(dot);
             } else if (dot.y >= h) {
@@ -294,10 +431,13 @@ public final class EffectView extends View {
     private void drawRain(Canvas c) {
         for (int k = 0; k < weatherCount; ++k) {
             Dot dot = weather[k];
-            paint.setColor(dot.radius > .95f ? 0xb8b9e5ff : 0x73a8cbef);
-            paint.setStrokeWidth(dot.radius * .7f);
+            paint.setColor(overlay ? (dot.radius > .95f ? 0xef55b5ef : 0xc06eacde)
+                    : (dot.radius > .95f ? 0xb8b9e5ff : 0x73a8cbef));
+            paint.setStrokeWidth(dot.radius * (overlay ? 1.1f : .7f));
             c.drawLine(dot.x, dot.y, dot.x - wind * .92f * 7 * dot.radius, dot.y - 7 * dot.radius, paint);
         }
+        int saved = c.save();
+        if (overlay) c.scale(trayScale, trayScale, x, y);
         rect(c, x - 46, y + 3, x + 46, y + 10, 3, 0x55101b32);
         rect(c, x - 46, y - 10, x + 46, y + 3, 2, 0x9124415c);
         shape.rewind();
@@ -317,6 +457,7 @@ public final class EffectView extends View {
         rect(c, x - 51, y, x + 51, y + 7, 2, 0xffa25e3c);
         rect(c, x - 51, y, x + 51, y + 3, 2, 0xffffc67f);
         rect(c, x - 8, y + 3, x + 8, y + 5, 1, 0xfff1ad73);
+        c.restoreToCount(saved);
     }
 
     private void drawLantern(Canvas c) {
@@ -367,6 +508,10 @@ public final class EffectView extends View {
         }
     }
 
+    private float snowLimit() {
+        return overlay ? Math.min(11, h * .04f) : .235f * h;
+    }
+
     private void flakes(float dt) {
         for (int k = 0; k < weatherCount; ++k) {
             Dot dot = weather[k];
@@ -375,7 +520,7 @@ public final class EffectView extends View {
             dot.y += dot.vy * dt;
             int slot = Math.min(depth.length - 1, (int) (dot.x / w * depth.length));
             if (dot.y >= h - depth[slot]) {
-                depth[slot] = Math.min(.235f * h, depth[slot] + dot.radius * 2.6f);
+                depth[slot] = Math.min(snowLimit(), depth[slot] + dot.radius * 2.6f);
                 reset(dot);
             }
         }
@@ -408,6 +553,7 @@ public final class EffectView extends View {
                 paint.setColor(0x74cde4ff);
                 c.drawLine(dot.x, dot.y, dot.x - wind * 6, dot.y - 3 * Math.abs(wind), paint);
             }
+            if (overlay) circle(c, dot.x, dot.y, dot.radius + .48f, 0xb25792c8);
             circle(c, dot.x, dot.y, dot.radius, dot.radius < 1.25f ? 0x9edceeff : 0xfff3f6ff);
         }
         for (int layer = 0; layer < 2; layer++) {
@@ -418,7 +564,8 @@ public final class EffectView extends View {
                 shape.lineTo(w * i / (depth.length - 1), h - depth[i] + offset);
             }
             shape.lineTo(w, h);
-            paint.setColor(layer == 0 ? 0xfff4f8ff : 0xffccdffa);
+            paint.setColor(overlay ? (layer == 0 ? 0xc6d5edff : 0x9a83b4db)
+                    : (layer == 0 ? 0xfff4f8ff : 0xffccdffa));
             c.drawPath(shape, paint);
         }
     }
@@ -463,7 +610,7 @@ public final class EffectView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (paused || sky == null || !isEnabled()) return false;
+        if (overlay || paused || sky == null || !isEnabled()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             dragging = true;
@@ -483,6 +630,7 @@ public final class EffectView extends View {
     }
 
     @Override public boolean performClick() {
+        if (overlay) return false;
         super.performClick();
         if (!dragging && !paused && sky != null) {
             target(w * (aimX < w * .5f ? .65f : .35f), h * (mode == SNOW ? .94f : .62f), true);

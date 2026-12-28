@@ -1,10 +1,14 @@
 package ime.eevee;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
@@ -29,8 +33,11 @@ public final class TaskDetailActivity extends Page {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Runnable changes = this::refresh;
     private Entry task;
-    private TextView title, status, result;
-    private Button favorite, run, pause, save, load, language, discuss;
+    private TextView title, status, result, scope;
+    private Button favorite, run, pause, save, load, language, discuss, desktop;
+    private final SeekBar[] tuning = new SeekBar[3];
+    private static final int NOTIFY = 30;
+    private boolean requestedDesktop, awaitingLaunch;
     private EditText code, input;
     private EffectView scene;
     private String output = "";
@@ -41,6 +48,7 @@ public final class TaskDetailActivity extends Page {
         task = Entry.decode(state == null ? getIntent().getStringExtra("task") : state.getString("task"));
         if (task == null) { finish(); return; }
         setup();
+        requestedDesktop = state != null && state.getBoolean("requestedDesktop");
         if (isLive()) task = TaskSession.effect;
         if (!task.visual()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout top = header(task.visual() ? "特效任务" : "脚本预览");
@@ -59,6 +67,15 @@ public final class TaskDetailActivity extends Page {
         refresh();
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A notification may return to this exact preview or arrive above another editor.
+        Entry target = Entry.decode(intent.getStringExtra("task"));
+        if (target != null && !TaskSession.same(target, task)) {
+            startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", target.encode()));
+        }
+    }
+
     private void visual() {
         scene = new EffectView(this, task.sample);
         applyTuning();
@@ -73,21 +90,83 @@ public final class TaskDetailActivity extends Page {
         slider(1, task.sample == 1 ? "亮度" : "密度", task.intensity);
         if (task.sample != 1) slider(2, "风力", task.wind);
         LinearLayout controls = row();
+        desktop = button("桌面运行", WHITE, CLAY, v -> desktopPrompt());
         pause = button("暂停", CLAY, SAND, v -> TaskSession.pause(!TaskSession.paused));
         flex(controls, pause, 0);
-        run = button("运行", WHITE, CLAY, v -> {
+        run = button("运行", CLAY, SAND, v -> {
             if (isLive()) TaskSession.closeEffect(this);
             else {
                 String prompt = TaskSession.effect == null ? "在伊布里运行「" + task.title + "」？"
                         : "关闭「" + TaskSession.effect.title + "」并运行「" + task.title + "」？";
                 new AlertDialog.Builder(this).setTitle(prompt).setMessage("仅在任务页面显示，不会覆盖其他应用。")
                         .setNegativeButton("取消", null)
-                        .setPositiveButton("确认运行", (d, w) -> TaskSession.play(this, task)).show();
+                        .setPositiveButton("确认运行", (d, w) -> TaskSession.play(this, task, false)).show();
             }
         });
-        flex(controls, run, 6);
+        flex(controls, run, 0);
+        flex(controls, desktop, 6);
         add(page, controls, 10);
-        add(page, text("从「当前」重开特效，收藏可保留参数。", 13, MUTED, false), 10);
+        scope = text("", 13, MUTED, false);
+        add(page, scope, 10);
+    }
+
+    private void desktopPrompt() {
+        if (!Settings.canDrawOverlays(this)) {
+            new AlertDialog.Builder(this).setTitle("允许伊布显示在其他应用上层")
+                    .setMessage("在系统列表选择「伊布输入法」，打开允许开关。返回这里后，再点「桌面运行」。"
+                            + "\n\n特效自动播放，不读取屏幕，不接收点击。仅在伊布内运行无需授权。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("去设置", (d, w) -> overlaySettings()).show();
+            return;
+        }
+        String change = TaskSession.effect != null && !isLive() ? "将替换「" + TaskSession.effect.title + "」。" : "";
+        new AlertDialog.Builder(this).setTitle("在桌面运行「" + task.title + "」？")
+                .setMessage(change + "伊布将退到后台，特效会在桌面和其他应用上自动播放，不接收点击。"
+                        + "\n\n可在通知栏或伊布的「当前」里暂停和关闭。锁屏时隐藏，部分应用不允许显示。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认运行", (d, w) -> notificationPermission()).show();
+    }
+
+    private void overlaySettings() {
+        try {
+            Intent settings = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+            if (Build.VERSION.SDK_INT < 30) settings.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(settings);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            notice("请在系统设置的「特殊应用权限」中允许伊布显示在其他应用上层");
+        }
+    }
+
+    private void notificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)) {
+            requestedDesktop = true;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+        } else launchDesktop();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == NOTIFY && requestedDesktop) {
+            requestedDesktop = false;
+            if (results.length > 0) launchDesktop();
+        }
+    }
+
+    private void launchDesktop() {
+        if (!Settings.canDrawOverlays(this)) { desktopPrompt(); return; }
+        if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
+            notice("通知未开启，回到伊布的「当前」可关闭特效");
+        }
+        try {
+            awaitingLaunch = true;
+            OverlayService.launch(this, task);
+        } catch (SecurityException | IllegalStateException denied) {
+            awaitingLaunch = false;
+            notice("系统未允许后台运行，请改用应用内运行");
+        }
     }
 
     private void applyTuning() {
@@ -100,6 +179,7 @@ public final class TaskDetailActivity extends Page {
         LinearLayout line = row();
         line.addView(text(label, 15, INK, true));
         SeekBar bar = new SeekBar(this);
+        tuning[index] = bar;
         bar.setContentDescription(label);
         bar.setMax(index == 2 ? 20 : 15);
         int start = index == 2 ? -10 : 5;
@@ -114,12 +194,12 @@ public final class TaskDetailActivity extends Page {
         add(page, line, 2);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int step, boolean user) {
-                if (!user) return;
                 float value = (start + step) / 10f;
+                shown.setText(EffectChanges.value(index, value));
+                if (!user) return;
                 task = task.tune(index == 0 ? value : task.speed, index == 1 ? value : task.intensity,
                         index == 2 ? value : task.wind);
                 applyTuning();
-                shown.setText(EffectChanges.value(index, value));
                 if (isLive()) TaskSession.effect = TaskSession.effect.tune(task.speed, task.intensity, task.wind);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) {}
@@ -273,12 +353,30 @@ public final class TaskDetailActivity extends Page {
         favorite.setText(!edited && isSaved() ? "★ 已收藏" : "☆ 收藏");
         if (task.visual()) {
             boolean live = isLive();
+            boolean global = live && TaskSession.desktop;
+            if (live && task != TaskSession.effect) {
+                task = TaskSession.effect;
+                applyTuning();
+                tuning[0].setProgress(Math.round(task.speed * 10) - 5);
+                tuning[1].setProgress(Math.round(task.intensity * 10) - 5);
+                if (tuning[2] != null) tuning[2].setProgress(Math.round(task.wind * 10) + 10);
+            }
             status.setText(live ? TaskSession.effect.status : "预览");
             status.setBackground(round(live ? SELECTED : SAND, 10));
             pause.setVisibility(live ? View.VISIBLE : View.GONE);
             pause.setText(TaskSession.paused ? "继续" : "暂停");
-            run.setText(live ? "关闭任务" : "运行特效");
+            desktop.setVisibility(global ? View.GONE : View.VISIBLE);
+            run.setText(live ? "关闭任务" : "应用内运行");
+            ((LinearLayout.LayoutParams)run.getLayoutParams()).setMarginStart(live ? dp(6) : 0);
+            run.setTextColor(global ? WHITE : CLAY);
+            surface(run, global ? CLAY : SAND, 11);
+            scope.setText(global ? "离开伊布后自动播放，可从通知或「当前」关闭。"
+                    : "应用内可触控，桌面模式在其他应用上自动播放。");
             scene.setPaused(!live || TaskSession.paused || !active);
+            if (global && awaitingLaunch && active) {
+                awaitingLaunch = false;
+                moveTaskToBack(true);
+            }
             return;
         }
         boolean working = isRunning();
@@ -304,6 +402,7 @@ public final class TaskDetailActivity extends Page {
 
     @Override protected void onStop() {
         active = false;
+        awaitingLaunch = false;
         if (scene != null) scene.setPaused(true);
         TaskSession.unwatch(changes);
         super.onStop();
@@ -313,6 +412,7 @@ public final class TaskDetailActivity extends Page {
         super.onSaveInstanceState(state);
         if (task == null) return;
         state.putString("task", capture().encode());
+        state.putBoolean("requestedDesktop", requestedDesktop);
         if (input != null) state.putString("stdin", input.getText().toString());
     }
 

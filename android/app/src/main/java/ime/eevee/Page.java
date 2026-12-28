@@ -53,6 +53,16 @@ abstract class Page extends Activity {
         setContentView(scroll);
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        TaskSession.pageVisible(true);
+    }
+
+    @Override protected void onStop() {
+        TaskSession.pageVisible(false);
+        super.onStop();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (skin != null && skin.id != Skin.current(this).id) recreate();

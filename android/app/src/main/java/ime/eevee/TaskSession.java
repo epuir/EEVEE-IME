@@ -12,7 +12,16 @@ final class TaskSession {
     private static ScriptRunner worker;
     static Entry running, effect, finished;
     static String output = "";
-    static boolean paused;
+    static boolean paused, desktop;
+    private static int pages;
+
+    static boolean inApp() { return pages > 0; }
+
+    static void pageVisible(boolean shown) {
+        boolean before = inApp();
+        pages += shown ? 1 : -1;
+        if (desktop && before != inApp()) update();
+    }
 
     static void watch(Runnable handler) { listeners.add(handler); }
     static void unwatch(Runnable handler) { listeners.remove(handler); }
@@ -23,10 +32,11 @@ final class TaskSession {
     static boolean same(Entry a, Entry b) { return a != null && b != null && a.id.equals(b.id); }
     static void clearResult() { finished = null; output = ""; }
 
-    static void play(Context context, Entry item) {
+    static void play(Context context, Entry item, boolean onDesktop) {
         if (effect != null && !same(effect, item)) TaskBook.save(context, false, effect.stamp("已关闭"));
+        desktop = onDesktop;
         paused = false;
-        effect = item.stamp("运行中");
+        effect = item.stamp(desktop ? "桌面运行中" : "运行中");
         TaskBook.save(context, false, effect.stamp("已体验"));
         update();
     }
@@ -34,7 +44,7 @@ final class TaskSession {
     static void pause(boolean value) {
         if (effect == null) return;
         paused = value;
-        effect = effect.stamp(value ? "已暂停" : "运行中");
+        effect = effect.stamp((desktop ? "桌面" : "") + (value ? "已暂停" : "运行中"));
         update();
     }
 
@@ -42,6 +52,7 @@ final class TaskSession {
         if (effect == null) return;
         TaskBook.save(context, false, effect.stamp("已关闭"));
         effect = null;
+        desktop = false;
         paused = false;
         update();
     }
