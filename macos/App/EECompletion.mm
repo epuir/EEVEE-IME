@@ -80,8 +80,11 @@ NSString *EEPrefix(id raw) {
             selection.location < mark.location || selection.location-mark.location > mark.length) return @"";
         NSUInteger length = MIN(mark.location,(NSUInteger)512);
         NSRange r = NSMakeRange(mark.location-length,length);
-        NSString *s = [client stringFromRange:r];
-        if (![s isKindOfClass:NSString.class] || s.length > length) return @"";
+        NSRange actual = NSMakeRange(NSNotFound,0);
+        NSString *s = [client stringFromRange:r actualRange:&actual];
+        if (![s isKindOfClass:NSString.class] || actual.location < r.location ||
+            actual.location > mark.location || actual.length != mark.location-actual.location ||
+            s.length != actual.length) return @"";
         if (s.length && CFStringIsSurrogateLowCharacter([s characterAtIndex:0])) s = [s substringFromIndex:1];
         return EETrimContext(s);
     } @catch (NSException *exception) { return @""; }

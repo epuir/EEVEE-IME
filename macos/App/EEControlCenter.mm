@@ -411,7 +411,7 @@ NSStatusItem *status;
             }
         }
     }
-    [self windowWillClose:nil];
+    [self windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:self.window]];
     return !_page;
 }
 @end

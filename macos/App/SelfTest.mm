@@ -16,13 +16,15 @@
 @property(nonatomic, copy) NSString *before;
 @property(nonatomic) NSUInteger reads;
 @property(nonatomic) BOOL blocked;
+@property(nonatomic) BOOL wrongRange;
 @end
 @implementation EETestClient
 - (NSString *)bundleIdentifier { return self.blocked ? @"com.apple.Terminal" : @"org.example.Offline"; }
 - (NSRange)selectedRange { return NSMakeRange(self.before.length+self.marked.length,0); }
 - (NSRange)markedRange { return NSMakeRange(self.before.length,self.marked.length); }
-- (NSString *)stringFromRange:(NSRange)r {
+- (NSString *)stringFromRange:(NSRange)r actualRange:(NSRangePointer)actual {
     self.reads++;
+    if (actual) *actual = self.wrongRange ? NSMakeRange(r.location+1,r.length) : r;
     return [self.before substringWithRange:r];
 }
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)i lineHeightRectangle:(NSRectPointer)rect {
@@ -148,8 +150,12 @@ static NSInteger predictions(void) {
         pause();
         VERIFY(model.completions==2 && field.reads==1 && key(c,@"",kVK_Escape));
         field.blocked = NO;
+        field.wrongRange = YES;
+        VERIFY(typeKeys(c,@"ni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        VERIFY(!model.context.length && field.reads==2 && key(c,@"",kVK_Escape));
+        field.wrongRange = NO;
         VERIFY(typeKeys(c,@"<ABni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
-        VERIFY([model.context isEqual:@"AB"] && field.reads==1);
+        VERIFY([model.context isEqual:@"AB"] && field.reads==2);
         configure(NO,NO);
         VERIFY(!model.valid());
         model.reply(@[@"撤销授权"],@"");

@@ -293,7 +293,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     __weak EEPad *weak = self;
     NSUInteger ticket = _generation;
     NSString *recipient = EERecipient();
-    _timer = [NSTimer scheduledTimerWithTimeInterval:EEPauseSeconds() repeats:NO block:^(NSTimer *timer) {
+    _timer = [NSTimer scheduledTimerWithTimeInterval:EEPauseSeconds() repeats:NO block:^(NSTimer * __unused timer) {
         EEPad *pad = weak;
         if (!pad || ticket != pad->_generation) return;
         pad->_timer = nil;
