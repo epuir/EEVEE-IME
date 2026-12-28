@@ -122,6 +122,26 @@ NSInteger EESelfTest(void) {
     VERIFY([editor.string isEqual:@"左侧 你好 右侧"]);
     VERIFY(key(native, @"2") && [editor.string isEqual:@"左侧 你好乙 右侧"]);
     puts("NSTextView selected text replacement, cancellation and confirmed AI result passed.");
+    // Never claim the live service's connection while exercising the packaged controller.
+    NSString *name = [@"EEVEE_Offline_" stringByAppendingString:NSUUID.UUID.UUIDString];
+    IMKServer *server = [[IMKServer alloc] initWithName:name bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
+    VERIFY(server != nil);
+    IMKInputController *ime = [[NSClassFromString(cls) alloc] initWithServer:server delegate:nil client:editor];
+    VERIFY(ime != nil && ime.menu.numberOfItems > 5);
+    VERIFY(([ime recognizedEvents:editor] & NSEventMaskKeyDown) != 0);
+    editor.string = @"";
+    NSString *letters = @"nihao ";
+    unsigned short codes[] = {kVK_ANSI_N, kVK_ANSI_I, kVK_ANSI_H, kVK_ANSI_A, kVK_ANSI_O, kVK_Space};
+    for (NSUInteger i=0; i<letters.length; ++i) {
+        NSString *letter = [letters substringWithRange:NSMakeRange(i,1)];
+        NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:letter
+            charactersIgnoringModifiers:letter isARepeat:NO keyCode:codes[i]];
+        VERIFY([ime handleEvent:event client:editor]);
+    }
+    VERIFY(!editor.hasMarkedText && [editor.string isEqual:@"你好"]);
+    [ime inputControllerWillClose];
+    puts("IMKServer, input menu and packaged IMKInputController -> NSTextView: nihao -> 你好 passed.");
     puts("IMK metadata, AppKit presentation, pinyin, selection, draft, retry and cancellation passed.");
     return 0;
 }

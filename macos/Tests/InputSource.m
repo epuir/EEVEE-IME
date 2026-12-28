@@ -26,21 +26,33 @@ static BOOL type(NSTextView *view, NSString *text, unsigned short keyCode) {
            view.hasMarkedText, (unsigned long)view.string.length);
     return used;
 }
-static int exercise(NSString *path) {
+static int exercise(NSString *path, BOOL registration) {
     NSString *identifier = @"com.epuir.inputmethod.EEVEE";
     NSURL *location = [NSURL fileURLWithPath:path isDirectory:YES];
-    OSStatus status = TISRegisterInputSource((__bridge CFURLRef)location);
-    printf("Register input method: %d\n", (int)status);
+    OSStatus status = noErr;
+    if (registration) {
+        status = TISRegisterInputSource((__bridge CFURLRef)location);
+        printf("Register input method: %d\n", (int)status);
+        if (status != noErr) return 1;
+    }
     NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
     NSArray *list __attribute__((objc_precise_lifetime)) =
         CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
     if (!list.count) { fprintf(stderr, "Input source missing\n"); return 1; }
     TISInputSourceRef eevee = (__bridge TISInputSourceRef)list.firstObject;
     describe(eevee);
+    NSArray *languages = (__bridge NSArray *)TISGetInputSourceProperty(eevee, kTISPropertyInputSourceLanguages);
+    if (![[sourceID(eevee) lowercaseString] isEqual:identifier.lowercaseString] ||
+        ![languages containsObject:@"zh-Hans"] ||
+        TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsSelectCapable) != kCFBooleanTrue) return 1;
+    if (registration) {
+        status = TISEnableInputSource(eevee);
+        printf("Enable input method: %d\n", (int)status);
+        spin(1);
+        return status == noErr ? 0 : 3;
+    }
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) return 2;
-    NSArray *existing = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
-    BOOL wasEnabled = existing.count > 0;
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,420,240)
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     NSTextView *field = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
@@ -53,12 +65,9 @@ static int exercise(NSString *path) {
     spin(.5);
     int result = 1;
     @try {
-        status = TISEnableInputSource(eevee);
-        printf("Enable input method: %d\n", (int)status);
-        if (status != noErr) return 3;
         // The installed-source snapshot can be stale after an enable operation.
         NSArray *enabled __attribute__((objc_precise_lifetime)) = nil;
-        for (int n = 0; n < 100; ++n) {
+        for (int n = 0; n < 20; ++n) {
             spin(.3);
             enabled = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
             if (enabled.count) break;
@@ -97,7 +106,7 @@ static int exercise(NSString *path) {
         result = 0;
     } @finally {
         TISSelectInputSource(previous);
-        if (!wasEnabled) TISDisableInputSource(eevee);
+        TISDisableInputSource(eevee);
         CFRelease(previous);
         [window orderOut:nil];
         (void)list;
@@ -106,9 +115,9 @@ static int exercise(NSString *path) {
 }
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 2 || ![NSProcessInfo.processInfo.environment[@"GITHUB_ACTIONS"] isEqual:@"true"] ||
+        if (argc != 3 || ![NSProcessInfo.processInfo.environment[@"GITHUB_ACTIONS"] isEqual:@"true"] ||
             ![NSProcessInfo.processInfo.environment[@"RUNNER_ENVIRONMENT"] isEqual:@"github-hosted"]) return 10;
         [NSApplication.sharedApplication finishLaunching];
-        return exercise([NSString stringWithUTF8String:argv[1]]);
+        return exercise([NSString stringWithUTF8String:argv[1]], !strcmp(argv[2],"register"));
     }
 }

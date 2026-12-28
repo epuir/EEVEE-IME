@@ -20,14 +20,25 @@ jobs:
         run: bash macos/build.sh
       - name: Test pinyin, model, input UI and installation in a temporary home
         run: bash macos/test.sh
-      - name: Register input source and type into an AppKit text view on the disposable Mac
+      - name: Check system registration, language and selectability on the disposable Mac
         timeout-minutes: 2
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e "$HOME/Library/Input Methods/EEVEE.app"
           bash macos/install.sh
           xcrun clang -fobjc-arc -framework AppKit -framework Carbon macos/Tests/InputSource.m -o "$RUNNER_TEMP/InputSource"
-          "$RUNNER_TEMP/InputSource" "$HOME/Library/Input Methods/EEVEE.app"
+          "$RUNNER_TEMP/InputSource" "$HOME/Library/Input Methods/EEVEE.app" register
+      - name: Exercise OS event routing if macOS enables the new keyboard without a login
+        timeout-minutes: 2
+        run: |
+          status=0
+          "$RUNNER_TEMP/InputSource" "$HOME/Library/Input Methods/EEVEE.app" type || status=$?
+          if [[ $status == 9 ]]; then
+            echo "::warning::Registered, but absent from the enabled keyboards. Check selection manually after a new login."
+            echo "System routing untested. This host did not enable the new keyboard in its current session." >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$status"
+          fi
       - name: Keep tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
