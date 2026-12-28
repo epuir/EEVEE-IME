@@ -1,0 +1,54 @@
+#!/bin/bash
+# Exercise the packaged artifact and installer without touching real input sources.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) != Darwin ]]; then
+    echo "需要 macOS 运行原生输入法测试。" >&2
+    exit 1
+fi
+
+version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
+work=$(mktemp -d "${TMPDIR:-/tmp}/eevee-tests.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+package="$work/EEVEE preview"
+ditto -x -k "outputs/macos/EEVEE-$version-macOS-universal.zip" "$package"
+app="$package/EEVEE.app"
+resources="$app/Contents/Resources"
+exe="$app/Contents/MacOS/EEVEE"
+codesign --verify --strict --all-architectures "$app"
+xcrun lipo "$exe" -verify_arch arm64 x86_64
+plist="$app/Contents/Info.plist"
+test "$(plutil -extract TISInputSourceID raw "$plist")" = "$(plutil -extract CFBundleIdentifier raw "$plist")"
+test "$(plutil -extract TISIntendedLanguage raw "$plist")" = zh-Hans
+test -s "$resources/EEVEE.icns"
+test -s "$resources/Menu.tiff"
+test -s "$resources/pinyin/licenses/jieba-LICENSE.txt"
+
+xcrun --sdk macosx clang++ -std=c++17 -mmacosx-version-min=13.0 -O2 \
+    -Iportable/pinyin portable/pinyin/Engine.cpp portable/pinyin/Tests.cpp \
+    -o "$work/PinyinTests"
+"$work/PinyinTests" "$resources/pinyin"
+
+xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
+    -framework Foundation -framework Security -DEE_MODEL_TESTS \
+    macos/Model/EEModel.m macos/Model/ModelTests.m -o "$work/ModelTests"
+"$work/ModelTests"
+"$exe" --self-test
+
+# Install twice into an isolated home, checking both the new and backed-up copies.
+test_home="$work/test user"
+HOME="$test_home" bash "$package/install.sh"
+HOME="$test_home" bash "$package/install.sh"
+codesign --verify --strict "$test_home/Library/Input Methods/EEVEE.app"
+codesign --verify --strict "$test_home/Library/Application Support/EEVEE/Backups/"*/EEVEE.app
+
+# A similarly named directory must never be replaced on installation.
+occupied="$work/other user/Library/Input Methods/EEVEE.app"
+mkdir -p "$occupied"
+touch "$occupied/keep"
+if HOME="$work/other user" bash "$package/install.sh" 2>"$work/expected-error"; then
+    echo "安装程序覆盖了同名目录。" >&2
+    exit 1
+fi
+test -f "$occupied/keep"
+echo "EEVEE macOS $version 检查通过。"

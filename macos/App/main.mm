@@ -1,0 +1,174 @@
+#import "EEComposer.h"
+#import "EECandidates.h"
+#import "EEModel.h"
+#import <Carbon/Carbon.h>
+#include <cstdio>
+#include <cstring>
+
+NSInteger EESelfTest(void);
+
+namespace {
+NSUserDefaults *settings() { return NSUserDefaults.standardUserDefaults; }
+NSMenuItem *option(NSMenu *menu, NSString *title, SEL action, BOOL checked = NO) {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+    return item;
+}
+void notice(NSString *message) {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = message;
+    [alert runModal];
+}
+void configureAPI() {
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"AI 指令 · 兼容 API";
+    alert.informativeText = @"按 > 后，指令和应用名会发送到下方服务。密钥存入本机钥匙串。地址不变时可留空沿用密钥。";
+    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0,0,390,112)];
+    NSTextField *url = [NSTextField textFieldWithString:[EEModel apiEndpoint] ?: @""];
+    url.placeholderString = @"https://…/v1/chat/completions";
+    NSTextField *model = [NSTextField textFieldWithString:[EEModel apiModel] ?: @""];
+    model.placeholderString = @"服务商提供的模型名称";
+    NSSecureTextField *secret = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
+    secret.placeholderString = @"API Key";
+    NSArray *labels = @[@"完整地址", @"模型", @"密钥"];
+    NSArray<NSTextField *> *fields = @[url, model, secret];
+    for (NSUInteger i=0; i<fields.count; ++i) {
+        CGFloat y = 80 - i * 36;
+        NSTextField *label = [NSTextField labelWithString:labels[i]];
+        label.frame = NSMakeRect(0,y+3,69,20);
+        [form addSubview:label];
+        fields[i].frame = NSMakeRect(72,y,315,26);
+        [form addSubview:fields[i]];
+    }
+    alert.accessoryView = form;
+    [alert addButtonWithTitle:@"保存并启用"];
+    [alert addButtonWithTitle:@"取消"];
+    alert.window.initialFirstResponder = url;
+    while ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSError *error = nil;
+        if ([EEModel configureAPIEndpoint:url.stringValue model:model.stringValue
+                                      key:secret.stringValue error:&error]) break;
+        alert.informativeText = error.localizedDescription;
+    }
+    secret.stringValue = @"";
+}
+}
+
+@interface EEInputController : IMKInputController
+@end
+
+@implementation EEInputController {
+    EEComposer *_composer;
+}
+- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
+    if (!sender || event.type != NSEventTypeKeyDown || NSApp.modalWindow) return NO;
+    if (!_composer) {
+        _composer = [[EEComposer alloc] initWithClient:sender model:[EEModel new] panel:[EECandidates new]];
+    }
+    @try {
+        return [_composer handle:event];
+    } @catch (NSException *exception) {
+        // A client can disappear between an IMK event and a text operation.
+        _composer = nil;
+        return NO;
+    }
+}
+- (void)endSession {
+    EEComposer *old = _composer;
+    _composer = nil;
+    @try { [old finish:YES]; } @catch (NSException *exception) {}
+}
+- (void)deactivateServer:(id)sender {
+    [self endSession];
+    [super deactivateServer:sender];
+}
+- (void)inputControllerWillClose {
+    [self endSession];
+    [super inputControllerWillClose];
+}
+- (void)commitComposition:(id)sender { [self endSession]; }
+- (void)hidePalettes {
+    [self endSession];
+    [super hidePalettes];
+}
+- (NSMenu *)menu {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"EEVEE"];
+    menu.autoenablesItems = NO;
+    option(menu, @"英文直通", @selector(toggleLatin:), [settings() boolForKey:@"Latin"]);
+    option(menu, @"中文标点", @selector(togglePunctuation:), [settings() boolForKey:@"ChinesePunctuation"]);
+    option(menu, @"记住本机选词", @selector(toggleLearning:), [settings() boolForKey:@"Learn"]);
+    option(menu, @"清空选词记录…", @selector(clearLearning:));
+    NSMenu *skins = [[NSMenu alloc] initWithTitle:@"外观"];
+    skins.autoenablesItems = NO;
+    NSInteger idx = 0;
+    for (NSString *name in EESkins()) {
+        NSMenuItem *s = option(skins, name, @selector(skin:), EESkinIndex() == idx);
+        s.tag = idx++;
+    }
+    option(menu, @"外观", nullptr).submenu = skins;
+    [menu addItem:NSMenuItem.separatorItem];
+    option(menu, @"使用 Codex", @selector(codex:), ![EEModel usesAPI]);
+    option(menu, @"设置兼容 API…", @selector(showPreferences:), [EEModel usesAPI]);
+    if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
+    [menu addItem:NSMenuItem.separatorItem];
+    option(menu, @"输入帮助…", @selector(help:));
+    return menu;
+}
+- (void)toggleLatin:(id)sender {
+    [self endSession];
+    [settings() setBool:![settings() boolForKey:@"Latin"] forKey:@"Latin"];
+}
+- (void)togglePunctuation:(id)sender {
+    [settings() setBool:![settings() boolForKey:@"ChinesePunctuation"] forKey:@"ChinesePunctuation"];
+}
+- (void)toggleLearning:(id)sender {
+    [settings() setBool:![settings() boolForKey:@"Learn"] forKey:@"Learn"];
+}
+- (void)clearLearning:(id)sender {
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"清空本机所有拼音选词记录？";
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"清空"];
+    if ([alert runModal] == NSAlertSecondButtonReturn) [settings() removeObjectForKey:@"Picks"];
+}
+- (void)skin:(id)sender {
+    NSMenuItem *item = [sender isKindOfClass:NSDictionary.class] ?
+        [(NSDictionary *)sender objectForKey:(NSString *)kIMKCommandMenuItemName] : sender;
+    if (![item isKindOfClass:NSMenuItem.class] || item.tag < 0 || item.tag >= (NSInteger)EESkins().count) return;
+    [settings() setInteger:item.tag forKey:@"Skin"];
+    [_composer refresh];
+}
+- (void)codex:(id)sender { [self endSession]; [EEModel useCodex]; }
+- (void)showPreferences:(id)sender { [self endSession]; configureAPI(); }
+- (void)forget:(id)sender {
+    [self endSession];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"移除 API 配置和钥匙串密钥，切回 Codex？";
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"移除"];
+    if ([alert runModal] == NSAlertSecondButtonReturn && ![EEModel forgetAPIKey]) notice(@"钥匙串密钥未能移除。");
+}
+- (void)help:(id)sender {
+    [NSApp activateIgnoringOtherApps:YES];
+    notice(@"EEVEE 输入法 · macOS 预览版\n\n全拼、简拼可以混用。空格选字，回车保留拼音，− 和 = 翻页。\n\n输入 < 开始 AI 指令，再按 > 发送指令和应用名。空格填入所选结果，Esc 返回修改。输入 << 可打出 <。\n\n普通拼音只在本机处理。");
+}
+@end
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
+        if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
+        IMKServer *server __attribute__((objc_precise_lifetime)) =
+            [[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
+        if (!server) return 1;
+        [NSApp run];
+    }
+    return 0;
+}

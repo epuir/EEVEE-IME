@@ -1,0 +1,187 @@
+#import "EECandidates.h"
+#import <QuartzCore/QuartzCore.h>
+
+namespace {
+struct Palette { unsigned ink, accent, paper, wash, soft, border, selected, highlight; };
+constexpr Palette palettes[] = {
+#include "Skins.inc"
+};
+
+NSColor *color(unsigned v) {
+    return [NSColor colorWithSRGBRed:((v >> 16) & 255) / 255.0 green:((v >> 8) & 255) / 255.0
+                                blue:(v & 255) / 255.0 alpha:1];
+}
+NSRect panelFrame(NSRect cursor, NSSize size) {
+    NSScreen *screen = nil;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(cursor.origin, s.frame)) { screen = s; break; }
+    }
+    NSRect frame = (screen ?: NSScreen.mainScreen).visibleFrame;
+    NSRect available = NSInsetRect(frame, 6, 6);
+    CGFloat x = NSMinX(cursor) - 10;
+    CGFloat y = NSMinY(cursor) - size.height - 6;
+    if (y < NSMinY(available)) y = NSMaxY(cursor) + 6;
+    return NSMakeRect(MAX(NSMinX(available), MIN(x, NSMaxX(available) - size.width)),
+                      MAX(NSMinY(available), MIN(y, NSMaxY(available) - size.height)),
+                      size.width, size.height);
+}
+void tint(NSView *view, unsigned rgb, CGFloat radius) {
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = color(rgb).CGColor;
+    view.layer.cornerRadius = radius;
+}
+NSTextField *label(NSView *root, NSRect frame, NSString *text, unsigned rgb, CGFloat size,
+                   NSFontWeight weight = NSFontWeightRegular) {
+    NSTextField *field = [NSTextField labelWithString:text];
+    field.frame = frame;
+    field.font = [NSFont systemFontOfSize:size weight:weight];
+    field.textColor = color(rgb);
+    field.lineBreakMode = NSLineBreakByTruncatingTail;
+    [root addSubview:field];
+    return field;
+}
+}
+
+NSArray<NSString *> *EESkins(void) {
+    return @[@"伊布", @"水伊布", @"雷伊布", @"火伊布", @"太阳伊布", @"月亮伊布",
+             @"叶伊布", @"冰伊布", @"仙子伊布"];
+}
+NSInteger EESkinIndex(void) {
+    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:@"Skin"];
+    return value >= 0 && value < (NSInteger)EESkins().count ? value : 0;
+}
+
+@interface EECard : NSView
+@end
+@implementation EECard
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface EEQuietPanel : NSPanel
+@end
+@implementation EEQuietPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface EEHitButton : NSButton
+@end
+@implementation EEHitButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+@end
+
+@implementation EECandidates {
+    NSPanel *_panel;
+}
+
+- (void)hide { [_panel orderOut:nil]; }
+- (void)dealloc { [_panel orderOut:nil]; }
+- (void)clicked:(NSButton *)sender {
+    if (sender.tag == -3) self.dismiss();
+    else if (sender.tag < 0) self.page(sender.tag == -1 ? -1 : 1);
+    else self.choose((NSUInteger)sender.tag);
+}
+- (void)addButton:(NSView *)root frame:(NSRect)frame tag:(NSInteger)tag label:(NSString *)name {
+    EEHitButton *b = [[EEHitButton alloc] initWithFrame:frame];
+    b.title = @"";
+    b.bordered = NO;
+    b.focusRingType = NSFocusRingTypeNone;
+    b.target = self;
+    b.action = @selector(clicked:);
+    b.tag = tag;
+    b.accessibilityLabel = name;
+    [root addSubview:b];
+}
+- (void)presentAt:(NSRect)cursor title:(NSString *)title draft:(NSString *)draft
+           items:(NSArray<NSString *> *)items selected:(NSUInteger)selected
+            hint:(NSString *)hint preview:(BOOL)preview {
+    if (!_panel) {
+        _panel = [[EEQuietPanel alloc] initWithContentRect:NSMakeRect(0,0,360,160)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        _panel.hidesOnDeactivate = NO;
+        _panel.releasedWhenClosed = NO;
+        _panel.opaque = NO;
+        _panel.backgroundColor = NSColor.clearColor;
+        _panel.hasShadow = YES;
+        _panel.level = NSStatusWindowLevel;
+        _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+    }
+    NSInteger skin = EESkinIndex();
+    NSString *appearance = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    const Palette &p = palettes[skin + ([appearance isEqualToString:NSAppearanceNameDarkAqua] ? 9 : 0)];
+    NSUInteger start = (selected / EEPageSize) * EEPageSize;
+    NSUInteger count = MIN(EEPageSize, items.count - start);
+    NSUInteger pages = (items.count + EEPageSize - 1) / EEPageSize;
+    CGFloat width = preview ? 424 : 356;
+    BOOL expanded = preview && items.count && (items[selected].length > 22 ||
+        [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
+    CGFloat height = 50 + count * 32 + (expanded ? 92 : 0) + 32;
+    NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
+    EECard *root = [[EECard alloc] initWithFrame:NSMakeRect(0,0,width,height)];
+    tint(root, p.paper, 13);
+    root.layer.borderWidth = 1;
+    root.layer.borderColor = color(p.border).CGColor;
+    NSImageView *portrait = [[NSImageView alloc] initWithFrame:NSMakeRect(11,6,36,36)];
+    portrait.image = [NSImage imageNamed:[NSString stringWithFormat:@"Skin%ld", (long)skin]];
+    portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [root addSubview:portrait];
+    label(root, NSMakeRect(53,5,width-90,16), title, p.accent, 11, NSFontWeightSemibold);
+    NSTextField *line = label(root, NSMakeRect(53,21,width-90,24), draft, p.ink, 15, NSFontWeightMedium);
+    line.lineBreakMode = NSLineBreakByTruncatingHead;
+    label(root, NSMakeRect(width-28,12,22,24), @"×", p.accent, 18);
+    [self addButton:root frame:NSMakeRect(width-36,6,30,34) tag:-3 label:@"取消"];
+    for (NSUInteger i=0; i<count; i++) {
+        CGFloat y = 50 + i * 32;
+        BOOL current = start + i == selected;
+        NSRect row = NSMakeRect(8,y,width-16,30);
+        NSView *bg = [[NSView alloc] initWithFrame:row];
+        tint(bg, current ? p.selected : p.wash, 7);
+        [root addSubview:bg];
+        NSString *number = [NSString stringWithFormat:@"%lu", (unsigned long)i+1];
+        label(root, NSMakeRect(17,y+6,19,20), number, p.accent, 13, NSFontWeightSemibold);
+        NSString *item = items[start+i];
+        NSString *oneLine = [[item componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                              componentsJoinedByString:@" "];
+        label(root, NSMakeRect(40,y+4,width-60,22), oneLine, p.ink, 15,
+              current ? NSFontWeightSemibold : NSFontWeightRegular);
+        [self addButton:root frame:row tag:(NSInteger)(start+i)
+                  label:[NSString stringWithFormat:@"%@　%@", number, item]];
+    }
+    if (expanded) {
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(11,height-118,width-22,84)];
+        scroll.hasVerticalScroller = YES;
+        scroll.drawsBackground = NO;
+        NSTextView *body = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,84)];
+        body.editable = NO;
+        body.selectable = NO;
+        body.drawsBackground = NO;
+        body.verticallyResizable = YES;
+        body.autoresizingMask = NSViewWidthSizable;
+        body.textContainer.widthTracksTextView = YES;
+        body.font = [NSFont systemFontOfSize:13];
+        body.string = items[selected];
+        body.textColor = color(p.ink);
+        scroll.documentView = body;
+        [root addSubview:scroll];
+    }
+    label(root, NSMakeRect(13,height-23,width-(pages>1 ? 118 : 25),18), hint, p.accent, 11);
+    if (pages > 1) {
+        NSString *page = [NSString stringWithFormat:@"%lu / %lu",
+            (unsigned long)(start/EEPageSize+1), (unsigned long)pages];
+        label(root, NSMakeRect(width-84,height-24,54,18), page, p.accent, 12).alignment = NSTextAlignmentCenter;
+        for (NSInteger d = 0; d <= 1; d++) {
+            CGFloat x = width-101+d*77;
+            label(root, NSMakeRect(x,height-28,17,23), d ? @"›" : @"‹", p.accent, 18);
+            [self addButton:root frame:NSMakeRect(x-7,height-31,24,29)
+                        tag:-1-d label:d ? @"下一页" : @"上一页"];
+        }
+    }
+    [_panel setFrame:frame display:NO];
+    _panel.contentView = root;
+    [_panel orderFrontRegardless];
+    [_panel invalidateShadow];
+}
+@end

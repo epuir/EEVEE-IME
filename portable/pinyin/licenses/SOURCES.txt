@@ -1,0 +1,17 @@
+EEVEE portable pinyin dictionary
+
+Character order and readings in readings.tsv were adapted from EEVEE's
+keys.tsv, produced by src/prepare.py using the vocabulary of
+https://huggingface.co/msime/pinyin-ime-keystroke-reranker-25M
+(Apache-2.0, see msime-LICENSE.txt and msime-NOTICE.txt). Model identifiers
+and non-pinyin entries were removed and missing pronunciations were added.
+No trained model or weights are included.
+
+Character and phrase readings also use pypinyin 0.55.0
+https://pypi.org/project/pypinyin/0.55.0/ (MIT, see pypinyin-license.txt).
+
+Word frequencies use a filtered index of jieba 0.42.1 dict.txt
+https://pypi.org/project/jieba/0.42.1/ (MIT, see jieba-LICENSE.txt).
+The original index preparation is in src/prepare_words.py. EEVEE merges
+conversation phrases and shortcuts from src/everyday.txt and src/phrases.tsv,
+adds word pronunciations and converts frequencies to integer log scores.

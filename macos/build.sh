@@ -1,0 +1,48 @@
+#!/bin/bash
+# Build and locally sign the two-architecture input source using Apple's SDK.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) != Darwin ]]; then
+    echo "请在装有 Xcode 或 Command Line Tools 的 Mac 上构建。" >&2
+    exit 1
+fi
+
+out="$PWD/outputs/macos"
+mkdir -p "$out"
+work=$(mktemp -d "$out/.build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/dist/EEVEE.app"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS"
+plutil -lint macos/Info.plist macos/Resources/*.lproj/InfoPlist.strings
+cp macos/Info.plist "$app/Contents/"
+ditto --norsrc macos/Resources "$resources"
+python3 portable/pinyin/prepare.py "$resources/pinyin"
+
+flags=(-arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -O2 -Wall -Wextra
+       -Iportable/pinyin -Imacos/Model -Imacos/App)
+# Compile each language separately so C++ flags never reach Objective-C.
+xcrun --sdk macosx clang "${flags[@]}" -fobjc-arc -fblocks -c \
+    macos/Model/EEModel.m -o "$work/EEModel.o"
+xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -c \
+    portable/pinyin/Engine.cpp -o "$work/Engine.o"
+xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
+    macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" \
+    -framework AppKit -framework Foundation -framework InputMethodKit \
+    -framework Carbon -framework Security -framework QuartzCore -o "$app/Contents/MacOS/EEVEE"
+
+xcrun lipo "$app/Contents/MacOS/EEVEE" -verify_arch arm64 x86_64
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --strict --all-architectures "$app"
+
+version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
+zip="EEVEE-$version-macOS-universal.zip"
+cp macos/install.sh "$work/dist/"
+ditto -c -k --norsrc "$work/dist" "$work/$zip"
+# Publish only the completed build. Do not merge old resources into a new app.
+if [[ -e "$out/EEVEE.app" || -L "$out/EEVEE.app" ]]; then
+    mv "$out/EEVEE.app" "$work/previous.app"
+fi
+mv "$app" "$out/"
+mv "$work/$zip" "$out/"
+shasum -a 256 "$out/$zip"

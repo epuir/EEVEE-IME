@@ -1,4 +1,5 @@
 /outputs/
+.DS_Store
 /tmp/
 /.vs/
 **/obj/
