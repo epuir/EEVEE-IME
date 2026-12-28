@@ -10,6 +10,12 @@ static void spin(double seconds) {
 static NSString *sourceID(TISInputSourceRef source) {
     return source ? (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : nil;
 }
+static void describe(TISInputSourceRef source) {
+    for (id key in @[(__bridge id)kTISPropertyInputSourceType, (__bridge id)kTISPropertyInputSourceIsEnabled,
+                     (__bridge id)kTISPropertyInputSourceIsSelectCapable, (__bridge id)kTISPropertyInputSourceLanguages]) {
+        NSLog(@"%@ = %@", key, (__bridge id)TISGetInputSourceProperty(source, (__bridge CFStringRef)key));
+    }
+}
 static BOOL type(NSTextView *view, NSString *text, unsigned short keyCode) {
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
@@ -26,9 +32,11 @@ static int exercise(NSString *path) {
     OSStatus status = TISRegisterInputSource((__bridge CFURLRef)location);
     printf("Register input method: %d\n", (int)status);
     NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
-    NSArray *list = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
+    NSArray *list __attribute__((objc_precise_lifetime)) =
+        CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
     if (!list.count) { fprintf(stderr, "Input source missing\n"); return 1; }
     TISInputSourceRef eevee = (__bridge TISInputSourceRef)list.firstObject;
+    describe(eevee);
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) return 2;
     BOOL wasEnabled = CFBooleanGetValue(TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled));
@@ -47,8 +55,17 @@ static int exercise(NSString *path) {
         status = wasEnabled ? noErr : TISEnableInputSource(eevee);
         printf("Enable input method: %d\n", (int)status);
         if (status != noErr) return 3;
-        spin(.5);
-        status = TISSelectInputSource(eevee);
+        // The installed-source snapshot can be stale after an enable operation.
+        NSArray *enabled __attribute__((objc_precise_lifetime)) = nil;
+        for (int n = 0; n < 12; ++n) {
+            spin(.3);
+            enabled = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
+            if (enabled.count) break;
+        }
+        if (!enabled.count) { describe(eevee); fprintf(stderr, "Source not in enabled list\n"); return 9; }
+        TISInputSourceRef available = (__bridge TISInputSourceRef)enabled.firstObject;
+        describe(available);
+        status = TISSelectInputSource(available);
         printf("Select input method: %d\n", (int)status);
         if (status != noErr) return 4;
         spin(1.5);
