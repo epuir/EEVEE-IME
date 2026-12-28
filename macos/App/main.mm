@@ -5,6 +5,9 @@
 #import "EEActivation.h"
 #import "EEChat.h"
 #import "EEWork.h"
+#import "EEControlCenter.h"
+#import "EECompletion.h"
+#import "EELexicon.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
 #include <cstring>
@@ -37,11 +40,12 @@ void editingCommands() {
     [bar addItemWithTitle:@"编辑" action:nullptr keyEquivalent:@""].submenu = edit;
     NSApp.mainMenu = bar;
 }
-void configureAPI() {
+}
+void EEConfigureAPI(void) {
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"AI 指令 · 兼容 API";
-    alert.informativeText = @"指令、聊天及主动附加的图片会发送到下方服务。自动截图和查单需另行开启。密钥存入本机钥匙串，地址不变时可留空沿用。";
+    alert.informativeText = @"指令、聊天、手动补全及主动附加的图片会发送到下方服务。自动补全、参考前文、截图和查单需另行开启。密钥存入本机钥匙串，地址不变时可留空沿用。";
     NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0,0,390,112)];
     NSTextField *url = [NSTextField textFieldWithString:[EEModel apiEndpoint] ?: @""];
     url.placeholderString = @"https://…/v1/chat/completions";
@@ -70,7 +74,7 @@ void configureAPI() {
         alert.informativeText = error.localizedDescription;
     }
     secret.stringValue = @"";
-}
+    EEPreferencesChanged();
 }
 
 @implementation EEInputController {
@@ -79,6 +83,17 @@ void configureAPI() {
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || event.type != NSEventTypeKeyDown || NSApp.modalWindow) return NO;
+    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|
+        NSEventModifierFlagControl|NSEventModifierFlagShift);
+    BOOL center = event.keyCode == kVK_ANSI_Comma && flags == NSEventModifierFlagControl;
+    BOOL pad = event.keyCode == kVK_ANSI_J && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
+    if ((center || pad) && ![settings() boolForKey:@"EEDisableCenterKeys"]) {
+        if (!event.isARepeat) {
+            [self endSession];
+            dispatch_async(dispatch_get_main_queue(), ^{ EEOpenCenter(pad); });
+        }
+        return YES;
+    }
     if (!_composer) {
         _composer = [[EEComposer alloc] initWithClient:sender model:[EEModel new] panel:[EECandidates new]];
     }
@@ -111,6 +126,10 @@ void configureAPI() {
 + (NSMenu *)inputMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"EEVEE"];
     menu.autoenablesItems = NO;
+    option(menu, @"控制中心…", @selector(center:));
+    option(menu, @"输入面板…", @selector(pad:));
+    option(menu, @"系统拼音自动补全", @selector(toggleAuto:), EEAutoEnabled(NO));
+    [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"英文直通", @selector(toggleLatin:), [settings() boolForKey:@"Latin"]);
     option(menu, @"中文标点", @selector(togglePunctuation:), [settings() boolForKey:@"ChinesePunctuation"]);
     option(menu, @"记住本机选词", @selector(toggleLearning:), [settings() boolForKey:@"Learn"]);
@@ -136,6 +155,9 @@ void configureAPI() {
     return menu;
 }
 - (NSMenu *)menu { return [EEInputController inputMenu]; }
+- (void)center:(id)sender { [self endSession]; EEOpenCenter(NO); }
+- (void)pad:(id)sender { [self endSession]; EEOpenCenter(YES); }
+- (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
 - (void)toggleWindow:(id)sender { [self endSession]; EEToggleWindow(); }
 - (void)workSettings:(id)sender { [self endSession]; [EEWork settings]; }
@@ -148,6 +170,7 @@ void configureAPI() {
 }
 - (void)toggleLearning:(id)sender {
     [settings() setBool:![settings() boolForKey:@"Learn"] forKey:@"Learn"];
+    EEPreferencesChanged();
 }
 - (void)clearLearning:(id)sender {
     [NSApp activateIgnoringOtherApps:YES];
@@ -155,7 +178,7 @@ void configureAPI() {
     alert.messageText = @"清空本机所有拼音选词记录？";
     [alert addButtonWithTitle:@"取消"];
     [alert addButtonWithTitle:@"清空"];
-    if ([alert runModal] == NSAlertSecondButtonReturn) [settings() removeObjectForKey:@"Picks"];
+    if ([alert runModal] == NSAlertSecondButtonReturn) { EEClearLearning(); EEPreferencesChanged(); }
 }
 - (void)skin:(id)sender {
     NSMenuItem *item = [sender isKindOfClass:NSDictionary.class] ?
@@ -164,22 +187,25 @@ void configureAPI() {
     [settings() setInteger:item.tag forKey:@"Skin"];
     [_composer refresh];
 }
-- (void)codex:(id)sender { [self endSession]; [EEModel useCodex]; }
-- (void)showPreferences:(id)sender { [self endSession]; configureAPI(); }
-- (void)forget:(id)sender {
-    [self endSession];
+- (void)codex:(id)sender { [self endSession]; [EEModel useCodex]; EEPreferencesChanged(); }
+- (void)showPreferences:(id)sender { [self endSession]; EEConfigureAPI(); }
+- (void)forget:(id)sender { [self endSession]; EEForgetAPI(); }
+- (void)help:(id)sender { EEShowHelp(); }
+@end
+
+void EEForgetAPI(void) {
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"移除 API 配置和钥匙串密钥，切回 Codex？";
     [alert addButtonWithTitle:@"取消"];
     [alert addButtonWithTitle:@"移除"];
     if ([alert runModal] == NSAlertSecondButtonReturn && ![EEModel forgetAPIKey]) notice(@"钥匙串密钥未能移除。");
+    EEPreferencesChanged();
 }
-- (void)help:(id)sender {
+void EEShowHelp(void) {
     [NSApp activateIgnoringOtherApps:YES];
-    notice(@"EEVEE 输入法 · macOS 预览版\n\n全拼、简拼可以混用。空格选字，回车保留拼音，− 和 = 翻页。普通拼音仅在本机处理。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。空格填入候选，Esc 返回修改。输入 << 可打出 <。\n\n在「外部连接」授权后可以问「我有哪些需求」「张三还有什么 Bug」。在单聊中问「他还有什么任务」还需要开启「指令附当前窗口」。查单结果仅在独立聊天中显示。");
+    notice(@"EEVEE 输入法 · macOS 预览版\n\n⌃, 打开控制中心，⌃⌥J 打开输入面板。全拼、简拼可以混用。空格或 1–5 选词，回车保留拼音，− 和 = 翻页。\n\n拼音默认本地处理。⌃G 将拼音和标准候选发给当前服务补全，6、7 选择 AI 建议。停顿自动补全和参考前文请在「AI 能力」分别开启。\n\n输入 < 开始 AI 指令，按 > 生成候选或按 ⌘↩ 进入独立聊天。输入 << 可打出 <。\n\n「工作空间」可手动查需求和 Bug。授权 AI 查单和指令截图后，可在单聊中问「他还有什么任务」。");
 }
-@end
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
@@ -196,6 +222,7 @@ int main(int argc, const char *argv[]) {
         if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
         editingCommands();
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
+        EEPrepareCenter();
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
         IMKServer *server __attribute__((objc_precise_lifetime)) =

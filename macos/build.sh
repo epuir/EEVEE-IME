@@ -29,7 +29,7 @@ xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -c \
 xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
     macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" \
     -framework AppKit -framework Foundation -framework InputMethodKit \
-    -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO \
+    -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
     -framework Carbon -framework Security -framework QuartzCore -o "$app/Contents/MacOS/EEVEE"
 
 xcrun lipo "$app/Contents/MacOS/EEVEE" -verify_arch arm64 x86_64

@@ -77,7 +77,8 @@ NSInteger EESkinIndex(void) {
 - (void)hide { [_panel orderOut:nil]; }
 - (void)dealloc { [_panel orderOut:nil]; }
 - (void)clicked:(NSButton *)sender {
-    if (sender.tag == -3) self.dismiss();
+    if (sender.tag <= -6) self.chooseSuggestion((NSUInteger)(-6-sender.tag));
+    else if (sender.tag == -3) self.dismiss();
     else if (sender.tag < 0) self.page(sender.tag == -1 ? -1 : 1);
     else self.choose((NSUInteger)sender.tag);
 }
@@ -115,10 +116,11 @@ NSInteger EESkinIndex(void) {
     NSUInteger start = (selected / EEPageSize) * EEPageSize;
     NSUInteger count = MIN(EEPageSize, items.count - start);
     NSUInteger pages = (items.count + EEPageSize - 1) / EEPageSize;
-    CGFloat width = preview ? 424 : 356;
+    NSUInteger extra = self.suggestions.count;
+    CGFloat width = (preview || extra) ? 424 : 356;
     BOOL expanded = preview && items.count && (items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
-    CGFloat height = 50 + count * 32 + (expanded ? 92 : 0) + 32;
+    CGFloat height = 50 + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
     EECard *root = [[EECard alloc] initWithFrame:NSMakeRect(0,0,width,height)];
     tint(root, p.paper, 13);
@@ -149,6 +151,16 @@ NSInteger EESkinIndex(void) {
               current ? NSFontWeightSemibold : NSFontWeightRegular);
         [self addButton:root frame:row tag:(NSInteger)(start+i)
                   label:[NSString stringWithFormat:@"%@　%@", number, item]];
+    }
+    for (NSUInteger i=0; i<extra; ++i) {
+        CGFloat y = 50 + (count+i) * 32;
+        NSRect row = NSMakeRect(8,y,width-16,30);
+        NSString *key = i ? @"7" : @"6";
+        label(root, NSMakeRect(17,y+6,19,20), key, p.accent, 13, NSFontWeightSemibold);
+        label(root, NSMakeRect(40,y+4,width-90,22), self.suggestions[i], p.ink, 15);
+        label(root, NSMakeRect(width-38,y+6,22,20), @"AI", p.accent, 12, NSFontWeightBold);
+        [self addButton:root frame:row tag:-6-(NSInteger)i
+                  label:[NSString stringWithFormat:@"%@  AI 补全  %@",key,self.suggestions[i]]];
     }
     if (expanded) {
         NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(11,height-118,width-22,84)];

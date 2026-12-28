@@ -39,6 +39,8 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
 "$work/ModelTests"
 test_flags=(-std=c++17 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -Imacos/App -framework Foundation)
 failed=0
+xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_LEXICON_TESTS \
+    macos/App/EELexicon.mm macos/Tests/Lexicon.mm -framework AppKit -o "$work/Lexicon" && "$work/Lexicon" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_TASK_TESTS \
     macos/App/EETasks.mm macos/Tests/Tasks.mm -o "$work/Tasks" && "$work/Tasks" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_CAPTURE_TESTS \

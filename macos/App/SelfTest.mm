@@ -1,6 +1,9 @@
 #import "EECandidates.h"
 #import "EEComposer.h"
 #import "EEModel.h"
+#import "EECompletion.h"
+#import "EEControlCenter.h"
+#import "EEPad.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
 
@@ -10,10 +13,18 @@
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic, copy) NSString *inserted;
 @property(nonatomic) NSUInteger writes;
+@property(nonatomic, copy) NSString *before;
+@property(nonatomic) NSUInteger reads;
+@property(nonatomic) BOOL blocked;
 @end
 @implementation EETestClient
-- (NSString *)bundleIdentifier { return @"org.example.Offline"; }
-- (NSRange)selectedRange { return NSMakeRange(0,0); }
+- (NSString *)bundleIdentifier { return self.blocked ? @"com.apple.Terminal" : @"org.example.Offline"; }
+- (NSRange)selectedRange { return NSMakeRange(self.before.length+self.marked.length,0); }
+- (NSRange)markedRange { return NSMakeRange(self.before.length,self.marked.length); }
+- (NSString *)stringFromRange:(NSRange)r {
+    self.reads++;
+    return [self.before substringWithRange:r];
+}
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)i lineHeightRectangle:(NSRectPointer)rect {
     *rect = NSMakeRect(60,60,0,18);
     return @{};
@@ -31,13 +42,32 @@
 @interface EETestModel : EEModel
 @property(nonatomic, copy) NSString *request;
 @property(nonatomic, copy) void (^reply)(NSArray<NSString *> *, NSString *);
+@property(nonatomic) NSUInteger completions;
+@property(nonatomic, copy) NSString *context;
+@property(nonatomic, copy) NSArray *local;
+@property(nonatomic, copy) BOOL (^valid)(void);
 @end
 @implementation EETestModel
+- (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
+                   valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
+    self.completions++;
+    self.request = spelling;
+    self.local = candidates;
+    self.context = context;
+    self.reply = completion;
+    self.valid = valid;
+}
 - (void)answer:(NSString *)prompt application:(NSString *)app
     completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
     self.request = prompt;
     self.reply = completion;
 }
+@end
+
+@interface EEOfflineComposer : EEComposer
+@end
+@implementation EEOfflineComposer
+- (BOOL)foreground:(NSString *)app { return YES; }
 @end
 
 // IMKTextInput uses selectionRange:, while the NSTextInputClient protocol
@@ -67,6 +97,80 @@ static BOOL typeKeys(EEComposer *c, NSString *keys) {
 }
 #define VERIFY(condition) do { if (!(condition)) { fprintf(stderr,"Failed: %s at line %d\n", #condition, __LINE__); return 1; } } while (0)
 
+static NSInteger predictions(void) {
+    EETestClient *field = [EETestClient new];
+    field.before = @"我想去";
+    EETestModel *model = [EETestModel new];
+    EECandidates *panel = [EECandidates new];
+    EEComposer *c = [[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *saved = [defaults volatileDomainForName:NSArgumentDomain];
+    auto configure = ^(BOOL automatic, BOOL context) {
+        NSMutableDictionary *d = saved.mutableCopy;
+        d[@"EEAutoTyping"] = automatic ? @"codex" : @"";
+        d[@"EEContextPermission"] = context ? @"codex" : @"";
+        d[@"EEPauseMillis"] = @300;
+        d[@"CustomWords"] = @{@"ni":@"自定义词"};
+        [defaults removeVolatileDomainForName:NSArgumentDomain];
+        [defaults setVolatileDomain:d forName:NSArgumentDomain];
+        EEPreferencesChanged();
+    };
+    auto pause = ^{ [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.45]]; };
+    @try {
+        VERIFY(!EEAutoEnabled(NO) && !EEAutoEnabled(YES) && !EEContextEnabled());
+        VERIFY(!EECanPredict(@"n",NO) && !EECanPredict(@"a''b",YES) && EECanPredict(@"xi'an",NO));
+        VERIFY(!EETrimContext(@"验证码 123456").length && !EEAllowedApp(@"com.apple.Terminal"));
+        configure(NO,NO);
+        VERIFY(typeKeys(c,@"ni"));
+        pause();
+        VERIFY(!model.completions && !field.reads && !field.writes);
+        VERIFY(key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        VERIFY(model.completions==1 && model.valid() && !model.context.length && !field.reads);
+        VERIFY(![model.local containsObject:@"自定义词"]);
+        model.reply(@[@"自定义词",@"甲乙",@"丙丁"],@"");
+        VERIFY(!field.writes && panel.suggestions.count==2);
+        VERIFY(key(c,@"7") && [field.inserted isEqual:@"丙丁"] && !panel.suggestions.count);
+        configure(YES,YES);
+        VERIFY(typeKeys(c,@"nihao") && model.completions==1);
+        pause();
+        VERIFY(model.completions==2 && model.valid() && [model.request isEqual:@"nihao"]);
+        VERIFY(field.reads==1 && [model.context isEqual:field.before]);
+        VERIFY(key(c,@"x") && !model.valid());
+        model.reply(@[@"迟到结果"],@"");
+        VERIFY(!panel.suggestions.count && key(c,@"",kVK_Escape));
+        pause();
+        VERIFY(model.completions==2 && field.writes==1);
+        VERIFY(typeKeys(c,@"shi") && key(c,@"="));
+        pause();
+        VERIFY(model.completions==2 && key(c,@"",kVK_Escape));
+        field.blocked = YES;
+        VERIFY(typeKeys(c,@"ni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        pause();
+        VERIFY(model.completions==2 && field.reads==1 && key(c,@"",kVK_Escape));
+        field.blocked = NO;
+        VERIFY(typeKeys(c,@"<ABni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        VERIFY([model.context isEqual:@"AB"] && field.reads==1);
+        configure(NO,NO);
+        VERIFY(!model.valid());
+        model.reply(@[@"撤销授权"],@"");
+        VERIFY(!panel.suggestions.count);
+        [c finish:NO];
+        VERIFY(typeKeys(c,@"ni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        model.reply(@[],@"离线");
+        VERIFY(key(c,@" ",kVK_Space) && [field.inserted isEqual:@"自定义词"]);
+        VERIFY(typeKeys(c,@"ni") && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+        model.reply(@[@"模拟候选"],@"");
+        panel.chooseSuggestion(0);
+        VERIFY([field.inserted isEqual:@"模拟候选"]);
+    } @finally {
+        [c finish:NO];
+        [defaults removeVolatileDomainForName:NSArgumentDomain];
+        [defaults setVolatileDomain:saved forName:NSArgumentDomain];
+    }
+    puts("Pinyin pause, explicit completion, context boundaries, draft, consent and stale result checks passed.");
+    return 0;
+}
+
 NSInteger EESelfTest(void) {
 #if defined(__arm64__)
     puts("EEVEE offline self-test · arm64");
@@ -81,8 +185,14 @@ NSInteger EESelfTest(void) {
     }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeVolatileDomainForName:NSArgumentDomain];
-    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@"", @"EEModel.UseAPI":@NO}
+    [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO, @"EEWindowRecipient":@"", @"EEModel.UseAPI":@NO,
+        @"EEAutoTyping":@"", @"EEAutoPad":@"", @"EEContextPermission":@"", @"EEExcludedApps":@[],
+        @"CustomWords":@{}, @"Picks":@{}, @"EEPauseMillis":@600}
         forName:NSArgumentDomain];
+    VERIFY(predictions() == 0);
+    VERIFY(EETestPad());
+    VERIFY(EETestCenter());
+    puts("Control center navigation, input pad and native page layout passed.");
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];
     EECandidates *panel = [EECandidates new];
@@ -139,6 +249,8 @@ NSInteger EESelfTest(void) {
     VERIFY(NSClassFromString(cls) == EEInputController.class);
     VERIFY([EEInputController instancesRespondToSelector:@selector(handleEvent:client:)]);
     VERIFY(EEInputController.inputMenu.numberOfItems > 5);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"控制中心…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"输入面板…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"新建独立聊天…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"指令附当前窗口"].state == NSControlStateValueOff);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"外部连接…"]);

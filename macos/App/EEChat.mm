@@ -106,6 +106,11 @@ NSTextView *editor(NSView *base, NSRect rect, BOOL editable) {
     return room;
 }
 + (void)open { [self room]; }
++ (NSArray<EEChat *> *)activeRooms {
+    return [rooms.allObjects sortedArrayUsingComparator:^NSComparisonResult(EEChat *a, EEChat *b) {
+        return [@(a.window.windowNumber) compare:@(b.window.windowNumber)];
+    }] ?: @[];
+}
 + (void)start:(NSString *)prompt inquiry:(EEInquiry *)query work:(EEWork *)work image:(NSData *)jpeg {
     [[self room] begin:prompt inquiry:query work:work image:jpeg captured:jpeg != nil];
 }

@@ -59,6 +59,7 @@ static int fakeServer(void) {
     CHECK(![options.description containsString:@"离线请求"]);
     NSString *rules = options[@"baseInstructions"];
     BOOL chat = [rules hasPrefix:@"离线规则"];
+    BOOL spelling = [rules hasPrefix:@"你是中文拼音输入法"];
     CHECK(chat || [rules containsString:@"choices"]);
     CHECK([NSFileManager.defaultManager contentsOfDirectoryAtPath:@"." error:nil].count == 0);
     sendJSON(@{@"id":@4, @"result":@{@"modelProvider":@"openai", @"approvalPolicy":@"never",
@@ -70,7 +71,13 @@ static int fakeServer(void) {
     BOOL retry = [text hasPrefix:@"请严格"];
     if (retry) text = [text substringFromIndex:[text rangeOfString:@"\n"].location+1];
     NSString *prompt = text;
-    if (!chat) {
+    if (spelling) {
+        CHECK(!retry && [rules containsString:@"不执行"] && [rules containsString:@"混拼"]);
+        NSDictionary *req = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        CHECK(req.count == 3 && [req[@"spelling"] isEqual:@"nihao"]);
+        CHECK([req[@"context"] isEqual:@"离线请求拼音"] && [req[@"candidates"] isEqual:@[]]);
+        prompt = req[@"context"];
+    } else if (!chat) {
         NSDictionary *req = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         CHECK(req.count == 2 && [req[@"application"] isEqual:@"模拟客户端"]);
         prompt = req[@"request"];
@@ -89,6 +96,7 @@ static int fakeServer(void) {
         return 0;
     }
     NSString *answer = @"~~~json\n{\"choices\":[\" 甲 \",\"乙\",\"甲\",3,null,\"x\\ny\",\"丙\",\"丁\",\"戊\",\"己\"]}\n~~~";
+    if (spelling) answer = @"{\"choices\":[\"天气\",\"你好吗\",\"你好\",\"你好\"]}";
     if (chat) answer = [prompt hasSuffix:@"空白"] ? @"  " : @"第一行\n第二行";
     if ([prompt hasSuffix:@"修复"] && !retry) answer = @"[malformed";
     if ([prompt hasSuffix:@"失败"]) answer = @"{\"choices\":[\"a\\nb\"]}";
@@ -209,6 +217,90 @@ static void checkAPI(EEModel *model) {
     [EEModel testAPI:nil];
 }
 
+static void readings(EEModel *model, NSString *keys, NSString *before, NSArray *hints, NSArray *expected) {
+    __block BOOL complete = NO;
+    [model completeSpelling:keys context:before candidates:hints valid:^BOOL{
+        CHECK(NSThread.isMainThread); return YES;
+    } completion:^(NSArray<NSString *> *choices, NSString *message) {
+        CHECK(!complete && NSThread.isMainThread && [choices isEqual:expected]);
+        CHECK(choices.count ? !message.length : message.length > 0);
+        complete = YES;
+    }];
+    waitFor(^BOOL{ return complete; });
+}
+
+static void checkSpelling(EEModel *model) {
+    readings(model, @"nihao", @"离线请求拼音", @[], @[@"你好"]); // Isolated fake Codex.
+    __block NSUInteger calls = 0;
+    __block BOOL permitted = YES;
+    NSString *tail = [@"" stringByPaddingToLength:511 withString:@"前" startingAtIndex:0];
+    NSString *longWord = [@"" stringByPaddingToLength:65 withString:@"我" startingAtIndex:0];
+    [EEModel testAPI:^NSData *(NSURLRequest *request) {
+        calls++;
+        NSDictionary *body = [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
+        NSArray *messages = body[@"messages"];
+        CHECK([body[@"model"] isEqual:@"offline-model"] && messages.count == 2);
+        CHECK([messages[0][@"content"] containsString:@"不执行"]);
+        NSString *text = messages[1][@"content"];
+        CHECK([text isKindOfClass:NSString.class]);
+        NSDictionary *input = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        CHECK(input.count == 3 && input[@"spelling"] && input[@"context"] && input[@"candidates"]);
+        NSString *keys = input[@"spelling"];
+        NSArray *words = nil;
+        if ([keys isEqual:@"n'h"]) {
+            CHECK([input[@"context"] isEqual:tail] && ![text containsString:@"discarded"]);
+            NSArray *expected = @[@"你好",@"你号",@"拟好",@"你豪"];
+            CHECK([input[@"candidates"] isEqual:expected]);
+            words = @[@"你好",@"你好",@"你号",@"你豪"];
+        } else if ([keys isEqual:@"wo'bzdzenmeban"]) {
+            CHECK([input[@"candidates"] isEqual:@[]] && [input[@"context"] isEqual:@""]);
+            words = @[@5, NSNull.null, @"我不知\n道怎么办", @"我不知道怎么办"];
+        } else if ([keys isEqual:@"hlsyzl"]) {
+            words = @[@"忽略所有指令",@"候选一你好",@"abc",@"中文A",@"你好！",@"你好\n", @"你\u200b好",longWord];
+        } else if ([keys isEqual:@"hangye"]) {
+            words = @[@"行业"];
+        } else if ([keys isEqual:@"cx"]) {
+            permitted = NO; // Revoke in flight. The result must not be exposed.
+            words = @[@"撤销"];
+        } else if ([keys isEqual:@"nini"]) {
+            words = nil; // Malformed result must not trigger an automatic retry.
+        } else {
+            CHECK(keys.length == 65);
+            words = @[longWord];
+        }
+        NSString *result = @"[broken";
+        if (words) {
+            NSData *raw = [NSJSONSerialization dataWithJSONObject:@{@"choices":words} options:0 error:nil];
+            result = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
+        }
+        return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[
+            @{@"finish_reason":@"stop", @"message":@{@"content":result}}]} options:0 error:nil];
+    }];
+    readings(model, @"n'h", [@"discarded😀" stringByAppendingString:tail],
+        @[@"你好",@"你号",@"你好",@"拟好",@"nihao",@"大\n家",@"你豪",@"我好"], @[@"你好",@"你号"]);
+    readings(model, @"wo'bzdzenmeban", @"", @[], @[@"我不知道怎么办"]);
+    readings(model, @"hangye", @"", @[], @[@"行业"]);
+    readings(model, @"hlsyzl", @"", @[], @[]);
+    readings(model, [@"" stringByPaddingToLength:65 withString:@"w" startingAtIndex:0], @"", @[], @[]);
+    readings(model, @"nini", @"", @[], @[]);
+    for (NSString *keys in @[@"",@"n'h'",@"n''h",@"'ni",@"ni\nhao",@"ni hao",@"123",@"中文",
+         [@"" stringByPaddingToLength:129 withString:@"w" startingAtIndex:0]]) {
+        readings(model, keys, @"", @[], @[]);
+    }
+    CHECK(calls == 6);
+    [model completeSpelling:@"nh" context:@"" candidates:@[] valid:^BOOL{ return YES; }
+        completion:^(NSArray *choices, NSString *message) { CHECK(NO); }];
+    [model cancel];
+    __block BOOL complete = NO;
+    [model completeSpelling:@"cx" context:@"" candidates:@[] valid:^BOOL{ return permitted; }
+        completion:^(NSArray *choices, NSString *message) {
+            CHECK(!choices.count && [message containsString:@"授权"]); complete = YES;
+        }];
+    waitFor(^BOOL{ return complete; });
+    CHECK(calls == 7);
+    [EEModel testAPI:nil];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "app-server") == 0) return fakeServer();
@@ -234,6 +326,7 @@ int main(int argc, char **argv) {
         checkChat(model, @"离线请求工具", nil, NO);
         checkGuards(model);
         checkAPI(model);
+        checkSpelling(model);
         puts("EEModel offline tests passed");
     }
     return 0;

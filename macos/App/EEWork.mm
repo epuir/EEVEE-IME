@@ -90,11 +90,15 @@ BOOL save(NSDictionary *value) {
     return work;
 }
 - (NSString *)revision { return _snapshot[@"revision"]; }
-- (BOOL)allowed { return _version == generation && [_snapshot[@"recipient"] isEqual:EERecipient()]; }
+- (BOOL)connected { return _version == generation && self.revision.length > 0; }
+- (BOOL)allowed { return self.connected && [_snapshot[@"recipient"] isEqual:EERecipient()]; }
 - (BOOL)requirements { return [_snapshot[@"lists"] containsObject:@"requirement_list"]; }
 - (BOOL)bugs { return [_snapshot[@"lists"] containsObject:@"defect_list"]; }
 - (EETasks *)client {
-    if (!self.allowed) return nil;
+    return self.allowed ? [self localClient] : nil;
+}
+- (EETasks *)localClient {
+    if (!self.connected) return nil;
     return [[EETasks alloc] initWithEndpoint:_snapshot[@"url"] token:_snapshot[@"token"]];
 }
 - (BOOL)maySend:(NSString *)json {

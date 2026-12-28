@@ -1,0 +1,434 @@
+#import "EEControlCenter.h"
+#import "EECandidates.h"
+#import "EECompletion.h"
+#import "EEChat.h"
+#import "EELexicon.h"
+#import "EEModel.h"
+#import "EEPad.h"
+#import "EEWork.h"
+#import "EEWorkspace.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+namespace {
+enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage, InputPage, AI, StylePage, GeneralPage };
+NSArray<NSString *> *titles() {
+    return @[@"伊布小屋", @"输入面板", @"AI 对话", @"工作空间", @"伊布记忆",
+             @"输入设置", @"AI 能力", @"外观", @"通用设置"];
+}
+NSArray<NSString *> *symbols() {
+    return @[@"house", @"keyboard", @"bubble.left.and.bubble.right", @"briefcase", @"books.vertical",
+             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape"];
+}
+NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
+NSString *version() { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]; }
+NSImage *skin(NSInteger i) { return [NSImage imageNamed:[NSString stringWithFormat:@"Skin%ld",(long)i]]; }
+void appearance() {
+    NSInteger mode = [prefs() integerForKey:@"EEAppearance"];
+    NSApp.appearance = mode == 1 ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] :
+                     mode == 2 ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
+}
+NSRect rect(NSView *view, CGFloat x, CGFloat top, CGFloat width, CGFloat height) {
+    return NSMakeRect(x,NSHeight(view.bounds)-top-height,width,height);
+}
+NSTextField *text(NSView *base, NSString *value, CGFloat x, CGFloat top, CGFloat width,
+                  CGFloat size = 13, BOOL muted = NO) {
+    NSTextField *s = [NSTextField labelWithString:value];
+    s.frame = rect(base,x,top,width,size+8);
+    s.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable;
+    s.font = [NSFont systemFontOfSize:size weight:muted ? NSFontWeightRegular : NSFontWeightSemibold];
+    s.textColor = muted ? NSColor.secondaryLabelColor : NSColor.labelColor;
+    s.lineBreakMode = NSLineBreakByTruncatingTail;
+    s.toolTip = value;
+    [base addSubview:s];
+    return s;
+}
+void tile(NSView *base, CGFloat y, CGFloat height) {
+    NSBox *box = [[NSBox alloc] initWithFrame:rect(base,0,y,NSWidth(base.bounds),height)];
+    box.boxType = NSBoxCustom;
+    box.titlePosition = NSNoTitle;
+    box.cornerRadius = 11;
+    box.borderWidth = 1;
+    box.borderColor = NSColor.separatorColor;
+    box.fillColor = NSColor.controlBackgroundColor;
+    box.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable;
+    [base addSubview:box];
+}
+NSButton *button(NSView *base, id target, SEL action, NSString *title,
+                 CGFloat x, CGFloat y, CGFloat width, NSInteger tag = 0) {
+    NSButton *b = [NSButton buttonWithTitle:title target:target action:action];
+    b.frame = rect(base,x,y,width,32);
+    b.tag = tag;
+    b.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
+    [base addSubview:b];
+    return b;
+}
+NSStatusItem *status;
+}
+
+@interface EEHub : NSWindowController <NSWindowDelegate>
+- (void)show:(NSInteger)index;
+- (BOOL)checkPages;
+- (void)statusIcon;
+@end
+
+@implementation EEHub {
+    NSView *_page, *_padPage;
+    NSImageView *_portrait;
+    NSTextField *_heading, *_subtitle;
+    NSMutableArray<NSButton *> *_navigation;
+    NSPopUpButton *_excluded;
+    NSInteger _index;
+}
+- (instancetype)init {
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,852,554)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    if (!(self = [super initWithWindow:w])) return nil;
+    w.contentMinSize = NSMakeSize(812,529);
+    w.title = @"EEVEE 控制中心";
+    w.delegate = self;
+    w.releasedWhenClosed = NO;
+    w.restorable = NO;
+    w.sharingType = NSWindowSharingNone;
+    NSView *root = w.contentView;
+    NSVisualEffectView *sidebar = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,184,554)];
+    sidebar.material = NSVisualEffectMaterialSidebar;
+    sidebar.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    sidebar.autoresizingMask = NSViewHeightSizable | NSViewMaxXMargin;
+    [root addSubview:sidebar];
+    _portrait = [[NSImageView alloc] initWithFrame:rect(sidebar,13,14,50,50)];
+    _portrait.autoresizingMask = NSViewMinYMargin;
+    _portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [sidebar addSubview:_portrait];
+    text(sidebar,@"EEVEE",70,18,106,18);
+    text(sidebar,[@"Mac · " stringByAppendingString:version()],70,41,108,11,YES);
+    _navigation = [NSMutableArray array];
+    for (NSInteger i=0; i<(NSInteger)titles().count; ++i) {
+        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,83+38*i+(i>=InputPage?18:0),164,i);
+        b.bezelStyle = NSBezelStyleRecessed;
+        [b setButtonType:NSButtonTypePushOnPushOff];
+        b.alignment = NSTextAlignmentLeft;
+        b.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+        b.image = [NSImage imageWithSystemSymbolName:symbols()[i] accessibilityDescription:titles()[i]];
+        b.imagePosition = NSImageLeading;
+        b.imageScaling = NSImageScaleProportionallyDown;
+        [_navigation addObject:b];
+    }
+    NSButton *help = button(sidebar,self,@selector(help:),@"使用帮助",10,510,164);
+    help.autoresizingMask = NSViewMaxYMargin;
+    help.bezelStyle = NSBezelStyleRecessed;
+    _heading = text(root,@"",208,17,420,23);
+    _subtitle = text(root,@"",209,49,440,12,YES);
+    button(root,self,@selector(newChat:),@"新建独立聊天",698,19,134).autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+    [w center];
+    return self;
+}
+- (void)statusIcon {
+    if ([prefs() boolForKey:@"EEHideMenuIcon"]) {
+        if (status) [NSStatusBar.systemStatusBar removeStatusItem:status];
+        status = nil;
+        return;
+    }
+    if (!status) status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    status.button.target = self;
+    status.button.action = @selector(openHome:);
+    status.button.toolTip = @"打开 EEVEE 控制中心";
+    NSImage *icon = [skin(EESkinIndex()) copy];
+    icon.size = NSMakeSize(20,20);
+    status.button.image = icon;
+}
+- (void)openHome:(id)sender { EEOpenCenter(NO); }
+- (void)help:(id)sender { EEShowHelp(); }
+- (void)navigate:(NSButton *)sender { [self show:sender.tag]; }
+- (void)newChat:(id)sender { [EEChat open]; }
+- (void)windowWillClose:(NSNotification *)notification {
+    [_page removeFromSuperview];
+    _page = nil;
+    _padPage = nil;
+    _excluded = nil;
+}
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (_page && (_index==ChatsPage || _index==HomePage)) [self show:_index];
+}
+- (void)show:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)titles().count) index = HomePage;
+    _index = index;
+    for (NSButton *b in _navigation) b.state = b.tag==index ? NSControlStateValueOn : NSControlStateValueOff;
+    _heading.stringValue = titles()[index];
+    _subtitle.stringValue = @[@"输入与服务概览", @"在面板中选词，确认后复制到其他应用",
+        @"仅显示仍然打开的会话，关闭窗口后丢弃内容", @"只读查询 · 手动查询仅在本机显示",
+        @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"按服务分别授权，补全始终使用纯文字",
+        @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息"][index];
+    _portrait.image = skin(EESkinIndex());
+    [_page removeFromSuperview];
+    _excluded = nil;
+    NSView *base = self.window.contentView;
+    NSRect frame = NSMakeRect(208,20,NSWidth(base.bounds)-232,NSHeight(base.bounds)-94);
+    if (index==PadPage) {
+        if (!_padPage) _padPage = EEPadPage(frame);
+        _page = _padPage;
+        _page.frame = frame;
+    }
+    else if (index==LexiconPage) _page = EELexiconPage(frame);
+    else if (index==WorkspacePage) _page = EEWorkspacePage(frame);
+    else _page = [[NSView alloc] initWithFrame:frame];
+    _page.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
+    [base addSubview:_page];
+    switch (index) {
+        case HomePage: [self home]; break;
+        case InputPage: [self input]; break;
+        case AI: [self ai]; break;
+        case ChatsPage: [self chats]; break;
+        case StylePage: [self style]; break;
+        case GeneralPage: [self general]; break;
+    }
+}
+- (void)row:(CGFloat)y title:(NSString *)name detail:(NSString *)detail {
+    tile(_page,y,64);
+    CGFloat width = NSWidth(_page.bounds)-188;
+    text(_page,name,16,y+10,width,14);
+    text(_page,detail,16,y+33,width,12,YES);
+}
+- (void)link:(CGFloat)y title:(NSString *)label to:(NSInteger)page {
+    button(_page,self,@selector(navigate:),label,NSWidth(_page.bounds)-144,y+16,130,page)
+        .autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
+}
+- (void)home {
+    CGFloat w = NSWidth(_page.bounds);
+    tile(_page,0,114);
+    NSImageView *hero = [[NSImageView alloc] initWithFrame:rect(_page,15,11,90,90)];
+    hero.image = skin(EESkinIndex());
+    hero.imageScaling = NSImageScaleProportionallyUpOrDown;
+    hero.autoresizingMask = NSViewMinYMargin;
+    [_page addSubview:hero];
+    text(_page,[NSString stringWithFormat:@"%@  ·  %@",EESkins()[EESkinIndex()],
+        [prefs() boolForKey:@"Latin"] ? @"英文直通" : @"中文混拼"],122,17,w-142,19);
+    text(_page,EEAutoEnabled(NO) ? @"本地快选和 AI 停顿补全已开启" : @"普通拼音在本机处理，按 ⌃G 手动请求补全",122,45,w-142,13,YES);
+    button(_page,self,@selector(navigate:),@"打开输入面板",116,70,128,PadPage);
+    button(_page,self,@selector(navigate:),@"更换外观",249,70,100,StylePage);
+    [self row:126 title:EEProviderLabel() detail:EEAttachWindow() ? @"AI 指令已开启窗口截图" : @"AI 指令不自动截图"];
+    [self link:126 title:@"管理 AI 能力" to:AI];
+    [self row:200 title:@"AI 对话" detail:[NSString stringWithFormat:@"当前有 %lu 个独立聊天窗口",(unsigned long)EEChat.activeRooms.count]];
+    [self link:200 title:@"查看会话" to:ChatsPage];
+    [self row:274 title:@"工作空间" detail:@"查自己的需求、指定同事的 Bug，或配置只读服务"];
+    [self link:274 title:@"进入工作空间" to:WorkspacePage];
+    [self row:348 title:@"本机词库" detail:[NSString stringWithFormat:@"已学习 %lu 组拼音，另有 %lu 组自定义拼写",
+         (unsigned long)[prefs() dictionaryForKey:@"Picks"].count,(unsigned long)[prefs() dictionaryForKey:@"CustomWords"].count]];
+    [self link:348 title:@"管理记忆" to:LexiconPage];
+}
+- (void)setting:(CGFloat)y title:(NSString *)title detail:(NSString *)hint key:(NSString *)key on:(BOOL)enabled {
+    [self row:y title:title detail:hint];
+    NSSwitch *s = [[NSSwitch alloc] initWithFrame:rect(_page,NSWidth(_page.bounds)-65,y+18,47,28)];
+    s.identifier = key;
+    s.accessibilityLabel = title;
+    s.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    s.target = self;
+    s.action = @selector(toggle:);
+    s.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
+    [_page addSubview:s];
+}
+- (void)toggle:(NSSwitch *)sender {
+    NSString *key = sender.identifier;
+    if ([key isEqual:@"system"]) EEToggleAuto(NO);
+    else if ([key isEqual:@"pad"]) EEToggleAuto(YES);
+    else if ([key isEqual:@"context"]) EEToggleContext();
+    else if ([key isEqual:@"shot"]) EEToggleWindow();
+    else {
+        BOOL on = sender.state == NSControlStateValueOn;
+        if ([key isEqual:@"EEHideMenuIcon"] || [key isEqual:@"EEDisableCenterKeys"]) on = !on;
+        [prefs() setBool:on forKey:key];
+        [self statusIcon];
+        EEPreferencesChanged();
+    }
+    [self show:_index];
+}
+- (NSPopUpButton *)popup:(CGFloat)y items:(NSArray<NSString *> *)items selected:(NSInteger)index tag:(NSInteger)tag {
+    NSPopUpButton *p = [[NSPopUpButton alloc] initWithFrame:rect(_page,NSWidth(_page.bounds)-157,y+16,143,32) pullsDown:NO];
+    [p addItemsWithTitles:items];
+    [p selectItemAtIndex:index>=0 && index<(NSInteger)items.count ? index : 0];
+    p.tag = tag;
+    p.target = self;
+    p.action = @selector(pick:);
+    p.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
+    [_page addSubview:p];
+    return p;
+}
+- (void)pick:(NSPopUpButton *)sender {
+    NSInteger i = sender.indexOfSelectedItem;
+    if (i<0) return;
+    if (sender.tag == AI) [prefs() setInteger:[@[@300,@600,@900,@1200,@1500,@2000][i] integerValue] forKey:@"EEPauseMillis"];
+    if (sender.tag == GeneralPage) [prefs() setInteger:i forKey:@"EEStartPage"];
+    if (sender.tag == StylePage) { [prefs() setInteger:i forKey:@"EEAppearance"]; appearance(); }
+    EEPreferencesChanged();
+}
+- (void)ai {
+    CGFloat w = NSWidth(_page.bounds);
+    tile(_page,0,83);
+    text(_page,[@"当前服务   " stringByAppendingString:EEProviderLabel()],16,10,w-28,14);
+    button(_page,self,@selector(codex:),@"使用 Codex",10,40,121).enabled = EEModel.usesAPI;
+    button(_page,self,@selector(api:),@"配置兼容 API…",132,40,148);
+    if (EEModel.apiEndpoint.length) button(_page,self,@selector(forget:),@"移除 API 配置…",282,40,150);
+    [self setting:93 title:@"系统拼音自动补全" detail:@"普通拼音和指令草稿停顿后，发送拼音与标准候选" key:@"system" on:EEAutoEnabled(NO)];
+    [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
+    [self setting:231 title:@"允许补全参考前文" detail:@"手动和自动补全最多附上光标前 512 个字符" key:@"context" on:EEContextEnabled()];
+    [self setting:300 title:@"指令附当前窗口" detail:@"仅主动提交指令时截图，查单按需识别单聊标题" key:@"shot" on:EEAttachWindow()];
+    [self row:369 title:@"停顿时长" detail:@"继续打字、翻页或选词时，取消正在等待的补全"];
+    NSInteger delay = [@[@300,@600,@900,@1200,@1500,@2000] indexOfObject:@((NSInteger)(EEPauseSeconds()*1000+0.5))];
+    [self popup:369 items:@[@"0.3 秒",@"0.6 秒",@"0.9 秒",@"1.2 秒",@"1.5 秒",@"2 秒"] selected:delay tag:AI];
+}
+- (void)api:(id)sender { EEConfigureAPI(); [self show:AI]; }
+- (void)codex:(id)sender { [EEModel useCodex]; EEPreferencesChanged(); [self show:AI]; }
+- (void)forget:(id)sender { EEForgetAPI(); [self show:AI]; }
+- (void)input {
+    [self setting:0 title:@"英文直通" detail:@"英文模式仍可输入 < 发起 AI 指令" key:@"Latin" on:[prefs() boolForKey:@"Latin"]];
+    [self setting:71 title:@"中文标点" detail:@"使用中文逗号、句号、括号和其他常用符号" key:@"ChinesePunctuation" on:[prefs() boolForKey:@"ChinesePunctuation"]];
+    [self setting:142 title:@"记住本机选词" detail:@"只学习确认过的词库候选，在「伊布记忆」中管理" key:@"Learn" on:[prefs() boolForKey:@"Learn"]];
+    [self row:213 title:@"词库与偏好" detail:@"添加常用表达、搜索词条或清空已学习的记录"];
+    [self link:213 title:@"管理词库" to:LexiconPage];
+    tile(_page,284,136);
+    text(_page,@"不使用 AI 拼音补全的应用",16,297,480,14);
+    text(_page,@"常见终端和密码管理器默认禁用。此处的例外同时阻止 ⌃G 和自动补全。",16,326,532,12,YES);
+    NSArray *items = [prefs() stringArrayForKey:@"EEExcludedApps"];
+    _excluded = [[NSPopUpButton alloc] initWithFrame:rect(_page,14,365,NSWidth(_page.bounds)-239,30) pullsDown:NO];
+    [_excluded addItemsWithTitles:items.count ? items : @[@"未添加额外应用"]];
+    _excluded.enabled = items.count>0;
+    _excluded.autoresizingMask = NSViewMinYMargin|NSViewWidthSizable;
+    [_page addSubview:_excluded];
+    for (NSInteger i=0;i<2;++i) {
+        NSButton *b = button(_page,self,@selector(editExclusions:),i ? @"移除" : @"添加应用…",NSWidth(_page.bounds)-218+108*i,362,100,i);
+        b.autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+        b.enabled = !i || items.count;
+    }
+}
+- (void)editExclusions:(NSButton *)sender {
+    NSMutableArray *items = [[prefs() stringArrayForKey:@"EEExcludedApps"] mutableCopy] ?: [NSMutableArray array];
+    if (sender.tag) [items removeObject:_excluded.titleOfSelectedItem];
+    else {
+        NSOpenPanel *p = [NSOpenPanel openPanel];
+        p.allowedContentTypes = @[UTTypeApplicationBundle];
+        p.directoryURL = [NSURL fileURLWithPath:@"/Applications" isDirectory:YES];
+        p.allowsMultipleSelection = YES;
+        p.prompt = @"排除补全";
+        if ([p runModal] != NSModalResponseOK) return;
+        for (NSURL *url in p.URLs) {
+            NSString *identifier = [NSBundle bundleWithURL:url].bundleIdentifier;
+            if (identifier.length && ![items containsObject:identifier]) [items addObject:identifier];
+        }
+    }
+    [prefs() setObject:items forKey:@"EEExcludedApps"];
+    EEPreferencesChanged();
+    [self show:InputPage];
+}
+- (void)style {
+    [self row:0 title:@"显示模式" detail:@"同时应用到控制中心、聊天窗口和候选窗"];
+    [self popup:0 items:@[@"跟随系统",@"浅色",@"深色"] selected:[prefs() integerForKey:@"EEAppearance"] tag:StylePage];
+    CGFloat w = NSWidth(_page.bounds);
+    for (NSInteger i=0; i<(NSInteger)EESkins().count; i++) {
+        CGFloat col = (w-24)/3;
+        NSButton *b = button(_page,self,@selector(selectSkin:),EESkins()[i],0,0,col,i);
+        b.frame = rect(_page,(col+12)*(i%3),82+116*(i/3),col,103);
+        b.bezelStyle = NSBezelStyleRegularSquare;
+        b.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable | NSViewMinXMargin | NSViewMaxXMargin;
+        b.image = skin(i);
+        b.imagePosition = NSImageAbove;
+        b.imageScaling = NSImageScaleProportionallyUpOrDown;
+        if (i==EESkinIndex()) {
+            b.title = [@"✓  " stringByAppendingString:b.title];
+            b.contentTintColor = NSColor.controlAccentColor;
+        }
+    }
+}
+- (void)selectSkin:(NSButton *)sender {
+    [prefs() setInteger:sender.tag forKey:@"Skin"];
+    [self statusIcon];
+    EEPreferencesChanged();
+    [self show:StylePage];
+}
+- (void)chats {
+    NSArray<EEChat *> *rooms = EEChat.activeRooms;
+    [self row:0 title:@"独立聊天" detail:@"回答只在聊天窗口显示。会话列表不会展示消息正文。"];
+    button(_page,self,@selector(newChat:),@"新建聊天",NSWidth(_page.bounds)-144,16,130)
+        .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+    if (!rooms.count) {
+        text(_page,@"还没有打开的对话",8,116,540,18);
+        text(_page,@"在指令草稿中按 ⌘↩，可以把问题带进新的聊天窗口。",8,153,540,13,YES);
+        return;
+    }
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(_page.bounds),NSHeight(_page.bounds)-79)];
+    scroll.hasVerticalScroller = YES;
+    scroll.drawsBackground = NO;
+    scroll.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
+    NSView *list = [[NSView alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,MAX(rooms.count*71,scroll.contentSize.height))];
+    list.autoresizingMask = NSViewWidthSizable;
+    for (NSUInteger i=0; i<rooms.count; ++i) {
+        NSWindow *win = rooms[i].window;
+        NSInteger number = win.windowNumber;
+        CGFloat y = i*71;
+        tile(list,y,63);
+        text(list,[NSString stringWithFormat:@"会话 %lu   ·   %@",(unsigned long)i+1,win.title],16,y+21,NSWidth(list.bounds)-160);
+        button(list,self,@selector(frontChat:),@"继续对话",NSWidth(list.bounds)-123,y+16,110,number)
+            .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+    }
+    scroll.documentView = list;
+    [_page addSubview:scroll];
+    [list scrollPoint:NSMakePoint(0,NSHeight(list.bounds))];
+}
+- (void)frontChat:(NSButton *)sender {
+    for (EEChat *room in EEChat.activeRooms) if (room.window.windowNumber == sender.tag) {
+        [room.window makeKeyAndOrderFront:nil];
+        return;
+    }
+    [self show:ChatsPage];
+}
+- (void)general {
+    [self row:0 title:@"打开控制中心时" detail:@"此设置不影响直接打开输入面板的快捷键"];
+    [self popup:0 items:titles() selected:[prefs() integerForKey:@"EEStartPage"] tag:GeneralPage];
+    [self setting:76 title:@"显示菜单栏图标" detail:@"点按伊布打开控制中心，也可使用系统输入法菜单"
+        key:@"EEHideMenuIcon" on:![prefs() boolForKey:@"EEHideMenuIcon"]];
+    [self setting:152 title:@"控制中心快捷键" detail:@"使用 EEVEE 时，⌃, 打开控制中心，⌃⌥J 打开输入面板"
+        key:@"EEDisableCenterKeys" on:![prefs() boolForKey:@"EEDisableCenterKeys"]];
+    [self row:228 title:@"输入与选词帮助" detail:@"查看拼音、AI 指令、补全和只读查询的使用方法"];
+    button(_page,self,@selector(help:),@"使用帮助",NSWidth(_page.bounds)-144,244,130)
+        .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+    [self row:304 title:[@"EEVEE macOS 预览版  " stringByAppendingString:version()] detail:@"打开 GitHub 查看当前分支、安装步骤与测试说明"];
+    button(_page,self,@selector(guide:),@"项目指南 ↗",NSWidth(_page.bounds)-144,320,130)
+        .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+}
+- (void)guide:(id)sender {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/epuir/EEVEE-IME/blob/macos-preview/macos/README.md"]];
+}
+- (BOOL)checkPages {
+    for (NSInteger i=0;i<(NSInteger)titles().count;++i) {
+        [self show:i];
+        [_page setNeedsLayout:YES];
+        [_page layoutSubtreeIfNeeded];
+        if (!_page.subviews.count || !NSEqualRects(_page.frame,NSMakeRect(208,20,620,460)) ||
+            _navigation[i].state!=NSControlStateValueOn) return NO;
+        for (NSView *v in _page.subviews) {
+            if (!v.hidden && !NSContainsRect(NSInsetRect(_page.bounds,-2,-2),v.frame)) {
+                NSLog(@"Control center page %ld contains an out-of-bounds %@ at %@",(long)i,v.class,NSStringFromRect(v.frame));
+                return NO;
+            }
+        }
+    }
+    [self windowWillClose:nil];
+    return !_page;
+}
+@end
+
+namespace { EEHub *hub; }
+void EEPrepareCenter(void) {
+    appearance();
+    hub = [EEHub new];
+    [hub statusIcon];
+}
+void EEOpenCenter(BOOL inputPad) {
+    if (!hub) EEPrepareCenter();
+    [hub show:inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]];
+    [NSApp activateIgnoringOtherApps:YES];
+    [hub.window makeKeyAndOrderFront:nil];
+}
+BOOL EETestCenter(void) {
+    EEHub *offline = [EEHub new];
+    return [offline checkPages];
+}

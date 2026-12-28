@@ -5,6 +5,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// One active request per input controller. Call on the main thread only.
 /// A new request supersedes the old one. Cancelled requests never call back.
 @interface EEModel : NSObject
+/// One text-only request for a full, abbreviated or mixed pinyin spelling.
+/// Context may be empty. Send only the preceding text the user has allowed.
+/// Returns up to two distinct Han candidates, including possible local hits.
+- (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
+                   valid:(BOOL (^)(void))valid
+              completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
 - (void)answer:(NSString *)prompt application:(NSString *)application
     completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
 /// Pass a normalized in-memory JPEG (up to 2 MiB) or nil. The validity

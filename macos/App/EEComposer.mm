@@ -4,6 +4,8 @@
 #import "EEChat.h"
 #import "EEWork.h"
 #import "EECapture.h"
+#import "EECompletion.h"
+#import "EELexicon.h"
 #import <Carbon/Carbon.h>
 #include "Engine.hpp"
 #include <cmath>
@@ -16,29 +18,20 @@ enum class Mode { Typing, Draft, Waiting, Answer };
 NSRange replacement() { return NSMakeRange(NSNotFound, 0); }
 NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 
-NSArray<NSString *> *search(NSString *spelling) {
+}
+NSArray<NSString *> *EEStandardWords(NSString *spelling) {
     if (!spelling.length) return @[];
     NSMutableArray *words = [NSMutableArray array];
     for (auto &hit : engine.lookup(spelling.UTF8String)) {
         NSString *word = [NSString stringWithUTF8String:hit.c_str()];
         if (word.length) [words addObject:word];
     }
-    if ([prefs() boolForKey:@"Learn"]) {
-        NSString *favorite = [prefs() dictionaryForKey:@"Picks"][spelling];
-        if (favorite && [words containsObject:favorite]) {
-            [words removeObject:favorite];
-            [words insertObject:favorite atIndex:0];
-        }
-    }
     return words;
 }
-void remember(NSString *spelling, NSString *word) {
-    if (![prefs() boolForKey:@"Learn"] || !spelling.length) return;
-    NSMutableDictionary *picks = [[prefs() dictionaryForKey:@"Picks"] mutableCopy] ?: [NSMutableDictionary dictionary];
-    if (picks.count >= 256 && !picks[spelling]) [picks removeObjectForKey:picks.allKeys.firstObject];
-    picks[spelling] = word;
-    [prefs() setObject:picks forKey:@"Picks"];
+NSArray<NSString *> *EEWords(NSString *spelling) {
+    return EEPreferredWords(spelling,EEStandardWords(spelling));
 }
+namespace {
 NSString *chinesePunctuation(NSString *value) {
     return @{@",":@"，", @".":@"。", @"?":@"？", @"!":@"！", @";":@"；", @":":@"：",
              @"(":@"（", @")":@"）", @"[":@"【", @"]":@"】", @"\\":@"、"}[value];
@@ -63,6 +56,9 @@ BOOL EELoadPinyin(void) {
     NSUInteger _index;
     NSUInteger _generation;
     BOOL _marked;
+    NSUInteger _prediction;
+    BOOL _predicting;
+    NSString *_predictionHint;
 }
 - (instancetype)initWithClient:(id)client model:(EEModel *)model panel:(EECandidates *)panel {
     if ((self = [super init])) {
@@ -73,12 +69,101 @@ BOOL EELoadPinyin(void) {
         _choices = @[];
         __weak EEComposer *weak = self;
         _panel.choose = ^(NSUInteger n){ [weak choose:n]; };
+        _panel.chooseSuggestion = ^(NSUInteger n){ [weak chooseSuggestion:n]; };
         _panel.page = ^(NSInteger d){ [weak page:d]; };
         _panel.dismiss = ^{ [weak finish:NO]; };
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferences:)
+            name:EECompletionChanged object:nil];
     }
     return self;
 }
 - (void)dealloc { [_model cancel]; }
+- (void)stopPrediction {
+    ++_prediction;
+    if (_predicting) [_model cancel];
+    _predicting = NO;
+    _panel.suggestions = @[];
+    _predictionHint = nil;
+}
+- (void)preferences:(NSNotification *)note {
+    if (!_spelling.length) return;
+    [self stopPrediction];
+    _choices = _mode == Mode::Typing ? EEWords(_spelling) : EEStandardWords(_spelling);
+    _index = 0;
+    [self refresh];
+}
+- (BOOL)foreground:(NSString *)app {
+    return !IsSecureEventInputEnabled() &&
+        [NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqual:app];
+}
+- (NSString *)clientID {
+    @try { return [_client bundleIdentifier]; }
+    @catch (NSException *exception) { return nil; }
+}
+- (void)predict:(BOOL)manual {
+    [self stopPrediction];
+    if (!EECanPredict(_spelling,manual) || (!manual && !EEAutoEnabled(NO))) return;
+    NSString *app = [self clientID];
+    if (!EEAllowedApp(app) || ![self foreground:app]) {
+        if (manual) _predictionHint = @"此输入框仅使用本地候选";
+        return;
+    }
+    NSString *recipient = EERecipient();
+    NSString *spelling = _spelling;
+    BOOL context = EEContextEnabled();
+    NSUInteger ticket = _prediction;
+    __weak EEComposer *weak = self;
+    BOOL (^valid)(void) = ^BOOL {
+        EEComposer *c = weak;
+        return c && c->_prediction == ticket && [c->_spelling isEqual:spelling] &&
+            (manual || EEAutoEnabled(NO)) && (!context || EEContextEnabled()) &&
+            [recipient isEqual:EERecipient()] && EEAllowedApp(app) && [c foreground:app];
+    };
+    void (^request)(void) = ^{
+        EEComposer *c = weak;
+        if (!valid() || ![[c clientID] isEqual:app]) return;
+        NSString *prior = @"";
+        // Wait for the pause before asking the client for any document text.
+        // Never combine a draft with the underlying document.
+        if (context) prior = c->_mode == Mode::Draft ?
+            EETrimContext([c->_draft substringToIndex:c->_caret]) : EEPrefix(c->_client);
+        if (!valid()) return;
+        c->_predicting = YES;
+        c->_predictionHint = prior.length ? @"AI 补全中 · 已参考前文" : @"AI 补全中 · 可继续选词";
+        [c refresh];
+        if (!valid()) return;
+        [c->_model completeSpelling:spelling context:prior candidates:EEStandardWords(spelling) valid:valid
+            completion:^(NSArray<NSString *> *results, NSString *error) {
+                EEComposer *owner = weak;
+                if (!owner || ticket != owner->_prediction) return;
+                owner->_predicting = NO;
+                if (!valid()) return;
+                NSMutableArray *extra = [NSMutableArray array];
+                NSUInteger start = (owner->_index / EEPageSize) * EEPageSize;
+                NSArray *page = [owner->_choices subarrayWithRange:
+                    NSMakeRange(start,MIN(EEPageSize,owner->_choices.count-start))];
+                for (NSString *s in results) {
+                    if (s.length && ![page containsObject:s] && ![extra containsObject:s]) [extra addObject:s];
+                    if (extra.count == 2) break;
+                }
+                owner->_panel.suggestions = extra;
+                owner->_predictionHint = extra.count ? (extra.count == 1 ? @"按 6 选 AI 补全" : @"按 6 或 7 选 AI 补全") :
+                    (error.length ? error : @"AI 没有补充其他候选");
+                [owner refresh];
+            }];
+    };
+    if (manual) request();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(EEPauseSeconds()*NSEC_PER_SEC)),
+        dispatch_get_main_queue(),request);
+}
+- (void)chooseSuggestion:(NSUInteger)i {
+    if (i >= _panel.suggestions.count || !_spelling.length) return;
+    NSString *text = _panel.suggestions[i];
+    if (_mode == Mode::Draft) {
+        if ([self write:text]) [self spell:@""];
+        else [self refresh];
+    } else if (_mode == Mode::Typing) [self commit:text];
+}
 - (NSRect)anchor {
     NSRect rect = NSZeroRect;
     @try {
@@ -120,10 +205,16 @@ BOOL EELoadPinyin(void) {
         else if (_spelling.length) hint = @"空格选字    回车保留拼音    > 提交";
         else hint = @"> 生成候选    ⌘↩ 独立聊天    ⌘V 粘贴    Esc 取消";
     }
+    if (_spelling.length) {
+        if (_predictionHint.length) hint = _predictionHint;
+        else if (_mode == Mode::Typing) hint = @"空格选词    ⌃G 发给 AI 补全    Esc 取消";
+        if (_mode == Mode::Typing && EEAutoEnabled(NO)) title = @"EEVEE   ·   AI 自动补全已开启";
+    }
     [_panel presentAt:[self anchor] title:title draft:line items:_choices selected:_index
                  hint:hint preview:_mode == Mode::Answer];
 }
 - (void)finish:(BOOL)commitSpelling {
+    [self stopPrediction];
     _generation++;
     [_model cancel];
     BOOL marked = _marked;
@@ -151,12 +242,13 @@ BOOL EELoadPinyin(void) {
     if (value.length > maxSpelling) { NSBeep(); return; }
     _status = nil;
     _spelling = value;
-    _choices = search(value);
+    _choices = _mode == Mode::Typing ? EEWords(value) : EEStandardWords(value);
     _index = 0;
     if (_mode == Mode::Typing) {
         _marked = value.length > 0;
         [_client setMarkedText:value selectionRange:NSMakeRange(value.length,0) replacementRange:replacement()];
     }
+    [self predict:NO];
     [self refresh];
 }
 - (BOOL)write:(NSString *)text {
@@ -177,7 +269,7 @@ BOOL EELoadPinyin(void) {
         if (![self write:value]) return NO;
         [self spell:@""];
     } else {
-        if (!raw && _choices.count) remember(_spelling, value);
+        if (!raw && _choices.count) EERememberWord(_spelling, value);
         [self commit:value];
     }
     return YES;
@@ -189,8 +281,9 @@ BOOL EELoadPinyin(void) {
     else [self resolveSpelling:NO];
 }
 - (void)page:(NSInteger)delta {
+    [self stopPrediction];
     NSInteger page = (NSInteger)(_index / EEPageSize) + delta;
-    if (page < 0 || (NSUInteger)page * EEPageSize >= _choices.count) return;
+    if (page < 0 || (NSUInteger)page * EEPageSize >= _choices.count) { [self refresh]; return; }
     _index = page * EEPageSize;
     [self refresh];
 }
@@ -266,6 +359,10 @@ BOOL EELoadPinyin(void) {
         NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCapsLock);
     BOOL composing = _mode != Mode::Typing || _spelling.length;
     BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
+    if (_spelling.length && key == kVK_ANSI_G && flags == NSEventModifierFlagControl) {
+        if (!event.isARepeat) { [self predict:YES]; [self refresh]; }
+        return YES;
+    }
     if (_mode == Mode::Draft && enter && flags == NSEventModifierFlagCommand) {
         [self submit:YES];
         return YES;
@@ -289,12 +386,17 @@ BOOL EELoadPinyin(void) {
     }
     if (_mode == Mode::Waiting) return YES;
     unichar ch = text.length == 1 ? [text characterAtIndex:0] : 0;
+    if ((ch == '6' || ch == '7') && (NSUInteger)(ch-'6') < _panel.suggestions.count) {
+        [self chooseSuggestion:ch-'6'];
+        return YES;
+    }
     if (_choices.count) {
         if (ch >= '1' && ch <= '5') {
             [self choose:(_index/EEPageSize)*EEPageSize + ch - '1'];
             return YES;
         }
         if (key == kVK_UpArrow || key == kVK_DownArrow) {
+            [self stopPrediction];
             _index = key == kVK_UpArrow ? (_index ? _index - 1 : _choices.count - 1)
                                         : (_index + 1) % _choices.count;
             [self refresh];
