@@ -129,6 +129,7 @@ namespace EeveeIme {
     internal Func<bool> TestSendGuard;
     internal Action<int> TestScriptProgress;
     internal bool TestSingleScript;
+    internal Action<string,byte[],byte[],AttachedPicture[]> TestImageRequest;
     int testScriptCalls;
 #endif
     public async Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking effort=Thinking.Off,Action<string> onLines=null,Func<bool> canSend=null,string localGrammar=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int codexEffort=1,Action<int> teamProgress=null,AttachedPicture[] pictures=null,CodexLinkContext linked=null){
@@ -137,8 +138,11 @@ namespace EeveeIme {
       if(canSend!=null&&!canSend())throw new InvalidOperationException(CodexText.Changed);
       if(profile.Codex()){
 #if CHECK
+        // The opt-in picture replay must not offer a network lookup tool.
+        if(TestImageRequest!=null)search=null;
         TestLinked=linked;TestAgent=agent;TestSearch=search;TestSendGuard=canSend;TestDocuments=documents;TestPictures=pictures;TestStream=streamText;
         TestScriptProgress=teamProgress;
+        TestImageRequest?.Invoke(content,preview,detail,pictures);
         if(TestSingleScript){
           if(Interlocked.Increment(ref testScriptCalls)!=1||teamProgress==null||agent!=null||documents!=null||preview!=null||
              detail!=null||pictures?.Length>0||linked!=null||codexEffort!=4||!longCommand)

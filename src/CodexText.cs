@@ -165,8 +165,15 @@ namespace EeveeIme {
     }
     sealed class CodexFailure:InvalidOperationException {
       internal readonly string Partial;
-      public CodexFailure(string reason,string partial=null):base(reason){Partial=partial;}
+      internal readonly bool CompletedEmpty;
+      public CodexFailure(string reason,string partial=null,bool completedEmpty=false):base(reason){
+        Partial=partial;CompletedEmpty=completedEmpty;
+      }
     }
+    internal static bool EmptyCompletion(Exception error)=>error is CodexFailure failure&&failure.CompletedEmpty;
+#if CHECK
+    internal static Exception TestBlank(bool completed)=>new CodexFailure(InvalidReply,completedEmpty:completed);
+#endif
     // Never include the unfinished body in a diagnostic, log, or successful command.
     internal static string Unfinished(Exception error)=>(error as CodexFailure)?.Partial;
     internal static bool GenerationTimedOut(Exception error)=>error is CodexFailure&&
@@ -416,7 +423,7 @@ namespace EeveeIme {
           // Only a private chat can resume a partial reply. A truncated
           // command can still parse successfully, but have a different effect.
           if(Truncated&&chatDelta==null)throw new CodexFailure(OutputCut,Done&&keepFinal?final:null);
-          if(!Done||string.IsNullOrWhiteSpace(final))throw new CodexFailure(InvalidReply);
+          if(!Done||string.IsNullOrWhiteSpace(final))throw new CodexFailure(InvalidReply,completedEmpty:Done&&!Truncated);
           return final;
         }
       }

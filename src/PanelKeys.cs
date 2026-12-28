@@ -106,6 +106,9 @@ namespace EeveeIme {
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
       if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)ToggleHelp();return;}
       if(currentPage=="Compose"&&WritingMode&&!context.IsKeyboardFocusWithin){
+        if(embeddedDraft&&Hit("PanelSpace")){
+          e.Handled=true;if(!e.IsRepeat)Confirm(false);return;
+        }
         if(Hit("Reject")&&B("RejectOptions").IsVisible&&!busy){
           e.Handled=true;if(!e.IsRepeat)ContinuePanel(true);return;
         }
@@ -192,7 +195,8 @@ namespace EeveeIme {
     }
     void InsertPanelText(string text){
       int start=keys.SelectionStart;
-      if(keys.Text.Length-keys.SelectionLength+text.Length>keys.MaxLength)return;
+      // WPF uses 0 for an unlimited TextBox (including the panel draft).
+      if(keys.MaxLength>0&&keys.Text.Length-keys.SelectionLength+text.Length>keys.MaxLength)return;
       keys.SelectedText=text;
       keys.CaretIndex=start+text.Length;
     }

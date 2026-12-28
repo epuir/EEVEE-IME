@@ -51,7 +51,7 @@ namespace EeveeIme{
     bool SetFieldHints(bool enabled){
       if(system&&hwnd!=IntPtr.Zero){
         if(enabled&&fieldHints==null){
-          fieldHints=new FieldHintMonitor(hwnd);
+          fieldHints=new FieldHintMonitor(hwnd,OpenEmbedded,()=>GlobalHint("Panel"));
           if(!fieldHints.Listening){
             fieldHints.Dispose();fieldHints=null;
             Get<CheckBox>("ImeHints").IsChecked=imeHints=false;
@@ -300,6 +300,10 @@ namespace EeveeIme{
       Label("ActiveName").Text=profile.Name();
       Label("HubModelDetail").Text=HasKey?profile.Model:"配置模型";
       B("ModelMenu").ToolTip=profile.Model+"  ·  更换模型与接口";
+      if(target?.Embedded!=null){
+        Label("ModelTip").Text="兼容输入 · 拼音在本机处理。输入 "+KeyHint("Command")+" 指令 "+KeyHint("Generate")+" 只发送指令正文。";
+        return;
+      }
       Label("ModelTip").Text=!HasKey?"连接 OpenAI、DeepSeek 或其他兼容服务，开启智能补全。":
         profile.Codex()&&!CodexText.Installed?"本地快选可用。请安装并登录 Windows 版 Codex 以使用 AI。":
         profile.Auto?profile.Name()+" 会在停笔后补全，也可按 "+KeyHint("PanelComplete")+" 手动补全。":
@@ -408,7 +412,7 @@ namespace EeveeIme{
       B("Expand").Content="智能补全";
     }
     async void Expand(bool auto){
-      if(currentPage!="Compose"||WritingMode||keys.Text.Trim().Length==0||generating)return;
+      if(currentPage!="Compose"||WritingMode||keys.Text.Trim().Length==0||generating||target?.Embedded!=null)return;
       if(auto&&profile.Codex()&&!CodexText.Installed)return;
       if(!HasKey){if(!auto)Settings();return;}
       if(!auto&&aiRequest!=null&&B("Expand").Content.ToString()=="停止"){CancelExpand();ModelHint();return;}

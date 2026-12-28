@@ -34,14 +34,14 @@ namespace EeveeIme {
       "地址栏按网址专用规则处理，禁止双输出。";
     // Split only the explicit protocol, never mine numbers or fragments of
     // prose for insertable values. Unmarked answers retain their old route.
-    internal static string SplitExplanation(ref string answer,string question,bool allowed){
+    internal static string SplitExplanation(ref string answer,bool allowed){
       int pos=answer.IndexOf(ExplainTag,StringComparison.Ordinal);
       if(pos<0)return null;
       string head=answer.Substring(0,pos).Trim();
       if(!allowed||!head.Contains(CommandChoice.Tag)||head.Contains(Tag)||head.Contains(CommandField.AskTag)||
           head.Contains(CommandField.UrlTag)||head.IndexOf(CommandChoice.Tag,StringComparison.Ordinal)!=head.LastIndexOf(CommandChoice.Tag,StringComparison.Ordinal))
         throw new InvalidOperationException("未能分开候选与解释，请重试");
-      string note=CleanReply(answer.Substring(pos+ExplainTag.Length),question);
+      string note=answer.Substring(pos+ExplainTag.Length);
       answer=head;
       return note;
     }
@@ -138,12 +138,7 @@ namespace EeveeIme {
       answer=t.Substring(Tag.Length).Trim();
       return true;
     }
-    internal static string CleanReply(string answer,string question){
-      var t=(answer??"").Replace("\r\n","\n").Replace('\r','\n').Trim();
-      if(t.Length==0||t.Contains("[[EEVEE_")||t.Any(c=>char.IsControl(c)&&c!='\n'&&c!='\t')||Writing.IsQuestionEcho(question,t))
-        throw new InvalidOperationException("未得到可用的聊天内容，请重试");
-      return t;
-    }
+    internal static string CleanReply(string answer,string question)=>ChatRecovery.Body(answer,question);
   }
 
   internal sealed partial class DialogueBook {

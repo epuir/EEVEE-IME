@@ -43,6 +43,7 @@ namespace EeveeIme{
       internal string EditorHint;
       internal FocusBox Selection;
       internal string DialogueField;
+      internal EmbeddedEditor Embedded;
     }
     [DllImport("user32.dll")]static extern bool ClientToScreen(IntPtr hwnd,ref System.Drawing.Point point);
     internal static FocusBox CaretPosition(Target t){
@@ -91,6 +92,9 @@ namespace EeveeIme{
     }
     internal static bool CanInsert(Target t,string text,bool consoleCode=false){
       if(string.IsNullOrWhiteSpace(text))return false;
+      // A virtual edit can only receive plain, single-line text. Never route
+      // a command or a launch ticket through a virtual editor.
+      if(t?.Embedded!=null)return !consoleCode&&CanInsert(null,text);
       if(consoleCode)return t!=null&&CocosFocus.IsApp(t.App)&&t.Field==FieldKind.Text&&
         t.CocosConsole!=false&&CocosConsole.SingleLine(text,PanelApp.DirectCommandLimit);
       var terminal=t==null?null:TerminalCommand.Host(t.App,t.Field);
@@ -99,6 +103,8 @@ namespace EeveeIme{
       foreach(char c in text)if(char.IsControl(c)||c=='\u2028'||c=='\u2029')return false;
       return true;
     }
+    static bool ModifierDown()=>GetAsyncKeyState(0x11)<0||GetAsyncKeyState(0x12)<0||
+      GetAsyncKeyState(0x10)<0||GetAsyncKeyState(0x5b)<0||GetAsyncKeyState(0x5c)<0;
     public static async Task<bool> Insert(Target t,string text,bool consoleCode=false){
       if(t==null||!IsWindow(t.Window)||!CanInsert(t,text,consoleCode))return false;
       uint pid;GetWindowThreadProcessId(t.Window,out pid);
@@ -107,14 +113,15 @@ namespace EeveeIme{
       for(int i=0;i<24;i++){
         await Task.Delay(17);
         if(GetForegroundWindow()!=t.Window)continue;
-        if(GetAsyncKeyState(0x11)<0||GetAsyncKeyState(0x12)<0||GetAsyncKeyState(0x10)<0||GetAsyncKeyState(0x5b)<0||GetAsyncKeyState(0x5c)<0)continue;
+        if(ModifierDown())continue;
         if(FocusOf(t.Window)!=t.Focus||IsPassword(t.Focus))return false;
+        if(t.Embedded!=null&&(!ReferenceEquals(t,t.Embedded.Target)||!await t.Embedded.Current()))return false;
         var strokes=new Stroke[text.Length*2];
         for(int j=0;j<text.Length;j++){
           strokes[j*2]=new Stroke{type=1,unicode=text[j],flags=4};
           strokes[j*2+1]=new Stroke{type=1,unicode=text[j],flags=6};
         }
-        if(GetForegroundWindow()!=t.Window)return false;
+        if(!CommandField.Current(t)||ModifierDown())return false;
         return SendInput((uint)strokes.Length,strokes,40)==(uint)strokes.Length;
       }
       return false;

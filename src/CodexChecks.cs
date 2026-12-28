@@ -270,6 +270,7 @@ namespace EeveeIme {
       await CheckOwnerMemory(client,ToggleShot);
       await CheckReopen(client);
       await CheckDiscussion(client);
+      await CheckChatRecovery(client);
       await CheckDiscussionReuse(client);
       await CheckPanelEffort(client);
       await CheckPanelPictures(client);

@@ -13,6 +13,8 @@ using Area=System.Drawing.Rectangle;
 namespace EeveeIme {
   internal static partial class Checks {
     static async Task CheckFieldHints(){
+      CheckEmbeddedEditor();
+      CheckEmbeddedWriting();
       FieldHint Hint(string name,string app="demo.exe",string label=null,string id=null,bool page=false,bool password=false,bool locked=false,bool number=false)=>
         FieldHint.Describe(app,id,"",name,label,page,number,password,locked);
       var formula=FieldHint.ExcelBar("EXCEL<","XLMAIN");
@@ -72,6 +74,10 @@ namespace EeveeIme {
         using(var file=File.Create(Path.Combine(where,"field-hint.png")))enc.Save(file);
         bubble.Clear();
         Assert(!bubble.IsVisible,"Hint: hide and clear");
+        bubble.Offer(new Rect(260,170,288,48),"Ctrl+Alt+J",()=>{});
+        Assert(!bubble.IsActive&&Native.GetForegroundWindow()==before&&bubble.IsVisible&&
+          !bubble.ClickThrough&&bubble.IsHitTestVisible,"Embedded editor: offer is clickable without stealing focus");
+        bubble.Clear();
         bubble.Present(FieldHint.ExcelBar("Edit","EXCEL;"),new Rect(5,170,100,27),new Pixel(42,182));
         Assert(bubble.IsVisible&&!bubble.IsActive&&bubble.ClickThrough&&bubble.ActualHeight<=62,
           "Hint: reused for the adjacent name box without activation");

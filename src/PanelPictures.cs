@@ -19,7 +19,7 @@ namespace EeveeIme {
     CheckBox PictureShot=>Get<CheckBox>("PanelPictureShot");
     StackPanel PictureList=>Get<StackPanel>("PanelPictures");
     bool CanAttachPictures=>!closing&&!transferring&&currentPage=="Compose"&&WritingMode&&profile.Codex()&&
-      target?.Field!=FieldKind.Address&&target?.Field!=FieldKind.Protected;
+      target?.Embedded==null&&target?.Field!=FieldKind.Address&&target?.Field!=FieldKind.Protected;
     bool PanelWithShot=>target!=null&&writingShot&&CanAttachPictures&&(!manualPictures||PictureShot.IsChecked==true);
 
     void InitPanelPictures(){

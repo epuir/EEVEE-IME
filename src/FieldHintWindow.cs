@@ -17,6 +17,9 @@ namespace EeveeIme {
     readonly TextBlock title=new TextBlock{FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=SkinUI.Accent};
     readonly TextBlock detail=new TextBlock{FontSize=13,Foreground=SkinUI.Ink,TextWrapping=TextWrapping.Wrap,MaxWidth=249,Margin=new Thickness(0,2,0,0)};
     readonly IntPtr handle;
+    Action open;
+    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Pixel p);
+    internal bool OverButton(Pixel p)=>open!=null&&IsVisible&&WindowFromPoint(p)==handle;
     internal bool ClickThrough=>(GetStyle(handle,-20).ToInt64()&Passive)==Passive;
     internal FieldHintWindow(){
       Title="EEVEE · 输入提示";
@@ -34,6 +37,11 @@ namespace EeveeIme {
         Background=SkinUI.Paper,BorderThickness=new Thickness(1),BorderBrush=SkinUI.Border};
       handle=new WindowInteropHelper(this).EnsureHandle();
       SetStyle(handle,-20,new IntPtr(GetStyle(handle,-20).ToInt64()|Passive));
+      PreviewMouseLeftButtonDown+=(s,e)=>{
+        if(open==null)return;
+        e.Handled=true;
+        var action=open;Clear();action();
+      };
     }
     internal static Pixel Place(Area screen,Rect field,Pixel click,int width,int height,double scale){
       int gap=(int)Math.Ceiling(scale*7);
@@ -46,6 +54,20 @@ namespace EeveeIme {
     }
     internal void Present(FieldHint hint,Rect field,Pixel click){
       title.Text=hint.Title;detail.Text=hint.Detail;
+      PlaceHint(field,click,null);
+    }
+    internal void Offer(Rect field,string shortcut,Action activate){
+      title.Text="兼容输入   ›";
+      detail.Text="拼音和 AI 指令    "+shortcut;
+      PlaceHint(field,new Pixel((int)field.Left,(int)(field.Top+field.Height/2)),activate);
+    }
+    void PlaceHint(Rect field,Pixel click,Action activate){
+      bool button=activate!=null;
+      open=activate;
+      IsHitTestVisible=button;
+      Cursor=button?System.Windows.Input.Cursors.Hand:null;
+      var style=GetStyle(handle,-20).ToInt64()|Passive;
+      SetStyle(handle,-20,new IntPtr(button?style&~0x20L:style));
       var screen=Screen.FromPoint(click).WorkingArea;
       // Move onto the target monitor before measuring. UIA and SetWindowPos
       // use physical screen pixels, WPF layout uses monitor-dependent DIPs.
@@ -53,13 +75,14 @@ namespace EeveeIme {
       const uint moveOnly=0x15; // NOSIZE | NOZORDER | NOACTIVATE
       SetWindowPos(handle,IntPtr.Zero,click.X,click.Y,0,0,moveOnly);
       Show();UpdateLayout();
-      if(!ClickThrough){Hide();return;}
+      var applied=GetStyle(handle,-20).ToInt64();
+      if((applied&0x08000080)!=0x08000080||ClickThrough==button){Clear();return;}
       var scale=VisualTreeHelper.GetDpi(this);
       var pt=Place(screen,field,click,(int)Math.Ceiling(ActualWidth*scale.DpiScaleX),
         (int)Math.Ceiling(ActualHeight*scale.DpiScaleY),scale.DpiScaleX);
       if(!SetWindowPos(handle,IntPtr.Zero,pt.X,pt.Y,0,0,moveOnly)){Hide();return;}
       Opacity=1;
     }
-    internal void Clear(){Hide();title.Text=detail.Text="";}
+    internal void Clear(){Hide();open=null;title.Text=detail.Text="";}
   }
 }

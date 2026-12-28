@@ -28,6 +28,8 @@ namespace EeveeIme {
     readonly uint self=GetCurrentProcessId();
     static readonly SemaphoreSlim probing=new SemaphoreSlim(1,1);
     FieldHintWindow popup;
+    readonly Action<EmbeddedEditor> open;
+    readonly Func<string> shortcut;
     Native.Target target;
     Pixel? pressed;
     Pixel click,lastPos;
@@ -40,7 +42,8 @@ namespace EeveeIme {
       var dev=new Device{page=1,usage=2,flags=h==IntPtr.Zero?1u:0x100u,target=h}; // REMOVE or INPUTSINK
       return RegisterRawInputDevices(ref dev,1,(uint)Marshal.SizeOf(typeof(Device)));
     }
-    internal FieldHintMonitor(IntPtr hwnd){
+    internal FieldHintMonitor(IntPtr hwnd,Action<EmbeddedEditor> open=null,Func<string> shortcut=null){
+      this.open=open;this.shortcut=shortcut;
       source=HwndSource.FromHwnd(hwnd);
       timer.Tick+=Tick;
       source.AddHook(Mouse);
@@ -53,6 +56,9 @@ namespace EeveeIme {
       uint size=48;
       if(GetRawInputData(lp,0x10000003,out var packet,ref size,24)!=48||packet.type!=0||packet.buttons==0)return IntPtr.Zero;
       try{
+        if(packet.buttons==1&&popup!=null&&GetCursorPos(out var cursor)&&popup.OverButton(cursor)){
+          pressed=null;return IntPtr.Zero;
+        }
         Clear();
         var down=pressed;pressed=null;
         if(!GetCursorPos(out var p))return IntPtr.Zero;
@@ -90,6 +96,10 @@ namespace EeveeIme {
           Clear();return;
         }
         var original=target;var point=click;
+        // A click can open a virtual dialog away from the actual click.
+        // Only the unique, focused edit is eligible. No keyboard interception.
+        var embedded=open!=null&&original.Focus==original.Window?
+          EmbeddedEditor.Find(original):Task.FromResult<EmbeddedEditor>(null);
         var read=Task.Run(()=>{
           Rect bounds=Rect.Empty;FieldHint hint=null;
           try{hint=FieldHint.Read(original,point,out bounds);}
@@ -97,7 +107,13 @@ namespace EeveeIme {
           return new{hint,bounds};
         });
         var done=await Task.WhenAny(read,Task.Delay(650));
+        var editor=await embedded;
         if(serial!=generation)return;
+        if(editor?.Detached==true&&Current()){
+          if(popup==null)popup=new FieldHintWindow();
+          popup.Offer(editor.Bounds,shortcut?.Invoke()??"",()=>{Clear();open(editor);});
+          return;
+        }
         if(done!=read||!Current()||read.Result.hint==null||!read.Result.bounds.Contains(point.X,point.Y)){
           Clear();return;
         }

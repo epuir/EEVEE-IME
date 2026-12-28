@@ -255,6 +255,8 @@ namespace EeveeIme{
     public static int Run(Application app){
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+      if(Environment.GetEnvironmentVariable("EEVEE_UI")=="chat-recovery-live"&&
+         Environment.GetEnvironmentVariable("EEVEE_REAL")=="1")return RecoveryLive(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-host")return TaskHostChecks(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-person-live")return TaskPersonLiveProbe(app);
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-brief-live")return TaskBriefLive(app);
@@ -394,6 +396,16 @@ namespace EeveeIme{
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="internal-ime"){
             CheckInternalIme();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="embedded-ime"){
+            await CheckFieldHints();await panel.CheckEmbeddedPanel();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="chat-recovery"){
+            var model=panel.TestPictureService();
+            await CheckChatRecovery(model);
+            await CheckDiscussion(model);
+            await CheckCombined(model);
+            w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="task-web"){
             await CheckTaskWebReader();

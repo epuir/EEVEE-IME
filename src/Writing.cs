@@ -719,6 +719,31 @@ namespace EeveeIme {
         // Never recover protocol frames, task tickets or intermediate patches.
         string unverified=null;
         string runShell=terminal;
+        bool recover=writer.Codex()&&chat!=null&&!address;
+        bool chatQuestion=recover&&(discuss||Writing.Analyze(prompt));
+        bool retried=false;
+        bool CanReanswer()=>!closing&&!ct.IsCancellationRequested&&writer==profile&&
+          (task==null||task.Current())&&(linked==null||linked.Current)&&
+          (agent==null||agent.Available&&!agent.MaterialDeclined)&&(beforeSend==null||beforeSend());
+        async Task<string> Reanswer(){
+          ct.ThrowIfCancellationRequested();
+          if(!recover||retried)throw new ChatFormatError();
+          if(!CanReanswer())throw new InvalidOperationException(CodexText.Changed);
+          retried=true;
+          chat.ContextStatus?.Invoke("正在重新生成回答…");
+          // Reuse this request's immutable input. No new window capture, project
+          // query, web search, stale reply, or second write to history.
+          string second;
+          try{
+            second=await service.Chat(writer,ChatRecovery.RetryRules,content,1152,ct,jpeg,
+              canSend:CanReanswer,detail:detail,documents:material,codexEffort:level,pictures:pictures).ConfigureAwait(false);
+          }catch(Exception e)when(CodexText.EmptyCompletion(e)){throw new ChatFormatError();}
+          ct.ThrowIfCancellationRequested();
+          if(!CanReanswer())throw new InvalidOperationException(CodexText.Changed);
+          // This turn is display-only. Never feed the result to command,
+          // replacement, URL, task or choice parsers.
+          return Discussion.CleanReply(second,prompt);
+        }
         try{
           var started=System.Diagnostics.Stopwatch.StartNew();
           string answer;
@@ -731,6 +756,8 @@ namespace EeveeIme {
               Action<int> report=scriptProgress?n=>submission?.TeamProgress?.Invoke("生成中 · "+n+" 字"):null;
               answer=await service.Chat(writer,instruction,content,1152,first?.Token??ct,jpeg,onLines:stream,canSend:beforeSend,agent:agent,search:search,detail:detail,documents:material,streamText:streamText,longCommand:longCommand||plainLong||typed||scriptProgress,codexEffort:level,teamProgress:report,pictures:pictures,linked:linked).ConfigureAwait(false);
             }
+          }catch(Exception e)when(chatQuestion&&CodexText.EmptyCompletion(e)){
+            throw new ChatFormatError();
           }catch(Exception e)when(scriptProgress&&CodexText.GenerationTimedOut(e)){
             ct.ThrowIfCancellationRequested();
             var fragment=CodexText.Unfinished(e);
@@ -751,6 +778,10 @@ namespace EeveeIme {
           ct.ThrowIfCancellationRequested();
           if(task!=null&&!task.Current()||route&&!agent.Available)return "!\t任务已切换，请重新生成";
           if(agent?.MaterialDeclined==true)return "!\t未授权读取子任务，本次查询已取消";
+          // Terminal parameter questions may legitimately be wrapped in CHAT.
+          // Leave command protocols intact until their own parsers run.
+          if(recover&&terminal==null&&!knownConsole)
+            answer=ChatRecovery.Envelope(answer,discuss,automatic||contact?.Previous!=null&&!contact.Explicit,chatQuestion?prompt:null);
           if(automatic||contact?.Previous!=null&&!contact.Explicit){
             continued=DialogueBook.ReadDecision(ref answer);
             if(continued==false){
@@ -1054,11 +1085,17 @@ namespace EeveeIme {
             return list==null?Task.FromResult("!\t新网址过长，已保留原列表"):Offer(list);
           }
           string[] choiceLines=null;
-          if(writer.Codex())explanation=Discussion.SplitExplanation(ref answer,prompt,allowBoth);
+          if(writer.Codex()){
+            var note=Discussion.SplitExplanation(ref answer,allowBoth);
+            if(note!=null){
+              try{explanation=Discussion.CleanReply(note,prompt);}
+              catch(ChatFormatError)when(recover){explanation=await Reanswer().ConfigureAwait(false);}
+            }
+          }
           if(chat!=null&&!address){
             if(chat.CanChoose)choiceLines=CommandChoice.Split(ref answer,programs:reviewPrograms);
-            if(answer.Contains(CommandChoice.InfoTag))return "!\t候选简介格式有误，请重试";
             bool routed=Discussion.Extract(ref answer);
+            if(!routed&&!discuss&&answer.Contains(CommandChoice.InfoTag))return "!\t候选简介格式有误，请重试";
             if(sheetReplies&&choiceLines!=null){
               chat.FormulaChoices=CommandChoice.SheetFormulas(ref choiceLines,out chat.RejectedFormula);
               if(chat.FormulaChoices!=null){
@@ -1270,6 +1307,10 @@ namespace EeveeIme {
           if(plainLong&&text.Length>Writing.ResultLimit)return writer.Codex()?Finish(text,agent?.Evidence):"+\t"+text;
           if(!writer.Codex())return "+\t"+text;
           return await Offer(new[]{new CommandChoice(text)}).ConfigureAwait(false);
+        }catch(ChatFormatError)when(recover&&!retried&&unverified==null&&visibleWire==null){
+          var second=await Reanswer().ConfigureAwait(false);
+          discuss=true;picks=null;explanation=null;
+          return Finish(second);
         }catch(Exception e)when(unverified!=null&&!ct.IsCancellationRequested&&e.Message!=CodexText.Changed){
           // Preserve the original without registering it or issuing a launcher.
           string reason=e.Message==TerminalValidation.CheckExpired||e.Message==TerminalValidation.RepairExpired
@@ -1339,6 +1380,7 @@ namespace EeveeIme {
       return Native.CanInsert(origin,text,item.ConsoleCode)?text:null;
     }
     string WritingAction(Candidate item){
+      if(embeddedDraft)return "填入指令";
       if(panelAsking)return "回答问题";
       bool task=item.TaskLaunch!=null;
       if(PanelInsertion(target,item)==null)return task?"复制原命令":"复制结果";
@@ -1372,6 +1414,11 @@ namespace EeveeIme {
       choices.ItemsSource=null;busy=false;choices.IsHitTestVisible=false;
       Show("Pager",false);Show("Edit",false);Show("Expand",false);
       Show("PanelEffortRun",false);Show("PanelEffortPicker",profile.Codex());
+      if(target?.Embedded!=null){
+        Show("PanelEffortPicker",false);ClearPanelPictures();
+        if(!submitted&&await EmbeddedSpelling(raw,ct))return;
+        await RefreshEmbeddedWriting(raw,ct,submitted);return;
+      }
       Label("Caption").Text=panelQuestion.Length>0?"回答问题 · Codex 云端":panelParent.Length>0?"继续追问 · Codex 云端":profile.Codex()?"AI 指令 · Codex 云端":"AI 指令 · 本机千问";
       var origin=target;
       UpdatePanelPictures();

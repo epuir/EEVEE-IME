@@ -3,8 +3,8 @@
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
 
 <p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.0/EEVEE-Setup-2.95.0.exe">下载 Windows 安装包 · 2.95.0</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.0">更新说明与校验值</a>
+  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe">下载 Windows 安装包 · 2.95.2</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
 </p>
 
@@ -17,7 +17,7 @@
 
 同一句 `<我想要屏幕下雨>`，在 **PowerShell** 里可以得到桌面雨幕命令，在**浏览器地址栏**里可以得到[雨景网站](https://www.killyourtime.com/tools/rain-on-glass-effect/)的网址。EEVEE 会参考当前应用、输入框用途和你允许使用的资料。先看候选，再决定填哪一个。
 
-**2.95.0 新版体验**　按 `Ctrl + Alt + T`，直接在控制中心调节正在运行的任务。点「讨论」提出修改要求，预览后另存新版，原来的效果可以继续运行。
+**2.95.2 更新**　小游戏或内嵌网页里只打出字母？点「兼容输入」或按 `Ctrl + Alt + J`，在面板里用拼音或 AI 指令选词，确认后填回原框。AI 指令的聊天回复格式异常时，EEVEE 会先在本机修复，仍无法显示时再请 Codex 重答一次。
 
 [第一次使用](#第一次使用) · [不同输入框](#换个输入框试试) · [工作空间](#工作空间) · [终端任务中心](#终端任务中心) · [九套皮肤](#日常输入与伊布小屋) · [从源码构建](#从源码构建)
 
@@ -47,7 +47,7 @@
 | Unity 颜色框 | `<想要夏天晚霞那种温柔的橘粉色>` | 色值 `#FFAB91` |
 | Unity 层级搜索框 | `<我想找场景里的相机>` | 搜索条件 `t:Camera` |
 
-**想看第 6 个方案？** 在 2.95.0 中，AI 指令、终端脚本和 Cocos Console 的候选每页最多 5 项。用滚轮或 <kbd>PgDn</kbd> 翻到下一页，按 `1` 选择第 6 项。翻页不会重新请求模型，也不会执行命令。
+**想看第 6 个方案？** AI 指令、终端脚本和 Cocos Console 的候选每页最多 5 项。用滚轮或 <kbd>PgDn</kbd> 翻到下一页，按 `1` 选择第 6 项。翻页不会重新请求模型，也不会执行命令。
 
 **想把网址放在一起？** 勾选 2 到 5 个网址，点「拼接原网页」并排浏览。要把资料整理成一篇带引用的文章，点「AI 生成网页」。[查看两种网页工具的区别](docs/guide.md#地址栏与官网记忆)
 

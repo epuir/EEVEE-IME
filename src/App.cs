@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.95.0.0")]
+[assembly: AssemblyVersion("2.95.2.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -288,10 +288,31 @@ namespace EeveeIme{
       if(Native.GetForegroundWindow()==hwnd&&Window.IsVisible){Dismiss();return;}
       var original=Native.Capture(hwnd);
       if(original!=null){
+        var editor=await EmbeddedEditor.Find(original);
+        if(closing||transferring||!CommandField.Current(original))return;
+        if(editor?.Detached==true){BeginEmbedded(editor);return;}
         original.Field=await CommandField.Detect(original,FieldKind.Text,CancellationToken.None);
         if(closing||transferring||!CommandField.Current(original))return;
         if(original.Field==FieldKind.Protected)original=null;
       }
+      BeginInput(original);
+    }
+    async void OpenEmbedded(EmbeddedEditor editor){
+      if(closing||transferring||!await editor.Current())return;
+      BeginEmbedded(editor);
+    }
+    void BeginEmbedded(EmbeddedEditor editor){
+      if(closing||transferring||!CommandField.Current(editor.Target))return;
+      // An existing draft belongs to its original destination. Don't retarget it.
+      if(currentPage=="Compose"&&(keys.Text.Length>0||context.Text.Length>0||panelPictures.Count>0)){
+        ShowInputWindow();Note("已保留原草稿，请先处理原输入再打开兼容输入。");return;
+      }
+      editor.Target.Embedded=editor;
+      panelParent=panelQuestion="";panelParentChoice=0;
+      ClearPanelPictures();
+      BeginInput(editor.Target);
+    }
+    void BeginInput(Native.Target original){
       commandTarget=target=original;
       compactInput=true;
       context.Clear();Show("ContextPanel",false);B("ContextButton").Content="＋ 添加上文";
@@ -324,7 +345,8 @@ namespace EeveeIme{
     }
     string CurrentApp=>target==null?AppScope.Panel:target.App;
     void Footer(){
-      string note=target!=null?"回填目标   "+(target.App==null?"当前窗口":AppScope.Name(target.App)):"AI 指令   "+KeyHint("Command")+" 输入要求 "+KeyHint("Generate");
+      string note=target?.Embedded!=null?"兼容输入  ·  确认后只填入原输入框，不发送":
+        target!=null?"回填目标   "+(target.App==null?"当前窗口":AppScope.Name(target.App)):"AI 指令   "+KeyHint("Command")+" 输入要求 "+KeyHint("Generate");
       Label("Shortcut").Text="输入  "+shortcut;
       Label("Note").Text=note;
       B("Confirm").Content=WritingMode&&choices.SelectedItem is Candidate item?WritingAction(item):target!=null?"填入原窗口":"复制所选";
@@ -402,13 +424,16 @@ namespace EeveeIme{
       pending=source;var token=source.Token;
       string raw=keys.Text.Trim(),ctx=context.Text;
       bool empty=raw.Length==0,isFull=Lexicon.UsesSyllables(raw,full);
+      bool embedded=target?.Embedded!=null;
+      embeddedDraft=false;
+      Show("TaskButton",!embedded);Show("ContextButton",!embedded);
       B("Confirm").IsEnabled=B("Copy").IsEnabled=false;
       // Keep the current visual page until its replacement is ready, without
       // letting the old selection be copied or committed.
       busy=!empty;choices.IsHitTestVisible=!busy;
       if(empty||!ready){choices.SelectedIndex=-1;choices.ItemsSource=null;}
       Show("Placeholder",keys.Text.Length==0);Show("Clear",!empty);
-      Show("Examples",empty);Show("Options",!empty);Show("Edit",!empty);Show("Expand",!empty);
+      Show("Examples",empty);Show("Options",!empty);Show("Edit",!empty);Show("Expand",!empty&&!embedded);
       userPicked=false;ModelHint();B("Expand").IsEnabled=ready&&!empty;
       Label("Caption").Text=empty?"点一个例子试试":!ready?"正在加载模型…":
         choices.Items.Count==0?"正在补全…":ctx.Length>0?"结合上文的候选":"候选";
@@ -436,7 +461,7 @@ namespace EeveeIme{
         Note("本次未能补全，已保留原文。");Label("EngineState").ToolTip=ex.GetBaseException().Message;
       }
       if(token.IsCancellationRequested||closing)return;
-      var task=profile.Extended()?taskBook.TypingHint(CurrentApp,ctx):null;
+      var task=!embedded&&profile.Extended()?taskBook.TypingHint(CurrentApp,ctx):null;
       string term=task?.Match(engine,raw,isFull,null);
       if(term!=null){
         int pos=result.TakeWhile(c=>c.Kind=="个人"||c.Kind=="语境").Count();
@@ -451,7 +476,7 @@ namespace EeveeIme{
       B("Confirm").IsEnabled=B("Copy").IsEnabled=result.Count>0;
       Label("Caption").Text=ctx.Length>0?"结合上文的候选":"候选";
       UpdatePager();
-      if(edited&&aiRequest==null&&profile.Auto&&raw.Length>=(profile.Extended()&&target?.App!=null?2:3)&&result.Count>0&&result[0].Kind!="个人"&&raw.Any(char.IsLetter)&&!raw.All(c=>char.IsUpper(c)||char.IsDigit(c)))Expand(true);
+      if(!embedded&&edited&&aiRequest==null&&profile.Auto&&raw.Length>=(profile.Extended()&&target?.App!=null?2:3)&&result.Count>0&&result[0].Kind!="个人"&&raw.Any(char.IsLetter)&&!raw.All(c=>char.IsUpper(c)||char.IsDigit(c)))Expand(true);
     }
     string Selected(){return busy?null:(choices.SelectedItem as Candidate)?.Text;}
     void Move(int n){
@@ -472,6 +497,7 @@ namespace EeveeIme{
         for(int i=0;i<140&&busy&&generation==pending;i++)await Task.Delay(15);
         if(generation!=pending||busy||closing||transferring||currentPage!="Compose"||!Window.IsActive)return;
       }
+      if(embeddedDraft&&!raw){AcceptEmbeddedSpelling();return;}
       if(WritingMode&&panelAsking&&!raw){ContinuePanel();return;}
       var txt=raw?keys.Text:Selected();if(string.IsNullOrWhiteSpace(txt))return;
       string spelling=keys.Text;
@@ -495,11 +521,15 @@ namespace EeveeIme{
       try{ok=await Native.Insert(anchor,insertion,consoleCode);}catch{ok=false;}
       transferring=false;
       if(ok){
-        if(!writing)Remember(txt,anchor);
+        if(!writing&&anchor.Embedded==null)Remember(txt,anchor);
         if(!string.IsNullOrEmpty(siteTurn)&&Native.SiteWindow(anchor))
           sites.Confirm(anchor.DialogueField!=null?anchor.Process.ToString():"panel",siteTurn,siteIndex,txt);
         if(learn)RecordConfirmed(spelling,wasFull,txt,anchor.App);
         keys.Clear();context.Clear();ContextVisible(false);Footer();
+      }else if(anchor.Embedded!=null&&!closing&&currentPage=="Compose"){
+        target=anchor;
+        Footer();ShowInputWindow();
+        Label("ModelTip").Text="无法确认原输入框。已保留候选，可复制所选，或回原输入框重新唤起。";
       }else if(candidate?.TaskLaunch!=null&&!closing&&currentPage=="Compose"&&choices.SelectedItem==candidate){
         // Display() refreshes and discards the candidate. Keep its original
         // command available to copy, without redirecting the launch ticket.
