@@ -2,8 +2,22 @@ name: EEVEE macOS preview
 
 on:
   workflow_dispatch:
+    inputs:
+      apple_runner:
+        description: Apple silicon image
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26, macos-latest]
   push:
     branches: [macos-preview]
+    paths:
+      - 'macos/**'
+      - 'portable/pinyin/**'
+      - '.github/workflows/macos.yml'
+      - 'src/words.tsv.gz'
+      - 'src/phrases.tsv'
+      - 'src/everyday.txt'
+      - 'src/jieba-LICENSE.txt'
 
 permissions:
   contents: read
@@ -17,10 +31,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-26-intel]
+        include:
+          - runner: ${{ inputs.apple_runner || 'macos-15' }}
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
+      - name: Require native hardware for each test
+        run: |
+          sw_vers
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(sysctl -in sysctl.proc_translated || true)" != 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -34,8 +57,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e "$HOME/Library/Input Methods/EEVEE.app"
           bash macos/install.sh
+          installed="$HOME/Library/Input Methods/EEVEE.app"
           xcrun clang -fobjc-arc -framework AppKit -framework Carbon macos/Tests/InputSource.m -o "$RUNNER_TEMP/InputSource"
-          "$RUNNER_TEMP/InputSource" "$HOME/Library/Input Methods/EEVEE.app" register
+          "$RUNNER_TEMP/InputSource" "$installed" register
+          status=0
+          "$installed/Contents/MacOS/EEVEE" --check-input-source || status=$?
+          if [[ $status == 9 ]]; then
+            echo 'The installed method still needs activation in this login session.' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ $status != 0 ]]; then
+            exit "$status"
+          fi
       - name: Exercise OS event routing if macOS enables the new keyboard without a login
         timeout-minutes: 2
         run: |
@@ -44,8 +75,10 @@ jobs:
           if [[ $status == 9 ]]; then
             echo "::warning::Registered, but absent from the enabled keyboards. Check selection manually after a new login."
             echo "System routing untested. This host did not enable the new keyboard in its current session." >> "$GITHUB_STEP_SUMMARY"
-          else
+          elif [[ $status != 0 ]]; then
             exit "$status"
+          else
+            echo "Verified active system input on $(uname -m): nihao → 你好 and Escape." >> "$GITHUB_STEP_SUMMARY"
           fi
       # Each machine builds both architectures. Keep one ZIP only.
       - name: Keep tested universal package

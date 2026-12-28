@@ -8,7 +8,13 @@
 
 1. 登录 GitHub，进入 [macos-preview 分支的构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos-preview)。打开带绿色对勾的 **EEVEE macOS preview**，在 **Artifacts** 区域下载 `EEVEE-2.95.2-macOS-universal.zip`。预览产物保留 14 天，过期后可从源码构建。
 2. 完整解压，在包含 `EEVEE.app` 和 `install.sh` 的文件夹中打开终端，运行 `bash install.sh`。仅为当前用户安装，无需 sudo。升级会把旧应用备份到 `~/Library/Application Support/EEVEE/Backups`。
-3. 保存工作，退出登录并重新登录。在 **系统设置 → 键盘 → 文本输入 → 编辑** 中点 **＋**，在「简体中文」下添加 EEVEE，然后从菜单栏切换到它。可参考 [Apple 输入法设置指南](https://support.apple.com/zh-cn/guide/chinese-input-method/cim6023ab944/mac)。
+3. 安装程序会向系统注册 EEVEE、请求启用，并重新检查已启用列表。出现系统提示时请核对后确认。看到「已启用」后，从菜单栏切换到 EEVEE。在「文本编辑」输入 `nihao`，按空格应得到「你好」。
+
+若提示「仍待启用」，请在 **系统设置 → 键盘 → 文本输入 → 编辑** 中点 **＋**，在「简体中文」下添加 EEVEE。若找不到，请保存工作，退出登录并重新登录。可参考 [Apple 输入法设置指南](https://support.apple.com/zh-cn/guide/chinese-input-method/cim6023ab944/mac)。下面的命令仅检查是否已启用，不改变所选键盘。
+
+```sh
+"$HOME/Library/Input Methods/EEVEE.app/Contents/MacOS/EEVEE" --check-input-source
+```
 
 预览包仅使用本地临时签名，未经 Apple 公证。若系统阻止打开，建议在 Mac 上按下文从源码构建。请保留系统自带的输入法，以便随时切回。
 

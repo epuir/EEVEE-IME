@@ -2,6 +2,7 @@
 #import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
+#import "EEActivation.h"
 #import <Carbon/Carbon.h>
 #include <cstdio>
 #include <cstring>
@@ -160,6 +161,11 @@ void configureAPI() {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (argc == 2 && (!strcmp(argv[1], "--enable-input-source") ||
+                          !strcmp(argv[1], "--check-input-source"))) {
+            [NSApp finishLaunching];
+            return EERunActivation(!strcmp(argv[1], "--enable-input-source"));
+        }
         if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
         NSBundle *bundle = NSBundle.mainBundle;

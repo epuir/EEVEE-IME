@@ -2,6 +2,10 @@
 # Install from an extracted package or after running bash macos/build.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
+if (( $# > 1 )) || [[ $# -eq 1 && "$1" != --no-activate ]]; then
+    echo "用法：bash install.sh [--no-activate]" >&2
+    exit 2
+fi
 if [[ $(uname -s) != Darwin || $EUID -eq 0 || -z "${HOME:-}" ]]; then
     echo "请用当前 Mac 用户安装，无需 sudo。" >&2
     exit 1
@@ -51,4 +55,19 @@ if ! mv "$work/EEVEE.app" "$destination"; then
     exit 1
 fi
 echo "已安装到 $destination"
-echo "请保存工作，退出登录并重新登录。在「系统设置 → 键盘 → 文本输入 → 编辑」点 +，在「简体中文」下添加 EEVEE。"
+if [[ "${1:-}" == --no-activate ]]; then
+    echo "已按要求跳过输入法注册和启用。"
+    exit 0
+fi
+
+# Run only the verified, installed copy. The app checks its own location
+# before requesting registration and never changes the selected keyboard.
+status=0
+"$destination/Contents/MacOS/EEVEE" --enable-input-source || status=$?
+if (( status == 9 )); then
+    echo "应用已安装，输入法仍待启用。可在添加后运行以下命令检查状态：" >&2
+    echo '"$HOME/Library/Input Methods/EEVEE.app/Contents/MacOS/EEVEE" --check-input-source' >&2
+elif (( status != 0 )); then
+    echo "应用已安装，但无法完成输入法检查。若系统阻止启动，请核对应用来源或在本机从源码构建。" >&2
+    exit "$status"
+fi

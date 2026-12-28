@@ -28,13 +28,10 @@ static BOOL type(NSTextView *view, NSString *text, unsigned short keyCode) {
 }
 static int exercise(NSString *path, BOOL registration) {
     NSString *identifier = @"com.epuir.inputmethod.EEVEE";
-    NSURL *location = [NSURL fileURLWithPath:path isDirectory:YES];
+    if (![[NSBundle bundleWithPath:path].bundleIdentifier isEqual:identifier]) return 1;
     OSStatus status = noErr;
-    if (registration) {
-        status = TISRegisterInputSource((__bridge CFURLRef)location);
-        printf("Register input method: %d\n", (int)status);
-        if (status != noErr) return 1;
-    }
+    // Verify what the real installer did. Do not register a missing source
+    // here, as that would conceal installation failures.
     NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
     NSArray *list __attribute__((objc_precise_lifetime)) =
         CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
@@ -46,10 +43,8 @@ static int exercise(NSString *path, BOOL registration) {
         ![languages containsObject:@"zh-Hans"] ||
         TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsSelectCapable) != kCFBooleanTrue) return 1;
     if (registration) {
-        status = TISEnableInputSource(eevee);
-        printf("Enable input method: %d\n", (int)status);
-        spin(1);
-        return status == noErr ? 0 : 3;
+        puts("Verified installed input source, simplified Chinese and select capability.");
+        return 0;
     }
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) return 2;
@@ -65,6 +60,12 @@ static int exercise(NSString *path, BOOL registration) {
     spin(.5);
     int result = 1;
     @try {
+        // Try from a real foreground input context, with fresh snapshots.
+        if (TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled) != kCFBooleanTrue) {
+            status = TISEnableInputSource(eevee);
+            printf("Enable with active NSTextView: %d\n", (int)status);
+            if (status != noErr) return 3;
+        }
         // The installed-source snapshot can be stale after an enable operation.
         NSArray *enabled __attribute__((objc_precise_lifetime)) = nil;
         for (int n = 0; n < 20; ++n) {

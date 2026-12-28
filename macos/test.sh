@@ -39,8 +39,8 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
 
 # Install twice into an isolated home, checking both the new and backed-up copies.
 test_home="$work/test user"
-HOME="$test_home" bash "$package/install.sh"
-HOME="$test_home" bash "$package/install.sh"
+HOME="$test_home" bash "$package/install.sh" --no-activate
+HOME="$test_home" bash "$package/install.sh" --no-activate
 codesign --verify --strict "$test_home/Library/Input Methods/EEVEE.app"
 codesign --verify --strict "$test_home/Library/Application Support/EEVEE/Backups/"*/EEVEE.app
 
@@ -48,7 +48,7 @@ codesign --verify --strict "$test_home/Library/Application Support/EEVEE/Backups
 occupied="$work/other user/Library/Input Methods/EEVEE.app"
 mkdir -p "$occupied"
 touch "$occupied/keep"
-if HOME="$work/other user" bash "$package/install.sh" 2>"$work/expected-error"; then
+if HOME="$work/other user" bash "$package/install.sh" --no-activate 2>"$work/expected-error"; then
     echo "安装程序覆盖了同名目录。" >&2
     exit 1
 fi
