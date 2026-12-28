@@ -38,6 +38,21 @@
 }
 @end
 
+// IMKTextInput uses selectionRange:, while the NSTextInputClient protocol
+// on the other end of the system connection uses selectedRange:.
+@interface EETextView : NSTextView
+@end
+@implementation EETextView
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    [self setMarkedText:text selectedRange:selection replacementRange:replacement];
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSUInteger)i lineHeightRectangle:(NSRectPointer)rect {
+    *rect = NSMakeRect(500,500,0,18);
+    return @{};
+}
+- (NSString *)bundleIdentifier { return @"org.example.Offline"; }
+@end
+
 static BOOL key(EEComposer *c, NSString *text, unsigned short code = 0, NSEventModifierFlags flags = 0) {
     return [c handle:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:flags timestamp:0 windowNumber:0 context:nil characters:text
@@ -94,7 +109,7 @@ NSInteger EESelfTest(void) {
     [c finish:NO];
     // Also exercise real AppKit marked text, selection replacement and cancellation
     // without asking the user to enable this input source for the offline tests.
-    NSTextView *editor = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,440,200)];
+    EETextView *editor = [[EETextView alloc] initWithFrame:NSMakeRect(0,0,440,200)];
     editor.string = @"左侧 · 右侧";
     editor.selectedRange = NSMakeRange(3,1);
     EEComposer *native = [[EEComposer alloc] initWithClient:editor model:model panel:panel];
