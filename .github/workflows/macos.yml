@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: eevee-mac-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   preview:
     strategy:
@@ -43,8 +47,9 @@ jobs:
           else
             exit "$status"
           fi
-      - name: Keep tested package
-        if: matrix.runner == 'macos-26'
+      # Each machine builds both architectures. Keep one ZIP only.
+      - name: Keep tested universal package
+        if: matrix.runner == 'macos-26-intel'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: outputs/macos/EEVEE-*-macOS-universal.zip

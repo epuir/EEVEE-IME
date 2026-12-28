@@ -29,7 +29,7 @@
 
 ## 模型和隐私
 
-- 默认使用 Mac 上已用 ChatGPT 登录的 Codex CLI。也可以从输入法菜单选择「设置兼容 API」，填写完整 HTTPS Chat Completions 地址、模型和密钥。密钥保存在登录钥匙串。详见 [模型设置](Model/README.md)。
+- 默认使用 Mac 上已用 ChatGPT 登录的 Codex CLI。也可以从输入法菜单选择「设置兼容 API」，填写完整 HTTPS Chat Completions 地址、模型和密钥。密钥保存在登录钥匙串。详见 [模型设置](https://github.com/epuir/EEVEE-IME/blob/macos-preview/macos/Model/README.md)。
 - 只有提交 AI 指令才会发送指令文字和应用名给所选服务。不会附带截图、窗口正文、文件、项目或聊天记录。模型返回格式异常时可能自动重试一次，仍会产生用量。
 - 「记住本机选词」默认关闭。启用后最多保留 256 条普通拼音和所选词的对应关系，保存在当前用户偏好中。可在菜单中清空。AI 草稿和答案不参与选词学习。
 - Mac 预览版先覆盖系统输入与文字指令。Windows 的截屏识别、自动补全、项目资料、跨应用记忆、聊天窗、终端任务中心等还未移植。
@@ -46,7 +46,7 @@ bash macos/test.sh
 bash macos/install.sh
 ```
 
-输出在 `outputs/macos/`。词库由 [离线拼音引擎](../portable/pinyin/README.md) 和仓库内数据生成，许可证随应用打包。九套外观取自同版本的 Windows 图形资源，维护者可在 Windows 运行 `macos/export-theme.ps1` 更新。
+输出在 `outputs/macos/`。词库由 [离线拼音引擎](https://github.com/epuir/EEVEE-IME/tree/macos-preview/portable/pinyin) 和仓库内数据生成，许可证随应用打包。九套外观取自同版本的 Windows 图形资源，维护者可在 Windows 运行 `macos/export-theme.ps1` 更新。
 
 本地测试覆盖拼音排序、原生候选窗、输入服务启动、菜单、AppKit 文本控件、离线模型通信、取消过期结果和临时目录安装。它不会替你在系统输入源里添加 EEVEE，也不会调用真实模型。
 

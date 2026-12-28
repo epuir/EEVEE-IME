@@ -12,6 +12,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/eevee-tests.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 package="$work/EEVEE preview"
 ditto -x -k "outputs/macos/EEVEE-$version-macOS-universal.zip" "$package"
+test -x "$package/install.sh"
+test -s "$package/README.md"
 app="$package/EEVEE.app"
 resources="$app/Contents/Resources"
 exe="$app/Contents/MacOS/EEVEE"
