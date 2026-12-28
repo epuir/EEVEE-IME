@@ -108,7 +108,7 @@ void reconcile() {
         [center addObserverForName:EEAccessChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
             if (!note.object || [note.object isEqual:area]) resetSession();
         }];
-        [center addObserverForName:EECompletionChanged object:nil queue:nil usingBlock:^(NSNotification *note) {
+        [center addObserverForName:EECompletionChanged object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
             if (![recipient isEqual:EERecipient()]) resetSession();
         }];
     }
@@ -221,6 +221,26 @@ NSString *brief(NSDictionary *entry) {
 NSUInteger EEMemoryRevision(void) {
     reconcile();
     return revision;
+}
+
+NSArray<NSDictionary *> *EEMemoryTopics(void) {
+    if (!NSThread.isMainThread || !load()) return nil;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *entry in book[@"tasks"]) {
+        if (![entry[@"archived"] boolValue])
+            [items addObject:@{@"id":entry[@"id"],@"title":entry[@"title"]}];
+    }
+    return items.copy;
+}
+BOOL EEPinMemoryTopic(NSString *identifier) {
+    if (!NSThread.isMainThread || !identifier.length || !load()) return NO;
+    NSDictionary *entry = task(identifier);
+    return entry && ![entry[@"archived"] boolValue] && save(@{@"fixed":identifier,@"auto":@NO});
+}
+NSString *EEMemoryTopicForSearch(NSString *bundle, NSString *query) {
+    if (!NSThread.isMainThread || !allowed(bundle) || !validText(query,8000)) return nil;
+    reconcile();
+    return load() ? resolve(query)[@"id"] : nil;
 }
 
 void EEMemoryRecord(NSString *bundle, NSString *text, BOOL instruction) {
@@ -643,6 +663,8 @@ BOOL EETestMemory(void) {
         CHECK_MEMORY(save(@{@"paused":@NO}) && updateTask(nil,second));
         CHECK_MEMORY(!context(@"进度")[@"短期记录"] && records(a).count==1);
         CHECK_MEMORY(save(@{@"fixed":@"",@"auto":@YES}));
+        CHECK_MEMORY(EEMemoryTopics().count==2 && !EEMemoryTopics().firstObject[@"summary"]);
+        CHECK_MEMORY([EEMemoryTopicForSearch(editor,@"入口") isEqual:a] && !EEMemoryTopicForSearch(other,@"入口"));
         CHECK_MEMORY(!context(@"排期") && [context(@"相机")[@"任务"] isEqual:@"摄影"]);
         EEMemoryRecord(messenger,@"练习使用镜头",NO);
         CHECK_MEMORY([context(@"继续")[@"任务"] isEqual:@"摄影"] && [context(@"奖励")[@"任务"] isEqual:@"活动联调"]);
@@ -651,7 +673,8 @@ BOOL EETestMemory(void) {
         NSMutableDictionary *archived = second.mutableCopy;
         archived[@"archived"] = @YES;
         CHECK_MEMORY(updateTask(b,archived) && !journal.count && !context(@"相机"));
-        CHECK_MEMORY(updateTask(b,nil) && save(@{@"fixed":a,@"auto":@NO}));
+        CHECK_MEMORY(!EEPinMemoryTopic(b) && EEMemoryTopics().count==1);
+        CHECK_MEMORY(updateTask(b,nil) && EEPinMemoryTopic(a) && [EEMemoryTopicForSearch(editor,@"进度") isEqual:a]);
         for (int i=0;i<30;++i) EEMemoryRecord(editor,[NSString stringWithFormat:@"测试记录%d",i],NO);
         NSArray *recent = context(@"进度")[@"短期记录"];
         CHECK_MEMORY(journal.count==24 && recent.count==8 && [recent[0][@"内容"] isEqual:@"测试记录22"] &&

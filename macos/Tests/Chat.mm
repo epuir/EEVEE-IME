@@ -22,6 +22,7 @@
 @end
 // These tests never launch the control center or a command.
 void EEOpenTerminal(NSString *request) { CHECK(false); }
+void EEOpenMemory(void) { CHECK(false); }
 
 // Keep both boundaries asynchronous from the controller's perspective.
 // The test explicitly delivers the reply or cancels the pending operation.

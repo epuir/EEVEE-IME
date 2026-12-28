@@ -279,7 +279,7 @@ NSTextView *editor(NSView *base, NSRect rect, BOOL editable) {
             access==EEAccessRevision() && projects==EEProjectsRevision() && EEAccessAllowed(@"projects",source);
     };
     _status.stringValue = @"正在本机查找项目资料…";
-    EEProjectSearch(terms,valid,^(NSString *excerpt) {
+    EEProjectSearch(source,terms,valid,^(NSString *excerpt) {
         EEChat *room = weak;
         if (!room || room->_serial!=ticket) return;
         if (!valid()) { [room notice:changed]; return; }

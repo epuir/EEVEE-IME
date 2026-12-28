@@ -5,5 +5,5 @@ NSView *EEProjectsPage(NSRect frame);
 BOOL EEProjectsEnabled(void);
 NSUInteger EEProjectsRevision(void);
 // Called on the main thread. An empty excerpt means no usable result.
-void EEProjectSearch(NSString *query, BOOL (^valid)(void), void (^done)(NSString *excerpt));
+void EEProjectSearch(NSString *source, NSString *query, BOOL (^valid)(void), void (^done)(NSString *excerpt));
 BOOL EETestProjects(void);

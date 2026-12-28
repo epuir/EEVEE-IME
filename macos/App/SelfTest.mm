@@ -174,6 +174,14 @@ static NSInteger predictions(void) {
         model.reply(@[@"模拟候选"],@"");
         panel.chooseSuggestion(0);
         VERIFY([field.inserted isEqual:@"模拟候选"]);
+        configure(YES,YES);
+        NSUInteger before = model.completions;
+        for (NSString *draft in @[@"<查项目 ni",@"<终端任务 ni"]) {
+            VERIFY(typeKeys(c,draft) && key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl));
+            pause();
+            VERIFY(model.completions==before);
+            [c finish:NO];
+        }
     } @finally {
         [c finish:NO];
         [defaults removeVolatileDomainForName:NSArgumentDomain];

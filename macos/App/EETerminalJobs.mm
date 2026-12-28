@@ -90,7 +90,10 @@ NSString *EETerminalName(NSString *text) {
     int ends[2];
     if (pipe(ends) != 0) return NO;
     // Do not pass through the input method's open files, keys or environment.
-    const char *argv[] = {"/bin/zsh", "-f", "-c", "--", [_entry[@"command"] UTF8String], nullptr};
+    // Pass one script argument. A leading option-like token must stay script text.
+    NSString *script __attribute__((objc_precise_lifetime)) = _entry[@"command"];
+    if ([script hasPrefix:@"-"] || [script hasPrefix:@"+"]) script = [@"\n" stringByAppendingString:script];
+    const char *argv[] = {"/bin/zsh", "-f", "-c", script.UTF8String, nullptr};
     NSString *home __attribute__((objc_precise_lifetime)) = [@"HOME=" stringByAppendingString:NSHomeDirectory()];
     const char *env[] = {home.UTF8String, "LANG=en_US.UTF-8", "TERM=dumb",
         "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", nullptr};
@@ -197,12 +200,19 @@ NSString *EETerminalName(NSString *text) {
         kill(-_pid,SIGKILL);
         kill(_pid,SIGKILL);
         if (!shutdown) return output;
+    } else {
+        kill(-_pid,SIGKILL);
     }
-    kill(-_pid,SIGKILL);
-    while (waitpid(_pid,nullptr,0) < 0 && errno == EINTR) {}
-    NSString *state = info.si_code == CLD_EXITED ?
-        [NSString stringWithFormat:info.si_status ? @"退出码 %d" : @"已完成 · 退出码 %d",info.si_status] :
-        [NSString stringWithFormat:@"信号 %d 终止",info.si_status];
+    int status = 0;
+    pid_t child;
+    do { child = waitpid(_pid,&status,0); } while (child<0 && errno==EINTR);
+    NSString *state = @"进程已结束";
+    if (child==_pid && WIFEXITED(status)) {
+        int code = WEXITSTATUS(status);
+        state = [NSString stringWithFormat:code ? @"退出码 %d" : @"已完成 · 退出码 %d",code];
+    } else if (child==_pid && WIFSIGNALED(status)) {
+        state = [NSString stringWithFormat:@"信号 %d 终止",WTERMSIG(status)];
+    }
     [self finish:_stopping ? @"已停止" : state];
     return YES;
 }
@@ -354,40 +364,47 @@ BOOL EETestTerminal(void) {
         }
         return !job.active;
     };
+    auto failed = ^BOOL(int line) {
+        EETerminalJob *job = desk.jobs.firstObject;
+        NSLog(@"Terminal check failed at line %d (status=%@, bytes=%lu, error=%@)",line,
+              job.status,(unsigned long)[job.output lengthOfBytesUsingEncoding:NSUTF8StringEncoding],desk.problem);
+        return NO;
+    };
     BOOL ok = ^BOOL {
         NSString *hello = @"printf '离线\\n'; printf 'stderr' >&2; exit 7";
         if (!EETerminalProblem(@" \n",@"/") || !EETerminalProblem(@"echo \u202ereversed",@"/") ||
             !EETerminalProblem(hello,@"relative") ||
-            [desk record:@" " directory:@"/" name:@"空" confirmedRun:YES]) return NO;
+            [desk record:@" " directory:@"/" name:@"空" confirmedRun:YES]) return failed(__LINE__);
         if (![desk record:hello directory:@"/" name:@"草稿" confirmedRun:NO] || desk.jobs.count ||
             ![desk favorite:desk.recent.firstObject name:@"收藏"] ||
             ![desk favorite:desk.recent.firstObject name:@"重命名"] || desk.favorites.count != 1 ||
-            ![desk removeRecent:nil] || desk.recent.count) return NO;
+            ![desk removeRecent:nil] || desk.recent.count) return failed(__LINE__);
         EETerminalDesk *loaded = [EETerminalDesk new];
         NSDictionary *favorite = loaded.favorites.firstObject;
         if (![favorite[@"name"] isEqual:@"重命名"] || ![favorite[@"command"] isEqual:hello] ||
-            ![desk favorite:favorite name:@""] || desk.favorites.count || loaded.running) return NO;
-        if (![desk record:hello directory:@"/" name:@"测试" confirmedRun:YES]) return NO;
+            ![desk favorite:favorite name:@""] || desk.favorites.count || loaded.running) return failed(__LINE__);
+        if (![desk record:hello directory:@"/" name:@"测试" confirmedRun:YES]) return failed(__LINE__);
         EETerminalJob *job = desk.jobs.firstObject;
         if (!waitForExit(job) || ![job.output isEqual:@"离线\nstderr"] ||
-            ![job.status containsString:@"退出码 7"] || [job togglePause] || [job stop]) return NO;
-        if (![desk record:@"printf '完成'" directory:@"/" name:@"短命令" confirmedRun:YES]) return NO;
+            ![job.status containsString:@"退出码 7"] || [job togglePause] || [job stop]) return failed(__LINE__);
+        if (![desk record:@"printf '完成'" directory:@"/" name:@"短命令" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
-        if (!waitForExit(job) || ![job.output isEqual:@"完成"] || ![job.status containsString:@"已完成"]) return NO;
-        if (![desk record:@"printf '%70000s' tail" directory:@"/" name:@"输出上限" confirmedRun:YES]) return NO;
+        if (!waitForExit(job) || ![job.output isEqual:@"完成"] || ![job.status containsString:@"已完成"]) return failed(__LINE__);
+        if (![desk record:@"for i in {1..1025}; do printf '%064d' 0; done; printf tail" directory:@"/"
+                    name:@"输出上限" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
         if (!waitForExit(job) || ![job.output hasSuffix:@"tail"] || ![job.output hasPrefix:@"… 仅保留"] ||
-            job.output.length > maxOutput+64) return NO;
+            job.output.length > maxOutput+64) return failed(__LINE__);
         NSString *sleep = @"/bin/sleep 8 & wait";
-        if (![desk record:sleep directory:@"/" name:@"暂停测试" confirmedRun:YES]) return NO;
+        if (![desk record:sleep directory:@"/" name:@"暂停测试" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
         [desk clearFinished];
         if (desk.jobs.count != 1 || desk.running != 1 || ![job togglePause] || !job.paused ||
             ![job togglePause] || job.paused || ![job stop] || !waitForExit(job) ||
-            ![job.status isEqual:@"已停止"]) return NO;
+            ![job.status isEqual:@"已停止"]) return failed(__LINE__);
         for (NSUInteger i=0; i<maxActive; i++)
-            if (![desk record:sleep directory:@"/" name:@"并发测试" confirmedRun:YES]) return NO;
-        if ([desk record:sleep directory:@"/" name:@"超限" confirmedRun:YES]) return NO;
+            if (![desk record:sleep directory:@"/" name:@"并发测试" confirmedRun:YES]) return failed(__LINE__);
+        if ([desk record:sleep directory:@"/" name:@"超限" confirmedRun:YES]) return failed(__LINE__);
         [desk shutdown];
         return desk.running == 0 && !desk.jobs.count;
     }();

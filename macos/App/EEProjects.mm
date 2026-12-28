@@ -1,5 +1,7 @@
 #import "EEProjects.h"
 #import "EEVault.h"
+#import "EEMemory.h"
+#import "EEControlCenter.h"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -94,6 +96,8 @@ NSArray *library() {
         for (NSDictionary *g in groups) {
             if (![g isKindOfClass:NSDictionary.class] ||
                 (g==groups.firstObject ? ![g[@"name"] isEqual:@""] : !titleOK(g[@"name"]))) return nil;
+            if (g[@"topic"] && (g==groups.firstObject || ![g[@"topic"] isKindOfClass:NSString.class] ||
+                ![[NSUUID alloc] initWithUUIDString:g[@"topic"]])) return nil;
             NSArray *sources = g[@"sources"];
             if (![sources isKindOfClass:NSArray.class] || sources.count>sourceLimit) return nil;
             for (NSDictionary *s in sources) if (!sourceOK(s)) return nil;
@@ -106,6 +110,23 @@ BOOL store(NSArray *items) {
     if ([NSJSONSerialization dataWithJSONObject:data options:0 error:nullptr].length>4*1024*1024 || !EEVaultWrite(area,data)) return NO;
     ++revision;
     return YES;
+}
+NSArray *prioritize(NSArray *eligible, NSString *topic) {
+    if (!topic.length) return eligible;
+    NSMutableArray *first = [NSMutableArray array], *rest = [NSMutableArray array];
+    for (NSDictionary *p in eligible) {
+        NSMutableArray *linked = [NSMutableArray array], *other = [NSMutableArray array];
+        for (NSDictionary *group in p[@"groups"]) {
+            NSMutableArray *target = [group[@"topic"] isEqual:topic] ? linked : other;
+            [target addObject:group];
+        }
+        if (linked.count) {
+            [linked addObjectsFromArray:other];
+            [first addObject:@{@"name":p[@"name"],@"groups":[linked copy]}];
+        } else [rest addObject:p];
+    }
+    [first addObjectsFromArray:rest];
+    return [first copy];
 }
 NSArray *enabledProjects() {
     if (!EEAccessOn(area)) return @[];
@@ -312,14 +333,18 @@ void search(NSArray *items, NSString *query, Check valid, Reply done) {
 
 BOOL EEProjectsEnabled(void) { return enabledProjects().count>0; }
 NSUInteger EEProjectsRevision(void) { return revision.load(); }
-void EEProjectSearch(NSString *query, Check valid, Reply done) {
+void EEProjectSearch(NSString *source, NSString *query, Check valid, Reply done) {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(),^{ EEProjectSearch(query,valid,done); });
+        dispatch_async(dispatch_get_main_queue(),^{ EEProjectSearch(source,query,valid,done); });
         return;
     }
     NSUInteger consent = EEAccessRevision();
-    Check allowed = ^BOOL{ return valid && valid() && consent==EEAccessRevision() && EEAccessOn(area); };
-    search(allowed() ? enabledProjects() : @[],query,allowed,done);
+    Check allowed = ^BOOL{ return valid && valid() && consent==EEAccessRevision() && EEAccessAllowed(area,source); };
+    NSArray *items = allowed() ? enabledProjects() : @[];
+    NSString *topic = items.count ? EEMemoryTopicForSearch(source,query) : nil;
+    // Only reorder projects already eligible for this query. No memory
+    // text, identifiers or linked task names are added to an excerpt.
+    search(prioritize(items,topic),query,allowed,done);
 }
 
 namespace {
@@ -426,7 +451,7 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
 
 @implementation EEProjectsView {
     NSPopUpButton *_projects, *_groups;
-    NSButton *_create, *_rename, *_delete, *_access, *_allow, *_addTask, *_dropTask;
+    NSButton *_create, *_rename, *_delete, *_access, *_allow, *_addTask, *_dropTask, *_link;
     NSButton *_addFile, *_addNote, *_addLink, *_edit, *_remove, *_go;
     NSScrollView *_list, *_result;
     NSTableView *_table;
@@ -471,6 +496,7 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
     _allow.toolTip = @"项目公共资料及全部子任务都可供已授权的指令检索。下方的本机搜索不依赖此选项。";
     _addTask = [NSButton buttonWithTitle:@"新建子任务…" target:self action:@selector(nameItem:)];
     _dropTask = [NSButton buttonWithTitle:@"删除子任务…" target:self action:@selector(drop:)];
+    _link = [NSButton buttonWithTitle:@"关联记忆…" target:self action:@selector(linkTopic:)];
     _addFile = [NSButton buttonWithTitle:@"＋ 文件或文件夹…" target:self action:@selector(addFiles:)];
     _addFile.toolTip = @"支持本机 UTF-8 文本、Markdown、CSV 和源码，每个文件最多 512 KiB。";
     _addNote = [NSButton buttonWithTitle:@"＋ 笔记…" target:self action:@selector(textItem:)];
@@ -517,7 +543,7 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
         label.lineBreakMode = NSLineBreakByTruncatingTail;
         label.textColor = NSColor.secondaryLabelColor;
     }
-    for (NSView *v in @[_projects,_create,_rename,_delete,_access,_allow,_groups,_addTask,_dropTask,
+    for (NSView *v in @[_projects,_create,_rename,_delete,_access,_allow,_groups,_addTask,_dropTask,_link,
         _addFile,_addNote,_addLink,_edit,_remove,_list,_empty,_query,_go,_result,_status,_help]) [self addSubview:v];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(permissions:) name:EEAccessChanged object:nil];
     _items = library();
@@ -534,10 +560,11 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
     _rename.frame = NSMakeRect(w-265,0,70,29);
     _delete.frame = NSMakeRect(w-191,0,70,29);
     _access.frame = NSMakeRect(w-112,0,112,29);
-    _allow.frame = NSMakeRect(0,38,130,24);
-    _groups.frame = NSMakeRect(134,35,w-381,29);
-    _addTask.frame = NSMakeRect(w-243,35,119,29);
-    _dropTask.frame = NSMakeRect(w-120,35,120,29);
+    _allow.frame = NSMakeRect(0,38,122,24);
+    _groups.frame = NSMakeRect(126,35,w-446,29);
+    _addTask.frame = NSMakeRect(w-316,35,106,29);
+    _dropTask.frame = NSMakeRect(w-208,35,106,29);
+    _link.frame = NSMakeRect(w-100,35,100,29);
     _addFile.frame = NSMakeRect(0,71,157,29);
     _addNote.frame = NSMakeRect(161,71,98,29);
     _addLink.frame = NSMakeRect(263,71,98,29);
@@ -589,6 +616,8 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
     [_groups selectItemAtIndex:MAX(0,MIN(scope,_groups.numberOfItems-1))];
     _groups.enabled = p!=nil;
     _dropTask.enabled = _groups.indexOfSelectedItem>0;
+    _link.enabled = _dropTask.enabled;
+    _link.title = [self scope][@"topic"] ? @"已关联…" : @"关联记忆…";
     _addTask.enabled = p && _groups.numberOfItems<=(NSInteger)taskLimit;
     _sources = [self scope][@"sources"];
     _addFile.enabled = _addNote.enabled = _addLink.enabled = p && _sources.count<sourceLimit;
@@ -628,8 +657,41 @@ NSArray *replacing(NSArray *rows, NSInteger index, id item) {
 }
 - (void)saveSources:(NSArray *)sources {
     NSInteger i = _groups.indexOfSelectedItem;
-    NSDictionary *updated = @{@"name":[self scope][@"name"],@"sources":sources};
-    [self update:@"groups" value:replacing([self current][@"groups"],i,updated) group:i];
+    NSMutableDictionary *updated = [[self scope] mutableCopy];
+    updated[@"sources"] = sources;
+    [self update:@"groups" value:replacing([self current][@"groups"],i,updated.copy) group:i];
+}
+- (void)linkTopic:(id)sender {
+    NSInteger index = _groups.indexOfSelectedItem;
+    if (index<=0 || ![self scope]) return;
+    NSArray *topics = EEMemoryTopics();
+    if (!topics) { [self message:@"无法读取任务，请检查本机钥匙串。" error:YES]; return; }
+    NSString *old = [self scope][@"topic"];
+    NSAlert *a = dialog(@"关联跨应用记忆",
+        @"关联仅用于本机排序，不改变任务名称或权限。若任务被归档或删除，关联会失效。可在「跨应用记忆」中新建任务。");
+    NSPopUpButton *list = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,340,28) pullsDown:NO];
+    [list addItemWithTitle:@"不关联"];
+    for (NSDictionary *topic in topics) {
+        [list addItemWithTitle:[@"任务 · " stringByAppendingString:topic[@"title"]]];
+        list.lastItem.representedObject = topic[@"id"];
+        if ([old isEqual:topic[@"id"]]) [list selectItem:list.lastItem];
+    }
+    a.accessoryView = list;
+    [a addButtonWithTitle:@"保存"];
+    [a addButtonWithTitle:@"取消"];
+    [a addButtonWithTitle:@"保存并固定任务"];
+    NSInteger action = [a runModal];
+    if (action!=NSAlertFirstButtonReturn && action!=NSAlertThirdButtonReturn) return;
+    NSString *chosen = list.selectedItem.representedObject;
+    if (!chosen && action==NSAlertThirdButtonReturn) {
+        [self message:@"请先选择要固定的任务。" error:YES]; return;
+    }
+    NSMutableDictionary *g = [[self scope] mutableCopy];
+    g[@"topic"] = chosen;
+    [self update:@"groups" value:replacing([self current][@"groups"],index,g.copy) group:index];
+    if (action!=NSAlertThirdButtonReturn || ![chosen isEqual:[self scope][@"topic"]]) return;
+    if (EEPinMemoryTopic(chosen)) EEOpenMemory();
+    else [self message:@"未能固定任务，请检查任务是否已归档或删除。" error:YES];
 }
 - (void)toggle:(id)sender {
     [self update:@"enabled" value:@(_allow.state==NSControlStateValueOn) group:_groups.indexOfSelectedItem];
@@ -765,7 +827,7 @@ BOOL EETestProjects(void) {
     auto run = ^NSString *(NSString *query, BOOL keep, BOOL mutate) {
         __block NSString *answer = nil;
         __block BOOL onMain = YES;
-        EEProjectSearch(query,^BOOL{
+        EEProjectSearch(@"org.example.Editor",query,^BOOL{
             if (!NSThread.isMainThread) onMain = NO;
             return keep;
         },^(NSString *text) {
@@ -800,6 +862,11 @@ BOOL EETestProjects(void) {
             @{@"name":@"",@"sources":@[docs]},@{@"name":@"测试",@"sources":@[note,web]}]};
         NSDictionary *off = @{@"name":@"已停用",@"enabled":@NO,@"groups":@[
             @{@"name":@"",@"sources":@[@{@"kind":@"note",@"name":@"内部",@"body":@"海风计划 禁止停用"}]}]};
+        NSString *topic = NSUUID.UUID.UUIDString;
+        NSDictionary *linked = @{@"name":@"联动",@"groups":@[makeGroup(@""),@{@"name":@"目标",@"sources":@[note],@"topic":topic}]};
+        NSArray *order = prioritize(@[p,linked],topic);
+        PROJECT_CHECK(order.count==2 && [order.firstObject[@"name"] isEqual:@"联动"] &&
+            [order.firstObject[@"groups"][0][@"name"] isEqual:@"目标"] && [prioritize(@[p,linked],nil).firstObject isEqual:p]);
         NSUInteger before = EEProjectsRevision();
         PROJECT_CHECK(store(@[off,project(@"空项目")]) && !EEProjectsEnabled());
         PROJECT_CHECK(store(@[p,off]) && EEProjectsEnabled() && EEProjectsRevision()>before);

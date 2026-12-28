@@ -268,8 +268,11 @@ static NSMutableSet<EETerminalEditor *> *editors;
         if (answer.length > 65536) { [editor notice:@"回复过长，请缩短需求。"]; return; }
         editor->_response.string = answer;
         [editor->_response scrollRangeToVisible:NSMakeRange(0,0)];
-        editor->_adopt.enabled = !explain && !EETerminalProblem(answer,@"/");
-        [editor notice:explain ? @"解释仅供参考，请自行核对风险。" : @"请先审阅回复。可放入编辑区，修改后另存或预览。"];
+        BOOL fence = [answer rangeOfString:@"(?m)^[ \\t]*(?:```|~~~)" options:NSRegularExpressionSearch].location != NSNotFound;
+        editor->_adopt.enabled = !explain && !fence && !EETerminalProblem(answer,@"/");
+        if (explain) [editor notice:@"解释仅供参考，请自行核对风险。"];
+        else if (!editor->_adopt.enabled) [editor notice:@"回复格式或长度不适合直接使用，请自行核对和编辑。"];
+        else [editor notice:@"请先审阅回复。可放入编辑区，修改后另存或预览。"];
     }];
 }
 @end
