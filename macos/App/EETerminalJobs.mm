@@ -22,13 +22,25 @@ EETerminalDesk *sharedDesk;
 int childState(pid_t pid, siginfo_t *info) {
     int result;
     do {
+        *info = {};
         result = waitid(P_PID,pid,info,WEXITED|WNOWAIT|WNOHANG);
     } while (result < 0 && errno == EINTR);
     return result;
 }
+BOOL exited(pid_t pid, const siginfo_t &info) {
+    return info.si_pid == pid && (info.si_code == CLD_EXITED ||
+        info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED);
+}
 BOOL signalActive(pid_t pid, int sig) {
     siginfo_t info = {};
-    return pid > 1 && childState(pid,&info) == 0 && !info.si_pid && kill(-pid,sig) == 0;
+    if (pid <= 1 || childState(pid,&info) < 0 || exited(pid,info) || getpgid(pid)!=pid) {
+        if (EEVaultOffline()) NSLog(@"Terminal signal %d skipped (pid=%d, code=%d, errno=%d)",sig,info.si_pid,info.si_code,errno);
+        return NO;
+    }
+    int error;
+    do { error = kill(-pid,sig); } while (error && errno==EINTR);
+    if (error && EEVaultOffline()) NSLog(@"Terminal signal %d failed (errno=%d)",sig,errno);
+    return !error;
 }
 BOOL plain(NSString *s, BOOL multiline) {
     if (![s isKindOfClass:NSString.class] || !s.length || ![s canBeConvertedToEncoding:NSUTF8StringEncoding]) return NO;
@@ -85,6 +97,12 @@ NSString *EETerminalName(NSString *text) {
     return self;
 }
 - (BOOL)active { return _pid > 1; }
+- (BOOL)observedStopForTest {
+    if (!EEVaultOffline() || !self.active) return NO;
+    siginfo_t info = {};
+    return waitid(P_PID,_pid,&info,WSTOPPED|WNOWAIT|WNOHANG)==0 &&
+        info.si_pid==_pid && info.si_code==CLD_STOPPED;
+}
 - (BOOL)launch {
     if (self.active || EETerminalProblem(_entry[@"command"],_entry[@"directory"])) return NO;
     int ends[2];
@@ -194,7 +212,7 @@ NSString *EETerminalName(NSString *text) {
         [self finish:@"进程已结束"];
         return YES;
     }
-    if (info.si_pid != _pid) {
+    if (!exited(_pid,info)) {
         if (!shutdown && (!_stopping || NSProcessInfo.processInfo.systemUptime < _deadline)) return output;
         _stopping = YES;
         kill(-_pid,SIGKILL);
@@ -395,13 +413,29 @@ BOOL EETestTerminal(void) {
         job = desk.jobs.firstObject;
         if (!waitForExit(job) || ![job.output hasSuffix:@"tail"] || ![job.output hasPrefix:@"… 仅保留"] ||
             job.output.length > maxOutput+64) return failed(__LINE__);
-        NSString *sleep = @"/bin/sleep 8 & wait";
-        if (![desk record:sleep directory:@"/" name:@"暂停测试" confirmedRun:YES]) return failed(__LINE__);
+        NSString *heartbeat = @"for i in {1..8}; do printf '.'; /bin/sleep 1; done";
+        if (![desk record:heartbeat directory:@"/" name:@"暂停测试" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
         [desk clearFinished];
-        if (desk.jobs.count != 1 || desk.running != 1 || ![job togglePause] || !job.paused ||
-            ![job togglePause] || job.paused || ![job stop] || !waitForExit(job) ||
-            ![job.status isEqual:@"已停止"]) return failed(__LINE__);
+        if (desk.jobs.count != 1 || desk.running != 1) return failed(__LINE__);
+        auto observe = ^BOOL(BOOL (^condition)(void)) {
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime+3;
+            while (job.active && NSProcessInfo.processInfo.systemUptime<deadline) {
+                [desk tick:nil];
+                if (condition()) return YES;
+                [NSThread sleepForTimeInterval:0.01];
+            }
+            return NO;
+        };
+        if (!observe(^BOOL{ return job.output.length>0; })) return failed(__LINE__);
+        if (![job togglePause] || !job.paused) return failed(__LINE__);
+        if (!observe(^BOOL{ return [job observedStopForTest]; })) return failed(__LINE__);
+        NSUInteger pausedAt = job.output.length;
+        if (![job togglePause] || job.paused) return failed(__LINE__);
+        if (!observe(^BOOL{ return job.output.length>pausedAt; })) return failed(__LINE__);
+        if (![job stop]) return failed(__LINE__);
+        if (!waitForExit(job) || ![job.status isEqual:@"已停止"]) return failed(__LINE__);
+        NSString *sleep = @"/bin/sleep 8 & wait";
         for (NSUInteger i=0; i<maxActive; i++)
             if (![desk record:sleep directory:@"/" name:@"并发测试" confirmedRun:YES]) return failed(__LINE__);
         if ([desk record:sleep directory:@"/" name:@"超限" confirmedRun:YES]) return failed(__LINE__);
