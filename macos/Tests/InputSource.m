@@ -1,0 +1,92 @@
+// Only used on the disposable GitHub-hosted runner. Send events directly
+// to a private NSTextView, never to a global event queue or another app.
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <stdio.h>
+
+static void spin(double seconds) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+static NSString *sourceID(TISInputSourceRef source) {
+    return source ? (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : nil;
+}
+static BOOL type(NSTextView *view, NSString *text, unsigned short keyCode) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+        context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:keyCode];
+    BOOL used = [view.inputContext handleEvent:event];
+    spin(.06);
+    printf("key %d handled=%d, marked=%d, length=%lu\n", keyCode, used,
+           view.hasMarkedText, (unsigned long)view.string.length);
+    return used;
+}
+static int exercise(NSString *path) {
+    NSString *identifier = @"com.epuir.inputmethod.EEVEE";
+    NSURL *location = [NSURL fileURLWithPath:path isDirectory:YES];
+    OSStatus status = TISRegisterInputSource((__bridge CFURLRef)location);
+    printf("Register input method: %d\n", (int)status);
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
+    NSArray *list = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
+    if (!list.count) { fprintf(stderr, "Input source missing\n"); return 1; }
+    TISInputSourceRef eevee = (__bridge TISInputSourceRef)list.firstObject;
+    TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
+    if (!previous) return 2;
+    BOOL wasEnabled = CFBooleanGetValue(TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled));
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,420,240)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    NSTextView *field = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
+    window.contentView = field;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:field];
+    [field.inputContext activate];
+    spin(.5);
+    int result = 1;
+    @try {
+        status = wasEnabled ? noErr : TISEnableInputSource(eevee);
+        printf("Enable input method: %d\n", (int)status);
+        if (status != noErr) return 3;
+        spin(.5);
+        status = TISSelectInputSource(eevee);
+        printf("Select input method: %d\n", (int)status);
+        if (status != noErr) return 4;
+        spin(1.5);
+        TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+        BOOL active = [sourceID(current) isEqual:identifier];
+        if (current) CFRelease(current);
+        printf("EEVEE selected: %d, window key: %d, input context: %d\n", active, window.isKeyWindow,
+            [field.inputContext.selectedKeyboardInputSource isEqual:identifier]);
+        if (!active) return 5;
+        type(field, @"n", kVK_ANSI_N);
+        type(field, @"i", kVK_ANSI_I);
+        type(field, @"h", kVK_ANSI_H);
+        type(field, @"a", kVK_ANSI_A);
+        type(field, @"o", kVK_ANSI_O);
+        type(field, @" ", kVK_Space);
+        if (![field.string isEqual:@"你好"] || field.hasMarkedText) return 6;
+        type(field, @"s", kVK_ANSI_S);
+        type(field, @"h", kVK_ANSI_H);
+        type(field, @"i", kVK_ANSI_I);
+        if (!field.hasMarkedText) return 7;
+        type(field, @"\033", kVK_Escape);
+        if (![field.string isEqual:@"你好"] || field.hasMarkedText) return 8;
+        puts("InputMethodKit to NSTextView: nihao -> 你好, Escape cancelled second composition.");
+        result = 0;
+    } @finally {
+        TISSelectInputSource(previous);
+        if (!wasEnabled) TISDisableInputSource(eevee);
+        CFRelease(previous);
+        [window orderOut:nil];
+        (void)list;
+    }
+    return result;
+}
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc != 2 || ![NSProcessInfo.processInfo.environment[@"GITHUB_ACTIONS"] isEqual:@"true"] ||
+            ![NSProcessInfo.processInfo.environment[@"RUNNER_ENVIRONMENT"] isEqual:@"github-hosted"]) return 10;
+        [NSApplication.sharedApplication finishLaunching];
+        return exercise([NSString stringWithUTF8String:argv[1]]);
+    }
+}
