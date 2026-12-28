@@ -1,4 +1,4 @@
-<h1 align="center">EEVEE · AI 时代的 Windows 输入法</h1>
+<h1 align="center">EEVEE · AI 时代的输入法</h1>
 
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
 
@@ -6,7 +6,10 @@
   <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe">下载 Windows 安装包 · 2.95.2</a></strong>
   &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
+  &nbsp; · &nbsp; <a href="macos/README.md">macOS 预览版</a>
 </p>
+
+**Mac 用户**　[查看安装步骤与功能范围](macos/README.md)。预览版支持 Apple 芯片和 Intel Mac，可离线混拼、翻页选词，也能用 `<…>` 获取 AI 候选。下方演示及功能说明针对 Windows 正式版。
 
 <p align="center">
   <picture>

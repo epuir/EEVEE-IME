@@ -58,6 +58,7 @@ NSInteger EESelfTest(void) {
         VERIFY([NSImage imageNamed:name].size.width > 0);
     }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeVolatileDomainForName:NSArgumentDomain];
     [defaults setVolatileDomain:@{@"Learn":@NO, @"Latin":@NO} forName:NSArgumentDomain];
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];

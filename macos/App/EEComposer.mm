@@ -3,6 +3,7 @@
 #import "EEModel.h"
 #import <Carbon/Carbon.h>
 #include "Engine.hpp"
+#include <cmath>
 
 namespace {
 eevee::Engine engine;
@@ -82,7 +83,7 @@ BOOL EELoadPinyin(void) {
         [_client attributesForCharacterIndex:range.location == NSNotFound ? 0 : range.location
                         lineHeightRectangle:&rect];
     } @catch (NSException *exception) { rect = NSZeroRect; }
-    if (NSIsEmptyRect(rect) && rect.size.height <= 0) {
+    if (rect.size.height <= 0 || !std::isfinite(rect.origin.x) || !std::isfinite(rect.origin.y)) {
         NSPoint mouse = NSEvent.mouseLocation;
         return NSMakeRect(mouse.x, mouse.y, 1, 16);
     }
