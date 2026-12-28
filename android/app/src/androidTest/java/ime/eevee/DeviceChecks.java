@@ -19,6 +19,9 @@ public final class DeviceChecks extends Instrumentation {
         try {
             KeyboardChecks.run(getTargetContext());
             AiChecks.run();
+            TaskChecks.run(getTargetContext());
+            check(false, TaskBook.SCRIPTS[0], TaskBook.INPUTS[0], 0, "3 小林");
+            check(true, TaskBook.SCRIPTS[1], TaskBook.INPUTS[1], 0, "平均数 25");
             check(false, "printf 'ok:'; cat; exit 7", "你好", 7, "ok:你好");
             check(false, "for i in 3 1 2; do echo $i; done | sort | head -n 2", "", 0, "1\n2");
             check(false, "help", "", 0, "grep");
@@ -43,7 +46,7 @@ public final class DeviceChecks extends Instrumentation {
             } finally {
                 marker.delete();
             }
-            report.putString("stream", "\nPASS: pinyin, passwords, AI protocol, shell, Python, isolated files, cancel and restart\n");
+            report.putString("stream", "\nPASS: pinyin, passwords, AI protocol, task revisions, samples, history, favorites, shell, Python, isolated files, cancel and restart\n");
             finish(Activity.RESULT_OK, report);
         } catch (Throwable failure) {
             report.putString("stream", "\nFAIL: " + android.util.Log.getStackTraceString(failure) + "\n");

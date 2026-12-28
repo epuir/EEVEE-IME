@@ -16,6 +16,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.List;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -101,23 +102,61 @@ final class AiClient {
 
     /** Blocking. Only receives the instruction explicitly submitted by the user. */
     static String ask(Context context, String instruction) throws IOException {
-        if (instruction == null || instruction.trim().isEmpty() || instruction.length() > 8000) {
-            throw new IOException("请输入 1 至 8000 字的指令");
+        return ask(context, instruction, null, null);
+    }
+
+    /** Chat pins its displayed model before queuing to avoid forwarding history after a service switch. */
+    static String ask(Context context, String instruction, AiProfile expected, List<AiProfile.Turn> prior)
+            throws IOException {
+        return ask(context, instruction, expected, prior, 8000);
+    }
+
+    static String discuss(Context context, String prompt, AiProfile expected, List<AiProfile.Turn> prior)
+            throws IOException {
+        return ask(context, prompt, expected, prior, ScriptRunner.LIMIT + 8000);
+    }
+
+    private static String ask(Context context, String instruction, AiProfile expected, List<AiProfile.Turn> prior,
+                              int limit) throws IOException {
+        if (instruction == null || instruction.trim().isEmpty() || instruction.length() > limit) {
+            throw new IOException("请输入 1 至 " + limit + " 字的指令");
         }
         AiProfile profile;
         String key;
         synchronized (AiClient.class) {
             profile = current(context);
             if (profile == null) throw new IOException("请先设置 AI 服务");
+            if (prior != null && !profile.sameModel(expected)) throw new IOException("模型已更改，请核对后重新发送");
             try {
                 key = decrypt(settings(context), profile);
             } catch (Exception unavailable) {
                 throw new IOException("无法读取密钥，请重新保存 AI 设置");
             }
         }
+        return send(profile, key, instruction, prior);
+    }
+
+    /** Test exactly the unsaved form shown in the confirmation dialog. */
+    static void testConnection(Context context, AiProfile profile, String key) throws IOException {
+        synchronized (AiClient.class) {
+            String issue = profile.keyIssue(key, current(context));
+            if (issue != null) throw new IOException(issue);
+            if (key.isEmpty()) {
+                try {
+                    key = decrypt(settings(context), profile);
+                } catch (Exception unavailable) {
+                    throw new IOException("无法读取密钥，请重新填写");
+                }
+            }
+        }
+        send(profile, key, "请仅回复 OK", null);
+    }
+
+    private static String send(AiProfile profile, String key, String instruction, List<AiProfile.Turn> prior)
+            throws IOException {
         HttpsURLConnection connection = null;
         try {
-            byte[] data = profile.request(instruction).getBytes(UTF_8);
+            byte[] data = profile.request(instruction, prior).getBytes(UTF_8);
             if (Thread.currentThread().isInterrupted()) throw new IOException();
             connection = (HttpsURLConnection) new URL(profile.endpoint).openConnection();
             connection.setInstanceFollowRedirects(false);

@@ -2,278 +2,288 @@ package ime.eevee;
 
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Typeface;
-import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import static java.nio.charset.StandardCharsets.UTF_8;
+import java.util.concurrent.Future;
+
+import ime.eevee.TaskBook.Entry;
 
 public final class TerminalActivity extends Page {
-    private static final String[] SAMPLES = {
-        "echo '你好，伊布！'\nprintf '苹果\\n梨\\n苹果\\n' | sort | uniq -c\necho '输入 help 查看可用命令'",
-        "import sys, math\nprint('你好，伊布！')\nprint('Python', sys.version.split()[0])\nprint('圆周率', round(math.pi, 6))"
-    };
-    private final String[] drafts = SAMPLES.clone();
-    private final Button[] modes = new Button[2];
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private int mode;
-    private EditText code, input;
-    private TextView result, status;
-    private Button run, ask, save, example, load;
-    private ScriptRunner job;
-    private boolean generating;
-    private String output = "";
+    private static final int[] ICONS = {R.drawable.task_rain, R.drawable.task_light, R.drawable.task_spark,
+            R.drawable.task_snow, R.drawable.task_list, R.drawable.task_graph};
+    private final Button[] tabs = new Button[3];
+    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final Runnable refresh = this::render;
+    private int tab, ticket;
+    private LinearLayout content, composer, active;
+    private Button generate;
+    private EditText request;
+    private Future<?> call;
+    private Entry generated;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
-        LinearLayout header = row();
-        Button back = button("‹", CLAY, SAND, v -> finish());
-        back.setContentDescription("返回");
-        header.addView(back, dp(48), dp(48));
-        flex(header, text("本机终端", 23, INK, true), 14);
-        ask = button("AI 写脚本", CLAY, SAND, v -> prompt());
-        header.addView(ask);
-        add(page, header, 0);
-        add(page, text("脚本在隔离进程运行，限时 30 秒。可通过标准输入传入文本。", 14, MUTED, false), 15);
-        LinearLayout tabs = row();
-        for (int i = 0; i < modes.length; i++) {
+        LinearLayout tools = header("终端任务中心");
+        tools.addView(button("写脚本", CLAY, WASH, v -> open(TaskBook.draft("新建脚本", TaskBook.SHELL, ""))));
+        LinearLayout switcher = row();
+        switcher.setBackground(round(SAND, 12));
+        switcher.setPadding(dp(4), dp(4), dp(4), dp(4));
+        String[] labels = {"当前", "最近", "收藏"};
+        for (int i = 0; i < labels.length; i++) {
             int index = i;
-            modes[i] = button(i == 0 ? "Shell" : "Python 3.14", INK, SAND, v -> select(index));
-            flex(tabs, modes[i], i * 8);
+            tabs[i] = button(labels[i], CLAY, SAND, v -> { tab = index; render(); });
+            tabs[i].setMinimumHeight(dp(38));
+            tabs[i].setMinHeight(dp(38));
+            flex(switcher, tabs[i], 0);
         }
-        add(page, tabs, 15);
-        LinearLayout actions = row();
-        flex(actions, text("脚本", 16, INK, true), 0);
-        example = button("载入示例", CLAY, PAPER, v -> {
-            if (code.length() == 0) code.setText(SAMPLES[mode]);
-            else new AlertDialog.Builder(this).setTitle("用示例替换当前脚本？")
-                .setNegativeButton("取消", null).setPositiveButton("替换", (d, w) -> code.setText(SAMPLES[mode])).show();
+        add(page, switcher, 14);
+        active = column();
+        add(page, active, 0);
+        composer = column();
+        card(composer);
+        composer.setPadding(dp(12), dp(5), dp(12), dp(10));
+        request = editor("想让伊布做什么？", 1, 4, false);
+        request.setBackground(null);
+        request.setPadding(dp(2), dp(10), dp(2), dp(10));
+        request.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1500)});
+        add(composer, request, 0);
+        LinearLayout send = row();
+        Button hint = button("<让屏幕下雨>", CLAY, WASH, v -> {
+            request.setText("<让屏幕下雨>");
+            request.setSelection(request.length());
         });
-        actions.addView(example);
-        add(page, actions, 6);
-        code = editor("输入要运行的脚本", 5, 12, true);
-        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ScriptRunner.LIMIT)});
-        add(page, code, 0);
-        LinearLayout source = row();
-        flex(source, text("标准输入", 16, INK, true), 0);
-        load = button("导入文本", CLAY, PAPER, v -> startActivityForResult(
-                new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
-                                new String[]{"text/*", "application/json", "application/xml"}), 2));
-        source.addView(load);
-        add(page, source, 4);
-        input = editor("可选，可粘贴文本或导入 UTF-8 文件", 1, 5, false);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ScriptRunner.LIMIT)});
-        add(page, input, 0);
-        run = button("预览并运行", WHITE, CLAY, v -> {
-            if (job != null) job.cancel();
-            else preview();
-        });
-        add(page, run, 14);
-        LinearLayout bar = row();
-        status = text("输出", 16, INK, true);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        flex(bar, status, 0);
-        save = button("另存文本", CLAY, PAPER, v -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
-                .putExtra(Intent.EXTRA_TITLE, "EEVEE-output.txt"), 1));
-        save.setVisibility(View.GONE);
-        bar.addView(save);
-        add(page, bar, 16);
-        result = text("等待运行", 15, 0xFFFFEACD, false);
-        result.setTypeface(Typeface.MONOSPACE);
-        result.setTextIsSelectable(true);
-        result.setMinLines(3);
-        result.setBackground(round(0xFF302720, 15));
-        result.setPadding(dp(15), dp(14), dp(15), dp(14));
-        add(page, result, 8);
+        send.addView(hint);
+        flex(send, new View(this), 2);
+        generate = button("生成", WHITE, CLAY, v -> submit());
+        send.addView(generate);
+        add(composer, send, 2);
+        add(page, composer, 14);
+        content = column();
+        add(page, content, 0);
         if (state != null) {
-            drafts[0] = state.getString("sh", drafts[0]);
-            drafts[1] = state.getString("py", drafts[1]);
-            input.setText(state.getString("stdin", ""));
-            mode = state.getInt("mode", 0);
-        }
-        code.setText(drafts[mode]);
-        select(mode);
+            tab = state.getInt("tab");
+            request.setText(state.getString("request", ""));
+        } else resumeTask(getIntent());
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        drafts[mode] = code.getText().toString();
-        state.putString("sh", drafts[0]);
-        state.putString("py", drafts[1]);
-        state.putString("stdin", input.getText().toString());
-        state.putInt("mode", mode);
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", tab);
+        out.putString("request", request.getText().toString());
     }
 
-    private void select(int index) {
-        drafts[mode] = code.getText().toString();
-        mode = index;
-        code.setText(drafts[mode]);
-        for (int i = 0; i < modes.length; i++) {
-            modes[i].setSelected(i == mode);
-            modes[i].setTextColor(i == mode ? WHITE : INK);
-            surface(modes[i], i == mode ? SAGE : SAND, 14);
-        }
-        display("输出", "", "等待运行");
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        resumeTask(intent);
     }
 
-    private void display(String message, String text, String placeholder) {
-        status.setText(message);
-        output = text;
-        result.setText(text.isEmpty() ? placeholder : text);
-        save.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+    private void resumeTask(Intent intent) {
+        String id = intent.getStringExtra("taskId");
+        if (id == null) return;
+        Entry task = TaskBook.lookup(this, false, id);
+        if (TaskSession.effect != null && id.equals(TaskSession.effect.id)) task = TaskSession.effect;
+        if (TaskSession.running != null && id.equals(TaskSession.running.id)) task = TaskSession.running;
+        if (task != null) open(task);
+        else notifyUser("任务记录已移除");
     }
 
-    private void lock(boolean busy) {
-        code.setEnabled(!busy);
-        input.setEnabled(!busy);
-        for (Button tab : modes) tab.setEnabled(!busy);
-        ask.setEnabled(!busy);
-        example.setEnabled(!busy);
-        load.setEnabled(!busy);
-        run.setEnabled(!generating);
-        run.setText(generating ? "AI 正在生成…" : busy ? "停止运行" : "预览并运行");
+    @Override protected void onStart() {
+        super.onStart();
+        TaskSession.watch(refresh);
+        render();
     }
 
-    private void preview() {
-        String script = code.getText().toString();
-        String stdin = input.getText().toString();
-        if (script.trim().isEmpty()) { notice("请输入脚本"); return; }
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(), 0);
-        new AlertDialog.Builder(this).setTitle("运行 " + modes[mode].getText() + " 脚本？")
-            .setMessage(script + "\n\n标准输入 " + stdin.length() + " 字符。请核对脚本，只运行可信内容。")
-            .setNegativeButton("返回修改", null)
-            .setPositiveButton("确认运行", (dialog, which) -> {
-                lock(true);
-                display("运行中", "", "正在启动隔离进程…");
-                job = new ScriptRunner(this, mode == 1, script, stdin, (exit, text) -> {
-                    job = null;
-                    if (isFinishing() || isDestroyed()) return;
-                    lock(false);
-                    display(exit == 0 ? "已完成" : exit == -1 ? "已停止" : "退出码 " + exit, text, "没有输出");
-                    scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, result.getTop() - dp(64))));
-                });
-                job.start();
-            }).show();
-    }
-
-    private void prompt() {
-        if (!AiClient.isConfigured(this)) {
-            startActivity(new Intent(this, AiSettingsActivity.class));
-            return;
-        }
-        String language = mode == 0 ? "内置 Shell（支持 Bash 语法及 cat sort uniq wc grep head tail cut tr seq date uname）" : "Python 3.14";
-        EditText request = editor("例如，统计标准输入中出现最多的五个词", 2, 6, false);
-        new AlertDialog.Builder(this).setTitle("用 AI 写 " + modes[mode].getText())
-            .setMessage("只发送你填写的需求和运行环境说明。生成后可预览替换，不会自动执行。")
-            .setView(request).setNegativeButton("取消", null)
-            .setPositiveButton("发送需求", (d, w) -> {
-                String task = request.getText().toString().trim();
-                if (task.isEmpty()) { notice("请填写需求"); return; }
-                generating = true;
-                lock(true);
-                io.execute(() -> {
-                    try {
-                        String draft = AiClient.ask(getApplicationContext(),
-                            "只给出可直接执行的 " + language + " 脚本，不加 Markdown。"
-                            + "安卓隔离进程，无网络、不可写文件、无第三方包。通过标准输入读取文本，打印结果。需求：" + task)
-                            .trim().replaceFirst("^\\x60{3}[^\\n]*\\n", "").replaceFirst("\\n\\x60{3}$", "");
-                        if (draft.isEmpty() || draft.length() > ScriptRunner.LIMIT) throw new IOException("脚本为空或过长");
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            generating = false;
-                            lock(false);
-                            new AlertDialog.Builder(this).setTitle("用生成的脚本替换编辑区？")
-                                .setMessage(draft).setNegativeButton("放弃", null)
-                                .setPositiveButton("填入编辑区", (a, b) -> code.setText(draft)).show();
-                        });
-                    } catch (IOException e) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            generating = false;
-                            lock(false);
-                            notice(e.getMessage());
-                        });
-                    }
-                });
-            }).show();
-    }
-
-    @Override protected void onActivityResult(int request, int code, Intent data) {
-        super.onActivityResult(request, code, data);
-        if (code != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        if (!"content".equals(uri.getScheme())) { notice("请选择系统文件"); return; }
-        if (request == 2) {
-            io.execute(() -> importText(uri));
-            return;
-        }
-        if (request != 1) return;
-        String text = output;
-        if (text.isEmpty()) { notice("输出已失效，请重新运行并保存"); return; }
-        io.execute(() -> {
-            try (OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
-                if (stream == null) throw new IOException();
-                stream.write(text.getBytes(UTF_8));
-            } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> notice("无法保存到所选位置"));
-                return;
-            }
-            runOnUiThread(() -> notice("已保存输出"));
-        });
-    }
-
-    private void importText(Uri uri) {
-        try (InputStream stream = getContentResolver().openInputStream(uri)) {
-            if (stream == null) throw new IOException();
-            InputStreamReader reader = new InputStreamReader(stream, UTF_8.newDecoder());
-            char[] buffer = new char[2048];
-            StringBuilder text = new StringBuilder();
-            for (int n; (n = reader.read(buffer)) != -1;) {
-                if (text.length() + n > ScriptRunner.LIMIT) {
-                    runOnUiThread(() -> notice("文本超过 24000 字符，未导入"));
-                    return;
-                }
-                text.append(buffer, 0, n);
-            }
-            if (text.length() > 0 && text.charAt(0) == '\ufeff') text.deleteCharAt(0);
-            if (text.indexOf("\u0000") >= 0) throw new IOException();
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || job != null || generating) return;
-                if (input.length() == 0) input.setText(text);
-                else new AlertDialog.Builder(this).setTitle("用文件内容替换标准输入？")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("替换", (d, w) -> input.setText(text)).show();
-            });
-        } catch (IOException | RuntimeException e) {
-            runOnUiThread(() -> notice("无法读取，请选择 UTF-8 文本文件"));
-        }
-    }
-
-    private void notice(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    @Override protected void onStop() {
+        TaskSession.unwatch(refresh);
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
+        ticket++;
+        network.shutdownNow();
         super.onDestroy();
-        if (job != null) job.cancel();
-        io.shutdownNow();
     }
+
+    private void render() {
+        for (int i = 0; i < tabs.length; i++) {
+            tabs[i].setSelected(i == tab);
+            tabs[i].setTextColor(i == tab ? CLAY : MUTED);
+            surface(tabs[i], i == tab ? WHITE : SAND, 9);
+        }
+        active.removeAllViews();
+        content.removeAllViews();
+        composer.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        if (tab == 0) {
+            if (TaskSession.effect != null) taskRow(active, TaskSession.effect, true);
+            if (TaskSession.running != null) taskRow(active, TaskSession.running, true);
+            if (generated != null) taskRow(active, generated, false);
+            examples();
+        } else history(tab == 2);
+    }
+
+    private void examples() {
+        LinearLayout heading = row();
+        flex(heading, text("使用示例", 18, INK, true), 0);
+        heading.addView(text("离线可用", 13, CLAY, false));
+        add(content, heading, 18);
+        for (int n = 0; n < TaskBook.NAMES.length; n += 2) {
+            LinearLayout line = row();
+            for (int index = n; index <= n+1; index++) {
+                int id = index;
+                LinearLayout tile = column();
+                surface(tile, WASH, 12);
+                tile.setPadding(dp(12), dp(12), dp(10), dp(12));
+                TextView title = text(TaskBook.NAMES[id], 15, INK, true);
+                title.setCompoundDrawablesRelative(icon(ICONS[id], CLAY, 19), null, null, null);
+                title.setCompoundDrawablePadding(dp(7));
+                title.setGravity(Gravity.CENTER_VERTICAL);
+                add(tile, title, 0);
+                add(tile, text(TaskBook.HINTS[id], 13, MUTED, false), 5);
+                tile.setOnClickListener(v -> open(TaskBook.sample(id)));
+                flex(line, tile, id == n ? 0 : 10);
+            }
+            add(content, line, 10);
+        }
+        add(content, text(AiClient.isConfigured(this)
+                ? "点示例先预览。自定义需求将发给当前 AI 服务，确认后才运行。"
+                : "点示例先预览。配置「AI 能力」可生成脚本。", 13, MUTED, false), 14);
+    }
+
+    private void history(boolean saved) {
+        List<Entry> list = TaskBook.items(this, saved);
+        LinearLayout heading = row();
+        flex(heading, text((saved ? "我的收藏" : "最近任务") + "  ·  " + list.size(), 17, INK, true), 0);
+        if (!saved && !list.isEmpty()) {
+            heading.addView(button("清空最近", CLAY, PAPER, v -> new AlertDialog.Builder(this)
+                    .setTitle("清空最近任务？").setMessage("收藏和正在运行的任务不受影响。")
+                    .setNegativeButton("取消", null).setPositiveButton("清空", (d, w) -> {
+                        TaskBook.clearRecent(this);
+                        render();
+                    }).show()));
+        }
+        add(content, heading, 14);
+        if (list.isEmpty()) {
+            add(content, text(saved ? "在任务预览里点「收藏」，就能在这里找到它。"
+                    : "还没有运行过任务，先试试窗沿接雨。", 15, MUTED, false), 14);
+            add(content, button("查看示例", CLAY, SAND, v -> { tab = 0; render(); }), 16);
+        } else {
+            for (Entry entry : list) taskRow(content, entry, false);
+            add(content, text("长按可移除记录。输入文本和运行输出不写入历史。", 13, MUTED, false), 14);
+        }
+    }
+
+    private void taskRow(LinearLayout parent, Entry item, boolean live) {
+        LinearLayout line = row();
+        surface(line, live ? SELECTED : WASH, 12);
+        line.setPadding(dp(13), dp(12), dp(10), dp(12));
+        LinearLayout info = column();
+        TextView title = text(item.title, 16, INK, true);
+        title.setSingleLine();
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        add(info, title, 0);
+        String time = item.when == 0 ? "" : "  ·  " + new SimpleDateFormat("MM/dd HH:mm", Locale.CHINA)
+                .format(new Date(item.when));
+        add(info, text(item.kind + time, 13, MUTED, false), 4);
+        flex(line, info, 0);
+        line.addView(text((live || tab != 2 ? item.status : "已收藏") + "  ›", 14, CLAY, true));
+        line.setOnClickListener(v -> {
+            if (item == generated) generated = null;
+            open(item);
+        });
+        if (tab != 0) {
+            boolean saved = tab == 2;
+            line.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this).setTitle(saved ? "取消收藏？" : "移除这条记录？")
+                        .setMessage(item.title).setNegativeButton("取消", null)
+                        .setPositiveButton("移除", (d, w) -> {
+                            TaskBook.remove(this, saved, item.id);
+                            if (!saved && TaskSession.same(TaskSession.finished, item)) TaskSession.clearResult();
+                            render();
+                        }).show();
+                return true;
+            });
+        }
+        add(parent, line, 10);
+    }
+
+    private void open(Entry task) {
+        startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", task.encode()));
+    }
+
+    private void submit() {
+        if (call != null) {
+            call.cancel(true);
+            ticket++;
+            idle();
+            return;
+        }
+        String command = request.getText().toString().trim();
+        if (command.isEmpty()) { request.setError("先写下想做的事"); return; }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(request.getWindowToken(), 0);
+        int sample = TaskBook.match(command);
+        if (sample >= 0) { request.setText(""); open(TaskBook.sample(sample)); return; }
+        AiProfile profile = AiClient.current(this);
+        if (profile == null) {
+            new AlertDialog.Builder(this).setTitle("设置 AI 能力")
+                    .setMessage("示例可直接使用。要生成自定义脚本，请先配置 AI 服务。你的需求会保留在这里。")
+                    .setNegativeButton("暂不设置", null).setPositiveButton("去设置", (d,w) ->
+                            startActivity(new Intent(this, AiSettingsActivity.class))).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("生成脚本？")
+                .setMessage("将需求发送给 " + profile.model + "（" + profile.base + "），可能产生 API 费用。"
+                        + "生成后先预览，确认后才执行。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("发送需求", (d, w) -> generate(command, profile)).show();
+    }
+
+    private void generate(String command, AiProfile profile) {
+        final int revision = ++ticket;
+        generate.setText("停止生成");
+        request.setEnabled(false);
+        call = network.submit(() -> {
+            try {
+                Entry result = TaskRequests.generate(getApplicationContext(), command, profile, null,
+                        java.util.Collections.emptyList());
+                runOnUiThread(() -> {
+                    if (ticket != revision) return;
+                    idle();
+                    if (tab == 0 && hasWindowFocus()) open(result);
+                    else { generated = result; render(); }
+                });
+            } catch (IOException failure) {
+                runOnUiThread(() -> {
+                    if (ticket != revision) return;
+                    idle();
+                    notifyUser(failure.getMessage());
+                });
+            }
+        });
+    }
+
+    private void idle() {
+        call = null;
+        request.setEnabled(true);
+        generate.setText("生成");
+    }
+
+    private void notifyUser(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
 }

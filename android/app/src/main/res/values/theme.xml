@@ -1,9 +1,10 @@
 <resources>
+    <color name="home_icon">#ECEFFD</color>
     <style name="AppThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#A54D28</item>
-        <item name="android:windowBackground">#FFF8EF</item>
-        <item name="android:statusBarColor">#FFF8EF</item>
-        <item name="android:navigationBarColor">#382922</item>
+        <item name="android:colorAccent">#414E85</item>
+        <item name="android:windowBackground">#F9FAFF</item>
+        <item name="android:statusBarColor">#F9FAFF</item>
+        <item name="android:navigationBarColor">#202C4C</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:fontFamily">sans</item>
     </style>

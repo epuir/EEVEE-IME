@@ -11,6 +11,10 @@
             </intent-filter>
         </activity>
         <activity android:name=".TerminalActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".TaskDetailActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".DiscussionActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".AppearanceActivity" android:exported="false"/>
+        <activity android:name=".ChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".AiSettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <service android:name=".KeyboardService" android:exported="true"
             android:permission="android.permission.BIND_INPUT_METHOD">

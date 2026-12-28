@@ -1,0 +1,68 @@
+package ime.eevee;
+
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import ime.eevee.TaskBook.Entry;
+
+/** All transitions and UI callbacks run on the main looper. No Activity is retained by the worker. */
+final class TaskSession {
+    private static final Set<Runnable> listeners = new LinkedHashSet<>();
+    private static ScriptRunner worker;
+    static Entry running, effect, finished;
+    static String output = "";
+    static boolean paused;
+
+    static void watch(Runnable handler) { listeners.add(handler); }
+    static void unwatch(Runnable handler) { listeners.remove(handler); }
+    private static void update() {
+        for (Runnable listener : new ArrayList<>(listeners)) listener.run();
+    }
+
+    static boolean same(Entry a, Entry b) { return a != null && b != null && a.id.equals(b.id); }
+    static void clearResult() { finished = null; output = ""; }
+
+    static void play(Context context, Entry item) {
+        if (effect != null && !same(effect, item)) TaskBook.save(context, false, effect.stamp("已关闭"));
+        paused = false;
+        effect = item.stamp("运行中");
+        TaskBook.save(context, false, effect.stamp("已体验"));
+        update();
+    }
+
+    static void pause(boolean value) {
+        if (effect == null) return;
+        paused = value;
+        effect = effect.stamp(value ? "已暂停" : "运行中");
+        update();
+    }
+
+    static void closeEffect(Context context) {
+        if (effect == null) return;
+        TaskBook.save(context, false, effect.stamp("已关闭"));
+        effect = null;
+        paused = false;
+        update();
+    }
+
+    static void stopScript() { if (worker != null) worker.cancel(); }
+
+    static boolean run(Context context, Entry task, String input) {
+        if (worker != null || task.visual()) return false;
+        Context app = context.getApplicationContext();
+        clearResult();
+        running = task.stamp("运行中");
+        worker = new ScriptRunner(app, TaskBook.PYTHON.equals(task.kind), task.script, input, (exit, text) -> {
+            running = null;
+            worker = null;
+            output = text;
+            finished = task.stamp(exit == 0 ? "已完成" : exit == -1 ? "已停止" : "退出码 " + exit);
+            TaskBook.save(app, false, finished);
+            update();
+        });
+        update();
+        worker.start();
+        return true;
+    }
+}

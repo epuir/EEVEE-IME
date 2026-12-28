@@ -9,6 +9,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -16,9 +17,7 @@ import android.widget.TextView;
 /** Only draws the keyboard. All edits go through the current service session. */
 @android.annotation.SuppressLint("ViewConstructor") // Created only by the live IME, never XML.
 final class KeyboardPanel extends LinearLayout {
-    private static final int INK = 0xff382922, MUTED = 0xff795f51, CLAY = 0xffa54d28;
-    private static final int WARM = 0xfff0e3d7, WHITE = 0xfffffdf9, SAGE = 0xffdceadf;
-    private static final int GREEN = 0xff28543b;
+    private Skin skin;
     private final KeyboardService ime;
     private final LinearLayout ai, toolbar, keys;
     private final int keyHeight, toolHeight;
@@ -41,10 +40,18 @@ final class KeyboardPanel extends LinearLayout {
         setOrientation(VERTICAL);
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         setPadding(dp(4), dp(3), dp(4), dp(4));
-        setBackgroundColor(0xfffff8ef);
+        refreshSkin();
         ai = section(VERTICAL);
         toolbar = section(HORIZONTAL);
         keys = section(VERTICAL);
+    }
+
+    void refreshSkin() {
+        Skin current = Skin.current(ime);
+        if (skin == current) return;
+        skin = current;
+        setBackgroundColor(skin.wash);
+        lastLayout = null;
     }
 
     private int dp(int n) {
@@ -87,7 +94,7 @@ final class KeyboardPanel extends LinearLayout {
         TextView key = label(text, size, ink);
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed},
-                shape(bg == CLAY ? 0xff833b1b : 0xffecc2a4));
+                shape(bg == skin.accent ? skin.ink : skin.highlight));
         states.addState(new int[]{}, shape(bg));
         key.setBackground(states);
         key.setFocusable(true);
@@ -140,7 +147,7 @@ final class KeyboardPanel extends LinearLayout {
 
     private void letters(LinearLayout row, String text) {
         for (int i = 0; i < text.length(); i++) {
-            key(row, text.substring(i, i + 1), 1, WHITE, INK, 20);
+            key(row, text.substring(i, i + 1), 1, Color.WHITE, skin.ink, 20);
         }
     }
 
@@ -156,9 +163,9 @@ final class KeyboardPanel extends LinearLayout {
             for (String text : rows) {
                 LinearLayout row = row(keys, keyHeight);
                 letters(row, text);
-                if (text.startsWith("#")) key(row, enter, 1, CLAY, Color.WHITE, 15);
-                else if (text.startsWith("1")) key(row, "⌫", 1, WARM, INK, 20);
-                else key(row, text.startsWith("4") ? "/" : ":", 1, WARM, INK, 18);
+                if (text.startsWith("#")) key(row, enter, 1, skin.accent, Color.WHITE, 15);
+                else if (text.startsWith("1")) key(row, "⌫", 1, skin.soft, skin.ink, 20);
+                else key(row, text.startsWith("4") ? "/" : ":", 1, skin.soft, skin.ink, 18);
             }
             return;
         }
@@ -168,44 +175,49 @@ final class KeyboardPanel extends LinearLayout {
         if (symbols == 1) {
             letters(top, "1234567890");
             letters(mid, "@#$%&-+()/");
-            key(low, "#+=", 1.5f, WARM, INK, 14);
+            key(low, "#+=", 1.5f, skin.soft, skin.ink, 14);
             letters(low, "!?;:'\"_=");
         } else if (symbols == 2) {
             letters(top, "[]{}<>^*~|");
             letters(mid, "\u0060\\…—「」《》￥、");
-            key(low, "123", 1.5f, WARM, INK, 14);
+            key(low, "123", 1.5f, skin.soft, skin.ink, 14);
             letters(low, "？！：；“”（）");
         } else {
             letters(top, shift ? "QWERTYUIOP" : "qwertyuiop");
             pad(mid, 0.5f);
             letters(mid, shift ? "ASDFGHJKL" : "asdfghjkl");
             pad(mid, 0.5f);
-            key(low, chinese ? "'" : "⇧", 1.5f, shift ? SAGE : WARM, INK, 22);
+            key(low, chinese ? "'" : "⇧", 1.5f, shift ? skin.selected : skin.soft, skin.ink, 22);
             letters(low, shift ? "ZXCVBNM" : "zxcvbnm");
         }
-        key(low, "⌫", 1.5f, WARM, INK, 20);
+        key(low, "⌫", 1.5f, skin.soft, skin.ink, 20);
         LinearLayout bottom = row(keys, keyHeight);
-        key(bottom, symbols != 0 ? "ABC" : "123", 1.45f, WARM, INK, 15);
-        if (!password) key(bottom, chinese ? "中" : "EN", 1.3f, SAGE, GREEN, 15);
-        key(bottom, chinese && symbols == 0 ? "，" : ",", 1, WHITE, INK, 19);
-        key(bottom, "空格", 3.5f, WHITE, MUTED, 14);
-        key(bottom, chinese && symbols == 0 ? "。" : ".", 1, WHITE, INK, 19);
-        key(bottom, enter, 1.85f, CLAY, Color.WHITE, 15);
+        key(bottom, symbols != 0 ? "ABC" : "123", 1.45f, skin.soft, skin.ink, 15);
+        if (!password) key(bottom, chinese ? "中" : "EN", 1.3f, skin.selected, skin.accent, 15);
+        key(bottom, chinese && symbols == 0 ? "，" : ",", 1, Color.WHITE, skin.ink, 19);
+        key(bottom, "空格", 3.5f, Color.WHITE, skin.muted, 14);
+        key(bottom, chinese && symbols == 0 ? "。" : ".", 1, Color.WHITE, skin.ink, 19);
+        key(bottom, enter, 1.85f, skin.accent, Color.WHITE, 15);
     }
 
     void showToolbar(String spelling, String[] words, String status, boolean canAsk, boolean drafting) {
         toolbar.removeAllViews();
         LinearLayout line = row(toolbar, toolHeight);
         if (spelling.isEmpty()) {
-            TextView title = label(status, 13, MUTED);
+            ImageView buddy = new ImageView(ime);
+            buddy.setImageResource(skin.image);
+            buddy.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            int side = toolHeight - dp(6);
+            line.addView(buddy, side, side);
+            TextView title = label(status, 13, skin.ink);
             title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            title.setPadding(dp(10), 0, 0, 0);
+            title.setPadding(dp(4), 0, 0, 0);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             line.addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
             if (drafting) return;
-            if (canAsk) button(line, "AI 指令", 0, 14, SAGE, GREEN, ime::beginAi);
-            button(line, "终端", 0, 14, WARM, INK, ime::openTerminal);
-            button(line, "切换", 0, 14, WARM, INK, ime::switchIme);
+            if (canAsk) button(line, "AI 指令", 0, 14, skin.selected, skin.accent, ime::beginAi);
+            button(line, "终端", 0, 14, skin.soft, skin.ink, ime::openTerminal);
+            button(line, "切换", 0, 14, skin.soft, skin.ink, ime::switchIme);
             return;
         }
         HorizontalScrollView strip = new HorizontalScrollView(ime);
@@ -213,13 +225,13 @@ final class KeyboardPanel extends LinearLayout {
         LinearLayout choices = new LinearLayout(ime);
         strip.addView(choices, LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
         line.addView(strip, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
-        button(choices, spelling, 0, 15, WARM, MUTED, () -> ime.pick(spelling));
+        button(choices, spelling, 0, 15, skin.soft, skin.muted, () -> ime.pick(spelling));
         for (int i = 0; i < words.length; i++) {
             String word = words[i];
-            button(choices, word, 0, 18, i == 0 ? SAGE : Color.TRANSPARENT,
-                    i == 0 ? GREEN : INK, () -> ime.pick(word));
+            button(choices, word, 0, 18, i == 0 ? skin.selected : Color.TRANSPARENT,
+                    i == 0 ? skin.ink : skin.accent, () -> ime.pick(word));
         }
-        if (words.length == 0) choices.addView(label(status, 13, MUTED));
+        if (words.length == 0) choices.addView(label(status, 13, skin.muted));
     }
 
     void showAi(String draft, String output, String error, boolean busy) {
@@ -232,25 +244,27 @@ final class KeyboardPanel extends LinearLayout {
         if (draft == null) return;
 
         LinearLayout line = row(ai, toolHeight);
-        button(line, "取消", 0, 14, WARM, INK, ime::closeAi);
+        button(line, "取消", 0, 14, skin.soft, skin.ink, ime::closeAi);
         if (preview) {
-            button(line, "编辑", 0, 14, WARM, INK, ime::editAi);
+            button(line, "编辑", 0, 14, skin.soft, skin.ink, ime::editAi);
+            button(line, "复制", 0, 14, skin.soft, skin.ink,
+                    () -> ChatActivity.copyReply(ime, output));
             pad(line, 1);
-            button(line, "插入结果", 0, 14, CLAY, Color.WHITE, ime::insertAi);
+            button(line, "插入结果", 0, 14, skin.accent, Color.WHITE, ime::insertAi);
         } else if (busy) {
-            line.addView(label("正在生成…", 15, GREEN), new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+            line.addView(label("正在生成…", 15, skin.accent), new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
         } else {
             HorizontalScrollView scroll = new HorizontalScrollView(ime);
             scroll.setHorizontalScrollBarEnabled(false);
             scroll.addView(label(draft.isEmpty() ? "输入 AI 指令" : draft, 15,
-                    draft.isEmpty() ? MUTED : INK));
+                    draft.isEmpty() ? skin.muted : skin.ink));
             line.addView(scroll, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
             scroll.post(() -> scroll.fullScroll(FOCUS_RIGHT));
-            button(line, "生成", 0, 14, CLAY, Color.WHITE, ime::submitAi);
+            button(line, "生成", 0, 14, skin.accent, Color.WHITE, ime::submitAi);
         }
         if (preview || busy || error != null) {
             TextView text = label(preview ? output : busy ? draft : error, preview ? 16 : 14,
-                    error == null ? INK : CLAY);
+                    error == null ? skin.ink : skin.accent);
             text.setSingleLine(false);
             text.setGravity(Gravity.START);
             text.setPadding(dp(10), dp(6), dp(10), dp(6));

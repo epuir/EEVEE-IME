@@ -5,6 +5,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 
 /** A validated destination. Only the custom Chat Completions profile accepts a URL. */
 final class AiProfile {
@@ -39,6 +41,10 @@ final class AiProfile {
         return other != null && service == other.service && endpoint.equals(other.endpoint);
     }
 
+    boolean sameModel(AiProfile other) {
+        return sameDestination(other) && model.equals(other.model);
+    }
+
     String keyIssue(String key, AiProfile active) {
         if (key.isEmpty()) return sameDestination(active) ? null : "请为这个服务填写新的 API 密钥";
         return key.matches("[!-~]{1,2048}") ? null : "请检查 API 密钥中的空格或特殊字符";
@@ -65,16 +71,54 @@ final class AiProfile {
         return "https://" + uri.getRawAuthority() + path;
     }
 
+    static final class Turn {
+        final String question, answer;
+
+        Turn(String question, String answer) {
+            this.question = question;
+            this.answer = answer;
+        }
+
+        // Keep whole rounds. The UI advertises this exact count before the user sends.
+        static List<Turn> recent(List<Turn> turns) {
+            int remaining = 24000;
+            int start = turns.size();
+            while (start > 0 && turns.size() - start < 3) {
+                Turn turn = turns.get(start - 1);
+                remaining -= turn.question.length() + turn.answer.length();
+                if (remaining < 0) break;
+                start--;
+            }
+            return new ArrayList<>(turns.subList(start, turns.size()));
+        }
+    }
+
+    private static JSONObject message(String role, String value) throws JSONException {
+        return new JSONObject().put("role", role).put("content", value);
+    }
+
     String request(String instruction) throws JSONException {
-        String guide = "你是伊布输入法的文字助手。根据用户指令直接输出适合填入输入框的正文，除非明确要求，否则不加说明。";
+        return request(instruction, null);
+    }
+
+    String request(String instruction, List<Turn> prior) throws JSONException {
+        String guide = prior == null
+                ? "你是伊布输入法的文字助手。根据用户指令直接输出适合填入输入框的正文，除非明确要求，否则不加说明。"
+                : "你是伊布输入法的对话助手。直接回答用户的问题。你无法读取设备文件或执行命令。";
         JSONObject body = new JSONObject().put("model", model);
+        JSONArray messages = new JSONArray();
+        if (service != Service.OPENAI) messages.put(message("system", guide));
+        if (prior != null) {
+            for (Turn turn : prior) {
+                messages.put(message("user", turn.question));
+                messages.put(message("assistant", turn.answer));
+            }
+        }
+        messages.put(message("user", instruction));
         if (service == Service.OPENAI) {
-            body.put("instructions", guide).put("input", instruction).put("store", false)
+            body.put("instructions", guide).put("input", prior == null ? instruction : messages).put("store", false)
                     .put("max_output_tokens", 2048);
         } else {
-            JSONArray messages = new JSONArray()
-                    .put(new JSONObject().put("role", "system").put("content", guide))
-                    .put(new JSONObject().put("role", "user").put("content", instruction));
             body.put("messages", messages).put("stream", false);
             if (service == Service.DEEPSEEK) {
                 body.put("thinking", new JSONObject().put("type", "disabled")).put("max_tokens", 2048);

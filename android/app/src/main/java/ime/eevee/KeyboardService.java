@@ -1,6 +1,7 @@
 package ime.eevee;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,6 +22,12 @@ public final class KeyboardService extends InputMethodService {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private KeyboardPanel panel;
+    private final SharedPreferences.OnSharedPreferenceChangeListener skinListener = (prefs, key) -> {
+        if (panel != null) {
+            panel.refreshSkin();
+            render();
+        }
+    };
     private boolean active, chinese, shift, numbersOnly, password, canAsk;
     private int symbols;
     private boolean loading = true, loaded;
@@ -33,6 +40,7 @@ public final class KeyboardService extends InputMethodService {
 
     @Override public void onCreate() {
         super.onCreate();
+        getSharedPreferences("appearance", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(skinListener);
         worker.execute(() -> {
             boolean success = Pinyin.prepare(getApplicationContext());
             ui.post(() -> {
@@ -98,6 +106,7 @@ public final class KeyboardService extends InputMethodService {
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         active = true;
+        if (panel != null) panel.refreshSkin();
         render();
     }
 
@@ -114,6 +123,7 @@ public final class KeyboardService extends InputMethodService {
     }
 
     @Override public void onDestroy() {
+        getSharedPreferences("appearance", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(skinListener);
         active = false;
         clearSession();
         worker.shutdownNow();

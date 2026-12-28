@@ -1,9 +1,15 @@
 package ime.eevee;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
 import ime.eevee.AiProfile.Service;
+import ime.eevee.AiProfile.Turn;
 
 /** Deterministic, offline checks. No registered account or credentials required. */
 public final class AiChecks {
@@ -33,6 +39,23 @@ public final class AiChecks {
                 .equals("完成"));
         expectInvalid(deep, "{\"choices\":[{\"message\":{\"content\":null}}]}");
         expectInvalid(deep, "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"partial\"}}]}");
+
+        List<Turn> recent = Turn.recent(Arrays.asList(new Turn("private", "old"), new Turn("甲", "一"),
+                new Turn("乙", "二"), new Turn("丙", "三")));
+        check(recent.size() == 3 && recent.get(0).question.equals("甲"));
+        JSONArray messages = new JSONObject(open.request(prompt, recent)).getJSONArray("input");
+        check(messages.length() == 7 && !messages.toString().contains("private"));
+        check(messages.getJSONObject(0).getString("role").equals("user"));
+        check(messages.getJSONObject(1).getString("role").equals("assistant"));
+        check(messages.getJSONObject(5).getString("content").equals("三"));
+        check(messages.getJSONObject(6).getString("content").equals(prompt));
+        messages = new JSONObject(deep.request(prompt, recent)).getJSONArray("messages");
+        check(messages.length() == 8 && messages.getJSONObject(0).getString("role").equals("system"));
+        check(messages.getJSONObject(2).getString("content").equals("一"));
+        check(new JSONObject(deep.request(prompt, Collections.emptyList())).getJSONArray("messages").length() == 2);
+        Turn full = new Turn(new String(new char[8000]), new String(new char[16000]));
+        check(Turn.recent(Arrays.asList(recent.get(0), full)).size() == 1);
+        check(!deep.sameModel(open) && !open.sameModel(new AiProfile(Service.OPENAI, "other-model", "")));
 
         for (String suffix : new String[]{"", "/", "/chat/completions", "/chat/completions/"}) {
             String base = "https://dev.example:8443/tool/v1";
