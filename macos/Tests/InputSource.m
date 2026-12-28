@@ -39,7 +39,8 @@ static int exercise(NSString *path) {
     describe(eevee);
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) return 2;
-    BOOL wasEnabled = CFBooleanGetValue(TISGetInputSourceProperty(eevee, kTISPropertyInputSourceIsEnabled));
+    NSArray *existing = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
+    BOOL wasEnabled = existing.count > 0;
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,420,240)
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     NSTextView *field = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
@@ -52,12 +53,12 @@ static int exercise(NSString *path) {
     spin(.5);
     int result = 1;
     @try {
-        status = wasEnabled ? noErr : TISEnableInputSource(eevee);
+        status = TISEnableInputSource(eevee);
         printf("Enable input method: %d\n", (int)status);
         if (status != noErr) return 3;
         // The installed-source snapshot can be stale after an enable operation.
         NSArray *enabled __attribute__((objc_precise_lifetime)) = nil;
-        for (int n = 0; n < 12; ++n) {
+        for (int n = 0; n < 100; ++n) {
             spin(.3);
             enabled = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false));
             if (enabled.count) break;
@@ -65,7 +66,11 @@ static int exercise(NSString *path) {
         if (!enabled.count) { describe(eevee); fprintf(stderr, "Source not in enabled list\n"); return 9; }
         TISInputSourceRef available = (__bridge TISInputSourceRef)enabled.firstObject;
         describe(available);
-        status = TISSelectInputSource(available);
+        for (int n = 0; n < 10; ++n) {
+            status = TISSelectInputSource(available);
+            if (status != paramErr) break;
+            spin(.5);
+        }
         printf("Select input method: %d\n", (int)status);
         if (status != noErr) return 4;
         spin(1.5);

@@ -92,6 +92,21 @@ NSInteger EESelfTest(void) {
     panel.choose(0);
     VERIFY([field.inserted hasSuffix:@"当前输入框。"] && field.writes == 4);
     [c finish:NO];
+    // Also exercise real AppKit marked text, selection replacement and cancellation
+    // without asking the user to enable this input source for the offline tests.
+    NSTextView *editor = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,440,200)];
+    editor.string = @"左侧 · 右侧";
+    editor.selectedRange = NSMakeRange(3,1);
+    EEComposer *native = [[EEComposer alloc] initWithClient:editor model:model panel:panel];
+    VERIFY(typeKeys(native, @"nihao") && editor.hasMarkedText);
+    VERIFY(key(native, @" ", kVK_Space) && [editor.string isEqual:@"左侧 你好 右侧"]);
+    VERIFY(typeKeys(native, @"shi") && editor.hasMarkedText);
+    VERIFY(key(native, @"", kVK_Escape) && !editor.hasMarkedText && [editor.string isEqual:@"左侧 你好 右侧"]);
+    VERIFY(typeKeys(native, @"<wo>") && [model.request isEqual:@"我"]);
+    model.reply(@[@"甲", @"乙"], @"");
+    VERIFY([editor.string isEqual:@"左侧 你好 右侧"]);
+    VERIFY(key(native, @"2") && [editor.string isEqual:@"左侧 你好乙 右侧"]);
+    puts("NSTextView selected text replacement, cancellation and confirmed AI result passed.");
     puts("IMK metadata, AppKit presentation, pinyin, selection, draft, retry and cancellation passed.");
     return 0;
 }
