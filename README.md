@@ -7,6 +7,7 @@
   &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2">更新说明与校验值</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
   &nbsp; · &nbsp; <a href="macos/README.md">macOS 预览版</a>
+  &nbsp; · &nbsp; <a href="android/README.md">Android 预览版</a>
 </p>
 
 **Mac 用户**　[查看安装步骤与功能范围](macos/README.md)。预览版支持 Apple 芯片和 Intel Mac，可离线混拼、翻页选词，也能用 `<…>` 获取 AI 候选。下方演示及功能说明针对 Windows 正式版。

@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+}
+
+def generated = layout.buildDirectory.dir('generated/eevee')
+def python = providers.environmentVariable('PYTHON').getOrElse('python')
+def abis = providers.gradleProperty('eeveeAbis').getOrElse('arm64-v8a,x86_64')
+
+android {
+    namespace 'ime.eevee'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ime.eevee'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-preview'
+        testInstrumentationRunner 'ime.eevee.DeviceChecks'
+        ndk { abiFilters.addAll(abis.split(',') as List) }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // A local installable preview. Production signing is deliberately separate.
+    buildTypes {
+        preview {
+            initWith release
+            debuggable false
+            signingConfig signingConfigs.debug
+        }
+    }
+    sourceSets.main {
+        assets.srcDir(generated.map { it.dir('assets') })
+        jniLibs.srcDir(generated.map { it.dir('jniLibs') })
+    }
+    androidResources { noCompress += ['py'] }
+    packaging {
+        // CPython extensions are imported from nativeLibraryDir.
+        jniLibs.useLegacyPackaging = true
+    }
+}
+def root = rootProject.projectDir.parentFile
+def ndk = providers.environmentVariable('ANDROID_NDK_HOME').getOrElse(
+    new File(android.sdkDirectory, 'ndk/27.2.12479018').absolutePath)
+def dict = tasks.register('buildDictionary', Exec) {
+    inputs.dir(new File(root, 'portable/pinyin'))
+    inputs.files(['words.tsv.gz','everyday.txt','phrases.tsv','jieba-LICENSE.txt'].collect { new File(root, "src/$it") })
+    def output = generated.get().dir('assets/pinyin').asFile
+    outputs.dir(output)
+    commandLine python, new File(root, 'portable/pinyin/prepare.py'), output
+}
+def nativeBuild = tasks.register('buildRuntimes', Exec) {
+    inputs.dir('src/main/cpp')
+    inputs.files(rootProject.fileTree('shell') { exclude '*_test.go' })
+    inputs.file(rootProject.file('bootstrap.py'))
+    inputs.files(new File(root, 'portable/pinyin/Engine.cpp'), new File(root, 'portable/pinyin/Engine.hpp'),
+                 rootProject.file('runtime.py'), new File(ndk, 'source.properties'))
+    inputs.property('abis', abis)
+    outputs.dir(generated.map { it.dir('jniLibs') })
+    outputs.dir(generated.map { it.dir('assets/python') })
+    commandLine python, rootProject.file('runtime.py'), ndk, generated.get().asFile, abis
+}
+tasks.named('preBuild').configure { dependsOn(dict, nativeBuild) }
