@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Never select a developer's default device or reuse a persistent AVD.
+set -euo pipefail
+[[ $GITHUB_ACTIONS == true && $RUNNER_ENVIRONMENT == github-hosted && $RUNNER_OS == Linux ]]
+[[ $APK_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview$ && $EXPECTED_SHA256 =~ ^[a-f0-9]{64}$ ]]
+apk="../outputs/EEVEE-Android-$APK_VERSION.apk"
+check_apk() { printf '%s  %s\n' "$EXPECTED_SHA256" "$apk" | sha256sum --check --strict; }
+check_apk
+test -c /dev/kvm
+sudo chgrp "$(id -gn)" /dev/kvm
+sudo chmod g+rw /dev/kvm
+
+export ANDROID_AVD_HOME
+ANDROID_AVD_HOME=$(mktemp -d "$RUNNER_TEMP/eevee-avd.XXXXXXXX")
+serial=emulator-5580
+adb start-server
+if adb -s "$serial" get-state >/dev/null 2>&1; then
+    echo "Emulator port is already in use." >&2
+    exit 1
+fi
+avdmanager create avd --name eevee_ci --package "$DEVICE_IMAGE" --device pixel_6 <<< no
+log="$ANDROID_AVD_HOME/emulator.log"
+"$ANDROID_HOME/emulator/emulator" -avd eevee_ci -port 5580 -accel on -cores 2 -memory 3072 \
+    -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none \
+    -gpu swiftshader_indirect -no-metrics > "$log" 2>&1 &
+pid=$!
+cleanup() {
+    if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" || true
+    fi
+}
+trap cleanup EXIT
+device() { timeout 150 adb -s "$serial" "$@"; }
+deadline=$((SECONDS+360))
+until [[ "$(timeout 8 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+    if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        tail -80 "$log" >&2
+        exit 1
+    fi
+    sleep 3
+done
+[[ "$(device shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+[[ "$(device shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
+device shell wm dismiss-keyguard
+device shell cmd connectivity airplane-mode enable
+device shell svc wifi disable
+device shell svc data disable
+device install "$apk"
+device install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+# DeviceChecks prints its own PASS/FAIL stream. adb may still return 0
+# for a failed instrumentation run, so require both the marker and RESULT_OK.
+report="$ANDROID_AVD_HOME/device-checks.txt"
+timeout 480 adb -s "$serial" shell am instrument -w \
+    -e grayUi true -e creativeUi true -e webUi true ime.eevee.test/ime.eevee.DeviceChecks \
+    | tr -d '\r' | tee "$report"
+grep -q '^PASS: ' "$report"
+grep -qx 'INSTRUMENTATION_CODE: -1' "$report"
+if grep -Eq '^(FAIL:|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$report"; then
+    exit 1
+fi
+check_apk
