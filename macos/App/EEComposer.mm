@@ -5,6 +5,7 @@
 #import "EEWork.h"
 #import "EECapture.h"
 #import "EEVision.h"
+#import "EEAddress.h"
 #import "EECompletion.h"
 #import "EELexicon.h"
 #import "EEControlCenter.h"
@@ -18,6 +19,7 @@
 
 namespace {
 eevee::Engine engine;
+NSCache<NSString *, NSArray<NSString *> *> *recent;
 constexpr NSUInteger maxSpelling = 128;
 constexpr NSUInteger maxPrompt = 8000;
 enum class Mode { Typing, Draft, Waiting, Answer };
@@ -27,15 +29,43 @@ NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 }
 NSArray<NSString *> *EEStandardWords(NSString *spelling) {
     if (!spelling.length) return @[];
+    NSArray *found = [recent objectForKey:spelling];
+    if (found) return found;
     NSMutableArray *words = [NSMutableArray array];
     for (auto &hit : engine.lookup(spelling.UTF8String)) {
         NSString *word = [NSString stringWithUTF8String:hit.c_str()];
         if (word.length) [words addObject:word];
     }
-    return words;
+    NSArray *result = words.copy;
+    [recent setObject:result forKey:spelling.copy];
+    return result;
 }
 NSArray<NSString *> *EEWords(NSString *spelling) {
     return EEPreferredWords(spelling,EEStandardWords(spelling));
+}
+NSString *EEReadingKeys(NSString *spelling, BOOL initials) {
+    if (!initials || spelling.length>64 || [spelling containsString:@"'"]) return spelling;
+    NSMutableString *keys = [NSMutableString string];
+    for (NSUInteger i=0;i<spelling.length;i++) {
+        if (i) [keys appendString:@"'"];
+        [keys appendString:[spelling substringWithRange:NSMakeRange(i,1)]];
+    }
+    return keys.copy;
+}
+NSArray<NSString *> *EEReadingWords(NSString *spelling, BOOL initials, BOOL personal) {
+    if (!initials || spelling.length>64 || [spelling containsString:@"'"])
+        return personal ? EEWords(spelling) : EEStandardWords(spelling);
+    NSArray *candidates = EEStandardWords(EEReadingKeys(spelling,YES));
+    NSMutableOrderedSet *aligned = [NSMutableOrderedSet orderedSet];
+    for (NSString *word in EEStandardWords(spelling))
+        if (word.length == spelling.length) [aligned addObject:word];
+    [aligned addObjectsFromArray:candidates];
+    NSArray *preferred = personal ? EEPreferredWords(spelling,aligned.array) : aligned.array;
+    NSMutableArray *words = [NSMutableArray array];
+    for (NSString *word in preferred) if (word.length==spelling.length &&
+        [word rangeOfString:@"\\A[\\u3400-\\u9fff]+\\z" options:NSRegularExpressionSearch].location!=NSNotFound)
+        [words addObject:word];
+    return words;
 }
 namespace {
 BOOL alignedWord(NSString *word, NSUInteger length) {
@@ -92,6 +122,8 @@ NSString *chinesePunctuation(NSString *value) {
 }
 
 BOOL EELoadPinyin(void) {
+    recent = [NSCache new];
+    recent.countLimit = 96;
     NSString *path = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"pinyin"];
     return path.length && engine.load(path.fileSystemRepresentation);
 }
@@ -114,6 +146,7 @@ BOOL EELoadPinyin(void) {
     NSString *_predictionHint;
     NSString *_locks;
     BOOL _selecting;
+    BOOL _strictInitials;
     NSUInteger _origin, _position;
     NSArray<NSString *> *_pinnedAnswers;
     NSString *_pinnedPrompt, *_pinApp;
@@ -121,6 +154,7 @@ BOOL EELoadPinyin(void) {
     BOOL (^_pinWindow)(void);
     EEVision *_preview;
     BOOL _capturing;
+    BOOL _address;
 }
 - (instancetype)initWithClient:(id)client model:(EEModel *)model panel:(EECandidates *)panel {
     if ((self = [super init])) {
@@ -141,7 +175,15 @@ BOOL EELoadPinyin(void) {
     }
     return self;
 }
-- (void)dealloc { [_model cancel]; }
+- (void)dealloc {
+    if (_address) EECancelAddress();
+    [_model cancel];
+}
+- (void)cancelAddress {
+    if (!_address) return;
+    _address = NO;
+    EECancelAddress();
+}
 - (void)stopPrediction {
     ++_prediction;
     [_preview close];
@@ -156,7 +198,7 @@ BOOL EELoadPinyin(void) {
     if (!_spelling.length) return;
     [self stopPrediction];
     _selecting = NO;
-    _choices = _mode == Mode::Typing ? lockedWords(_spelling,EEWords(_spelling),_locks) : EEStandardWords(_spelling);
+    _choices = lockedWords(_spelling,EEReadingWords(_spelling,_strictInitials,_mode==Mode::Typing),_locks);
     _index = 0;
     [self refresh];
 }
@@ -206,7 +248,7 @@ BOOL EELoadPinyin(void) {
         [word substringWithRange:r]];
     _locks = [mask stringByReplacingOccurrencesOfString:@"." withString:@""].length ? mask.copy : nil;
     _selecting = NO;
-    _choices = lockedWords(_spelling,EEWords(_spelling),_locks);
+    _choices = lockedWords(_spelling,EEReadingWords(_spelling,_strictInitials,YES),_locks);
     NSUInteger match = [_choices indexOfObject:word];
     _index = match==NSNotFound ? 0 : match;
     [self predict:NO];
@@ -268,12 +310,18 @@ BOOL EELoadPinyin(void) {
         }
     }
     NSString *app = [self clientID];
+    if (_mode == Mode::Draft && EEAddressProtectsDraft(app)) {
+        if (manual) _predictionHint = @"地址栏指令草稿只使用本机候选";
+        return;
+    }
     if (!EEAllowedApp(app) || ![self foreground:app]) {
         if (manual) _predictionHint = @"此输入框仅使用本地候选";
         return;
     }
     NSString *recipient = EERecipient();
     NSString *spelling = _spelling;
+    BOOL strict = _strictInitials;
+    NSString *reading = EEReadingKeys(spelling,strict);
     NSString *locks = _locks ?: @"";
     BOOL (^window)(void) = nil;
     if (picture) {
@@ -328,7 +376,8 @@ BOOL EELoadPinyin(void) {
                 NSArray *page = [owner->_choices subarrayWithRange:
                     NSMakeRange(start,MIN(EEPageSize,owner->_choices.count-start))];
                 for (NSString *s in results) {
-                    if (s.length && matchesLocks(s, locks) && ![page containsObject:s] && ![extra containsObject:s]) [extra addObject:s];
+                    if (s.length && (!strict || alignedWord(s,spelling.length)) && matchesLocks(s, locks) &&
+                        ![page containsObject:s] && ![extra containsObject:s]) [extra addObject:s];
                     if (extra.count == 2) break;
                 }
                 owner->_panel.suggestions = extra;
@@ -344,11 +393,11 @@ BOOL EELoadPinyin(void) {
                 prior.length ? @"AI 补全中 · 已参考前文" : @"AI 补全中 · 可继续选词";
             [owner refresh];
             if (!valid()) return;
-            NSArray *words = picture ? @[] : lockedWords(spelling,EEStandardWords(spelling),locks);
+            NSArray *words = picture ? @[] : lockedWords(spelling,EEReadingWords(spelling,strict,NO),locks);
             if (picture || locks.length || mode != EEWritingSelected)
-                [owner->_model completeSpelling:spelling context:prior candidates:words locks:locks
+                [owner->_model completeSpelling:reading context:prior candidates:words locks:locks
                     jpeg:jpeg mode:mode valid:valid completion:done];
-            else [owner->_model completeSpelling:spelling context:prior candidates:words valid:valid completion:done];
+            else [owner->_model completeSpelling:reading context:prior candidates:words valid:valid completion:done];
         };
         if (!picture) {
             NSInteger effort = [prefs() integerForKey:@"EEManualThinking"];
@@ -366,7 +415,7 @@ BOOL EELoadPinyin(void) {
             if (!image || !valid()) { done(@[],error); return; }
             owner->_preview = [EEVision new];
             [owner->_panel hide];
-            NSString *details = [NSString stringWithFormat:@"拼音   %@\n锁定   %@\n前文   %@",spelling,
+            NSString *details = [NSString stringWithFormat:@"拼音   %@\n锁定   %@\n前文   %@",reading,
                 locks.length ? locks : @"无",prior.length ? prior : @"无"];
             NSString *target = EEModel.deepSeekWriting ? @"DeepSeek  ·  api.deepseek.com" : EEProviderLabel();
             [owner->_preview preview:image details:details recipient:target deepSeek:EEModel.deepSeekWriting
@@ -422,7 +471,7 @@ BOOL EELoadPinyin(void) {
     return @"macOS";
 }
 - (void)refresh {
-    if (_preview) { [_panel hide]; return; }
+    if (_preview || _address) { [_panel hide]; return; }
     _panel.initialCount = [self initials] ? _spelling.length : 0;
     _panel.locks = _locks;
     _panel.focusRange = [self selection];
@@ -455,6 +504,7 @@ BOOL EELoadPinyin(void) {
         else if (_mode == Mode::Typing) hint = @"空格选词    F2 锁字    ⌃G 补全    ⌃⇧G 截图";
         if (_selecting) hint = @"↑↓ 换词    ⇧←→ 扩选    空格锁定或解锁    Esc 返回";
         if (_mode == Mode::Typing && EEAutoEnabled(NO)) title = @"EEVEE   ·   AI 自动补全已开启";
+        if (_strictInitials) title = [title stringByAppendingString:@"   ·   简拼  ⇥ 切换"];
     }
     [_panel presentAt:[self anchor] title:title draft:line items:_choices selected:_index
                  hint:hint preview:_mode == Mode::Answer];
@@ -467,7 +517,9 @@ BOOL EELoadPinyin(void) {
     [self stopPrediction];
     _selecting = NO;
     _locks = nil;
+    _strictInitials = NO;
     _generation++;
+    [self cancelAddress];
     [_model cancel];
     BOOL marked = _marked;
     NSString *raw = _spelling;
@@ -495,6 +547,7 @@ BOOL EELoadPinyin(void) {
     if (value.length > maxSpelling) { NSBeep(); return; }
     _status = nil;
     _selecting = NO;
+    if (!value.length || value.length>64 || [value containsString:@"'"]) _strictInitials = NO;
     if (_locks.length) {
         NSUInteger keep = MIN(value.length,_locks.length);
         _locks = [[_locks substringToIndex:keep] stringByPaddingToLength:value.length withString:@"." startingAtIndex:0];
@@ -502,7 +555,7 @@ BOOL EELoadPinyin(void) {
             ![_locks stringByReplacingOccurrencesOfString:@"." withString:@""].length) _locks = nil;
     }
     _spelling = value;
-    _choices = _mode == Mode::Typing ? lockedWords(value,EEWords(value),_locks) : EEStandardWords(value);
+    _choices = lockedWords(value,EEReadingWords(value,_strictInitials,_mode==Mode::Typing),_locks);
     _index = 0;
     if (_mode == Mode::Typing) {
         _marked = value.length > 0;
@@ -574,6 +627,7 @@ BOOL EELoadPinyin(void) {
 - (void)edit {
     [self clearPin];
     _generation++;
+    [self cancelAddress];
     [_model cancel];
     _mode = Mode::Draft;
     _choices = @[];
@@ -601,9 +655,38 @@ BOOL EELoadPinyin(void) {
         return;
     }
     NSString *project = EEProjectTerms(request);
+    NSString *identifier = [self clientID];
+    BOOL (^current)(void) = ^BOOL {
+        EEComposer *owner = weak;
+        return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
+    };
+    if (!project && !chat && identifier.length) {
+        // Address candidates must never use the normal screenshot, task or
+        // memory pipeline. The address window also validates the focused AX field.
+        BOOL (^sameClient)(void) = ^BOOL {
+            return current() && [[weak clientID] isEqual:identifier] && [weak foreground:identifier];
+        };
+        _address = YES;
+        if (EEAddressRequest(identifier,request,sameClient,^(NSString *value) {
+            EEComposer *owner = weak;
+            if (!current()) return;
+            owner->_address = NO;
+            if (value.length && sameClient() && [recipient isEqual:EERecipient()]) [owner commit:value];
+            else [owner finish:NO];
+        },^{
+            EEComposer *owner = weak;
+            if (!current()) return;
+            owner->_address = NO;
+            [owner finish:NO];
+        })) {
+            if (current()) [_panel hide];
+            return;
+        }
+        _address = NO;
+        if (!current()) return;
+    }
     EEInquiry *query = project ? nil : [EEInquiry parse:request];
     EEWork *work = query ? [EEWork loadConnection] : nil;
-    NSString *identifier = [self clientID];
     BOOL capture = !project && EEAttachWindow() && (!query ||
         (work.allowed && query.contact && [EEInquiry isMessenger:identifier]));
     BOOL eligible = !capture && !query && [self foreground:identifier];
@@ -611,10 +694,6 @@ BOOL EELoadPinyin(void) {
     BOOL remember = !project && !chat && eligible && EEAccessAllowed(@"memory",source);
     NSString *memory = remember ? EEMemoryContext(source,request,NO) : @"";
     NSUInteger access = EEAccessRevision(), version = remember ? EEMemoryRevision() : 0;
-    BOOL (^current)(void) = ^BOOL {
-        EEComposer *owner = weak;
-        return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
-    };
     BOOL (^valid)(void) = ^BOOL {
         return current() && [recipient isEqual:EERecipient()] &&
             (!remember || (EEAccessRevision()==access && EEAccessAllowed(@"memory",source) &&
@@ -660,6 +739,7 @@ BOOL EELoadPinyin(void) {
 }
 - (BOOL)handle:(NSEvent *)event {
     if (event.type != NSEventTypeKeyDown) return NO;
+    if (_address && EEAddressKey(event)) return YES;
     unsigned short key = event.keyCode;
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCapsLock);
@@ -694,6 +774,14 @@ BOOL EELoadPinyin(void) {
         return NO;
     }
     NSString *text = event.characters ?: @"";
+    if (_spelling.length && key==kVK_Tab && !flags) {
+        if (!event.isARepeat && _spelling.length<=64 && ![_spelling containsString:@"'"]) {
+            _strictInitials = !_strictInitials;
+            _locks = nil;
+            [self spell:_spelling];
+        }
+        return YES;
+    }
     if (_mode == Mode::Typing && _spelling.length && [self lockKey:key extend:(flags & NSEventModifierFlagShift)!=0]) return YES;
     if (key == kVK_Escape && composing) {
         if (_mode == Mode::Answer || _mode == Mode::Waiting) [self edit];

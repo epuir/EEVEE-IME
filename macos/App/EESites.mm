@@ -1,5 +1,6 @@
 #import "EESites.h"
 #import "EESitesDocument.h"
+#import "EEControlCenter.h"
 #import "EEModel.h"
 #import "EEVault.h"
 #import "EEWeb.h"
@@ -137,13 +138,17 @@ NSString *ask(NSString *title, NSString *info, NSString *value, NSString *action
     return [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
-NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArray *used) {
+NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArray *used,
+                 NSDictionary *summaries = nil, NSMutableArray *types = nil) {
     NSMutableArray *sources = [NSMutableArray array];
     for (NSUInteger i=0; i<texts.count; i++) {
         NSString *text = clip(texts[i],3000);
+        NSString *type = text.length ? @"正文摘录" : @"必应检索摘要";
+        if (!text.length) text = clip(summaries[urls[i]],320);
         if (!text.length) continue;
         [used addObject:urls[i]];
-        [sources addObject:@{@"id":@(used.count),@"url":urls[i],@"excerpt":text}];
+        [types addObject:type];
+        [sources addObject:@{@"id":@(used.count),@"url":urls[i],@"type":type,@"excerpt":text}];
     }
     if (!sources.count) return nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"question":question,@"sources":sources}
@@ -155,12 +160,15 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
 // EEWeb checks cancellation on its worker queue, without touching AppKit.
 @interface EESitesJob : NSObject
 @property(atomic) BOOL cancelled;
+@property(nonatomic,copy) NSDictionary *summaries;
 @end
 @implementation EESitesJob
 @end
 
 @interface EESitesView : NSView <NSTableViewDelegate,NSTableViewDataSource,NSSearchFieldDelegate>
+- (void)useSources:(NSArray *)sources question:(NSString *)question split:(BOOL)split;
 @end
+static __weak EESitesView *currentSites;
 @implementation EESitesView {
     NSArray *_items, *_copies, *_rows;
     NSTableView *_table;
@@ -386,6 +394,9 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
 }
 - (void)split:(id)sender {
     NSArray *urls = [self urls];
+    [self openGroup:urls];
+}
+- (void)openGroup:(NSArray *)urls {
     if (urls.count<2 || urls.count>5) return;
     NSString *title = [NSString stringWithFormat:@"%@ 等 %lu 站",[NSURL URLWithString:urls.firstObject].host,(unsigned long)urls.count];
     NSDictionary *item = entry(@"split",title,urls);
@@ -408,7 +419,8 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
 - (void)makeArticle:(NSArray *)urls texts:(NSArray *)texts question:(NSString *)question {
     EESitesJob *job = _job;
     NSMutableArray *used = [NSMutableArray array];
-    NSString *json = prompt(urls,texts,question,used);
+    NSMutableArray *types = [NSMutableArray array];
+    NSString *json = prompt(urls,texts,question,used,job.summaries,types);
     if (!json) { [self cancel:nil]; [self note:@"未取得公开正文，请检查网址。"]; return; }
     NSString *recipient = EERecipient();
     NSString *info = [NSString stringWithFormat:@"将问题和 %lu 篇公开网页的摘录交给 %@，已跳过 %lu 篇。"
@@ -428,7 +440,8 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
         if (!owner || job.cancelled) return;
         [owner cancel:nil];
         if (![recipient isEqual:EERecipient()]) { [owner note:@"模型已更改，请重新生成。"]; return; }
-        NSDictionary *page = article(reply,used);
+        NSMutableDictionary *page = [article(reply,used) mutableCopy];
+        page[@"sourceTypes"] = types;
         if (page) [owner showItem:page];
         else [owner note:error.length ? error : @"模型未返回可核对来源的资料，未保存。"];
     }];
@@ -453,16 +466,36 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
     });
 }
 - (void)generate:(id)sender {
-    NSArray *urls = [self urls];
+    [self prepare:[self urls] question:@"归纳要点并对照来源" summaries:nil];
+}
+- (void)prepare:(NSArray *)urls question:(NSString *)seed summaries:(NSDictionary *)summaries {
     if (_job || EEVaultOffline() || !urls.count || urls.count>5) return;
     NSString *question = ask(@"AI 生成网页",[NSString stringWithFormat:
-        @"输入整理要求。会联网读取以下公开正文，不带登录状态，网站可见你的网络地址。交给模型前会再次请你确认。\n%@",
-        [urls componentsJoinedByString:@"\n"]],@"归纳要点并对照来源",@"读取正文");
+        @"会联网读取以下公开正文，不带登录状态，网站可见你的网络地址。%@交给模型前会再次请你确认。\n%@",
+        summaries.count ? @"读取失败时会使用对应的必应摘要。" : @"",
+        [urls componentsJoinedByString:@"\n"]],seed,@"读取正文");
     if (!question) return;
     if (!question.length || question.length>1600) { [self note:@"整理要求应为 1–1600 个字符。"]; return; }
     _job = [EESitesJob new];
+    _job.summaries = summaries;
     [self controls];
     [self fetch:urls texts:[NSMutableArray array] question:question item:nil];
+}
+- (void)useSources:(NSArray *)sources question:(NSString *)question split:(BOOL)split {
+    if (!_items || _job || EEVaultOffline() || !sources.count || sources.count>5) return;
+    NSMutableArray *urls = [NSMutableArray array];
+    NSMutableDictionary *summaries = [NSMutableDictionary dictionary];
+    for (NSDictionary *row in sources) {
+        NSString *url = address(row[@"url"]);
+        if (!url || [urls containsObject:url]) { [self note:@"有来源无法识别，请重新选择。"]; return; }
+        [urls addObject:url];
+        if ([row[@"summary"] length]) summaries[url] = row[@"summary"];
+    }
+    // One-shot handoff only. A cancelled operation must not create bookmarks.
+    if (!split) [self prepare:urls question:question summaries:summaries];
+    else if (urls.count>=2 && confirm(@"拼接并联网打开原站？",
+        @"以下地址将保存在本机加密资料中。各站独立加载，网站可见你的网络地址。",preview([urls componentsJoinedByString:@"\n"]),@"拼接并打开"))
+        [self openGroup:urls];
 }
 
 - (void)transfer:(NSDictionary *)item format:(NSString *)format excerpts:(NSArray *)excerpts {
@@ -514,7 +547,15 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
 @end
 
 NSView *EESitesPage(NSRect frame) {
-    return [[EESitesView alloc] initWithFrame:frame];
+    EESitesView *page = [[EESitesView alloc] initWithFrame:frame];
+    currentSites = page;
+    return page;
+}
+
+void EESitesFromAddress(NSArray *sources, NSString *question, BOOL split) {
+    if (EEVaultOffline()) return;
+    EEOpenSites();
+    [currentSites useSources:sources question:question split:split];
 }
 
 BOOL EETestSites(void) {
@@ -526,6 +567,9 @@ BOOL EETestSites(void) {
     for (NSUInteger i=0; i<202; i++) copies = record(copies,i%2 ? first : pair,i%2 ? urlFormat : listFormat);
     NSMutableArray *used = [NSMutableArray array];
     NSString *json = prompt(urls,@[@"",@"示例"],@"归纳",used);
+    NSMutableArray *fallback = [NSMutableArray array], *types = [NSMutableArray array];
+    NSString *payload = prompt(urls,@[@"",@"正文"],@"归纳",fallback,@{urls[0]:@"搜索资料"},types);
+    if (![fallback isEqual:urls] || ![types isEqual:@[@"必应检索摘要",@"正文摘录"]] || ![payload containsString:@"搜索资料"]) return NO;
     if (!old || copies.count!=200 || removing(copies,pair).count!=100 || removing(rows,first).count!=1 ||
         ![matching(rows,pair) isEqual:pair] || ![upsert(rows,first,YES).firstObject isEqual:first] ||
         filtered(rows,1,@"").count!=1 || filtered(rows,2,@"EXAMPLE.NET").count!=1 ||

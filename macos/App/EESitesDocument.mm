@@ -101,6 +101,11 @@ static NSString *stamp(NSDictionary *item) {
     return [NSDateFormatter localizedStringFromDate:created dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
 }
 
+static NSString *origin(NSDictionary *item, NSUInteger index) {
+    NSArray *types = item[@"sourceTypes"];
+    return types.count>index && [types[index] isEqual:@"必应检索摘要"] ? @"必应检索摘要" : @"正文摘录";
+}
+
 NSString *html(NSDictionary *item) {
     BOOL split = [item[@"kind"] isEqual:@"split"];
     NSArray *urls = item[@"urls"];
@@ -117,7 +122,7 @@ NSString *html(NSDictionary *item) {
         @"th{text-align:left;background:#eef4fc}.grid{display:flex;gap:12px}.grid section{flex:1;min-width:260px;padding:8px}"
         @"iframe{display:block;width:100%%;height:77vh;border:0;margin-top:8px}</style><body>%@<h1>%@</h1>"
         @"<small>EEVEE · %@ · %@</small>",split ? @"https:" : @"'none'",title,split ? @"" : @"<main>",title,
-        escape(stamp(item)), split ? @"原站联网加载，嵌入失败时可点击原站链接" : @"AI 整理自公开网页正文，请对照来源核实"];
+        escape(stamp(item)), split ? @"原站联网加载，嵌入失败时可点击原站链接" : @"AI 整理自公开资料，请对照来源核实"];
     if (split) [out appendString:@"<div class='grid'>"];
     NSMutableSet *used = [NSMutableSet set];
     for (NSDictionary *part in item[@"sections"]) {
@@ -138,13 +143,13 @@ NSString *html(NSDictionary *item) {
         }
         [out appendString:@"</section>"];
     }
-    if (!split) [out appendString:@"<h2>来源 · 正文摘录</h2>"];
+    if (!split) [out appendString:@"<h2>来源</h2>"];
     NSUInteger i = 0;
     for (NSString *url in urls) {
         NSString *safe = escape(url);
         ++i;
-        [out appendFormat:@"<section>[%lu] %@ <a rel='noopener noreferrer' target='_blank' href=\"%@\">%@ ↗</a>",
-            (unsigned long)i,split || [used containsObject:@(i)] ? @"" : @"未引用",safe,safe];
+        [out appendFormat:@"<section>[%lu] %@ %@ <a rel='noopener noreferrer' target='_blank' href=\"%@\">%@ ↗</a>",
+            (unsigned long)i,split ? @"" : origin(item,i-1),split || [used containsObject:@(i)] ? @"" : @"未引用",safe,safe];
         if (split) [out appendFormat:@"<iframe sandbox='allow-scripts allow-forms' referrerpolicy='no-referrer' src=\"%@\"></iframe>",safe];
         [out appendString:@"</section>"];
     }
@@ -259,11 +264,12 @@ NSData *pdf(NSDictionary *item, NSArray<NSString *> *excerpts) {
         doc.text(part[@"text"],11);
         doc.table(part[@"rows"]);
     }
-    if (item[@"sections"]) doc.text(@"来源 · 正文摘录",15);
+    if (item[@"sections"]) doc.text(@"来源",15);
     NSUInteger i = 0;
     for (NSString *url in urls) {
         doc.reserve(65);
-        doc.text([NSString stringWithFormat:@"[%lu]  %@",(unsigned long)i+1,[NSURL URLWithString:url].host],14);
+        doc.text([NSString stringWithFormat:@"[%lu]  %@  %@",(unsigned long)i+1,[NSURL URLWithString:url].host,
+                  item[@"sections"] ? origin(item,i) : @""],14);
         doc.text(url,10,YES);
         if (excerpts) doc.text(excerpts[i].length ? clip(excerpts[i],6000) : @"未取得公开正文，请点击原网址查看。",11);
         ++i;

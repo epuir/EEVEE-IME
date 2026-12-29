@@ -24,6 +24,14 @@ struct Scene {
     int id;
     Settings settings;
     bool paused = false;
+    // Transient, sampled once per frame for every display and the preview.
+    double intensity = 0;
+    Settings rendered() const {
+        Settings s = settings;
+        double beat = std::clamp(intensity,0.,1.);
+        s.speed = std::min(4.,s.speed*(1.+.85*beat));
+        return s;
+    }
 };
 struct Scenes {
     std::vector<Scene> list;

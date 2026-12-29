@@ -168,8 +168,10 @@ id makeSprite(int kind, unsigned index, int custom) {
         id texture = _textures[p.tint];
         if (node.contents != texture) node.contents = texture == NSNull.null ? nil : texture;
         node.position = CGPointMake(p.x,p.y);
-        node.affineTransform = CGAffineTransformScale(CGAffineTransformMakeRotation(p.angle),p.width/64,p.height/64);
-        node.opacity = p.alpha;
+        double pulse = std::clamp(self.intensity,0.,1.);
+        double scale = (1.+pulse*.55)/64;
+        node.affineTransform = CGAffineTransformScale(CGAffineTransformMakeRotation(p.angle),p.width*scale,p.height*scale);
+        node.opacity = std::min(1.,p.alpha*(1.+.4*pulse));
     }
     [CATransaction commit];
 }

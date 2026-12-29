@@ -776,7 +776,7 @@ static BOOL isIsolated(NSDictionary *result) {
         (!jpeg && mode != EEWritingSelected && (mode == EEWritingFlash || ![EEModel.apiModel isEqual:@"deepseek-v4-pro"]))) {
         [self cancel]; completion(@[],EEChanged); return;
     }
-    if (locks.length && (locks.length != spelling.length ||
+    if (locks.length && (locks.length != [spelling stringByReplacingOccurrencesOfString:@"'" withString:@""].length ||
         [locks rangeOfString:@"\\A[.\\p{Han}]+\\z" options:NSRegularExpressionSearch].location == NSNotFound)) {
         [self cancel]; completion(@[],@"请重新选择锁定字"); return;
     }

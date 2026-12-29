@@ -2,6 +2,8 @@
 #import "EEEffectsCanvas.h"
 #import "EEVault.h"
 #import "EELogin.h"
+#import "EEPixelFilter.h"
+#import "EEAudio.h"
 #include <cstdlib>
 
 using namespace EEWeather;
@@ -139,7 +141,8 @@ BOOL save(NSArray *presets) {
             _fields[@(v.id)] = canvas;
         } else if (v.paused && dt > 0) continue;
         int count = Field::count(v.settings,size.width*size.height,screens,int(scenes->list.size()),false);
-        [canvas advance:v.settings size:size count:count seconds:(v.paused ? 0 : dt)];
+        canvas.intensity = v.intensity;
+        [canvas advance:v.rendered() size:size count:count seconds:(v.paused ? 0 : dt)];
     }
 }
 @end
@@ -192,6 +195,7 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     NSTextField *_values[3];
     NSButton *_pile, *_start, *_pause, *_stop, *_stopAll, *_save, *_delete, *_login;
     NSButton *_rows[maxScenes];
+    NSButton *_pixel, *_audio;
     NSArray<NSDictionary *> *_saved;
 }
 - (instancetype)init {
@@ -252,9 +256,11 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
         _values[i].font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
     }
     _pile = [NSButton checkboxWithTitle:@"在屏幕底部堆积雪花" target:self action:@selector(adjust:)];
-    _pile.frame = NSMakeRect(19,86,278,26);
+    _pile.frame = NSMakeRect(19,86,165,26);
     [v addSubview:_pile];
-    button(v,@"恢复默认",self,@selector(reset:),NSMakeRect(353,82,109,32));
+    _audio = button(v,@"本地音乐…",self,@selector(audio:),NSMakeRect(180,82,100,32));
+    _pixel = button(v,@"像素滤镜…",self,@selector(pixel:),NSMakeRect(280,82,100,32));
+    button(v,@"重置",self,@selector(reset:),NSMakeRect(380,82,82,32));
     text(v,NSMakeRect(482,227,228,22),@"本机收藏",YES);
     _presets = menu(v,@[],self,@selector(load:),NSMakeRect(478,188,248,30));
     _save = button(v,@"收藏参数",self,@selector(save:),NSMakeRect(477,149,124,32));
@@ -272,6 +278,8 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     _start.bezelColor = NSColor.controlAccentColor;
     [w center];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(mediaChanged:) name:@"EEPixelStateChanged" object:nil];
+    [center addObserver:self selector:@selector(mediaChanged:) name:@"EEAudioStateChanged" object:nil];
     [center addObserver:self selector:@selector(screens:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     for (NSNotificationName n in @[NSWorkspaceScreensDidSleepNotification,NSWorkspaceScreensDidWakeNotification,
@@ -295,7 +303,9 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     _status.toolTip = message;
 }
 - (void)openRequest:(NSString *)request {
-    if (request.length) {
+    BOOL filter = [request containsString:@"像素滤镜"];
+    BOOL audio = [request isEqual:@"播放本地音乐"] || [request isEqual:@"音乐联动"];
+    if (request.length && !filter && !audio) {
         _selected = 0;
         _draft = requestSettings(request);
     }
@@ -306,7 +316,21 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     [self.window makeKeyAndOrderFront:nil];
     [self refreshPresets];
     [self refresh];
-    if (request.length) [self notice:@"仅预选了本地效果，请核对参数后点击「启动到桌面」。"];
+    if (filter) [self notice:EEPixelActive() ? @"像素滤镜已开启，可在左侧关闭。" : @"请点「像素滤镜」查看权限说明并确认。"];
+    else if (audio) [self audio:nil];
+    else if (request.length) [self notice:@"仅预选了本地效果，请核对参数后点击「启动到桌面」。"];
+}
+- (void)audio:(id)sender {
+    Scene *active = _scenes.find(_selected);
+    NSString *name = active ? [NSString stringWithFormat:@"#%d %@",active->id,names()[active->settings.kind]] : @"";
+    EEOpenAudio(active ? active->id : 0,name);
+    if (active && active->paused) EEPauseAudio(active->id,YES);
+}
+- (void)pixel:(id)sender { EETogglePixelFilter(); }
+- (void)mediaChanged:(NSNotification *)notification {
+    if (_open) [self refresh];
+    NSString *message = notification.userInfo[@"message"];
+    if (message.length) [self notice:message];
 }
 - (BOOL)canPreview {
     return _open && (self.window.occlusionState & NSWindowOcclusionStateVisible);
@@ -360,11 +384,14 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 - (void)frame:(double)dt {
     if (_locked || _asleep) return;
+    for (Scene &v : _scenes.list)
+        if (!v.paused) v.intensity = EEAudioIntensity(v.id);
     for (EEEffectsOverlay *display in _displays)
         [display showScenes:&_scenes screens:int(_displays.count) elapsed:dt];
     Scene *scene = _scenes.find(_selected);
     if (!dt || ([self canPreview] && (!scene || !scene->paused))) {
-        Settings s = [self settings];
+        Settings s = scene ? scene->rendered() : _draft;
+        _preview.intensity = scene ? scene->intensity : 0;
         [_preview advance:s size:CGSizeMake(440,245) count:Field::count(s,0,1,1,true) seconds:dt];
     }
 }
@@ -392,15 +419,19 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
         if (row.hidden) continue;
         const Scene &active = _scenes.list[i];
         row.tag = active.id;
-        row.title = [NSString stringWithFormat:@"  #%d     %@     ·     %@",active.id,names()[active.settings.kind],
-            active.paused ? @"已暂停" : @"运行中"];
+        row.title = [NSString stringWithFormat:@"  #%d     %@     ·     %@%@",active.id,names()[active.settings.kind],
+            active.paused ? @"已暂停" : @"运行中", EEAudioLinked(active.id) ? @"  ♪" : @""];
         row.state = active.id == _selected ? NSControlStateValueOn : NSControlStateValueOff;
     }
     _start.enabled = self.count < maxScenes;
     _start.title = selected ? @"另启动一份" : @"启动到桌面";
     _pause.enabled = _stop.enabled = selected != nullptr;
     _pause.title = selected && selected->paused ? @"继续" : @"暂停";
-    _stopAll.enabled = self.count > 0;
+    _pixel.title = EEPixelActive() ? @"关闭滤镜" : @"像素滤镜…";
+    _pixel.toolTip = @"在内存中处理桌面画面。按 ⌃⌥Esc 关闭滤镜。";
+    _audio.title = selected ? @"音乐联动…" : @"本地音乐…";
+    _audio.toolTip = selected ? @"选择本地音乐或系统播放声音，按响度改变当前效果" : @"播放本地音乐。启动一项桌面效果后，可为它设置音乐联动。";
+    _stopAll.enabled = self.count > 0 || EEPixelActive();
     [_kind selectItemAtIndex:s.kind];
     NSInteger shade = colors().count-1;
     for (int i=0; i<8; ++i) if (shades[i] == s.color) shade = i;
@@ -497,11 +528,15 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 - (void)pause:(id)sender {
     Scene *active = _scenes.find(_selected);
-    if (active) active->paused = !active->paused;
+    if (active) {
+        active->paused = !active->paused;
+        EEPauseAudio(active->id,active->paused);
+    }
     [self refresh];
 }
 - (void)stop:(id)sender {
     _draft = [self settings];
+    EEUnlinkAudio(_selected);
     _scenes.stop(_selected);
     _selected = 0;
     if (!self.count) [self removeDisplays];
@@ -509,6 +544,8 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 - (void)stopAll:(id)sender {
     _draft = [self settings];
+    EEStopPixelFilter();
+    for (const Scene &v : _scenes.list) EEUnlinkAudio(v.id);
     _scenes.list.clear();
     _selected = 0;
     [self removeDisplays];
@@ -574,6 +611,8 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     a.messageText = @"让桌面动起来";
     a.informativeText = @"选择左侧效果，调好密度、速度、风力和颜色，点击「启动到桌面」。预览中的山景只在此窗口显示。\n\n"
         "在右侧选择一项实时调节、暂停或停止。最多同时显示 6 项。选择「新建预览」可以先试其他效果。\n\n"
+        "选中已启动的效果后点「音乐联动」，可按本地歌曲或系统播放声音的响度改变速度、亮度和大小。未选效果时可单独播放本地音乐。\n\n"
+        "「像素滤镜」需要屏幕录制权限。按 ⌃⌥Esc 退出滤镜。录屏时可能显示原画面，不能用于遮挡隐私。\n\n"
         "试试「粉色樱花向左飘」「大雪慢一点，底部堆积」「蓝色星光 密度 1.5」。请求只预选参数，不会启动或修改当前效果。\n\n"
         "关闭此窗口后效果会继续。再次打开可点「全部停止」，退出输入法也会停止。收藏只保存本机参数，"
         "可单独授权最多 6 组收藏在登录时启动。载入原收藏并取消勾选即可撤销授权。";
@@ -596,8 +635,13 @@ void EEOpenEffects(NSString *request) {
     if (!manager) manager = [EEEffectsManager new];
     [manager openRequest:request];
 }
-NSUInteger EEActiveEffects(void) { return manager.count; }
-void EEStopEffects(void) { [manager shutdown]; manager = nil; }
+NSUInteger EEActiveEffects(void) { return manager.count + (EEPixelActive() ? 1u : 0u); }
+void EEStopEffects(void) {
+    [manager shutdown];
+    manager = nil;
+    EEStopPixelFilter();
+    EEStopAudio();
+}
 BOOL EEStartFavoriteEffect(NSDictionary *preset) {
     if (!NSThread.isMainThread || EEVaultOffline() || !EELoginEnabled()) return NO;
     Settings s;
@@ -607,6 +651,11 @@ BOOL EEStartFavoriteEffect(NSDictionary *preset) {
 }
 
 static bool motionChecks() {
+    Scene linked{1,Settings()};
+    linked.intensity = 1;
+    if (linked.rendered().speed <= linked.settings.speed || linked.settings.speed != 1.) return false;
+    linked.settings.speed = 4;
+    if (!linked.rendered().valid()) return false;
     Scenes scenes;
     for (int k=0; k<Kinds; ++k) {
         Settings s;

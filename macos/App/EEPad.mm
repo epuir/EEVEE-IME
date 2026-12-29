@@ -103,7 +103,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     NSUInteger _offset, _generation;
     EEModel *_model;
     NSTimer *_timer;
-    BOOL _busy;
+    BOOL _busy, _strictInitials;
 }
 - (instancetype)initWithFrame:(NSRect)frame model:(EEModel *)model {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -232,7 +232,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     _privacy.stringValue = [NSString stringWithFormat:@"补全发送拼音、标准词典候选%@至 %@",
         EEContextEnabled() ? @"和面板光标前最多 512 字" : @"", EEProviderLabel()];
     _privacy.toolTip = _privacy.stringValue;
-    _words = _keys.string.length ? EEWords(_keys.string.lowercaseString) : @[];
+    if (_keys.string.length>64 || [_keys.string containsString:@"'"]) _strictInitials = NO;
+    _spellingLabel.stringValue = _strictInitials ? @"简拼    一个字母对应一个汉字    ⌃M 切回混拼" :
+        @"混拼    全拼和简拼可混用，试试 nihaosj    ⌃M 切换简拼";
+    _words = _keys.string.length ? EEReadingWords(_keys.string.lowercaseString,_strictInitials,YES) : @[];
     _offset = 0;
     [self stop:nil];
 }
@@ -260,7 +263,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
             [recipient isEqual:EERecipient()] && contextEnabled == EEContextEnabled() &&
             (manual || EEAutoEnabled(YES));
     };
-    [_model completeSpelling:spelling context:context candidates:EEStandardWords(spelling) valid:valid
+    [_model completeSpelling:EEReadingKeys(spelling,_strictInitials) context:context
+        candidates:EEReadingWords(spelling,_strictInitials,NO) valid:valid
         completion:^(NSArray<NSString *> *choices, NSString *message) {
             EEPad *pad = weak;
             if (!pad || pad->_generation != ticket) return;
@@ -270,7 +274,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
             NSUInteger count = MIN(EEPageSize, pad->_words.count-pad->_offset);
             NSArray *local = [pad->_words subarrayWithRange:NSMakeRange(pad->_offset,count)];
             for (NSString *word in choices)
-                if (word.length && ![local containsObject:word] && ![extra containsObject:word]) [extra addObject:word];
+                if (word.length && (!pad->_strictInitials || word.length==spelling.length) &&
+                    ![local containsObject:word] && ![extra containsObject:word]) [extra addObject:word];
             pad->_suggestions = extra;
             pad->_notice.stringValue = message.length ? message : @"AI 没有补充其他候选";
             [pad render];
@@ -335,6 +340,13 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
 - (BOOL)shortcut:(NSEvent *)event {
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagShift | NSEventModifierFlagControl);
+    if (flags == NSEventModifierFlagControl && event.keyCode == kVK_ANSI_M) {
+        if (!event.isARepeat) {
+            _strictInitials = !_strictInitials;
+            [self settings:nil];
+        }
+        return YES;
+    }
     if (flags == NSEventModifierFlagControl && event.keyCode == kVK_ANSI_G) {
         if (_request.enabled && !event.isARepeat) [self request:nil];
         return YES;
@@ -346,7 +358,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     return NO;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if ([self ready] && event.keyCode == kVK_ANSI_G && (event.modifierFlags & NSEventModifierFlagControl)
+    if ([self ready] && (event.keyCode == kVK_ANSI_G || event.keyCode == kVK_ANSI_M) && (event.modifierFlags & NSEventModifierFlagControl)
         && [self shortcut:event]) return YES;
     return [super performKeyEquivalent:event];
 }
@@ -406,6 +418,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
             modifierFlags:flags timestamp:0 windowNumber:0 context:nil characters:s
             charactersIgnoringModifiers:s isARepeat:NO keyCode:code]];
     };
+    key(@"n", kVK_ANSI_N, 0); key(@"h", kVK_ANSI_H, 0);
+    key(@"m", kVK_ANSI_M, NSEventModifierFlagControl);
+    PAD_CHECK(_strictInitials && [_words containsObject:@"你好"] && !probe.reply);
+    key(@"m", kVK_ANSI_M, NSEventModifierFlagControl);
+    PAD_CHECK(!_strictInitials);
+    [self clear:nil];
     key(@"s", kVK_ANSI_S, 0); key(@"h", kVK_ANSI_H, 0); key(@"i", kVK_ANSI_I, 0);
     PAD_CHECK([_keys.string isEqual:@"shi"] && _words.count > EEPageSize && _next.enabled && !probe.reply);
     NSString *sixth = _words[EEPageSize];

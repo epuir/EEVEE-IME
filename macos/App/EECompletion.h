@@ -14,3 +14,5 @@ NSString *EEPrefix(id client);
 NSString *EETrimContext(NSString *text);
 NSArray<NSString *> *EEWords(NSString *spelling);
 NSArray<NSString *> *EEStandardWords(NSString *spelling);
+NSArray<NSString *> *EEReadingWords(NSString *spelling, BOOL initials, BOOL personal);
+NSString *EEReadingKeys(NSString *spelling, BOOL initials);

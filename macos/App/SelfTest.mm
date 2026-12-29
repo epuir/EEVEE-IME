@@ -2,6 +2,9 @@
 #import "EEComposer.h"
 #import "EESites.h"
 #import "EEVision.h"
+#import "EEPixelFilter.h"
+#import "EEAudio.h"
+#import "EEAddress.h"
 #import "EEModel.h"
 #import "EECompletion.h"
 #import "EEControlCenter.h"
@@ -141,7 +144,10 @@ static NSInteger writingTools(void) {
     EETestModel *model = [EETestModel new];
     EECandidates *panel = [EECandidates new];
     EEComposer *c = [[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
-    VERIFY(typeKeys(c,@"nh") && key(c,@"",kVK_F2) && panel.focusRange.length == 1);
+    VERIFY([EEReadingKeys(@"nh",YES) isEqual:@"n'h"]);
+    VERIFY(typeKeys(c,@"nh") && key(c,@"",kVK_Tab));
+    VERIFY(key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl) && [model.request isEqual:@"n'h"]);
+    VERIFY(key(c,@"",kVK_Tab) && key(c,@"",kVK_F2) && panel.focusRange.length == 1);
     VERIFY(key(c,@"",kVK_RightArrow,NSEventModifierFlagShift) && panel.focusRange.length == 2);
     VERIFY(key(c,@" ",kVK_Space) && panel.locks.length == 2 && !field.writes);
     NSString *locked = panel.locks;
@@ -281,12 +287,15 @@ NSInteger EESelfTest(void) {
     VERIFY(!EETerminalTerms(@"解释终端任务") && !EETerminalTerms(@"/terminally"));
     VERIFY([EEEffectTerms(@"桌面特效 飘雪") isEqual:@"飘雪"] && EEEffectTerms(@"我想要屏幕下雪"));
     VERIFY(EEEffectTerms(@"终端任务 星空") && [EEEffectTerms(@"/effects rain") isEqual:@"rain"]);
+    VERIFY(EEEffectTerms(@"播放本地音乐") && EEEffectTerms(@"像素滤镜") && !EEEffectTerms(@"如何写一个像素滤镜"));
     VERIFY(!EEEffectTerms(@"查项目 飘雪") && !EEEffectTerms(@"明天下雨吗") && !EEEffectTerms(@"/effective"));
     VERIFY(EEIsTerminal(@"com.apple.Terminal") && !EEIsTerminal(@"org.example.Editor"));
     VERIFY([EEWithMemory(@"问题",@"") isEqual:@"问题"]);
     puts("Isolated workspace storage, separate access grants and instruction routing passed.");
     VERIFY(EETestProjects());
     VERIFY(EETestSites());
+    VERIFY(EETestAddress());
+    puts("Address field routing and offline website candidate verification passed.");
     puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
     puts("Task summaries and memory permissions passed.");
@@ -294,6 +303,9 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestLogin());
     puts("Simulated login, approval, revocation and duplicate prevention passed.");
     VERIFY(EETestEffects());
+    VERIFY(EETestPixelFilter());
+    VERIFY(EETestAudio());
+    puts("Pixel conversion, audio levels and per-effect controls passed.");
     puts("Desktop effects and local rendering passed.");
     puts("Project library, cross-application memory and terminal tasks passed.");
     VERIFY(predictions() == 0);

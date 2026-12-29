@@ -7,6 +7,7 @@
 // displays and the windowless bitmap test.
 @interface EEEffectsCanvas : NSObject
 @property(nonatomic, readonly) CALayer *layer;
+@property(nonatomic) double intensity;
 - (instancetype)initWithSeed:(uint32_t)seed;
 - (void)advance:(EEWeather::Settings)settings size:(CGSize)size
           count:(int)count seconds:(double)seconds;

@@ -38,6 +38,7 @@ xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" -framework CryptoKit \
     -framework AppKit -framework Foundation -framework InputMethodKit -framework WebKit -framework CoreText \
     -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
+    -framework ApplicationServices -framework CoreMedia -framework CoreVideo -framework AVFoundation \
     -framework Carbon -framework Security -framework QuartzCore -o "$app/Contents/MacOS/EEVEE"
 
 xcrun lipo "$app/Contents/MacOS/EEVEE" -verify_arch arm64 x86_64
