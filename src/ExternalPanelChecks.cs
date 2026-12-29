@@ -229,6 +229,7 @@ namespace EeveeIme {
         "External: iteration dates and goal, no unrelated calls or detail button");
       Snap("external-iterations");
       await CheckExternalAi(store);
+      await CheckExternalContact(store);
       disableBugs=true;kind.SelectedIndex=1;Click("ExternalFetch");await wait();
       Assert(results.Items.Count==0&&invoked.Count==7&&Text("Status").Contains("不可用"),"External: revoked tool never falls back to another list");
       Click("ExternalEdit");Click("ExternalTest");await wait();Click("ExternalSave");

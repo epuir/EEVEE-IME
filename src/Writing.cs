@@ -253,7 +253,7 @@ namespace EeveeIme {
             !(jsClient&&CocosFocus.IsApp(appName)&&consoleFocus!=false)&&
             (field==FieldKind.Text||field==FieldKind.Chat)&&TerminalCommand.Host(appName,field)==null&&
             ExternalQuestion.Parse(prompt) is ExternalQuestion externalQuestion){
-          var answer=await AskExternal(externalQuestion,writer,chat,prompt,appName,owner,parent,task,
+          var answer=await AskExternal(externalQuestion,writer,chat,prompt,appName,owner,parent,task,shot,
             ()=>panelOrigin==null||target==panelOrigin,ct).ConfigureAwait(false);
           if(answer!=null)return answer;
         }
@@ -270,6 +270,10 @@ namespace EeveeIme {
         if(nested==null&&TestWriter!=null){
           string prior=log.Read(task,owner,parent,prompt,n=>referenced=n);
           if(parent.Length>0&&!prior.Contains("直接上文"))throw new InvalidOperationException(DialogueBook.Expired);
+          if(prompt=="777125"&&Environment.GetEnvironmentVariable("EEVEE_UI")=="broker"){
+            SetChoices(Enumerable.Range(1,8).Select(i=>new CommandChoice("Item"+i)).ToArray());
+            return Finish(picks[0].Value);
+          }
           return Finish(CommandField.Format(field,await TestWriter(prompt,spelling,ct).ConfigureAwait(false),prompt,search));
         }
 #endif

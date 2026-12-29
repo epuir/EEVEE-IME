@@ -412,6 +412,11 @@ namespace EeveeIme{
             await CheckTerminalProviders();await CheckModelParity();await CheckBackgroundWriting();
             w.Close();app.Shutdown(0);return;
           }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="websites"){
+            CheckWebArchive(folder);CheckWebsiteLibrary(folder);await CheckWebsitePrintLayout();
+            await CheckWebsites();
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="selected-pages"){
             CheckResearchDocument();CheckPageCandidates();CheckPageText();
             await CheckSelectedPages();

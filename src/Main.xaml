@@ -251,6 +251,152 @@
      <Button x:Name="Quit" Style="{StaticResource icon}" ToolTip="退出EEVEE输入法" Content="&#xE8BB;" AutomationProperties.Name="退出EEVEE输入法"/>
     </StackPanel>
    </Grid>
+   <Grid x:Name="WebsitesPage" Grid.Row="1" Visibility="Collapsed" Margin="24,0,24,18">
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid x:Name="WebBrowse">
+     <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="58"/><RowDefinition/></Grid.RowDefinitions>
+     <DockPanel>
+      <Button x:Name="WebJoin" DockPanel.Dock="Right" Content="拼接网页" Style="{StaticResource primary}" ToolTip="选择收藏的网址，或手动添加 2 至 5 个网址"/>
+      <Button x:Name="WebAdd" DockPanel.Dock="Right" Content="＋ 收藏网址" Margin="10,0" Padding="13,0" Background="{DynamicResource Card}" BorderBrush="{DynamicResource HubRule}"/>
+      <Grid>
+       <TextBox x:Name="WebSearch" Style="{StaticResource field}" AutomationProperties.Name="搜索网站" Padding="37,6,32,6" MaxLength="150"/>
+       <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" Margin="13,0" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" IsHitTestVisible="False"/>
+       <TextBlock x:Name="WebHint" Text="搜索名称、网址或来源" Margin="38,0,0,0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+       <Button x:Name="WebReset" HorizontalAlignment="Right" Margin="0,0,4,0" Visibility="Collapsed" Style="{StaticResource icon}" Content="&#xE711;" FontSize="12" ToolTip="清除搜索"/>
+      </Grid>
+     </DockPanel>
+     <DockPanel Grid.Row="1" VerticalAlignment="Center">
+      <Button x:Name="WebRefresh" DockPanel.Dock="Right" Style="{StaticResource icon}" Content="&#xE72C;" ToolTip="刷新列表" AutomationProperties.Name="刷新列表"/>
+      <Button x:Name="WebPdfFolder" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="PDF 文件夹" ToolTip="打开已导出的 PDF 文件夹" Visibility="Collapsed"/>
+      <Button x:Name="WebClear" DockPanel.Dock="Right" Style="{StaticResource LibraryAction}" Content="清空记录" Visibility="Collapsed"/>
+      <StackPanel Orientation="Horizontal">
+       <Button x:Name="WebRecent" ToolTip="最近生成、添加和打开的网站"/>
+       <Button x:Name="WebStars" ToolTip="收藏的网站和本地网页"/>
+       <Button x:Name="WebLocal" ToolTip="拼接网页和 AI 生成的网页"/>
+       <Button x:Name="WebShares" ToolTip="最近 200 次转发复制记录"/>
+      </StackPanel>
+     </DockPanel>
+     <Border Grid.Row="2" Style="{StaticResource HubCard}" Padding="5" Margin="0">
+      <Grid>
+       <ListBox x:Name="WebList" AutomationProperties.Name="网站" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.VerticalScrollBarVisibility="Auto">
+        <ListBox.ItemTemplate>
+         <DataTemplate>
+          <Border BorderBrush="{DynamicResource HubRule}" BorderThickness="0,0,0,1" Padding="0,6,0,8">
+           <DockPanel>
+            <Button DockPanel.Dock="Right" Tag="detail" Content="&#xE712;" Style="{StaticResource icon}" ToolTip="详情、改名和移除" AutomationProperties.Name="详情"/>
+            <Button DockPanel.Dock="Right" Tag="open" Content="打开" Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" Margin="2,0,5,0" VerticalAlignment="Center" ToolTip="{Binding OpenHint}"/>
+            <Button DockPanel.Dock="Right" Tag="share" Content="转发" VerticalAlignment="Center" ToolTip="{Binding ShareHint}"/>
+            <Button DockPanel.Dock="Right" Tag="star" ToolTip="{Binding StarHint}" AutomationProperties.Name="{Binding StarHint}" Style="{StaticResource icon}" FontSize="17">
+             <TextBlock x:Name="mark" Text="&#xE734;" Foreground="{DynamicResource Muted}"/>
+            </Button>
+            <Border Background="{DynamicResource Selected}" Width="38" Height="38" CornerRadius="10" Margin="0,0,11,0" VerticalAlignment="Center">
+             <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Glyph}" Foreground="{DynamicResource Accent}" FontSize="19" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <Button Tag="detail" Padding="0" Margin="0,0,5,0" HorizontalContentAlignment="Stretch" ToolTip="{Binding Tip}" AutomationProperties.Name="{Binding Title}">
+             <StackPanel>
+              <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding Meta}" Style="{StaticResource label}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+             </StackPanel>
+            </Button>
+           </DockPanel>
+          </Border>
+          <DataTemplate.Triggers>
+           <DataTrigger Binding="{Binding Favorite}" Value="True"><Setter TargetName="mark" Property="Text" Value="&#xE735;"/><Setter TargetName="mark" Property="Foreground" Value="{DynamicResource Accent}"/></DataTrigger>
+          </DataTemplate.Triggers>
+         </DataTemplate>
+        </ListBox.ItemTemplate>
+       </ListBox>
+       <StackPanel x:Name="WebBlank" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" Foreground="{DynamicResource Accent}" FontSize="32" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="WebEmpty" Margin="0,16,0,7" Style="{StaticResource HubCaption}" TextAlignment="Center"/>
+        <TextBlock x:Name="WebEmptyHelp" Style="{StaticResource label}" TextAlignment="Center"/>
+       </StackPanel>
+      </Grid>
+     </Border>
+    </Grid>
+    <DockPanel x:Name="WebEdit" Visibility="Collapsed">
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,15">
+      <Button x:Name="WebBack" Content="‹  返回" BorderBrush="{DynamicResource HubRule}" Margin="0,0,14,0"/>
+      <TextBlock x:Name="WebEditTitle" Style="{StaticResource HubCaption}" VerticalAlignment="Center"/>
+     </DockPanel>
+     <Border DockPanel.Dock="Top" Style="{StaticResource HubCard}">
+      <StackPanel>
+       <TextBlock x:Name="WebAddressTitle" Style="{StaticResource LibrarySection}" Text="公开网址"/>
+       <TextBox x:Name="WebAddress" AutomationProperties.Name="网址或文件名" Style="{StaticResource field}" Padding="9,6" Height="38" Margin="0,6,0,14" MaxLength="1500"/>
+       <TextBlock x:Name="WebNameTitle" Style="{StaticResource LibrarySection}" Text="网站名称"/>
+       <DockPanel Margin="0,6,0,0" Height="38">
+        <Button x:Name="WebSave" DockPanel.Dock="Right" Style="{StaticResource primary}" Margin="10,0,0,0" Padding="16,0"/>
+        <TextBox x:Name="WebName" AutomationProperties.Name="网站名称" Style="{StaticResource field}" Padding="9,6" MaxLength="100"/>
+       </DockPanel>
+       <TextBlock x:Name="WebInfo" Style="{StaticResource label}" Margin="0,13,0,0" TextWrapping="Wrap"/>
+      </StackPanel>
+     </Border>
+     <DockPanel x:Name="WebActions" DockPanel.Dock="Bottom" Margin="0,14,0,0">
+      <Button x:Name="WebRemove" DockPanel.Dock="Right" Content="移除记录" ToolTip="保留本地文件，同时移除相关转发记录"/>
+      <StackPanel Orientation="Horizontal">
+       <Button x:Name="WebOpen" Content="打开" Style="{StaticResource primary}"/>
+       <Button x:Name="WebShare" Content="转发" Margin="8,0" BorderBrush="{DynamicResource HubRule}"/>
+       <Button x:Name="WebStar" Content="收藏"/>
+       <Button x:Name="WebRejoin" Content="重新拼接"/>
+       <Button x:Name="WebFolder" Content="所在文件夹"/>
+      </StackPanel>
+     </DockPanel>
+     <DockPanel x:Name="WebSources">
+      <TextBlock x:Name="WebSourcesTitle" Style="{StaticResource LibrarySection}" DockPanel.Dock="Top" Margin="0,1,0,9"/>
+      <Border Style="{StaticResource HubCard}" Padding="10,5" Margin="0">
+       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="WebSourceList"/>
+       </ScrollViewer>
+      </Border>
+     </DockPanel>
+    </DockPanel>
+    <TextBlock x:Name="WebStatus" Grid.Row="1" Margin="3,12,0,1" TextWrapping="Wrap" Style="{StaticResource label}" AutomationProperties.LiveSetting="Polite"/>
+    <Border x:Name="WebFormat" Visibility="Collapsed" Grid.RowSpan="2" CornerRadius="14" Background="#6609111F" KeyboardNavigation.TabNavigation="Cycle">
+     <Border Style="{StaticResource HubCard}" Width="444" VerticalAlignment="Center" Padding="21,17,21,18" Margin="0">
+      <StackPanel>
+       <DockPanel>
+        <Button x:Name="WebCancelShare" DockPanel.Dock="Right" Content="取消" Padding="10,5" Foreground="{DynamicResource Muted}" ToolTip="取消转发"/>
+        <TextBlock Text="选择转发格式" Style="{StaticResource HubCaption}" FontSize="18" VerticalAlignment="Center"/>
+       </DockPanel>
+       <TextBlock x:Name="WebShareTitle" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" FontSize="13" Margin="0,5,0,15"/>
+       <StackPanel x:Name="WebFormatChoices">
+        <Button x:Name="WebOriginal" BorderBrush="{DynamicResource HubRule}" HorizontalContentAlignment="Stretch" Padding="13,10" Margin="0,0,0,8">
+         <DockPanel>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" FontSize="21" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="1,0,15,0"/>
+          <StackPanel>
+           <TextBlock x:Name="WebOriginalTitle" Text="HTML 网页" FontSize="15" FontWeight="SemiBold"/>
+           <TextBlock x:Name="WebOriginalHint" Text="保留原始网页和交互功能" Style="{StaticResource label}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+         </DockPanel>
+        </Button>
+        <Button x:Name="WebMakePdf" BorderBrush="{DynamicResource HubRule}" HorizontalContentAlignment="Stretch" Padding="13,10" Margin="0,0,0,8">
+         <DockPanel>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEA90;" FontSize="21" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="1,0,15,0"/>
+          <StackPanel>
+           <TextBlock x:Name="WebPdfTitle" Text="PDF 文件" FontSize="15" FontWeight="SemiBold"/>
+           <TextBlock x:Name="WebPdfHint" Text="离线排版，包含正文、表格和来源链接" Style="{StaticResource label}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+         </DockPanel>
+        </Button>
+        <Button x:Name="WebLinksPdf" BorderBrush="{DynamicResource HubRule}" HorizontalContentAlignment="Stretch" Padding="13,10" Margin="0,0,0,8">
+         <DockPanel>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" FontSize="21" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="1,0,15,0"/>
+          <StackPanel>
+           <TextBlock x:Name="WebLinksTitle" Text="PDF 网址清单" FontSize="15" FontWeight="SemiBold"/>
+           <TextBlock x:Name="WebLinksHint" Text="离线导出站点名称和可点击的网址" Style="{StaticResource label}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+         </DockPanel>
+        </Button>
+       </StackPanel>
+       <ProgressBar x:Name="WebPrintProgress" Visibility="Collapsed" Height="4" BorderThickness="0" Margin="0,0,0,10" Background="{DynamicResource Wash}" Foreground="{DynamicResource Accent}"/>
+       <TextBlock x:Name="WebFormatNote" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" FontSize="12" LineHeight="19" Margin="1,4,1,0" Foreground="{DynamicResource Muted}"/>
+      </StackPanel>
+     </Border>
+    </Border>
+   </Grid>
    <Grid x:Name="TerminalPage" Grid.Row="1" Visibility="Collapsed" Margin="24,0,24,18">
     <Grid x:Name="TerminalList">
      <ContentControl x:Name="DeskContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>

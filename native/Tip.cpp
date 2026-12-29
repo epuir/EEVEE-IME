@@ -40,6 +40,7 @@ public:
   wstring expected;
   ModelBinding editModel;
   bool captureEdit=false,applyEdit=false,guardInsert=false,guardAddress=false,guardEffect=false,selectionConflict=false,consoleLine=false;
+  bool pinnedInsert=false;
   wchar_t expectedField=0;
   DWORD editEpoch=0;
   HWND originalWindow=nullptr,originalFocus=nullptr;
@@ -146,7 +147,8 @@ public:
     if(applyEdit||(guardInsert&&!canLearn))return E_ABORT;
     if(payload.empty())return S_OK;
     ComPtr<ITfInsertAtSelection> insert;HRESULT hr=ctx.As(&insert);if(FAILED(hr))return hr;
-    if(guardAddress&&(!addressChecked||!focusedDocument(ctx.Get())||!originalWindow||!originalFocus||
+    if(guardAddress&&!addressChecked)return E_ABORT;
+    if((guardAddress||pinnedInsert)&&(!focusedDocument(ctx.Get())||!originalWindow||!originalFocus||
        originalWindow!=GetForegroundWindow()||originalFocus!=GetFocus()))return E_ABORT;
     if(guardEffect&&(!guardInsert||!canLearn||field!=L'd'||!TerminalWire::launcher(payload)||
        !editModel.sameProvider()||!focusedDocument(ctx.Get())||!originalWindow||!originalFocus||
@@ -1035,6 +1037,19 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(writingCard()){
       markBox={};
       writing.draw(canvas,r,text,font,[&](int n){return px(n);},width,MulDiv(r.bottom,96,scale),writingBusy(),refilling()&&note.empty()?wstring(L"可上屏 · 补充中…"):note,voice,artBox,shortcuts());
+#ifdef EEVEE_BROKER_TEST
+      // Test clicks use actual painted centers, independent of DPI and skin.
+      auto buttonCenter=[&](LPCWSTR prop,const RECT& box){
+        if(IsRectEmpty(&box)){RemovePropW(w,prop);return;}
+        SetPropW(w,prop,reinterpret_cast<HANDLE>(UINT_PTR(MAKELONG((box.left+box.right)/2,(box.top+box.bottom)/2))));
+      };
+      buttonCenter(L"EEVEE.Check.Pin",writing.pinBox);
+      buttonCenter(L"EEVEE.Check.Next",writing.nextChoiceBox);
+      for(int i=0;i<2;++i){
+        int index=writing.picks.atSlot(i);
+        buttonCenter(i?L"EEVEE.Check.Second":L"EEVEE.Check.First",index<0?RECT{}:writing.picks.rows[index].hit);
+      }
+#endif
       if(IsRectEmpty(&artBox))artBox={px(8),px(7),px(8)+px(28),px(7)+px(28)};
       else ball.draw(mem,102,px(13),px(11),px(20));
       buddy.draw(mem,pose,artBox.left,artBox.top,artBox.right-artBox.left,skin);
@@ -1266,6 +1281,12 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         writing.positioned=true;writing.position={x,y};
       }
     }
+    // A pinned answer and the ordinary spelling popup may share a caret.
+    // Move only the spelling popup, never the user's pinned list.
+    if(!writing.active&&any_of(commands.begin(),commands.end(),[](const auto& child){return child->writing.passesTyping();})){
+      WritingWindows::Placement layout{popup};
+      layout.place(area,x,y,cw,ch,px(8));
+    }
     if(resized||regionDpi!=scale){
       auto round=CreateRoundRectRgn(0,0,cw+1,ch+1,px(26),px(26));
       if(round){
@@ -1357,9 +1378,20 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     code=move(next.code);
     request(L'q',true,&next);
   }
+  void keepAnswer(){
+    // An insertion consumes the old selection snapshot, never the answer
+    // rows. Every later click must be checked at the *current* caret.
+    edit={};editEpoch=0;priorEdit={};priorEditEpoch=0;
+    if(owner)owner->forget();
+    writing.pinnedInput=true;
+    writing.pressed=0;note.clear();
+    if(!sameFocus()||writing.parked)floatWriting();
+    else refreshWriting();
+  }
   bool commit(wstring text,wstring chosen=L"",bool finalWriting=false,bool clickedChoice=false){
     if(writing.editPending||(finalWriting&&(writing.nested()||!parents.empty())))return false;
     const bool effect=finalWriting&&writing.picks.effects;
+    const bool keep=finalWriting&&writing.pinned&&writing.canPin();
     if(!context||text.empty()||!sameFocus()||disabled(context.Get())){
       if(writing.active)floatWriting();else clear();
       return false;
@@ -1376,21 +1408,22 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     wstring learned;
     if(!finalWriting&&learnableField&&!chosen.empty()&&chosen!=code&&chosen.size()<=96)
       learned=wstring(full?L"L\t":L"l\t")+code+L"\t"+chosen;
-    stop();
+    if(!keep||!refilling())stop();
     ComPtr<Session> s;s.Attach(new Session(ctx.Get(),text));
     s->consoleLine=finalWriting&&writing.picks.scripts;
     s->guardAddress=finalWriting&&!writing.answer.empty()&&writing.addressTarget();
     s->guardEffect=effect;
     if(effect)s->editModel=writing;
-    if(s->guardAddress||effect){s->originalWindow=foreground;s->originalFocus=focusWindow;}
+    s->pinnedInsert=keep;
+    if(s->guardAddress||effect||keep){s->originalWindow=foreground;s->originalFocus=focusWindow;}
     // A response label alone must never relax TSF selection checks on a
     // submission that can edit the host document.
     s->guardInsert=finalWriting&&!writing.answer.empty()&&
-      ((clickedChoice&&!s->guardAddress)||eligibleEdit()||s->consoleLine||effect);
+      (((clickedChoice||keep)&&!s->guardAddress)||eligibleEdit()||s->consoleLine||effect);
     s->expectedField=scope;
     HRESULT result=E_FAIL;
     HRESULT hr=ctx->RequestEditSession(client,s.Get(),TF_ES_SYNC|TF_ES_READWRITE,&result);
-    if(SUCCEEDED(hr)&&SUCCEEDED(result)){
+    if(SUCCEEDED(hr)&&SUCCEEDED(result)&&(!keep||s->inserted)){
       // Only confirmed candidates go to the local helper, never prefix/recent or
       // a punctuation key used to confirm. No wait for the SQLite write.
       if(s->inserted&&s->canLearn&&!learned.empty())notifyChoice(learned);
@@ -1403,12 +1436,15 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         if(!recent.empty()&&IS_LOW_SURROGATE(recent.front()))recent.erase(0,1);
         lastContext=ctx.Get();lastWindow=foreground;lastControl=focusWindow;lastCommit=GetTickCount64();
       }else forget();
+      if(keep&&ctx==context&&writing.pinned&&writing.canPin()){
+        keepAnswer();return true;
+      }
       clear();return true;
     }
     if(s->blocked){clear();return false;}
     if(s->selectionConflict){
       note=s->guardAddress?L"请按 Ctrl+A 全选原网址，再点选":s->guardEffect?L"请取消终端选区后再点选":s->consoleLine?L"请清空后重新生成，或复制":
-        clickedChoice&&!eligibleEdit()?L"原框有选区，按回车确认替换或复制候选":L"选区已变化或无法核对，请重新生成";
+        keep?L"请先取消原框选区，再点选":clickedChoice&&!eligibleEdit()?L"原框有选区，按回车确认替换或复制候选":L"选区已变化或无法核对，请重新生成";
       refreshWriting();return false;
     }
     note=L"当前文本框未接受输入，请重试或按 "+keyLabel(Shortcut::Cancel)+L" 取消";show();SetTimer(popup,1,180,nullptr);return false;
@@ -1576,7 +1612,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(popup&&GetCapture()==popup)ReleaseCapture();
     writing.previous={};priorEdit={};priorEditEpoch=0;
     writing.editEffect=writing.picks.effects;
-    writing.picks={};writing.asking=false;writing.turn.clear();
+    // Keep only a pinned choice set behind the explicit replacement preview.
+    if(!writing.pinned||!writing.canPin()){writing.picks={};writing.turn.clear();}
+    writing.asking=false;
     writing.editOriginal=move(original);writing.editReplacement=move(replacement);writing.editLaunch=move(launch);
     writing.editSelection=edit.selection;writing.editPending=true;writing.editFailed=false;
     writing.answer=L"待确认";writing.offset=0;note.clear();refreshWriting();
@@ -1602,7 +1640,13 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       // Ordinary typing memory is owned by the parent, not the command card.
       // Don't re-introduce just-deleted text through its short-term context.
       if(owner)owner->forget();
-      forget();clear();return;
+      forget();
+      if(writing.pinned&&writing.picks.choose(writing.picks.current,writing.answer)){
+        writing.editPending=writing.editSelection=writing.editEffect=writing.editFailed=false;
+        writing.editOriginal.clear();writing.editReplacement.clear();writing.editLaunch.clear();
+        keepAnswer();return;
+      }
+      clear();return;
     }
     edit={};editEpoch=0;writing.editFailed=true;
     note=L"原文、选区已变化或不可编辑，请重新生成";refreshWriting();
@@ -1948,6 +1992,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
           writing.selection[i].turn=writing.turn;writing.selection[i].index=int(i);
         }
       }else writing.selection.clear();
+      writing.pinnedInput=false;
       writing.asking=false;writing.previous={};priorEdit={};priorEditEpoch=0;
       if(writing.dialogue.rfind(L"网址",0)==0)writing.attach=false;
       react(BuddySpeech::Options);
@@ -2078,6 +2123,12 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     if(!writing.active||writing.choosingPictures)return;
     if(writing.childPending){resolveChild(button,mouse);return;}
     if(mouse&&button==WritingDraft::settingsButton){openCardSettings();return;}
+    if(button==WritingDraft::pinButton){
+      if(!mouse||writingBusy()||!writing.canPin())return;
+      writing.pinned=!writing.pinned;
+      writing.pinnedInput=false;
+      note.clear();refreshWriting();return;
+    }
     if(mouse&&!writingBusy()&&!writing.floating&&writing.terminalControls()){
       if(button==WritingDraft::terminalRetry&&writing.terminalMode==1){beginTerminalRead();return;}
       if(button==WritingDraft::terminalToggle&&writing.terminalMode==1&&writing.terminalReady()){
@@ -2162,6 +2213,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return;
     }
     if(button==2&&writingBusy()){editWriting();return;}
+    if(writing.passesTyping()&&owner&&owner->composing()&&(button==1||button==6||button==8)){
+      note=L"请先完成原窗口的拼音输入";InvalidateRect(popup,nullptr,FALSE);return;
+    }
     // Checking TSF focus may dispatch another action. Keep a copy of the
     // selected launch command, never a row pointer across the focus check.
     wstring effectTicket;
@@ -2318,6 +2372,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       if(GetCapture()==w)ReleaseCapture();
       if(pressed&&pressed==writing.hit(b)&&rowsPresented){
         if(writing.childPending||WritingDraft::pageAction(pressed)||(writing.floating&&(pressed==1||pressed==6))||
+           (pressed==1&&writing.pinned)||
            (WritingDraft::choiceButton(pressed)&&writing.clickToFill())||
            (writing.nested()&&(pressed==4||(pressed==1&&!writing.answer.empty())))){
           returnClick=GetTickCount64();
@@ -2920,22 +2975,32 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     onLetter();
     code+=k==VK_OEM_7?L'\'':wchar_t(L'a'+(k-'A'));request(L'q',true);return true;
   }
-  Tip* route(ITfContext* c,WPARAM k,unsigned mods){
+  Tip* route(ITfContext* c,WPARAM k,unsigned mods,LPARAM flags=0){
     if(!bypass)bindings.refresh();
     Tip* target=this;
     for(size_t i=0;i<commands.size();++i){
       auto card=commands[i].Get();
       if(!card->writing.active||card->writing.parked)continue;
-      if(composing()||card->context.Get()!=c||!card->sameFocus()||disabled(c)){
+      const bool typing=card->writing.passesTyping();
+      if((composing()&&!typing)||card->context.Get()!=c||!card->sameFocus()||disabled(c)){
         card->floatWriting();
         continue;
       }
+      if(typing&&composing())continue;
       // A modifier alone must not reclaim a suspended draft before we know
       // whether the next stroke starts a separate command in this editor.
       if(card->writing.floating&&modifier(k))continue;
       // Only an active editable draft receives the nested command shortcut.
       if((card->writing.floating||card->writingBusy()||!card->writing.answer.empty())&&stroke(k,mods).command())continue;
       if(card->writing.floating)card->resumeWriting();
+      // Once a pinned row has been inserted the host owns typing again.
+      // Escape closes the card only while no spelling is being composed.
+      if(card->writing.passesTyping()){
+        auto key=card->stroke(k,mods);
+        // Don't pass a held confirmation key through to a chat or terminal.
+        const bool heldEnter=key.key==VK_RETURN&&k<256&&eaten[k]&&(flags&(1LL<<30));
+        if(key.unbound||key.mods||(key.key!=VK_ESCAPE&&!heldEnter))continue;
+      }
       target=card;
     }
     return target;
@@ -3004,7 +3069,7 @@ public:
     try{
       if(!modeButton)connectMode();
       const auto mods=modifiers();
-      auto t=route(c,k,mods);
+      auto t=route(c,k,mods,l);
       trackKey(t,c,k,l);
       *eat=t->wants(c,t->stroke(k,mods))&&!disabled(c);
       if(!*eat&&composing()&&!modifier(k))clear();
@@ -3017,7 +3082,7 @@ public:
     try{
       if(!modeButton)connectMode();
       const auto mods=modifiers();
-      auto t=route(c,k,mods);
+      auto t=route(c,k,mods,l);
       trackKey(t,c,k,l);
       if(k==VK_SPACE&&mods==MOD_CONTROL&&eaten[k]&&bindings.defaultLanguage()){
         *eat=TRUE;return S_OK;

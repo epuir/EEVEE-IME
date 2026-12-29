@@ -36,6 +36,11 @@ namespace EeveeIme {
   internal class LocalWebFile {
     internal readonly string FileName;
     readonly string html;
+    readonly WebArchive saved;
+    internal LocalWebFile(WebArchive archive){
+      saved=archive;
+      FileName=archive.FileName;
+    }
     internal LocalWebFile(string folder,string content){
       html=content??throw new InvalidOperationException("没有可保存的网页");
       FileName=Path.Combine(Path.GetFullPath(folder),"WebPages",
@@ -70,6 +75,7 @@ namespace EeveeIme {
     }
     internal bool Intact(){
       if(!LocalFolder()||!File.Exists(FileName)||!Plain(FileName))return false;
+      if(saved!=null)return WebArchive.Read(Path.GetDirectoryName(Path.GetDirectoryName(FileName)),saved.Name)?.Hash==saved.Hash;
       var bytes=Encoding.UTF8.GetBytes(html);
       return new FileInfo(FileName).Length==bytes.Length&&File.ReadAllBytes(FileName).SequenceEqual(bytes);
     }
@@ -140,7 +146,7 @@ namespace EeveeIme {
         return ResearchPage.Save(folder,document,Current,ct);
       }
       try{
-        var window=new ResearchWindow(topic,options,Build);
+        var window=new ResearchWindow(topic,options,Build,TrackWebsite,OpenWebsites);
         window.Closed+=(s,e)=>{
           pageWindows.Remove(key);
           if(!InDiscussion)LastDiscussionClosed?.Invoke();

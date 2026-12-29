@@ -84,6 +84,7 @@ namespace EeveeIme {
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
     internal bool LocalProfile;
     internal bool ExternalQuery;
+    internal ExternalContact Peer;
     internal CommandChoice[] Options;
     // Deliberately excluded from Next(), the draft and dialogue records.
     internal CommandChoice[] FormulaChoices;
@@ -118,7 +119,8 @@ namespace EeveeIme {
       return Guid.TryParseExact(id,"N",out _);
     }
     internal string Owner,App,FieldKey,TaskId,Title,Id,Question,Answer,Status;
-    internal Discussion Next()=>new Discussion{Recipient=Recipient,InteractiveApi=true,Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey};
+    internal Discussion Next()=>new Discussion{Recipient=Recipient,InteractiveApi=true,Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey,
+      Peer=ExternalQuery?Peer:null};
     // The prefix tells us how to dismiss the card, not whether to ask
     // Codex for an answer for the operator. i3/i4 already carry field scope.
     internal static bool Unwrap(ref string message,out Discussion request){

@@ -18,14 +18,17 @@ namespace EeveeIme {
     readonly StackPanel picker;
     readonly TextBlock title,subject,detail,count;
     readonly ProgressBar progress;
-    readonly Button all,clear,cancel,merge,search,reselect,retry,open;
+    readonly Button all,clear,cancel,merge,search,reselect,retry,open,manage;
+    readonly Action<LocalWebFile> track;
     readonly Func<PageCandidate[],CancellationToken,Task<ResearchPage>> build;
     CancellationTokenSource pending;
     // Null while choosing. An empty snapshot explicitly requests a fresh search.
     PageCandidate[] selection;
     bool closed,started;
     internal ResearchPage Result{get;private set;}
-    internal ResearchWindow(string topic,PageCandidate[] options,Func<PageCandidate[],CancellationToken,Task<ResearchPage>> build){
+    internal ResearchWindow(string topic,PageCandidate[] options,Func<PageCandidate[],CancellationToken,Task<ResearchPage>> build,
+      Action<LocalWebFile> track=null,Action library=null){
+      this.track=track;
       this.topic=topic;
       this.build=build;
       this.options=(options??Array.Empty<PageCandidate>()).ToArray();
@@ -94,6 +97,7 @@ namespace EeveeIme {
       reselect=Add(footer,"ReselectPages","重新选择",()=>{Result=null;selection=null;Display();});
       merge=Add(footer,"MergePages","AI 生成",Merge,true);
       retry=Add(footer,"RetryPage","重新查证",()=>Generate(selection),true);
+      if(library!=null)manage=Add(footer,"ManagePages","网站管理器",library);
       open=Add(footer,"OpenPage","打开网页",OpenPage,true);
       Closed+=(s,e)=>{closed=true;pending?.Cancel();};
       UpdateCount();
@@ -129,6 +133,7 @@ namespace EeveeIme {
       reselect.Visibility=finished&&picks.Length>0?Visibility.Visible:Visibility.Collapsed;
       retry.Visibility=finished&&Result==null?Visibility.Visible:Visibility.Collapsed;
       open.Visibility=finished&&Result!=null?Visibility.Visible:Visibility.Collapsed;
+      if(manage!=null)manage.Visibility=open.Visibility;
       cancel.Content=finished?"关闭":"取消";
       subject.Text=Result?.Document.Title??topic;
       if(choosing)title.Text="选择交给 AI 整理的网页";
@@ -145,7 +150,7 @@ namespace EeveeIme {
       if(selected.Length>0&&selected.Length<=Limit)Generate(selected);
     }
     void OpenPage(){
-      try{Result.Open();if(picks.Length==0)Close();}
+      try{Result.Open();track?.Invoke(Result);if(picks.Length==0)Close();}
       catch{detail.Text="无法打开网页。请检查文件是否被移动或修改，以及默认浏览器设置。";}
     }
     async void Generate(PageCandidate[] selected){
@@ -159,6 +164,7 @@ namespace EeveeIme {
         var page=await build(selected,cancelJob.Token);
         if(closed)return;
         Result=page;
+        track?.Invoke(page);
         var doc=page.Document;
         string sources=doc.SourceCount+" 个来源";
         if(doc.SelectedCount>0){

@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.99.5.0")]
+[assembly: AssemblyVersion("2.99.9.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -307,6 +307,7 @@ namespace EeveeIme{
       };
       menu.Items.Add("输入面板",null,(s,e)=>{if(!Window.IsVisible)target=commandTarget=null;compactInput=true;Display();});
       menu.Items.Add("新建 AI 聊天",null,(s,e)=>NewDiscussion());
+      menu.Items.Add("网站管理器",null,(s,e)=>OpenWebsites());
       menu.Items.Add("继续最近的任务问答",null,(s,e)=>ResumeLatest());
       taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
       menu.Items.Add("伊布记忆",null,(s,e)=>OpenCenter("MemoryPage"));

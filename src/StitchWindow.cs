@@ -25,26 +25,31 @@ namespace EeveeIme {
       var options=selection==null?log.PageOptions(id,appName,owner):log.ChosenPages(id,appName,owner,selection);
       if(options==null||selection!=null&&options.Length<2)return InvalidPageSelection;
       var key=PageWindowKey(id,selection);
-      if(stitchWindows.TryGetValue(key,out var active)){
-        active.Present();
-        return "ok";
-      }
       try{
         bool Current()=>selection==null||taskBook.Dialogues==log&&CanBuildPage(id,appName,owner)&&
           log.ChosenPages(id,appName,owner,selection)?.SequenceEqual(options)==true;
-        var view=new StitchWindow(settingsFolder,options,Current);
-        view.Closed+=(s,e)=>{
-          stitchWindows.Remove(key);
-          if(!InDiscussion)LastDiscussionClosed?.Invoke();
-        };
-        stitchWindows.Add(key,view);
-        view.Present();
+        ShowStitch(key,options,Current);
         return "ok";
       }catch{
-        if(stitchWindows.TryGetValue(key,out var view))view.Close();
-        stitchWindows.Remove(key);
         return "!\t未能打开原网页拼接窗口，请重试";
       }
+    }
+    void ShowStitch(string key,PageCandidate[] options,Func<bool> current,WebArchive saved=null){
+      if(stitchWindows.TryGetValue(key,out var active)){active.Present();return;}
+      if(saved!=null){
+        var prior=stitchWindows.Values.FirstOrDefault(v=>v.FilePage?.FileName==saved.FileName);
+        if(prior!=null){prior.Present();return;}
+      }
+      var view=new StitchWindow(settingsFolder,options,current,TrackWebsite,OpenWebsites);
+      view.Closed+=(s,e)=>{
+        stitchWindows.Remove(key);
+        if(!InDiscussion)LastDiscussionClosed?.Invoke();
+      };
+      stitchWindows.Add(key,view);
+      try{
+        if(saved!=null)view.Restore(saved);
+        view.Present();
+      }catch{view.Close();throw;}
     }
   }
 
@@ -54,6 +59,8 @@ namespace EeveeIme {
     readonly StitchPicker picker;
     readonly string folder;
     readonly Func<bool> current;
+    readonly Action<LocalWebFile> track;
+    readonly Action library;
     readonly Grid panes=new Grid();
     readonly List<FrameworkElement> tiles=new List<FrameworkElement>();
     readonly List<IDisposable> sites=new List<IDisposable>();
@@ -66,7 +73,10 @@ namespace EeveeIme {
 #if CHECK
     internal SitePane[] TestPanes=>sites.Cast<SitePane>().ToArray();
 #endif
-    internal StitchWindow(string folder,PageCandidate[] options,Func<bool> current=null){
+    internal StitchWindow(string folder,PageCandidate[] options,Func<bool> current=null,
+      Action<LocalWebFile> track=null,Action library=null){
+      this.track=track;
+      this.library=library;
       this.folder=folder;
       this.current=current;
       Title="EEVEE · 拼接原网页";
@@ -108,6 +118,12 @@ namespace EeveeIme {
       foreach(var site in sites)site.Dispose();
       sites.Clear();
     }
+    internal void Restore(WebArchive saved){
+      if(!saved.Stitched||saved.Sources.Length<1||saved.Sources.Length>5)throw new IOException();
+      FilePage=new LocalWebFile(saved);
+      joining=true;
+      Display(saved.Sources);
+    }
     void Join(PageCandidate[] selection){
       if(closed||joining)return;
       if(selection==null||selection.Length<2||selection.Length>5||selection.Any(p=>p==null||!PageCandidate.Allowed(p.Url))||
@@ -119,6 +135,7 @@ namespace EeveeIme {
         var page=new LocalWebFile(folder,StitchDocument.Render(selection));
         page.Write(()=>!closed&&current?.Invoke()!=false,CancellationToken.None);
         FilePage=page;
+        track?.Invoke(page);
       }catch(InvalidOperationException){
         joining=false;picker.Error("所选网页已失效，请回到网址候选重新勾选。");return;
       }catch{
@@ -167,12 +184,13 @@ namespace EeveeIme {
       }
       foreach(var tab in tabs)bar.Children.Add(tab);
       bar.Children.Add(Chip("OpenStitchHtml","打开 HTML","在默认浏览器里打开已保存的拼接文件",()=>{
-        try{FilePage.Open();}catch{status.Text="文件已移动或修改，无法打开。";}
+        try{FilePage.Open();track?.Invoke(FilePage);}catch{status.Text="文件已移动或修改，无法打开。";}
       }));
       bar.Children.Add(Chip("StitchFolder","所在文件夹",FilePage.FileName,()=>{
         try{Process.Start(new ProcessStartInfo(Path.GetDirectoryName(FilePage.FileName)){UseShellExecute=true})?.Dispose();}
         catch{status.Text=FilePage.FileName;}
       }));
+      if(library!=null)bar.Children.Add(Chip("ManageSites","网站管理器","查看、收藏和转发已保存的网页",library));
       status=new TextBlock{FontSize=12,Foreground=SkinUI.Muted,Margin=new Thickness(6,5,6,1),
         Text="各网站独立运行，切换标签保留页面。部分网站需要重新登录。已保存的 HTML 受原站嵌入限制。",
         TextWrapping=TextWrapping.Wrap,ToolTip=FilePage.FileName};
@@ -197,7 +215,7 @@ namespace EeveeIme {
         tabs[i].Background=i==selected+1?SkinUI.Selected:SkinUI.Soft;
         tabs[i].FontWeight=i==selected+1?FontWeights.SemiBold:FontWeights.Normal;
       }
-      int cols=selected>=0?1:tiles.Count>=5?3:2;
+      int cols=selected>=0||tiles.Count==1?1:tiles.Count>=5?3:2;
       int rows=selected>=0?1:(tiles.Count+cols-1)/cols;
       panes.RowDefinitions.Clear();panes.ColumnDefinitions.Clear();
       for(int i=0;i<rows;i++)panes.RowDefinitions.Add(new RowDefinition());

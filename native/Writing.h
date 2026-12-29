@@ -367,6 +367,13 @@ struct WritingDraft:ModelBinding {
   wstring editOriginal,editReplacement,editLaunch;
   bool canReject()const{return !nested()&&!editPending&&configured()&&!asking&&!turn.empty()&&!answer.empty();}
   CommandChoices picks;
+  // Pinning controls the lifetime of the result, never permission to insert.
+  bool pinned=false,pinnedInput=false;
+  bool canPin()const{
+    return active&&!nested()&&!childPending&&!editPending&&!chatOnly&&!asking&&
+           !answer.empty()&&picks.rows.size()>1;
+  }
+  bool passesTyping()const{return pinned&&pinnedInput&&canPin();}
   static bool choiceButton(int button){return button>=10&&button<10+CommandChoices::perPage;}
   // Some address bars report a generic text/search scope. Match the browser
   // hosts probed by CommandField, and require the broker's address result.
@@ -518,8 +525,8 @@ struct WritingDraft:ModelBinding {
   bool chatOnly=false;
   bool following()const{return !previous.answer.empty();}
   int offset=0,maxOffset=0,step=0,pressed=0;
-  static constexpr int settingsButton=225;
-  RECT action={},back={},settingsBox={},closeBox={},copyBox={};
+  static constexpr int settingsButton=225,pinButton=226;
+  RECT action={},back={},settingsBox={},pinBox={},closeBox={},copyBox={};
   bool floating=false,parked=false,moving=false,positioned=false,dragged=false;
   POINT position={},grab={};
   bool copy(HWND owner,bool selectionOnly=false)const{
@@ -608,6 +615,7 @@ struct WritingDraft:ModelBinding {
     if(editPending)return !editFailed&&PtInRect(&action,pt)?1:PtInRect(&back,pt)?2:PtInRect(&closeBox,pt)?4:
       !editLaunch.empty()&&PtInRect(&copyBox,pt)?5:0;
     if(PtInRect(&settingsBox,pt))return settingsButton;
+    if(canPin()&&PtInRect(&pinBox,pt))return pinButton;
     if(acceptsPictures()){
       if(PtInRect(&addPicture,pt))return DraftPictures::addButton;
       for(int i=0;i<int(pictures.items.size());++i)
@@ -1101,9 +1109,9 @@ struct WritingDraft:ModelBinding {
   void draw(SkinBuffer& canvas,RECT rect,Text text,Font font,Px px,int width,int height,bool waiting,
             const wstring& notice,const BuddySpeech& voice,RECT& art,const ShortcutMap& shortcuts){
     HDC dc=canvas.dc;
-    const bool ready=!answer.empty();
+    const bool ready=!answer.empty(),typing=passesTyping();
     const bool enteringDraft=IsRectEmpty(&draftView);
-    draftView=generateBox=joinBox=clearSitesBox=addPicture=settingsBox={};
+    draftView=generateBox=joinBox=clearSitesBox=addPicture=settingsBox=pinBox={};
     prevChoiceBox=nextChoiceBox=choiceArea={};
     for(auto& box:removePicture)box={};
     terminalToggleBox=terminalRetryBox=terminalView={};
@@ -1124,6 +1132,16 @@ struct WritingDraft:ModelBinding {
     const int settingsRight=width-42,settingsLeft=settingsRight-(iconOnly?30:56);
     const int modelRight=settingsLeft-8,modelLeft=modelRight-(chooseEffort?(shortModel?62:98):(shortModel&&codex?52:76));
     const int titleEnd=modelLeft-8;
+    const bool offer=!nested()&&configured()&&!navigation&&field!=L'u'&&!waiting&&titleEnd>=(ready?206:160)&&
+                     (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
+    const bool showFollow=!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&titleEnd>=150;
+    // Reserve the same space for both pin states. Shorten the title first
+    // so that adding Pin never crowds out Follow up or Chat on narrow cards.
+    const bool showPin=canPin()&&!waiting;
+    const int buttonsEnd=offer?206:showFollow?150:104;
+    const int shift=showPin&&titleEnd-buttonsEnd<50?34:0;
+    const int pinWidth=showPin?min(70,titleEnd-buttonsEnd+shift-6):0;
+    const int pinLeft=titleEnd-pinWidth;
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
       auto level=L"第 "+to_wstring(depth)+L" 层";
@@ -1133,21 +1151,28 @@ struct WritingDraft:ModelBinding {
         canvas.panel({px(99),px(8),px(right),px(34)},px(9),skin.soft(0xF6E9D6));
         text(level+(replacing?L" · 替换选区":L" · 插入文字"),99,8,right,26,12,accent,600,true);
       }else text(level+(replacing?L" · 选区":L" · 插入"),40,0,titleEnd,42,14,ink,700);
-    }else text(picks.effects?L"选择特效":picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
+    }else if(shift)text(picks.effects?L"特效":picks.scripts?L"JS":picks.managed()?L"任务":L"答案",40,0,74,42,15,ink,700);
+    else text(picks.effects?L"选择特效":picks.scripts?L"JS 命令":picks.managed()?L"任务预览":!picks.rows.empty()?L"选择答案":ready?(asking?L"请补充":L"结果预览"):following()?(rejected?L"换个方向":previous.asking?L"回答问题":L"继续追问"):field==L'u'?L"获取网址":L"AI 指令",40,0,titleEnd,42,16,ink,700);
     follow=chatBox={};
-    const bool offer=!nested()&&configured()&&!navigation&&field!=L'u'&&!waiting&&titleEnd>=(ready?206:160)&&
-                     (ready?(!turn.empty()&&dialogue.rfind(L"网址 · ",0)!=0):!floating);
-    if(!nested()&&ready&&!waiting&&!asking&&!turn.empty()&&titleEnd>=150){
-      int x=109,r=offer?150:min(191,titleEnd);
+    if(showFollow){
+      int x=109-shift,r=offer?150-shift:min(191-shift,showPin?pinLeft-6:titleEnd);
       follow={px(x),px(8),px(r),px(34)};
       canvas.panel(follow,px(9),skin.selected(0xFCE4BA));
       text(r-x<58?L"追问":L"＋ 追问",x,8,r,26,13,accent,600,true);
     }
     if(offer){
-      int x=ready?156:110,r=ready?206:min(184,titleEnd);
+      int x=ready?156-shift:110,r=ready?206-shift:min(184,titleEnd);
       chatBox={px(x),px(8),px(r),px(34)};
       canvas.panel(chatBox,px(9),chatOnly?skin.accent(0x9D471F):skin.soft(0xF6E9D6));
       text(ready?L"转聊天":chatOnly?L"✓ 聊天":L"聊天",x,8,r,26,13,chatOnly?skin.onAccent():accent,600,true);
+    }
+    if(pinWidth>=24){
+      pinBox={px(pinLeft),px(8),px(titleEnd),px(34)};
+      canvas.panel(pinBox,px(9),pinned?skin.accent(0x9D471F):pressed==pinButton?skin.selected(0xFCE4BA):skin.soft(0xF6E9D6));
+      const auto color=pinned?skin.onAccent():accent;
+      const bool caption=pinWidth>=44,icon=!caption||pinWidth>=68;
+      if(icon)text(pinned?L"\xE840":L"\xE718",pinLeft+(caption?3:0),8,caption?pinLeft+23:titleEnd,26,14,color,400,true,L"Segoe MDL2 Assets");
+      if(caption)text(pinned?L"已固定":L"固定",pinLeft+(icon?22:0),8,titleEnd-(icon?3:0),26,12,color,600,true);
     }
     closeBox={px(width-38),px(5),px(width-6),px(36)};
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
@@ -1228,7 +1253,7 @@ struct WritingDraft:ModelBinding {
       text(to_wstring(picks.current/CommandChoices::perPage+1)+L" / "+to_wstring(picks.pages()),
            left+bw,y,right-bw,buttonHeight,13,ink,600,true);
       wstring keys=shortcuts.label(Shortcut::PreviousPage)+L" / "+shortcuts.label(Shortcut::NextPage);
-      text(L"共 "+to_wstring(picks.rows.size())+L" 项   "+(left>=232&&keys.size()<=14?keys:L"滚轮")+L" 翻页",
+      text(L"共 "+to_wstring(picks.rows.size())+L" 项   "+(!typing&&left>=232&&keys.size()<=14?keys:L"滚轮")+L" 翻页",
            16,y,left-4,buttonHeight,12,muted,400);
       top+=h;
     }
@@ -1273,7 +1298,8 @@ struct WritingDraft:ModelBinding {
         int keyTop=y+(barHeight-20)/2;
         canvas.panel({px(19),px(keyTop),px(41),px(keyTop+20)},px(6),skin.paper(0xFFF9F1));
         auto reject=shortcuts.label(Shortcut::Reject);
-        text(reject.size()==1?reject:L"…",19,keyTop-1,41,22,13,muted,600,true);
+        if(typing)text(L"\xE72C",19,keyTop-1,41,22,13,muted,400,true,L"Segoe MDL2 Assets");
+        else text(reject.size()==1?reject:L"…",19,keyTop-1,41,22,13,muted,600,true);
         if(pages)text(L"换一批",51,y,102,barHeight,14,ink,600);
         else{
           text(L"都不是我想要的",51,y,right-(right>=270?110:6),30,14,ink,500);
@@ -1499,6 +1525,8 @@ struct WritingDraft:ModelBinding {
         auto slots=shortcuts.picks(unsigned(slotsShown));
         if(slots==L"自定义键")slots=key(Shortcut(unsigned(Shortcut::Pick1)+picks.slot()));
         if(nested())hint=slots+L" 选择   "+esc+L" 返回上层";
+        else if(typing)hint=floating?L"回原窗口继续输入":width<375?L"可打字":width<445?L"可继续打字":
+                           clickToFill()?L"可继续点选，也可直接打字":L"鼠标操作 · 原窗口可打字";
         else if(picks.effects)hint=floating?slots+L" 预览":slots+L" 预览 · "+enter+L" 填入";
         else if(picks.managed())hint=slots+L" 选择 · 仅填启动命令";
         else if(clickToFill()&&addressTarget())hint=width<430?L"点选仅填入":L"单击填入，不自动打开";
@@ -1543,7 +1571,7 @@ struct WritingDraft:ModelBinding {
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
       auto verb=nested()&&ready?L"填回上层":asking?L"回答":picks.managed()?L"填入":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
-      text(floating?L"回原窗口":(binding.size()>(nested()&&ready?3u:5u)?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
+      text(floating?L"回原窗口":(typing||binding.size()>(nested()&&ready?3u:5u)?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
     }
     if((ready&&!floating)||waiting){
       int x=width-(waiting?94:212);

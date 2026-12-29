@@ -105,6 +105,22 @@ namespace EeveeIme {
       if(currentPage=="SkinPage"&&Hit("PanelCancel")){e.Handled=true;CloseSkins();return;}
       if(currentPage=="ShortcutPage"&&Hit("PanelCancel")){e.Handled=true;CloseShortcutPage();return;}
       if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)ToggleHelp();return;}
+      if(currentPage=="WebsitesPage"){
+        if(Visible("WebFormat")){
+          if(Hit("PanelCancel")){e.Handled=true;if(!e.IsRepeat)CloseWebFormat();}
+          return;
+        }
+        if(Hit("PanelCancel")&&Visible("WebEdit")){
+          e.Handled=true;
+          if(!webBusy&&!e.IsRepeat){WebBackToList();DrawWebsites();}
+          return;
+        }
+        if(!webBusy&&Visible("WebBrowse")&&Keyboard.Modifiers==ModifierKeys.Control&&e.Key==Key.F){
+          e.Handled=true;
+          var search=Get<TextBox>("WebSearch");search.Focus();search.SelectAll();
+          return;
+        }
+      }
       if(currentPage=="Compose"&&WritingMode&&!context.IsKeyboardFocusWithin){
         if(embeddedDraft&&Hit("PanelSpace")){
           e.Handled=true;if(!e.IsRepeat)Confirm(false);return;

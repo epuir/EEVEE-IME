@@ -103,6 +103,11 @@ namespace EeveeIme {
           using(var frame=new System.Drawing.Bitmap(bytes))
             Assert(frame.Size==doc.Size&&frame.GetPixel(frame.Width/2,frame.Height/2).B>90,
               "DeepSeek writing: complete window dimensions with original content "+frame.Size+" / "+doc.Size+" / "+frame.GetPixel(frame.Width/2,frame.Height/2));
+          var header=await Task.Run(()=>WindowShot.Render(handle,chatHeader:true));
+          using(var bytes=new MemoryStream(header))
+          using(var crop=new System.Drawing.Bitmap(bytes))
+            Assert(crop.Width==doc.Width&&crop.Height>=48&&crop.Height<=doc.Height/4,
+              "Contact query: real PrintWindow path encodes only the upper band of the synthetic window");
         }
         var encoded=Convert.ToBase64String(jpeg);
         bool active=true,alive=true;

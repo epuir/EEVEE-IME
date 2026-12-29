@@ -997,7 +997,8 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     check(false,"parse first streamed URL");return;
   }
   paint();
-  check(generationOnly()&&hit(draft.picks.rows[0].hit)==10&&hit(draft.siteBoxes[0])==20&&!draft.beginPage(10,true)&&
+  check(!draft.canPin()&&IsRectEmpty(&draft.pinBox)&&generationOnly()&&
+    hit(draft.picks.rows[0].hit)==10&&hit(draft.siteBoxes[0])==20&&!draft.beginPage(10,true)&&
     !draft.beginPage(WritingDraft::joinButton,false)&&!draft.beginPage(WritingDraft::generateButton,false)&&
     draft.pageRequest.empty(),"first URL is usable and keyboard input never starts either operation");
   if(!draft.picks.extend(three,id,draft.answer)||!draft.picks.choose(1,draft.answer)){
@@ -1006,7 +1007,8 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   for(int n=0;n<=2;n++){
     if(n)check(toggle(n-1),"toggle through the checkbox hit target");
     int height=paint();
-    check((n<2?generationOnly():both())&&draft.selection.size()==size_t(n)&&
+    check(hit(draft.pinBox)==WritingDraft::pinButton&&draft.follow.right<draft.pinBox.left&&
+      (n<2?generationOnly():both())&&draft.selection.size()==size_t(n)&&
       draft.picks.current==1&&draft.answer==L"https://example.org/timer"&&hit(draft.picks.rows[1].hit)==11&&
       draft.siteBoxes[1].right<=draft.picks.rows[1].hit.left&&hit(draft.rejectBox)==8&&
       (n==0?IsRectEmpty(&draft.clearSitesBox):hit(draft.clearSitesBox)==25&&draft.rejectBox.right<draft.clearSitesBox.left),
@@ -1103,25 +1105,54 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
       !draft.pageFrame(start+L"0010"+id+L"0010")&&draft.pageFrame(start+L"2729"),
       "reject forged, duplicated and noncanonical extended selection handles");
     draft={};notice.clear();draft.active=draft.codex=draft.attach=true;
-    wstring assets=L"~#\t"+id+L"\t预制体搜索";
-    for(int n=1;n<=11;n++){
+    wstring assets=L"~#\t"+id+L"\t预制体搜索"
+      L"\t活动主界面\tFestivalJourneyMainPanel\t活动主界面，负责背景、花灯和奖励区域布局。"
+      L"\t花灯奖励单元\tItemFestivalJourneyReward\t显示花灯奖励。"
+      L"\t奖励选择弹窗\tFestivalJourneyRewardPop\t选择奖励的弹出窗口。"
+      L"\t奖励选择卡片\tItemFestivalJourneyCard\t展示单项奖励。"
+      L"\t花灯特效\tFestival_Lantern\t播放花灯点亮特效。";
+    for(int n=6;n<=12;n++){
       auto suffix=to_wstring(n);
       assets+=L"\t候选 "+suffix+L"\tFestivalPage"+suffix+L"\t按名称查找第 "+suffix+L" 个活动页面。";
     }
     if(!rows.read(assets,draft.turn,draft.dialogue)||!rows.choose(7,draft.answer)){
       check(false,"load paged asset candidates");return;
     }
-    int height=paint();
+    paint();
     check(labels.find(L"2 / 3")!=wstring::npos&&labels.find(L"3  简介")!=wstring::npos&&
-      labels.find(L"FestivalPage8")!=wstring::npos&&labels.find(L"FestivalPage5")==wstring::npos&&
+      labels.find(L"FestivalPage8")!=wstring::npos&&labels.find(L"Festival_Lantern")==wstring::npos&&
       hit(rows.rows[7].hit)==12&&hit(draft.copyBox)==5&&hit(draft.action)==1&&hit(draft.rejectBox)==8,
       "asset labels, description, selection and actions on the middle page");
+    auto pinTargets=[&](){
+      return hit(draft.follow)==6&&hit(draft.chatBox)==7&&hit(draft.pinBox)==WritingDraft::pinButton&&
+        hit(draft.settingsBox)==WritingDraft::settingsButton&&hit(draft.closeBox)==4&&
+        draft.follow.right<draft.chatBox.left&&draft.chatBox.right<draft.pinBox.left&&
+        draft.pinBox.right<draft.settingsBox.left;
+    };
+    auto pin=draft.pinBox;
+    check(pinTargets()&&!draft.pinned&&!draft.passesTyping()&&(width<480||labels.find(L"固定\n")!=wstring::npos),
+      "pin fits beside follow-up, chat, model and settings");
+    draft.pinned=true;paint();
+    const auto enter=keys.label(Shortcut::DraftEnter)+L"  上屏";
+    check(pinTargets()&&EqualRect(&pin,&draft.pinBox)&&!draft.passesTyping()&&labels.find(enter)!=wstring::npos,
+      "pin keeps the keyboard shortcuts until a successful insertion");
+    draft.pinnedInput=true;rows.choose(0,draft.answer);
+    int height=paint();
+    check(pinTargets()&&draft.passesTyping()&&draft.clickToFill()&&hit(rows.rows[0].hit)==10&&hit(draft.action)==1&&
+      labels.find(L"共 12 项")!=wstring::npos&&labels.find(L"滚轮")!=wstring::npos&&labels.find(enter)==wstring::npos&&
+      labels.find(L"打字")!=wstring::npos&&(width<480||labels.find(L"已固定\n")!=wstring::npos),
+      "pinned typing keeps mouse choices and stops advertising keyboard actions");
     if(preview&&previewCount==9){
       ThemeIcon ball;BuddyLayers buddy;
       ball.draw(canvas.dc,102,px(13),px(11),px(20));
       buddy.draw(canvas.dc,{},art.left,art.top,art.right-art.left,skin);
-      check(saveCard(preview,canvas.dc,height),"save synthetic paged choices card");
+      check(saveCard(preview,canvas.dc,height),"save synthetic pinned choices card");
     }
+    draft.floating=draft.parked=true;paint();
+    check(pinTargets()&&!draft.clickToFill()&&labels.find(L"回原窗口")!=wstring::npos,
+      "parked choices retain the pin without granting insert permission");
+    paint(520,true);
+    check(IsRectEmpty(&draft.pinBox)&&hit(pin)!=WritingDraft::pinButton,"busy cards clear stale pin targets");
   }
   draft={};notice.clear();draft.active=draft.codex=true;
   draft.append(L"帮我比较这两张图片的配色");
@@ -1513,6 +1544,7 @@ void effectChoiceChecks(Check check,const wstring& packet,const wstring& script,
   auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
   paint();
   auto& ends=choices.rows[0].ends;
+  check(draft.canPin()&&hit(draft.pinBox)==WritingDraft::pinButton,"effect alternatives support pinning");
   check(!ends.empty()&&ends.size()<=64&&ends.back()<int(script.size())&&choices.rows[1].ends.empty()&&
         draft.maxOffset>0&&labels.size()<1024&&labels.find(L"单击填入启动命令，不自动执行")!=wstring::npos&&
         labels.find(L"樱花")!=wstring::npos&&labels.find(L"雨滴")!=wstring::npos&&hit(draft.copyBox)==5,
@@ -1573,9 +1605,19 @@ void choiceClickChecks(Check check){
   auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
   paint();
   check(draft.turn.empty()&&draft.clickToFill()&&labels.find(L"单击填入")!=wstring::npos&&
-        IsRectEmpty(&draft.follow)&&hit(choices.rows[3].hit)==13&&
+        IsRectEmpty(&draft.follow)&&hit(draft.pinBox)==WritingDraft::pinButton&&hit(choices.rows[3].hit)==13&&
         hit(draft.nextChoiceBox)==WritingDraft::nextChoices&&!WritingDraft::choiceButton(hit(draft.nextChoiceBox)),
         "ordinary API choices advertise click-to-fill and preserve distinct pager and row hits without history");
+  draft.pinned=draft.pinnedInput=true;
+  for(auto flag:{&draft.asking,&draft.chatOnly,&draft.editPending,&draft.childPending}){
+    *flag=true;
+    check(!draft.canPin()&&!draft.passesTyping()&&hit(draft.pinBox)!=WritingDraft::pinButton,
+          "questions, chat and confirmation prompts ignore a previous pin");
+    *flag=false;
+  }
+  draft.depth=2;paint();
+  check(!draft.canPin()&&!draft.passesTyping()&&IsRectEmpty(&draft.pinBox),"nested choices never expose a pin");
+  draft.depth=1;draft.pinned=draft.pinnedInput=false;
   if(!choices.choose(choices.pageTarget(1),draft.answer)){check(false,"preview next page");return;}
   paint();
   auto button=hit(choices.rows[6].hit);
@@ -1588,7 +1630,8 @@ void choiceClickChecks(Check check){
   check(choices.read(compact,draft.turn,draft.dialogue)&&choices.choose(1,draft.answer)&&draft.clickToFill()&&
         draft.canReject(),"API text with a turn allows rejection and direct click-to-fill");
   paint();
-  check(hit(draft.follow)==6&&hit(draft.chatBox)==7,"API answer has separate follow-up and chat transfer buttons");
+  check(hit(draft.follow)==6&&hit(draft.chatBox)==7&&hit(draft.pinBox)==WritingDraft::pinButton,
+        "API answer has separate follow-up, chat and pin buttons");
   draft.codex=true;draft.modelLabel=L"Codex";
   check(choices.read(compact,draft.turn,draft.dialogue)&&choices.choose(1,draft.answer)&&draft.clickToFill()&&
         draft.answer==L"第二项"&&draft.canReject(),"Codex choices use the same click action and keep follow-up controls");
@@ -2126,8 +2169,9 @@ int run(int argc,wchar_t** argv){
   };
   auto less=[&](){return modified(VK_OEM_COMMA);};
   const bool caretCheck=argc==3&&!wcscmp(argv[2],L"caret");
+  const bool pinCheck=argc==3&&!wcscmp(argv[2],L"pin-choices");
   const bool nestedCheck=argc==3&&!wcscmp(argv[2],L"nested");
-  const bool backgroundCheck=argc==3&&!wcscmp(argv[2],L"background-writing");
+  const bool backgroundCheck=pinCheck||(argc==3&&!wcscmp(argv[2],L"background-writing"));
   if(caretCheck||nestedCheck||backgroundCheck||(argc==3&&!wcscmp(argv[2],L"return-focus"))){
     // Real HWND focus and TSF document focus can change independently.
     // Dispatch mouse messages only to this thread's command card. Numeric
@@ -2203,6 +2247,70 @@ int run(int argc,wchar_t** argv){
         auto card=candidateWindow();
         auto state=[&](){return reinterpret_cast<UINT_PTR>(GetPropW(card,L"EEVEE.Check.Background"));};
         if(!card||state()!=1)return 15;
+        if(pinCheck){
+          auto answers=[&](){
+            if(!idle()||!type(L"777125")||!modified(VK_OEM_PERIOD))return false;
+            for(int i=0;i<300&&idle()&&state()==2;++i)pump(10);
+            UpdateWindow(card);
+            return idle()&&state()==4&&GetPropW(card,L"EEVEE.Check.Pin");
+          };
+          auto click=[&](LPCWSTR button){
+            if(!idle()||!IsWindowVisible(card)||state()!=4)return false;
+            UpdateWindow(card);
+            auto pt=reinterpret_cast<LPARAM>(GetPropW(card,button));
+            if(!pt)return false;
+            SendMessageW(card,WM_LBUTTONDOWN,MK_LBUTTON,pt);
+            SendMessageW(card,WM_LBUTTONUP,0,pt);
+            pump(35);return idle();
+          };
+          auto pin=L"EEVEE.Check.Pin",one=L"EEVEE.Check.First",two=L"EEVEE.Check.Second";
+          check(answers()&&click(pin)&&store->text.empty(),"pin does not insert or dismiss the answer card");
+          if(errors)return idle()?1:11;
+          check(click(L"EEVEE.Check.Next")&&click(one)&&store->text==L"Item6"&&state()==4&&candidateWindow()==card,
+                "pinned mouse insertion leaves the same card open on page two");
+          check(!key('2')&&!key(VK_LEFT)&&!key(VK_RETURN)&&!key(VK_BACK)&&state()==4,
+                "after a pinned fill digits, navigation, enter and editing belong to the host");
+          if(errors)return idle()?1:11;
+          store->replace(L"Item6,[]",7,7);
+          check(click(two)&&store->text==L"Item6,[Item7]"&&state()==4,"the next item follows intervening typing and caret movement");
+          check(key('N')&&key(VK_ESCAPE)&&state()==4&&candidateWindow()==card,"normal spelling handles its own Escape");
+          if(errors)return idle()?1:11;
+          store->replace(L"Item6,[Item7]",0,5);
+          check(click(one)&&store->text==L"Item6,[Item7]"&&state()==4,"a fresh selection is not silently overwritten");
+          store->replace(L"Item6,[Item7]",12,12);
+          SetFocus(next);VERIFY(mgr->SetFocus(second.Get()));keys->OnSetFocus(FALSE);
+          check(click(one)&&other->text.empty()&&store->text==L"Item6,[Item7]"&&state()==4,
+                "a pinned preview never writes into a different editor");
+          SetFocus(first);VERIFY(mgr->SetFocus(doc.Get()));keys->OnSetFocus(TRUE);
+          check(click(two)&&store->text==L"Item6,[Item7Item7]"&&state()==4,"returning to the original editor allows another click");
+          check(click(pin)&&click(one)&&store->text==L"Item6,[Item7Item7Item6]"&&!candidateWindow(),
+                "unpinning restores single-use insertion");
+          if(errors)return idle()?1:11;
+          store->replace(L"",0,0);
+          if(!less())return 12;
+          card=candidateWindow();
+          check(answers()&&click(pin)&&key('2')&&store->text.empty(),"the pinned first choice can still use the keyboard");
+          BOOL used=FALSE;
+          keys->OnKeyDown(ctx.Get(),VK_RETURN,0,&used);
+          BOOL again=FALSE;
+          keys->OnTestKeyDown(ctx.Get(),VK_RETURN,1LL<<30,&again);
+          if(again)keys->OnKeyDown(ctx.Get(),VK_RETURN,1LL<<30,&again);
+          BOOL released=FALSE;keys->OnKeyUp(ctx.Get(),VK_RETURN,0,&released);
+          check(used&&again&&released&&store->text==L"Item2"&&state()==4&&!key(VK_RETURN),
+                "held confirmation cannot insert twice or submit the host form");
+          bool spelling=type(L"NI");pump(380);
+          check(spelling&&key(VK_SPACE)&&store->text.size()>5&&store->text.substr(0,5)==L"Item2"&&state()==4,
+                "pinyin can commit between two pinned choices");
+          wstring typed=store->text;
+          check(click(one)&&store->text==typed+L"Item1"&&state()==4,"a choice still appends after pinyin");
+          check(key(VK_ESCAPE)&&!candidateWindow()&&other->text.empty(),"Escape closes only the pinned card");
+          if(errors||!idle())return idle()?1:11;
+          store->replace(L"",0,0);
+          if(!less())return 12;
+          card=candidateWindow();
+          check(answers()&&click(one)&&store->text==L"Item1"&&!candidateWindow(),"a new card is unpinned by default");
+          return !idle()?11:errors?1:0;
+        }
         away=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"EEVEE 切换测试",WS_POPUP|WS_CAPTION,
                              320,80,190,68,nullptr,nullptr,app,nullptr);
         if(!away)return 9;
@@ -2481,7 +2589,7 @@ int run(int argc,wchar_t** argv){
       return errors?1:0;
     };
     int result=exercise();
-    if(result==11)printf("Desktop busy or focus unavailable, aborting %s check\n",backgroundCheck?"background-writing":nestedCheck?"nested":caretCheck?"caret":"return-focus");
+    if(result==11)printf("Desktop busy or focus unavailable, aborting %s check\n",pinCheck?"pin-choices":backgroundCheck?"background-writing":nestedCheck?"nested":caretCheck?"caret":"return-focus");
     if(result==12)printf("FAIL could not park a numeric draft\n");
     tip->Deactivate();keys.Reset();tip.Reset();f.Reset();
     mgr->SetFocus(nullptr);

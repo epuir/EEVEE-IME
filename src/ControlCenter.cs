@@ -14,6 +14,7 @@ namespace EeveeIme {
     static readonly (string Name,string Page,string Title,string Shape)[] sections={
       ("NavHome","HomePage","伊布小屋","M3,10 L12,2.8 21,10 V19 Q21,21 19,21 H15 V14 H9 V21 H5 Q3,21 3,19 Z"),
       ("NavChat","ChatPage","AI 对话","M6,4 H18 Q22,4 22,8 V14 Q22,18 18,18 H11 L5,22 V18 Q2,18 2,14 V8 Q2,4 6,4 Z M7,9 H17 M7,13 H13"),
+      ("NavWebsites","WebsitesPage","网站管理器","M2,12 A10,10 0 1 1 22,12 A10,10 0 1 1 2,12 M2,12 H22 M12,2 C6,6 6,18 12,22 C18,18 18,6 12,2"),
       ("NavMemory","MemoryPage","伊布记忆","M5,3 H18 Q20,3 20,5 V21 H6 Q3,21 3,18 V6 Q3,3 5,3 Z M3,18 Q3,15 6,15 H20 M9,3 V10 L12,8 15,10 V3"),
       ("NavTasks","TasksPage","工作空间","M2,7 Q2,4 5,4 H9 L12,7 H19 Q22,7 22,10 V17 Q22,20 19,20 H5 Q2,20 2,17 Z M2,10 H22"),
       ("NavInput","InputPage","输入设置","M4,5 H20 Q22,5 22,7 V17 Q22,19 20,19 H4 Q2,19 2,17 V7 Q2,5 4,5 Z M6,9 H6.1 M10,9 H10.1 M14,9 H14.1 M18,9 H18.1 M6,12 H6.1 M10,12 H10.1 M14,12 H14.1 M18,12 H18.1 M9,15.5 H15"),
@@ -35,7 +36,7 @@ namespace EeveeIme {
         var content=new StackPanel{Orientation=Orientation.Horizontal};
         content.Children.Add(new Viewbox{Child=glyph,Width=21,Height=21,Margin=new Thickness(0,0,13,0)});
         content.Children.Add(new TextBlock{Text=title,VerticalAlignment=VerticalAlignment.Center});
-        var button=new Button{Name=name,Content=content,FontSize=15,Height=44,Margin=new Thickness(0,2,0,2),
+        var button=new Button{Name=name,Content=content,FontSize=15,Height=40,Margin=new Thickness(0,2,0,2),
           HorizontalContentAlignment=HorizontalAlignment.Left,Padding=new Thickness(16,0,0,0)};
         glyph.SetBinding(Path.StrokeProperty,new System.Windows.Data.Binding("Foreground"){Source=button});
         AutomationProperties.SetName(button,title);
@@ -44,7 +45,7 @@ namespace EeveeIme {
         button.Click+=(s,e)=>open();
       }
       foreach(var row in sections){
-        if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,14,10,14)});
+        if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,10,10,10)});
         AddEntry(row.Name,row.Title,Geometry.Parse(row.Shape),()=>GoHub(row.Page));
         if(row.Name=="NavChat")AddEntry("NavTerminal","终端任务中心",(Geometry)Window.FindResource("TerminalGlyph"),OpenTerminalPage);
       }
@@ -58,7 +59,7 @@ namespace EeveeIme {
       On("HomeProjects",OpenTasks);
       On("HomeChat",NewDiscussion);
       On("HomeCurrent",()=>{if(taskBook.Hint(AppScope.Panel)!=null)OpenWorking();else OpenTasks();});
-      InitHubSections();InitHubChat();InitHubWorkspace();
+      InitHubSections();InitHubChat();InitHubWorkspace();InitWebsites();
       var home=Get<Grid>("HomePage");
       var clock=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(12)};
       clock.Tick+=(s,e)=>RefreshHome();

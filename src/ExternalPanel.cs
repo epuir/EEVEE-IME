@@ -307,7 +307,7 @@ namespace EeveeIme {
         !eligible?"请在「设置」中重新测试连接，并使用自动识别的需求或 Bug 列表保存。":
         shownRecipient==""?"请在「AI 能力」配置并启用模型，允许当前模型使用任务、项目及应用上下文。":
         assigned?"当前模型服务已获准查询其他连接。请先在原连接取消授权。":
-        (previous?"开启将替换旧授权。":"")+"仅向此服务发送匹配项的编号、标题、状态、优先级和日期。结果只在本轮显示，不写入 EEVEE 记忆。");
+        (previous?"开启将替换旧授权。":"")+"发送匹配项的编号、标题、状态、优先级和日期。开启指令截图后，问「他还有什么任务」会先发送聊天窗口顶部截图识别单聊对象。结果不写入 EEVEE 记忆。");
     }
     void ChangeAi(bool allow){
       if(drawing||editing!=null||request!=null||Current==null)return;

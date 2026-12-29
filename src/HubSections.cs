@@ -6,12 +6,12 @@ using System.Windows.Controls;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    static readonly string[] landingPages={"HomePage","Compose","ChatPage","MemoryPage"};
+    static readonly string[] landingPages={"HomePage","Compose","ChatPage","MemoryPage","WebsitesPage"};
     int landing;
     string LandingPage=>landingPages[landing];
     void InitLanding(){
       var selector=Get<ComboBox>("LandingPage");
-      selector.ItemsSource=new[]{"伊布小屋","输入面板","AI 对话","伊布记忆"};
+      selector.ItemsSource=new[]{"伊布小屋","输入面板","AI 对话","伊布记忆","网站管理器"};
       selector.SelectedIndex=landing;
       selector.SelectionChanged+=(s,e)=>{
         int selected=selector.SelectedIndex;

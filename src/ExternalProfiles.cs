@@ -15,6 +15,9 @@ namespace EeveeIme {
     public string[] AutoLists=Array.Empty<string>();
     public bool ManualTools;
     public string AiRecipient="";
+    // In-memory only. Even revoke + regrant of an otherwise identical
+    // connection invalidates pending requests and chat contact references.
+    internal string Revision;
     internal ExternalProfile Copy(){
       var p=(ExternalProfile)MemberwiseClone();
       p.AutoLists=AutoLists?.ToArray();
@@ -52,7 +55,7 @@ namespace EeveeIme {
       string recipient=Recipient(model);
       return recipient==""?null:All().Find(p=>p.AiRecipient==recipient&&CanAsk(p));
     }
-    internal static bool SameSource(ExternalProfile a,ExternalProfile b)=>
+    static bool SameSource(ExternalProfile a,ExternalProfile b)=>
       a.Endpoint==b.Endpoint&&a.Secret==b.Secret&&a.ManualTools==b.ManualTools&&a.AutoLists.SequenceEqual(b.AutoLists)&&
       a.UserTool==b.UserTool&&a.ListTool==b.ListTool&&a.DetailTool==b.DetailTool&&a.Mapping==b.Mapping&&
       a.UserArgs==b.UserArgs&&a.ListArgs==b.ListArgs&&a.DetailArgs==b.DetailArgs;
@@ -113,11 +116,14 @@ namespace EeveeIme {
         try{
           var items=Json().Deserialize<List<ExternalProfile>>(Utf8.GetString(raw));
           if(items==null||items.Count>MaxProfiles)throw new InvalidDataException();
+          string revision;
+          using(var hash=SHA256.Create())revision=Convert.ToBase64String(hash.ComputeHash(encrypted));
           var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
           var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
           var recipients=new HashSet<string>(StringComparer.Ordinal);
           foreach(var item in items){
             Validate(item);
+            item.Revision=revision;
             if(!ids.Add(item.Id)||!names.Add(item.Name))throw new InvalidDataException();
             if(!string.IsNullOrEmpty(item.AiRecipient)&&CanAsk(item)){
               if(!Text(item.AiRecipient,64)||!recipients.Add(item.AiRecipient))throw new InvalidDataException();

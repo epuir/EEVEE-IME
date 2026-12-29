@@ -199,7 +199,8 @@ namespace EeveeIme {
       DateTimeStyles.AllowWhiteSpaces,out var date)?date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture):"";
     static ExternalReport Build(ExternalQuestion q,List<Entry> all,Owner owner){
       var selected=Match(all,owner);
-      if(selected.Count==0)return Notice("本次返回的列表中未找到符合条件的未完成事项。");
+      if(selected.Count==0)return Notice("本次返回的列表中未找到符合条件的未完成事项。"+
+        (q.Contact?"如果聊天备注与任务系统的显示名不同，请直接用系统中的姓名查询。":""));
       if(selected.Count>200)throw new Stop("符合条件的事项较多，请分开查询需求和 Bug，或在「外部连接」中查看。");
       var hidden=all.SelectMany(t=>t.People).Concat(new[]{owner}).SelectMany(p=>new[]{p.Id,p.Name})
         .Concat(all.Select(t=>t.Row.Id)).Where(s=>s.Length>=2).Distinct().OrderByDescending(s=>s.Length).ToArray();

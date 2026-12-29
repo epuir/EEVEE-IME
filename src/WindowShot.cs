@@ -19,6 +19,7 @@ namespace EeveeIme {
   internal sealed partial class WindowShot {
     [StructLayout(LayoutKind.Sequential)]struct Bounds{public int left,top,right,bottom;}
     [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr hwnd,out Bounds bounds);
+    [DllImport("user32.dll")]static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")]static extern IntPtr GetDesktopWindow();
     [DllImport("user32.dll")]static extern IntPtr GetShellWindow();
     const uint FullContent=2; // PW_RENDERFULLCONTENT without PW_CLIENTONLY
@@ -152,7 +153,17 @@ namespace EeveeIme {
       }
       return null;
     }
-    internal static byte[] Render(IntPtr window,Func<bool> confirmPixels=null){
+    // For contact lookups, encode only the top band of the verified window.
+    // Never fall back to the entire conversation when the title is unreadable.
+    static byte[] EncodeHeader(Drawing.Bitmap frame,IntPtr window){
+      uint dpi=window==IntPtr.Zero?96:GetDpiForWindow(window);
+      if(dpi==0)return null;
+      int height=Math.Min(frame.Height/4,(int)Math.Round(112*Math.Min(dpi,384u)/96.0));
+      if(height<48||frame.Width<240)return null;
+      using(var header=frame.Clone(new Drawing.Rectangle(0,0,frame.Width,height),PixelFormat.Format24bppRgb))
+        return Encode(header);
+    }
+    internal static byte[] Render(IntPtr window,Func<bool> confirmPixels=null,bool chatHeader=false){
       var before=Screen(window);
       if(before==blocked)return null;
       // Print the single original top-level HWND, including its non-client
@@ -173,16 +184,20 @@ namespace EeveeIme {
         // Verify the source while the window pixels are still in our local
         // bitmap. JPEG encoding can outlast the foreground focus by seconds.
         if(before!=Screen(window)||confirmPixels!=null&&!confirmPixels())return null;
-        return Encode(frame);
+        return chatHeader?EncodeHeader(frame,window):Encode(frame);
       }
     }
-    public async Task<byte[]> Capture(CancellationToken ct,bool background=false){
+    public async Task<byte[]> Capture(CancellationToken ct,bool background=false,bool chatHeader=false){
 #if CHECK
       if(testFrame!=null){
         ct.ThrowIfCancellationRequested();
         if(!Current())return null;
         var frame=testFrame();
         if(!Current())return null;
+        if(chatHeader&&frame!=null){
+          using(var data=new MemoryStream(frame,false))
+          using(var image=new Drawing.Bitmap(data))frame=EncodeHeader(image,IntPtr.Zero);
+        }
         TestAfterPixels?.Invoke();
         return (background?OriginAlive():Current())?frame:null;
       }
@@ -190,7 +205,7 @@ namespace EeveeIme {
       if(!Current()||!printing.Wait(0))return null;
       // PrintWindow is synchronous and a hung app can fail to return.
       var work=Task.Run(()=>{
-        try{return !ct.IsCancellationRequested&&Current()?Render(target.Window,background?Current:null):null;}
+        try{return !ct.IsCancellationRequested&&Current()?Render(target.Window,background?Current:null,chatHeader):null;}
         catch{return null;}
         finally{printing.Release();}
       });
