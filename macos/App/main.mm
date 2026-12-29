@@ -166,7 +166,7 @@ void EEConfigureAPI(void) {
     option(menu, @"模型管理器…", @selector(profiles:));
     option(menu, @"联通 Codex 对话…", @selector(codexLinks:));
     option(menu, @"新增 API 连接…", @selector(apiSettings:));
-    if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
+    if (EEModel.usesAPI && EEModel.apiEndpoint.length) option(menu, @"移除当前 API 连接…", @selector(forget:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"输入帮助…", @selector(help:));
     return menu;
@@ -238,12 +238,18 @@ void EEConfigureAPI(void) {
 @end
 
 void EEForgetAPI(void) {
+    if (!EEModel.usesAPI) return;
+    NSString *connection=EEModel.profileIdentity;
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"移除 API 配置和钥匙串密钥，切回 Codex？";
+    alert.informativeText=EEProviderLabel();
     [alert addButtonWithTitle:@"取消"];
     [alert addButtonWithTitle:@"移除"];
-    if ([alert runModal] == NSAlertSecondButtonReturn && ![EEModel forgetAPIKey]) notice(@"钥匙串密钥未能移除。");
+    if ([alert runModal] == NSAlertSecondButtonReturn) {
+        if (![connection isEqual:EEModel.profileIdentity]) notice(@"当前连接已变化，没有删除。");
+        else if (![EEModel forgetAPIKey]) notice(@"钥匙串密钥未能移除。");
+    }
     EEPreferencesChanged();
 }
 void EEShowHelp(void) {

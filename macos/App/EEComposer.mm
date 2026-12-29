@@ -1066,7 +1066,7 @@ BOOL EELoadPinyin(void) {
         owner->_crop=[EECrop new];
         [owner refresh];
         NSString *recipient=header ? EEProviderLabel() :
-            EERouting::destination(YES,!owner->_frames.count && EERouting::shareable(request));
+            EERouting::cropRecipients(!owner->_frames.count && EERouting::shareable(request));
         [owner->_crop preview:image details:request recipient:recipient headerOnly:header singleImage:single valid:active
             reply:^(NSArray<NSData *> *images){
                 EEComposer *c=weak;

@@ -177,6 +177,7 @@ NSString *stage(Phase phase) {
     NSString *role=phase==Phase::Plan ? nil : (phase==Phase::Review ? @"review" : @"team");
     NSString *destination=EEVaultOffline() ? @"offline" : EEProviderLabel();
     NSDictionary *grant=(!EEVaultOffline() && role) ? EEModel.roleSettings[role] : nil;
+    NSString *target=grant ? purpose(phase) : nil;
     if (grant) {
         destination=[EEModel roleLabel:role];
         if (![grant[@"consent"] isEqual:@YES] || [grant[@"stale"] boolValue] || !destination.length) {
@@ -199,7 +200,7 @@ NSString *stage(Phase phase) {
             EETerminalTeam *owner = weak;
             if (!owner || owner->_serial!=ticket) return;
             if (![owner current]) { [owner complete:nil status:@"授权或服务变化，已停止协作。"]; return; }
-            if (error.length) { [owner complete:nil status:error]; return; }
+            if (target && error.length) { [owner complete:nil status:error]; return; }
             ++completed;
             owner->_progress([NSString stringWithFormat:@"%@ · %lu / %lu · %.0f 秒",stage(phase),(unsigned long)completed,
                 (unsigned long)slots.count,NSProcessInfo.processInfo.systemUptime-owner->_start]);
@@ -214,16 +215,16 @@ NSString *stage(Phase phase) {
                 return;
             }
             if (phase==Phase::Review) {
-                NSDictionary *target = fixes(answer,owner->_steps.count);
-                if (!target || (target.count && owner->_reworked)) {
+                NSDictionary *repairs = fixes(answer,owner->_steps.count);
+                if (!repairs || (repairs.count && owner->_reworked)) {
                     [owner complete:nil status:@"未通过合并审阅，请改用单人生成或调整需求。"]; return;
                 }
-                if (!target.count) {
+                if (!repairs.count) {
                     [owner complete:merge(ordered(owner->_sources,owner->_steps.count)) status:@"协作草稿已通过模型审阅。请自行核对风险。"];
                 } else {
                     owner->_reworked = YES;
-                    owner->_corrections = target;
-                    [owner run:Phase::Build slots:[target.allKeys sortedArrayUsingSelector:@selector(compare:)] retry:NO];
+                    owner->_corrections = repairs;
+                    [owner run:Phase::Build slots:[repairs.allKeys sortedArrayUsingSelector:@selector(compare:)] retry:NO];
                 }
                 return;
             }
@@ -246,7 +247,7 @@ NSString *stage(Phase phase) {
         } else {
             EEModel *agent = [EEModel new];
             [_agents addObject:agent];
-            agent.requestPurpose=purpose(phase);
+            agent.requestPurpose=target;
             [agent chat:payloads[i] instructions:rules jpeg:nil valid:^BOOL{
                 EETerminalTeam *owner = weak;
                 return owner && owner->_serial==ticket && [owner current];

@@ -33,11 +33,11 @@ inline void prepare(EEModel *model, NSString *question, BOOL privateContext, BOO
 
 // The leading entry is an explicit request for the model default. The
 // surrounding controls also have their own "follow saved setting" option.
-inline NSArray<NSString *> *levels(void) {
+inline NSArray<NSString *> *levels(BOOL chat=NO) {
     NSArray<NSString *> *names=EEModel.currentEfforts;
-    if (names.count) return [@[@"模型默认"] arrayByAddingObjectsFromArray:names];
+    if (names) return names.count ? [@[@"模型默认"] arrayByAddingObjectsFromArray:names] : @[];
     if (!EEModel.usesAPI) return @[@"自动",@"低思考",@"中思考",@"高思考",@"Ultra"];
-    return EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"] ?
+    return EEModel.deepSeekWriting && (chat || [EEModel.apiModel isEqual:@"deepseek-v4-pro"]) ?
         @[@"不思考",@"轻量",@"深度",@"Max"] : @[];
 }
 
@@ -54,5 +54,13 @@ inline NSString *destination(BOOL image, BOOL mayReview) {
         if (review.length) label=[label stringByAppendingFormat:@"，%@ 复核文字草稿",review];
     }
     return label;
+}
+
+// The crop sheet offers a separate text-only action. In particular it may
+// enable ordinary review when sharing an image-derived draft is disallowed.
+inline NSString *cropRecipients(BOOL mayReview) {
+    NSString *pictured=destination(YES,mayReview), *text=destination(NO,mayReview);
+    return [pictured isEqual:text] ? pictured :
+        [pictured stringByAppendingFormat:@"  ·  仅发文字时由 %@ 处理",text];
 }
 }

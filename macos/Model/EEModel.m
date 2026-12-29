@@ -6,6 +6,7 @@
 #define EE_MODEL_TESTS 1
 #endif
 #import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <signal.h>
 #import <spawn.h>
 #import <sys/socket.h>
@@ -632,6 +633,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     if (![dictionary(account[@"account"])[@"type"] isEqual:@"chatgpt"]) {
         *message = @"请先在 Codex CLI 用 ChatGPT 登录"; return nil;
     }
+    if (!checkCodexLogin(account)) { *message=EEChanged; return nil; }
     // Fail closed before the user's text is sent if the CLI lacks isolation.
     *message = @"Codex 未确认工具隔离，请更新 CLI 或检查配置";
     NSDictionary *config = [self rpc:@"config/read" sequence:@3 params:@{}];
@@ -1402,6 +1404,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 + (NSDictionary *)roleSettings {
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
     [activeRoles() enumerateKeysAndObjectsUsingBlock:^(NSString *key,NSDictionary *role,BOOL *stop) {
+        (void)stop;
         NSMutableDictionary *visible=dictionary(role).mutableCopy;
         if (!authorizedConnection(visible)) { visible[@"consent"]=@NO; visible[@"stale"]=@YES; }
         result[key]=visible.copy;

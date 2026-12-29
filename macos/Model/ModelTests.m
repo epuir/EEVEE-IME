@@ -624,6 +624,8 @@ static void checkProfiles(EEModel *model) {
     [EEModel testAPI:nil];
 }
 
+#include "CollaborationTests.inc"
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "app-server") == 0) return fakeServer();
@@ -655,6 +657,7 @@ int main(int argc, char **argv) {
         checkParagraphs(model);
         checkReader();
         checkProfiles(model);
+        checkCollaboration(model);
         puts("EEModel offline tests passed");
     }
     return 0;

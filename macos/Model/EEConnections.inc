@@ -15,7 +15,8 @@ static BOOL plainID(id name, NSUInteger limit) {
 static NSDictionary *codexProfile(void) {
     NSDictionary *saved=dictionary(setting(EECodexKey));
     if ([saved[@"id"] isEqual:@"codex"] && [saved[@"provider"] isEqual:@"codex"] &&
-        !stringValue(saved[@"endpoint"]).length && identifierValid(stringValue(saved[@"identity"]))) return saved;
+        [saved[@"endpoint"] isEqual:@""] && ([saved[@"identity"] isEqual:@"codex"] ||
+        identifierValid(stringValue(saved[@"identity"])))) return saved;
     return @{@"id":@"codex",@"name":@"Codex",@"identity":@"codex",@"provider":@"codex",
              @"endpoint":@"",@"model":@"",@"images":@"auto"};
 }
@@ -142,6 +143,37 @@ static void forgetOwner(NSString *owner) {
 static NSString *profileToken(NSDictionary *row) {
     if ([row[@"identity"] isEqual:@"codex"]) return @"codex";
     return row ? [NSString stringWithFormat:@"%@:%@",row[@"id"],row[@"identity"]] : @"unavailable";
+}
+
+// The CLI can change accounts while the input method is running. Persist only
+// a comparison token, never the user's email, auth token or account response.
+static BOOL checkCodexLogin(NSDictionary *response) {
+    NSDictionary *account=dictionary(response[@"account"]);
+    NSString *name=stringValue(account[@"accountId"]);
+    if (!name.length) name=stringValue(account[@"email"]);
+    if (!name.length) name=stringValue(account[@"id"]);
+    NSString *user=stringValue(response[@"userId"]);
+    if (!name.length && !user.length) return YES; // Older CLIs expose only the login kind.
+    NSData *data=encode(@[name,user,stringValue(dictionary(response[@"workspaceRouting"])[@"chatgptAccountId"])]);
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes,(CC_LONG)data.length,bytes);
+    NSString *fingerprint=[[NSData dataWithBytes:bytes length:sizeof(bytes)] base64EncodedStringWithOptions:0];
+    __block BOOL ok=YES;
+    dispatch_sync(dispatch_get_main_queue(),^{
+        NSString *key=@"EEModel.CodexLogin";
+        NSString *old=stringValue(setting(key));
+        if ([old isEqual:fingerprint]) return;
+        put(key,fingerprint);
+        if (!old.length) return;
+        ok=NO;
+        NSMutableDictionary *row=codexProfile().mutableCopy;
+        forgetOwner(profileToken(row));
+        row[@"identity"]=NSUUID.UUID.UUIDString;
+        [row removeObjectForKey:@"catalog"];
+        put(EECodexKey,row.copy);
+        changed();
+    });
+    return ok;
 }
 
 static BOOL shareable(NSString *text, NSUInteger limit) {

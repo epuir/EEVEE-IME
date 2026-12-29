@@ -126,7 +126,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
         owner->_stage=Stage::Reviewing;
         owner->_deadline=NSProcessInfo.processInfo.systemUptime+180;
         owner->_crop=[EECrop new];
-        NSString *destination=EERouting::destination(YES,owner->_mayReview);
+        NSString *destination=EERouting::cropRecipients(owner->_mayReview);
         [owner->_crop preview:image details:owner->_prompt recipient:destination headerOnly:NO singleImage:NO valid:valid
             reply:^(NSArray<NSData *> *images) {
                 EEPadCapture *session=weak;
@@ -203,7 +203,7 @@ BOOL EETestPadCapture(void) {
         !reviewed(Stage::Reviewing,@[sample])) return NO;
     EEPadCapture *session=[EEPadCapture new];
     __block BOOL sent=NO, stopped=NO;
-    [session begin:[EEPadTarget fromShortcut:nil] prompt:@"离线检查" valid:^BOOL { return YES; }
+    [session begin:[EEPadTarget fromShortcut:nil] prompt:@"离线检查" mayReview:NO valid:^BOOL { return YES; }
         ready:^(NSArray *images){ (void)images; sent=YES; } failed:^(NSString *reason){ stopped=reason.length>0; }];
     return !sent && stopped && !session.active && ![session current];
 }

@@ -53,6 +53,7 @@ void EEOpenCodexTask(NSString *prompt,NSString *source) {
 @interface EEChatModelFixture : EEModel
 @property NSUInteger calls, stopped;
 @property(copy) NSString *prompt, *rules;
+@property(copy) NSString *purpose, *question;
 @property(copy) NSData *image;
 @property(copy) NSArray<NSData *> *images;
 @property(copy) BOOL (^valid)(void);
@@ -72,6 +73,9 @@ void EEOpenCodexTask(NSString *prompt,NSString *source) {
     ++_calls;
     self.prompt = prompt;
     self.rules = instructions;
+    self.purpose=self.requestPurpose;
+    self.question=self.reviewQuestion;
+    self.requestPurpose=self.reviewQuestion=nil;
     self.image = jpeg;
     self.images = jpeg ? @[jpeg] : @[];
     self.valid = valid;
@@ -275,6 +279,7 @@ static void checkChatMaterials() {
     CHECK(room.window.level==NSNormalWindowLevel);
     draft.string=@"first-question";
     [room send:nil];
+    CHECK([model.purpose isEqual:@"ordinary"] && [model.question isEqual:@"first-question"]);
     [model reply:@"first-answer"];
 
     EEChatBoard *board=[EEChatBoard new];
@@ -295,6 +300,7 @@ static void checkChatMaterials() {
     draft.string=@"分析本轮材料";
     [room send:nil];
     CHECK(model.images.count==2 && [model.prompt containsString:@"code-only-here"] && files().empty);
+    CHECK([model.purpose isEqual:@"attachmentOnly"] && !model.question);
     excludes(model,@[@"first-answer",@"first-question"]);
     auto late=model.pending;
     [room stop:nil];
@@ -311,10 +317,18 @@ static void checkChatMaterials() {
     CHECK(files().images.count==2 && files().texts.count==0 && !model.pending);
     [room send:nil]; // Picture-only message.
     CHECK(model.pending && model.images.count==2 && model.prompt.length);
+    CHECK([model.purpose isEqual:@"attachmentOnly"] && !model.question);
     [model reply:@"pictures-only-result"];
+    [room reuse:nil];
+    draft.string=@"查看附图";
+    [room send:nil];
+    CHECK([model.purpose isEqual:@"attachment"] && [model.question isEqual:@"查看附图"]);
+    excludes(model,@[@"first-answer",@"first-question",@"code-only-here"]);
+    [model reply:@"本轮附图说明"];
     draft.string=@"plain-follow-up";
     [room send:nil];
     CHECK(!model.images.count && [model.prompt containsString:@"first-answer"]);
+    CHECK(!model.purpose && !model.question);
     excludes(model,@[@"code-only-here",@"manual-image-result",@"pictures-only-result",@"分析本轮材料"]);
     [model reply:@"token=synthetic-do-not-replay"];
     draft.string=@"总结刚才的网页";
@@ -335,12 +349,14 @@ static void checkChatMaterials() {
     draft.string=@"核对中间内容";
     [room send:nil];
     CHECK([model.prompt containsString:@"sample.txt"] && ![model.prompt containsString:@"middle-marker"]);
+    CHECK(!model.purpose && !model.question);
     [model reply:@"{\"read\":2,\"start\":27000}"];
     NSDate *end=[NSDate dateWithTimeIntervalSinceNow:3];
     while (!model.pending && end.timeIntervalSinceNow>0)
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
     NSTextField *status=[room valueForKey:@"status"];
     CHECK([status.stringValue containsString:@"已调阅 1"] && model.pending && [model.prompt containsString:@"middle-marker"]);
+    CHECK(!model.purpose && !model.question);
     NSString *prefix=[@"" stringByPaddingToLength:11999 withString:@"文" startingAtIndex:0];
     [model reply:[prefix stringByAppendingString:@"🙂last-page"]];
     NSButton *pages=[room valueForKey:@"pages"];
@@ -394,6 +410,7 @@ static void checkChatRecovery() {
     [model reply:@"[[EEVEE_TOOL]]动作"];
     CHECK(!model.pending && model.calls==7 && ![log.string containsString:@"EEVEE_TOOL"]);
     submit(@"password=mock");
+    CHECK(!model.purpose && !model.question);
     [model reply:@""];
     CHECK(!model.pending && model.calls==8);
     submit(@"取消后禁止重试");
@@ -410,6 +427,7 @@ static void checkChatRecovery() {
     CHECK(model.calls==9 && !model.pending && [log.string containsString:@"今天一起讨论"] && !draft.string.length);
     submit(@"再补一段");
     CHECK([model.prompt containsString:@"写一段开场白"] && [model.prompt containsString:@"今天一起讨论"]);
+    CHECK(!model.purpose && !model.question);
     [model reply:@"=SUM(A1:A3)"];
     CHECK([[room valueForKey:@"suggestions"] count]==1);
     [room clear:nil];
@@ -423,6 +441,7 @@ static void checkChatRecovery() {
     CHECK(!model.pending && [draft.string containsString:@"现有的开头"] && [draft.string containsString:@"写一段短文"]);
     [room send:nil];
     CHECK(model.pending && [model.prompt containsString:@"现有的开头"]);
+    CHECK(!model.purpose && !model.question);
     [model reply:@"后续段落"];
     CHECK(![[room valueForKey:@"history"] count]);
     submit(@"换个话题");
@@ -446,6 +465,57 @@ static void checkChatRecovery() {
     puts("Chat cleanup, one-shot recovery, draft options, local effort and continuation passed.");
 }
 
+static void checkCollaborators(NSUserDefaults *defaults) {
+    NSDictionary *original=[defaults volatileDomainForName:NSArgumentDomain];
+    auto apply=^(NSDictionary *values) {
+        [defaults removeVolatileDomainForName:NSArgumentDomain];
+        [defaults setVolatileDomain:values forName:NSArgumentDomain];
+    };
+    // A window consent for just the primary must not authorize the vision role.
+    NSDictionary *vision=@{@"id":@"codex",@"identity":@"codex",@"consent":@YES,@"model":@"reader"};
+    apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":@{},
+            @"EEModel.Roles.v1":@{@"codex":@{@"vision":vision}}});
+    CHECK([EERecipient() isEqual:@"codex"] && !EEAttachWindow());
+    NSDictionary *codex=@{@"id":@"codex",@"provider":@"codex",@"model":@"custom",
+        @"name":@"Codex",@"identity":NSUUID.UUID.UUIDString};
+    apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":codex});
+    CHECK(![EERecipient() isEqual:@"codex"] && !EEAttachWindow() && [EEProviderLabel() containsString:@"custom"]);
+
+    // This profile never reaches the keychain or any network transport.
+    NSString *uid=NSUUID.UUID.UUIDString;
+    NSMutableDictionary *profile=[@{@"id":uid,@"identity":NSUUID.UUID.UUIDString,@"name":@"Offline",
+        @"model":@"example",@"provider":@"aioa",@"endpoint":@"https://offline.example.invalid/v1/responses",
+        @"businessConsent":@YES,@"expert":@"offline-expert",@"efforts":@[@"small",@"large"]} mutableCopy];
+    auto refresh=^{
+        apply(@{@"EEModel.UseAPI":@YES,@"EEModel.LastProfile":uid,@"EEModel.Profiles.v1":@[profile.copy]});
+        [NSNotificationCenter.defaultCenter postNotificationName:EEModelProfileChanged object:nil];
+    };
+    refresh();
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEChat *room=[[EEChat alloc] initWithModel:model];
+    NSPopUpButton *effort=[room valueForKey:@"thinking"];
+    CHECK(!effort.hidden && effort.numberOfItems==4);
+    [effort selectItemAtIndex:3]; [room chooseEffort:effort];
+    CHECK([model.chatThinkingOverride isEqual:@2]);
+    profile[@"efforts"]=@[@"large",@"small"];
+    refresh();
+    CHECK([model.chatThinkingOverride isEqual:@1] && [effort.titleOfSelectedItem containsString:@"large"]);
+    profile[@"efforts"]=@[];
+    refresh();
+    CHECK(effort.hidden && !model.chatThinkingOverride);
+    NSTextView *draft=[room valueForKey:@"draft"];
+    draft.string=@"整理产品材料";
+    [room send:nil];
+    CHECK([model.purpose isEqual:@"business"] && !model.question && [model.prompt isEqual:@"整理产品材料"]);
+    [model reply:@"仅当前窗口"];
+    draft.string=@"再短一点";
+    [room send:nil];
+    CHECK(!model.purpose && !model.question && [model.prompt containsString:@"仅当前窗口"]);
+    [model reply:@"好的"];
+    [room clear:nil];
+    apply(original);
+}
+
 int main() {
     @autoreleasepool {
         // NSArgumentDomain is volatile and local to this test process.
@@ -459,6 +529,7 @@ int main() {
         checkManualWorkspace();
         checkChatMaterials();
         checkChatRecovery();
+        checkCollaborators(defaults);
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
         EEChatTasksFixture *tasks = [EEChatTasksFixture new];
@@ -493,6 +564,7 @@ int main() {
         EEMemoryRecord(@"org.example.Editor",@"确认底色",NO);
         [room begin:@"整理结论" inquiry:nil work:nil image:nil captured:NO source:@"org.example.Messenger"];
         CHECK(model.pending && [model.prompt containsString:@"确认底色"] && [model.prompt containsString:@"核对文案"]);
+        CHECK(!model.purpose && !model.question);
         [model reply:@"仅本轮可见"];
         ordinary(@"ordinary-first");
         excludes(model,@[@"确认底色",@"核对文案",@"仅本轮可见",@"整理结论"]);
@@ -577,10 +649,14 @@ int main() {
         work.enabled = YES;
         allowPictures(YES);
         NSData *header = [@"test-header" dataUsingEncoding:NSUTF8StringEncoding];
+        [room begin:@"描述画面" inquiry:nil work:nil image:header captured:YES source:@"org.example.Editor"];
+        CHECK([model.purpose isEqual:@"screenshot"] && [model.question isEqual:@"描述画面"]);
+        [model reply:@"窗口说明"];
         auto peer = ^{
             NSString *q = @"他现在还有什么任务";
             [room begin:q inquiry:[EEInquiry parse:q] work:work image:header];
             CHECK(model.pending && [model.image isEqual:header]);
+            CHECK(!model.purpose && !model.question);
             excludes(model,@[@"answer-after-stop",@"private-summary-a",@"private-row-b"]);
         };
         before = tasks.calls;
@@ -600,6 +676,7 @@ int main() {
         CHECK(tasks.calls == before+1 && [tasks.person isEqual:@"张三"] && tasks.requirements && tasks.bugs);
         [tasks deliver:@"local-peer" payload:@"{\"Bug\":[{\"标题\":\"peer-row\"}]}"];
         CHECK(!model.image && [model.prompt containsString:@"peer-row"]);
+        CHECK(!model.purpose && !model.question);
         excludes(model,@[@"张三",@"local-peer",@"test-header"]);
         [model reply:@"peer-summary"];
         lookup(@"他还有哪些 Bug");
