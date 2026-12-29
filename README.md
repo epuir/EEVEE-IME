@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.95.2](https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe) · [校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
 | macOS | [macos](https://github.com/epuir/EEVEE-IME/tree/macos) | [Apple 芯片和 Intel Mac 安装指南](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md) · [预览版构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos) |
+| Android | [android](https://github.com/epuir/EEVEE-IME/tree/android) | [伊布小屋、键盘和终端任务](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md) · [从源码构建 APK](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建) |
 
 默认分支 `main` 用于项目首页和版本汇总。查看最新代码或参与开发，请选择对应系统的分支。
 
