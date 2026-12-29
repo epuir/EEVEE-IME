@@ -126,8 +126,8 @@ EEFieldSnapshot *inspect(pid_t pid, NSString *bundle, NSPoint click, CGFloat scr
     if (AXUIElementIsAttributeSettable(element(field),kAXValueAttribute,&writable)!=kAXErrorSuccess || !writable) return nil;
     CGPoint origin={};
     CGSize size={};
-    if (!geometry(attr(field,@"AXPosition"),kAXValueCGPointType,&origin) ||
-        !geometry(attr(field,@"AXSize"),kAXValueCGSizeType,&size)) return nil;
+    if (!geometry(attr(field,@"AXPosition"),kAXValueTypeCGPoint,&origin) ||
+        !geometry(attr(field,@"AXSize"),kAXValueTypeCGSize,&size)) return nil;
     NSRect frame=placement(NSMakeRect(origin.x,screenTop-origin.y-size.height,size.width,size.height),click,visible);
     if (NSIsEmptyRect(frame)) return nil;
     NSArray *message=describe(bundle,role,sub,metadata(field,@"AXIdentifier"),metadata(field,@"AXPlaceholderValue"),
