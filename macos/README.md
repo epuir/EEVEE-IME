@@ -8,7 +8,7 @@
 
 ## 安装
 
-1. 登录 GitHub，进入 [macos 分支的构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos)。选择 **EEVEE macOS preview**，在 **Artifacts** 区域下载 `EEVEE-2.99.17-macOS-universal.zip`。Intel 任务通过后生成通用包，Apple 芯片原生测试结果需另看 arm64 任务。预览产物保留 14 天。
+1. 在[项目首页](https://github.com/epuir/EEVEE-IME#readme)点击 **macOS** 按钮下载通用 ZIP，无需登录。点按钮下方的 macOS 版本号可以查看 SHA-256 校验值和双架构测试记录。预览包未经 Apple 公证。
 2. 完整解压，在包含 `EEVEE.app` 和 `install.sh` 的文件夹中打开终端，运行 `bash install.sh`。仅为当前用户安装，无需 sudo。升级会把旧应用备份到 `~/Library/Application Support/EEVEE/Backups`。
 3. 安装程序会向系统注册 EEVEE、请求启用，并重新检查已启用列表。出现系统提示时请核对后确认。看到「已启用」后，从菜单栏切换到 EEVEE。在「文本编辑」输入 `nihao`，按空格应得到「你好」。
 
