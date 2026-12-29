@@ -10,7 +10,7 @@
 
 | 系统 | 源码分支 | 安装与使用 |
 | --- | --- | --- |
-| Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.99.9](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.9/EEVEE-Setup-2.99.9.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.9) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
+| Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
 | macOS | [macos](https://github.com/epuir/EEVEE-IME/tree/macos) | [Apple 芯片和 Intel Mac 安装指南](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md) · [预览版构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos) |
 | Android | [android](https://github.com/epuir/EEVEE-IME/tree/android) | [伊布小屋、键盘和终端任务](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md) · [从源码构建 APK](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建) |
 
@@ -26,6 +26,8 @@
 </p>
 
 同一句 `<我想要屏幕下雨>`，在 **PowerShell** 里可以得到桌面雨幕命令，在**浏览器地址栏**里可以得到[雨景网站](https://www.killyourtime.com/tools/rain-on-glass-effect/)的网址。EEVEE 会参考当前应用、输入框用途和你允许使用的资料。先看候选，再决定填哪一个。
+
+**Windows 2.99.10 更新**　首次安装、升级和重装时都可以离线阅读[完整授权协议](LICENSE.md)。勾选同意后才能继续安装，取消不会更改已有安装。
 
 **Windows 2.99.9 更新**　系统 AI 指令的多选项卡片可以「固定」。首次填入后保留列表和页码，能在原输入框打字、移动光标，再单击其他候选继续填入。
 
@@ -57,7 +59,7 @@ Codex 使用内置网页搜索。选择其他服务时，所选模型先提取�
 
 ## 第一次使用
 
-1. **切换输入法。** 在 Windows 10 / 11 x64 上运行安装包，确认管理员提示。安装包暂未签名。按 <kbd>Win</kbd> + <kbd>空格</kbd> 选择「EEVEE输入法」。
+1. **切换输入法。** 在 Windows 10 / 11 x64 上运行安装包，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。按 <kbd>Win</kbd> + <kbd>空格</kbd> 选择「EEVEE输入法」。
 2. **先试拼音。** 全拼、简拼可以混着打。输入 `woxiangquly`，用空格选「我想去旅游」。本地候选无需登录。按 <kbd>Ctrl</kbd> + <kbd>空格</kbd> 切换中英文。
 3. **再试 AI 指令。** 在 Windows 版 Codex 登录 ChatGPT，点进一个空白文本框。按 <kbd>Shift</kbd> + <kbd>逗号</kbd> 输入 `<`，写下「给周末徒步群起个名字」，再按 <kbd>Shift</kbd> + <kbd>句号</kbd> 输入 `>`。单击喜欢的名字即可填入，也可以用方向键看简介，按回车确认。
 

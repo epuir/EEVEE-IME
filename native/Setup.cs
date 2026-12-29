@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Security.AccessControl;
+using System.Threading;
 using System.Windows.Forms;
 using System.IO.Compression;
 using Microsoft.Win32;
@@ -13,7 +15,7 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.99.9.0")]
+[assembly:AssemblyVersion("2.99.10.0")]
 
 static class Setup {
     const string name="EEVEE输入法";
@@ -97,6 +99,23 @@ static class Setup {
     static ZipArchive Bundle(){
         return new ZipArchive(Assembly.GetExecutingAssembly().GetManifestResourceStream("Files.zip"),ZipArchiveMode.Read);
     }
+    static string ReadLicense(ZipArchive bundle){
+        var entry=bundle.GetEntry("LICENSE.md");
+        if(entry==null||entry.Length==0||entry.Length>256*1024)throw new InvalidDataException("安装包缺少有效的授权协议。");
+        var expected=Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>().Single(a=>a.Key=="LicenseSHA256").Value;
+        using(var stream=entry.Open())
+        using(var hash=System.Security.Cryptography.SHA256.Create()){
+            if(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","")!=expected)
+                throw new InvalidDataException("安装包内的授权协议校验失败，请重新下载安装包。");
+        }
+        using(var stream=entry.Open())
+        using(var reader=new StreamReader(stream,new System.Text.UTF8Encoding(false,true),false)){
+            string text=reader.ReadToEnd().TrimStart('\uFEFF');
+            if(!text.StartsWith("# EEVEE 输入法非商业授权协议",StringComparison.Ordinal)||!text.Contains("## 第十二条"))
+                throw new InvalidDataException("安装包内的授权协议不完整。");
+            return text;
+        }
+    }
     static string Target(string file){
         if(string.IsNullOrEmpty(file)||file.Contains(":")||file.Contains("..")||Path.IsPathRooted(file))throw new InvalidDataException();
         var path=Path.GetFullPath(Path.Combine(dir,file));
@@ -142,6 +161,7 @@ static class Setup {
         }
         if(!names.Contains(app)||!names.Contains(Target("EeveeBridge-x64.dll"))||!names.Contains(Target("EeveeBridge-x86.dll"))||!names.Contains(Target(@"model\lm_step.ort")))throw new InvalidDataException();
         using(var z=Bundle()){
+            ReadLicense(z);
             var ids=ReadVersions(z);var cores=EngineNames(ids);
             for(int i=0;i<cores.Length;i++){
                 var file=z.GetEntry(cores[i]);
@@ -382,19 +402,61 @@ static class Setup {
             dynamic s=shell.CreateShortcut(link);s.TargetPath=app;s.WorkingDirectory=dir;s.IconLocation=app+",0";s.Save();
         }catch{Log("Shortcut skipped");}
     }
+    static bool ConfirmLicense(bool enableOnly){
+        string text;
+        using(var bundle=Bundle())text=ReadLicense(bundle);
+        Application.EnableVisualStyles();
+        using(var dialog=new LicenseDialog(text,version,enableOnly,File.Exists(installer)))
+            return dialog.ShowDialog()==DialogResult.OK&&dialog.Agreed;
+    }
+    // Hand off this installation only. No saved preference or unattended
+    // command-line switch can stand in for accepting the agreement.
+    static string ApprovalName(int pid,Guid nonce)=>$@"Local\EEVEE.Setup.{version}.{pid}.{nonce:N}";
+    static EventWaitHandle NewApproval(int pid,Guid nonce){
+        var rules=new EventWaitHandleSecurity();
+        using(var identity=WindowsIdentity.GetCurrent())
+            rules.AddAccessRule(new EventWaitHandleAccessRule(identity.User,EventWaitHandleRights.FullControl,AccessControlType.Allow));
+        rules.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null),
+            EventWaitHandleRights.Synchronize,AccessControlType.Allow));
+        var signal=new EventWaitHandle(true,EventResetMode.AutoReset,ApprovalName(pid,nonce),out bool created,rules);
+        if(!created){signal.Dispose();throw new InvalidOperationException("请重新启动安装程序。");}
+        return signal;
+    }
+    static bool ConsumeApproval(string[] args){
+        if(args.Length!=3||!int.TryParse(args[1],out int pid)||pid<=0||!Guid.TryParseExact(args[2],"N",out Guid nonce))return false;
+        if(!EventWaitHandle.TryOpenExisting(ApprovalName(pid,nonce),EventWaitHandleRights.Synchronize,out var signal))return false;
+        using(signal)
+        using(var parent=Process.GetProcessById(pid))
+        using(var current=Process.GetCurrentProcess())
+            return parent.SessionId==current.SessionId&&string.Equals(parent.MainModule.FileName,self,StringComparison.OrdinalIgnoreCase)&&signal.WaitOne(0);
+    }
+    static int Elevate(bool remove){
+        var nonce=Guid.NewGuid();
+        using(var current=Process.GetCurrentProcess())
+        using(var approval=remove?null:NewApproval(current.Id,nonce)){
+            string stage=remove?"--machine-remove":$"--machine-add {current.Id} {nonce:N}";
+            var info=new ProcessStartInfo(self,stage){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory};
+            using(var child=Process.Start(info)){child.WaitForExit();return child.ExitCode;}
+        }
+    }
     [STAThread]static int Main(string[] args){
-        bool remove=args.Contains("--remove");
-        bool automatic=args.Contains("--install");
+        string mode=args.Length==0?"":args[0];
+        bool remove=mode=="--remove";
+        bool automatic=mode=="--install";
+        bool enableOnly=mode=="--enable";
         try{
-            if(args.Length==1&&args[0]=="--restore-selected")return RestoreSelected()?0:5;
-            if(args.Contains("--verify")){Verify();return 0;}
-            if(args.Contains("--machine-add")){MachineInstall();return 0;}
-            if(args.Contains("--machine-remove")){MachineRemove();return 0;}
-            if(!automatic&&!args.Contains("--enable")){
-                const string notice="将 EEVEE输入法安装到 Program Files 并加入简体中文输入法列表。现有输入法会保留。\n\n"+
-                    "新用户默认使用 Codex。停顿补全会向 OpenAI 发送输入和相关前文，提交 AI 指令时默认附当前窗口截图，消耗账号额度。可在设置中关闭。升级保留原设置。\n\n是否继续？";
-                if(MessageBox.Show(remove?"要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。":notice,name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
+            if(mode=="--machine-add"){
+                if(!Admin()||!ConsumeApproval(args))return 1223;
+                MachineInstall();return 0;
             }
+            if(args.Length>1)return 87;
+            if(mode=="--restore-selected")return RestoreSelected()?0:5;
+            if(mode=="--verify"){Verify();return 0;}
+            if(mode=="--machine-remove"){MachineRemove();return 0;}
+            if(remove){
+                if(MessageBox.Show("要取消注册并卸载 EEVEE输入法吗？个人配置和词库会保留。",name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 1223;
+            }else if(!automatic&&!enableOnly&&mode!="")return 87;
+            else if(!ConfirmLicense(enableOnly))return 1223;
             bool migrate=!remove&&File.Exists(Target("EeveeTip-x64.dll"))&&!File.Exists(Target("EeveeBridge-x64.dll"));
             // Once the stable keyboard is enabled, an engine update needs no
             // user-profile change. Avoid interrupting an active composition.
@@ -403,15 +465,12 @@ static class Setup {
             bool selected=migrate&&Profile(legacy,false);
             bool wasDefault=migrate&&HasLegacyDefault();
             var previous=PreviousHelper();
-            if(!args.Contains("--enable")){
+            if(!enableOnly){
                 Log(remove?"Requesting removal":"Requesting TSF installation");
                 if(remove)InstallLayoutOrTip(tip,1);
                 int result=0;
-                if(!Admin()){
-                    string stage=remove?"--machine-remove":"--machine-add";
-                    var info=new ProcessStartInfo(self,stage+(automatic?" --install":"")){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory};
-                    using(var child=Process.Start(info)){child.WaitForExit();result=child.ExitCode;}
-                }else if(remove)MachineRemove();else MachineInstall();
+                if(!Admin())result=Elevate(remove);
+                else if(remove)MachineRemove();else MachineInstall();
                 if(result!=0){if(remove)InstallLayoutOrTip(tip,0);Log("Elevated stage failed "+result);return result;}
             }
             Retire(previous);
