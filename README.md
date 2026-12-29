@@ -6,13 +6,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.10 安装包 · x64"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.22/EEVEE-Setup-2.99.22.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.22 安装包 · x64"></picture></a>
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/macos-v2.99.17/EEVEE-2.99.17-macOS-universal.zip"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="下载 macOS 2.99.17 通用预览版 ZIP"></picture></a>
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/android-v0.21.1-preview/EEVEE-Android-0.21.1-preview.apk"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="下载 Android 0.21.1-preview 预览版 APK"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10">Windows 2.99.10</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.17">macOS 2.99.17</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.21.1-preview">Android 0.21.1-preview</a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.22">Windows 2.99.22</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.17">macOS 2.99.17</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.21.1-preview">Android 0.21.1-preview</a>
 </p>
 
 <!-- android-version-code: 32 -->
@@ -43,7 +43,7 @@
 
 ### Windows
 
-1. **安装 Windows 版。** 在 Windows 10 / 11 x64 上运行[安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe)，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。
+1. **安装 Windows 版。** 在 Windows 10 / 11 x64 上运行[安装包 2.99.22](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.22/EEVEE-Setup-2.99.22.exe)，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。
 2. **试试本地拼音。** 按 <kbd>Win</kbd> + <kbd>空格</kbd> 切到 EEVEE，输入 `woxiangquly`，按空格选「我想去旅游」。全拼、简拼可以混着打，无需登录。
 3. **试试 AI 指令。** 登录 Windows 版 Codex，或在「AI 能力」配置 DeepSeek、OpenAI API 或兼容服务。输入 `<给周末徒步群起个名字>`，选中喜欢的名字填回原处。想连续选几个，先点「固定」。
 
