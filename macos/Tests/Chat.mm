@@ -126,8 +126,8 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 @implementation EEManualTasks
 - (void)queryPerson:(NSString *)name requirements:(BOOL)requirements bugs:(BOOL)bugs
               valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion { CHECK(false); }
-- (void)browse:(NSArray *)kinds person:(NSString *)person keyword:(NSString *)keyword date:(EETaskDate)date
-        valid:(BOOL (^)(void))valid completion:(void (^)(NSArray *, NSString *))completion {
+- (void)browse:(NSArray<NSString *> *)kinds person:(NSString *)person keyword:(NSString *)keyword date:(EETaskDate)date
+        valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSDictionary *> *, NSString *))completion {
     CHECK(NSThread.isMainThread && !self.pending && valid && valid());
     self.calls++;
     self.person=person;

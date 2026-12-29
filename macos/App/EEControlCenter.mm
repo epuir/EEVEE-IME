@@ -289,7 +289,7 @@ NSStatusItem *status;
         [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]
             selected:[prefs() integerForKey:@"EEManualThinking"] tag:-1];
     }
-    [self setting:93 title:@"系统拼音自动补全" detail:@"普通拼音和指令草稿停顿后，发送拼音与标准候选" key:@"system" on:EEAutoEnabled(NO)];
+    [self setting:93 title:@"系统拼音自动补全" detail:@"停顿后发送拼音、标准候选和本次锁定字" key:@"system" on:EEAutoEnabled(NO)];
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
     [self setting:231 title:@"允许补全参考前文" detail:@"手动和自动补全最多附上光标前 512 个字符" key:@"context" on:EEContextEnabled()];
     [self setting:300 title:@"指令附当前窗口" detail:@"仅主动提交指令时截图，查单按需识别单聊标题" key:@"shot" on:EEAttachWindow()];

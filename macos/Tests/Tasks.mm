@@ -10,7 +10,7 @@
 // Only the injected protocol sees requests. Never consult Keychain or the network.
 static NSString *const endpoint = @"https://tasks.example.invalid/mcp";
 static NSString *const testToken = @"example-only-key";
-enum Scenario { standardReply, named, ambiguous, incomplete, forbidden, expired, revoked, failed, manual, mapped, changed };
+enum Scenario { standardReply, named, ambiguous, incomplete, forbidden, expired, revoked, failed, manual, mapped, changed, mismatch, scoped };
 static Scenario scenario;
 static int initializes, calls;
 static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:value options:0 error:nullptr]; }
@@ -65,7 +65,9 @@ static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:v
                 NSDictionary *blocked=@{@"type":@"object",@"properties":@{@"where":@{@"properties":@{@"operationMode":@{}}}}};
                 NSMutableArray *tools=[@[
                     @{@"name":@"requirement_list",@"inputSchema":schema},
-                    @{@"name":@"defect_list",@"inputSchema":schema,@"annotations":@{@"destructiveHint":@(scenario==forbidden)}},
+                    @{@"name":@"defect_list",@"inputSchema":scenario==scoped ?
+                        @{@"type":@"object",@"required":@[@"assigneeId"],@"properties":@{@"assigneeId":@{@"type":@"string"},@"q":@{}}} :
+                        schema,@"annotations":@{@"destructiveHint":@(scenario==forbidden)}},
                     @{@"name":@"search_tasks",@"inputSchema":blocked},
                     @{@"name":@"get_task",@"inputSchema":schema,@"annotations":@{@"readOnlyHint":@NO}},
                     @{@"name":@"iteration_list",@"inputSchema":schema},
@@ -87,7 +89,7 @@ static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:v
             if ([name isEqual:@"current_user"]) {
                 CHECK(!args.count && scenario!=named && scenario!=ambiguous);
                 result = @{@"structuredContent":@{@"data":@{@"user":scenario==mapped ? @{@"id":@71} : person}}};
-            } else if (scenario==manual || scenario==mapped) {
+            } else if (scenario==manual || scenario==mapped || scenario==mismatch || scenario==scoped) {
                 if ([name isEqual:@"iteration_list"]) {
                     CHECK(!args.count);
                     result=@{@"structuredContent":@{@"iterations":@[@{@"name":@"第一轮",@"startAt":@"2030-01-02",
@@ -100,12 +102,14 @@ static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:v
                         @{@"id":@"future",@"owner":person,@"title":@"界面",@"dueDate":@"2099-01-01"},
                         @{@"id":@"stable",@"owner":person,@"title":@"性能",@"dueDate":@"2001-01-01"}]}};
                 } else if ([name isEqual:@"defect_list"]) {
-                    CHECK(!args.count);
+                    if (scenario==scoped) CHECK([args isEqual:@{@"assigneeId":@"u-main",@"q":@"查询"}]);
+                    else CHECK(!args.count);
                     result=@{@"structuredContent":@{@"data":@{@"items":@[@{@"displayId":@21,@"id":@"item-b",
                         @"assignee":other,@"title":@"图标"}]}}};
                 } else if ([name isEqual:@"defect_get"]) {
                     CHECK([args isEqual:@{@"displayId":@21}]);
-                    result=@{@"structuredContent":@{@"defect":@{@"title":@"图标",@"description":@"复现步骤"}}};
+                    result=@{@"structuredContent":@{@"defect":@{@"title":@"图标",@"description":@"复现步骤",
+                        @"id":scenario==mismatch ? @"wrong" : @"item-b"}}};
                 } else if ([name isEqual:@"requirement_get"]) {
                     CHECK([args isEqual:@{@"requirementId":@"item-r"}]);
                     result=@{@"structuredContent":@{@"requirement":@{@"title":@"界面",@"noteHtml":@"<p>本地正文</p>"}}};
@@ -222,6 +226,21 @@ int main() {
             }];
             waitUntil(^BOOL { return done; });
         }
+        scenario=mismatch;
+        done=NO;
+        [client detail:bug valid:allowed completion:^(NSString *text, NSString *error) {
+            CHECK([error containsString:@"编号"] && !text.length);
+            done=YES;
+        }];
+        waitUntil(^BOOL { return done; });
+        scenario=scoped;
+        done=NO;
+        calls=0;
+        [client browse:@[@"Bug"] person:nil keyword:@"查询" date:EETaskAny valid:allowed completion:^(NSArray *rows, NSString *error) {
+            CHECK(!error.length && calls==2 && rows.count==1);
+            done=YES;
+        }];
+        waitUntil(^BOOL { return done; });
         scenario=changed;
         calls=0;
         done=NO;
@@ -234,7 +253,7 @@ int main() {
         scenario=mapped;
         NSArray *tools=@[@"list_tasks",@"current_user"];
         NSDictionary *mapping=@{@"user":@"current_user",@"list":@"list_tasks",
-            @"listArgs":@"{\"assigneeId\":\"{userId:int}\",\"query\":\"{query}\"}",
+            @"listArgs":@"{\"assigneeId\":\"\\u007buserId:int}\",\"query\":\"\\u007bquery}\"}",
             @"fields":@"{\"items\":\"data.entries\",\"title\":\"brief\",\"assigneeId\":\"team.0.uid\"}"};
         CHECK(![EETasks validateMapping:mapping names:tools token:testToken].length);
         for (NSString *bad in @[@"{\"data\":[{\"action\":\"read\"}]}",@"{\"id\":\"{id}\"}",

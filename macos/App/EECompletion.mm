@@ -33,7 +33,7 @@ BOOL EEContextEnabled(void) { return [[prefs() stringForKey:@"EEContextPermissio
 void EEToggleAuto(BOOL pad) {
     toggle(keyFor(pad),pad ? @"开启输入面板自动补全？" : @"开启系统拼音自动补全？",
            pad ? @"输入面板停顿时自动发送拼音及标准词库的参考候选。若授权参考前文，还会发送面板内的前文。不会附图。" :
-                 @"普通拼音和 AI 指令草稿中，停顿后会自动发送拼音及标准词库的参考候选。若已授权参考前文，还会发送前文。不会附图。可在「输入设置」排除应用。");
+                 @"普通拼音和 AI 指令草稿中，停顿后会自动发送拼音、标准词库的参考候选，以及本次锁定的字和位置。若已授权参考前文，还会发送前文。不会附图。可在「输入设置」排除应用。");
 }
 void EEToggleContext(void) {
     toggle(@"EEContextPermission",@"允许补全参考前文？",

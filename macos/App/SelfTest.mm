@@ -1,6 +1,7 @@
 #import "EECandidates.h"
 #import "EEComposer.h"
 #import "EESites.h"
+#import "EEVision.h"
 #import "EEModel.h"
 #import "EECompletion.h"
 #import "EEControlCenter.h"
@@ -108,6 +109,33 @@ static BOOL typeKeys(EEComposer *c, NSString *keys) {
 }
 #define VERIFY(condition) do { if (!(condition)) { fprintf(stderr,"Failed: %s at line %d\n", #condition, __LINE__); return 1; } } while (0)
 
+static NSInteger visionButtons(void) {
+    NSData *sample = [NSImage imageNamed:@"Skin0"].TIFFRepresentation;
+    EEVision *preview = [EEVision new];
+    for (int test=0; test<4; ++test) {
+        __block BOOL valid = YES;
+        __block NSInteger chosen = -2;
+        [preview preview:sample details:@"拼音 nh" recipient:@"离线测试" deepSeek:test!=0
+            valid:^BOOL{ return valid; } reply:^(BOOL send, EEWritingMode mode) {
+                chosen = send ? (NSInteger)mode : -1;
+            }];
+        VERIFY(chosen == -2);
+        NSButton *choice = nil;
+        NSInteger tag = test==0 ? EEWritingSelected : test==1 ? EEWritingDeep : test==2 ? EEWritingFlash : -1;
+        for (NSWindow *window in NSApp.windows) {
+            for (NSView *view in window.contentView.subviews) {
+                if (![view isKindOfClass:NSButton.class]) continue;
+                NSButton *b = (NSButton *)view;
+                if (b.target == preview && b.tag == tag && window.visible && !window.canBecomeKeyWindow) choice = b;
+            }
+        }
+        VERIFY(choice);
+        if (test==2) valid = NO;
+        [choice sendAction:choice.action to:choice.target];
+        VERIFY(chosen == (test==2 ? -1 : tag));
+    }
+    return 0;
+}
 static NSInteger writingTools(void) {
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];
@@ -271,6 +299,7 @@ NSInteger EESelfTest(void) {
     VERIFY(predictions() == 0);
     VERIFY(EETestPad());
     VERIFY(EETestCenter());
+    VERIFY(visionButtons()==0);
     VERIFY(writingTools()==0);
     puts("Website documents, locked initials and repeated insertion passed.");
     puts("Control center navigation, input pad and native page layout passed.");
@@ -332,6 +361,7 @@ NSInteger EESelfTest(void) {
     VERIFY(EEInputController.inputMenu.numberOfItems > 5);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"控制中心…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"项目资料库…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"网站管理器…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"跨应用记忆…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"终端任务中心…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"输入面板…"]);

@@ -395,18 +395,18 @@ NSNumber *integerID(NSString *text) {
               @"编号无法转换成整数，请检查参数和编号映射。");
     return @(text.longLongValue);
 }
-id expand(id obj, NSDictionary *params, NSUInteger &budget) {
+id expand(id obj, NSDictionary *params, NSUInteger &budget, NSMutableSet *used) {
     if (dict(obj)) {
         NSMutableDictionary *result=[NSMutableDictionary dictionary];
         for (NSString *key in dict(obj)) {
             checkTask(!matches(key,@"[{}]"),invalidConfig);
-            result[key]=expand(dict(obj)[key],params,budget);
+            result[key]=expand(dict(obj)[key],params,budget,used);
         }
         return result;
     }
     if (array(obj)) {
         NSMutableArray *result=[NSMutableArray array];
-        for (id item in array(obj)) [result addObject:expand(item,params,budget)];
+        for (id item in array(obj)) [result addObject:expand(item,params,budget,used)];
         return result;
     }
     if (!str(obj).length) return obj;
@@ -419,6 +419,7 @@ id expand(id obj, NSDictionary *params, NSUInteger &budget) {
         bool integer=[key hasSuffix:@":int"];
         if (integer) key=[key substringToIndex:key.length-4];
         NSString *replacement=params[key];
+        [used addObject:key];
         checkTask(replacement && (replacement.length || [key isEqual:@"query"]),@"占位符不可用，请核对当前用户、任务编号和参数模板。");
         if (integer) {
             checkTask(match.range.length==text.length && ![key isEqual:@"query"],invalidConfig);
@@ -430,11 +431,17 @@ id expand(id obj, NSDictionary *params, NSUInteger &budget) {
     }
     return out;
 }
-NSDictionary *arguments(NSString *text, NSDictionary *params) {
+NSDictionary *arguments(NSString *text, NSDictionary *params, NSMutableSet *used=nil) {
     NSDictionary *obj=object(text);
     checkTask(safeKeys(obj),invalidConfig);
     NSUInteger budget=32768;
-    return expand(obj,params,budget);
+    return expand(obj,params,budget,used);
+}
+// Check the decoded values, including placeholders written with JSON escapes.
+NSSet *parameters(NSString *text) {
+    NSMutableSet *used=[NSMutableSet set];
+    arguments(text,@{@"id":@"1",@"userId":@"1",@"query":@""},used);
+    return used;
 }
 void validate(NSDictionary *config, NSArray *names, NSString *token) {
     if (!config) return;
@@ -450,8 +457,11 @@ void validate(NSDictionary *config, NSArray *names, NSString *token) {
     if (str(config[@"user"]).length) sample[@"userId"]=@"1";
     arguments(config[@"listArgs"],sample);
     if (str(config[@"detail"]).length) {
-        checkTask(matches(str(config[@"detailArgs"]),@"\\{id(?::int)?\\}"),@"详情工具需配置 {id} 或 {id:int}。");
-        arguments(config[@"detailArgs"],@{@"id":@"1"});
+        [sample removeObjectForKey:@"query"];
+        sample[@"id"]=@"1";
+        NSMutableSet *used=[NSMutableSet set];
+        arguments(config[@"detailArgs"],sample,used);
+        checkTask([used containsObject:@"id"],@"详情工具需配置 {id} 或 {id:int}。");
     }
     NSDictionary *paths=object(config[@"fields"]);
     for (NSString *key in paths) {
@@ -463,7 +473,8 @@ void validate(NSDictionary *config, NSArray *names, NSString *token) {
 
 NSString *detailKey(NSDictionary *schema) {
     NSDictionary *props=dict(schema[@"properties"]);
-    NSArray *keys=@[@"requirementId",@"defectId",@"bugId",@"taskId",@"issueId",@"id",@"displayId",@"number",@"key"];
+    NSArray *keys=@[@"requirementId",@"defectId",@"bugId",@"taskId",@"issueId",@"id",@"displayId",@"number",@"key",
+                    @"ticketId",@"workItemId",@"storyId",@"issueKey",@"taskKey",@"requirementKey",@"defectKey"];
     for (NSString *key in array(schema[@"required"])) if ([keys containsObject:key]) return key;
     for (NSString *key in keys) if (dict(props[key])) return key;
     return schema && !props.count && !flag(schema[@"additionalProperties"],NO) ? @"id" : nil;
@@ -512,16 +523,16 @@ NSDictionary *localRow(NSDictionary *row, NSString *kind, NSDictionary *paths, N
     auto get=[&](NSString *name, NSArray *aliases) -> id {
         return paths[name] ? path(row,paths[name]) : field(row,aliases);
     };
-    NSString *due=day(get(@"due",@[@"dueAt",@"dueDate",@"deadline",@"endAt",@"endDate",@"endTime"]));
+    NSString *due=day(get(@"due",@[@"dueAt",@"dueDate",@"deadline",@"endAt",@"endDate",@"endTime",@"due",@"endsAt"]));
     if (!dueIn(due,filter)) return nil;
     NSString *start=day(get(@"start",@[@"startAt",@"startDate",@"startTime"]));
     NSString *rid=identifier(get(@"id",@[@"id",@"taskId",@"requirementId",@"defectId",@"issueId",@"ticketId",@"bugId",@"iterationId",@"sprintId",@"key",@"displayId",@"number"]));
     NSString *display=identifier(field(row,@[@"displayId",@"number",@"key"]));
-    NSString *selection=[@[@"displayId",@"number",@"key"] containsObject:key ?: @""] ? display : rid;
+    NSString *selection=([@[@"displayId",@"number",@"key"] containsObject:key ?: @""] || [key hasSuffix:@"Key"]) ? display : rid;
     NSString *title=bounded(label(get(@"title",@[@"title",@"summary",@"subject",@"taskName",@"name",@"iterationName",@"sprintName"])));
     NSString *status=bounded(label(get(@"status",@[@"currentStateName",@"currentState",@"statusName",@"status",@"state",@"stage"])));
     NSString *priority=bounded(label(get(@"priority",@[@"priorityName",@"priority",@"severity"])));
-    NSString *body=bounded(label(get(@"body",@[@"goal",@"description",@"body",@"content",@"note",@"noteHtml",@"descriptionHtml",@"objective"])),32768);
+    NSString *body=bounded(label(get(@"body",@[@"goal",@"description",@"body",@"content",@"note",@"noteHtml",@"descriptionHtml",@"objective",@"text",@"details",@"contentHtml"])),32768);
     body=[body stringByReplacingOccurrencesOfString:@"<[^<>]{1,512}>" withString:@" " options:NSRegularExpressionSearch range:NSMakeRange(0,body.length)];
     body=value(body);
     checkTask(title.length || rid.length || body.length,@"未识别到任务字段，请检查映射。");
@@ -552,7 +563,7 @@ NSDictionary *localRow(NSDictionary *row, NSString *kind, NSDictionary *paths, N
     if (keyword.length && ![summary localizedCaseInsensitiveContainsString:keyword] &&
         ![body localizedCaseInsensitiveContainsString:keyword]) return nil;
     return @{@"kind":kind,@"title":heading,@"summary":summary,@"body":body,@"identifier":key.length ? selection : @"",
-             @"parameter":key ?: @""};
+             @"parameter":key ?: @"",@"id":rid,@"display":display};
 }
 
 struct Report {
@@ -720,7 +731,19 @@ NSArray *browse(Client &client, NSDictionary *mapping, NSArray *kinds, NSString 
     NSMutableArray *rows=[NSMutableArray array];
     bool mine=person && !person.length;
     NSDictionary *target=person ? @{@"id":@"",@"name":person} : nil;
-    bool needUser=mine || matches(str(mapping[@"listArgs"]),@"\\{userId(?::int)?\\}");
+    NSSet *listParameters=parameters(mapping[@"listArgs"]);
+    bool needUser=mine || [listParameters containsObject:@"userId"];
+    NSMutableDictionary *requiredIDs=[NSMutableDictionary dictionary];
+    if (!mapping) for (NSString *kind in kinds) {
+        NSString *list=toolFor(kind,names);
+        checkTask(list.length,unavailable);
+        for (NSString *key in array(client.tools[list][@"required"])) {
+            if (![@[@"userId",@"ownerId",@"assigneeId",@"assignedToId"] containsObject:key]) continue;
+            needUser=true;
+            requiredIDs[list]=key;
+            break;
+        }
+    }
     NSDictionary *account=nil;
     if (needUser) {
         NSString *user=mapping ? mapping[@"user"] : toolFor(@"当前用户",names);
@@ -739,10 +762,19 @@ NSArray *browse(Client &client, NSDictionary *mapping, NSArray *kinds, NSString 
         bool remote=false;
         if (mapping) {
             [args addEntriesFromDictionary:arguments(mapping[@"listArgs"],@{@"query":keyword,@"userId":str(account[@"id"])})];
-            remote=[str(mapping[@"listArgs"]) containsString:@"{query}"];
+            remote=[listParameters containsObject:@"query"];
         } else {
             NSDictionary *props=dict(client.tools[list][@"properties"]);
-            for (NSString *term in @[@"query",@"keyword",@"q",@"search",@"text"]) {
+            NSString *keyID=requiredIDs[list];
+            if (keyID) {
+                NSString *uid=identifier(account[@"id"]);
+                checkTask(uid.length,@"列表需要当前用户编号，请检查当前用户工具。");
+                NSString *type=str(dict(props[keyID])[@"type"]);
+                args[keyID]=uid;
+                if ([type isEqual:@"integer"] || [type isEqual:@"number"]) args[keyID]=integerID(uid);
+                if ([type isEqual:@"array"]) args[keyID]=@[uid];
+            }
+            for (NSString *term in @[@"query",@"keyword",@"q",@"search",@"text",@"searchText",@"keywords",@"searchQuery",@"title"]) {
                 if (!option(props,term,keyword)) continue;
                 if (keyword.length || [array(client.tools[list][@"required"]) containsObject:term]) {
                     args[term]=keyword;
@@ -766,7 +798,12 @@ NSString *details(Client &client, NSDictionary *mapping, NSDictionary *selection
     NSString *tool=mapping ? mapping[@"detail"] : toolFor([kind stringByAppendingString:@"详情"],client.tools.allKeys);
     checkTask(tool.length && rid.length && ![kind isEqual:@"迭代"],unavailable);
     NSDictionary *args;
-    if (mapping) args=arguments(mapping[@"detailArgs"],@{@"id":rid});
+    if (mapping) {
+        NSMutableDictionary *params=[@{@"id":rid} mutableCopy];
+        if ([parameters(mapping[@"detailArgs"]) containsObject:@"userId"])
+            params[@"userId"]=identity(client.call(mapping[@"user"],arguments(mapping[@"userArgs"],@{})))[@"id"];
+        args=arguments(mapping[@"detailArgs"],params);
+    }
     else {
         NSDictionary *schema=client.tools[tool];
         NSString *key=detailKey(schema);
@@ -780,6 +817,11 @@ NSString *details(Client &client, NSDictionary *mapping, NSDictionary *selection
     NSArray *items=unpack(client.call(tool,args),paths,true);
     checkTask(items.count==1,@"服务未返回唯一的任务详情。");
     NSDictionary *row=localRow(dict(items.firstObject),kind,paths,nil,nil,EETaskAny,@"");
+    if (str(row[@"id"]).length && ![row[@"id"] isEqual:selection[@"id"]]) {
+        checkTask(!mapping && str(selection[@"display"]).length && [selection[@"display"] isEqual:row[@"display"]] &&
+                  ([row[@"id"] isEqual:row[@"display"]] || [selection[@"id"] isEqual:selection[@"display"]]),
+                  @"返回的任务编号与选择不符，请检查详情工具和字段映射。");
+    }
     return [NSString stringWithFormat:@"%@\n\n%@",row[@"summary"],str(row[@"body"]).length ? row[@"body"] : @"暂无正文。"];
 }
 
@@ -845,7 +887,7 @@ NSArray *perform(NSString *url, NSString *token, EETaskGrant *grant, NSArray *sa
             dispatch_async(dispatch_get_main_queue(), ^{
                 BOOL ok = approved(grant);
                 grant.valid = nil;
-                if (!grant.cancelled) finish(ok ? result : @[],ok ? error : revoked);
+                if (!grant.cancelled) finish(ok && result ? result : @[],ok ? error : revoked);
             });
         }
     });
@@ -873,12 +915,14 @@ NSArray *perform(NSString *url, NSString *token, EETaskGrant *grant, NSArray *sa
         completion(result.firstObject ?: error,result.lastObject ?: @"");
     }];
 }
-- (void)browse:(NSArray *)kinds person:(NSString *)person keyword:(NSString *)keyword date:(EETaskDate)date
-        valid:(BOOL (^)(void))valid completion:(void (^)(NSArray *, NSString *))completion {
+- (void)browse:(NSArray<NSString *> *)kinds person:(NSString *)person keyword:(NSString *)keyword date:(EETaskDate)date
+        valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSDictionary *> *, NSString *))completion {
     NSDictionary *mapping=_mapping;
     [self run:^NSArray *(Client &client) {
         return browse(client,mapping,kinds,person,keyword,date);
-    } valid:valid ?: ^BOOL{ return NO; } finish:completion];
+    } valid:valid ?: ^BOOL{ return NO; } finish:^(NSArray *rows, NSString *error) {
+        completion(rows,error);
+    }];
 }
 - (void)detail:(NSDictionary *)selection valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
     NSDictionary *mapping=_mapping;

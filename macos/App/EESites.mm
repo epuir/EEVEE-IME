@@ -442,7 +442,7 @@ NSString *prompt(NSArray *urls, NSArray *texts, NSString *question, NSMutableArr
     EEWebFetch(urls[texts.count],^BOOL{ return !job.cancelled; },^(NSString *text,NSString *error) {
         EESitesView *owner = weak;
         if (!owner || job.cancelled) return;
-        [texts addObject:clip(text,6000)];
+        [texts addObject:error.length ? @"" : clip(text,6000)];
         if (texts.count<urls.count) [owner fetch:urls texts:texts question:question item:item];
         else if (question) [owner makeArticle:urls texts:texts question:question];
         else {

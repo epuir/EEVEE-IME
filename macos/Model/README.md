@@ -4,7 +4,9 @@
 
 普通指令发送指令和当前应用名。图片、独立聊天的上下文和查单摘要的发送范围见[模型和隐私](../README.md#模型和隐私)。Codex 每次请求通过 [app-server](https://developers.openai.com/codex/app-server/) 启动新的临时线程，使用空的临时目录、只读沙盒、空工具列表和空运行环境，禁用搜索。若 CLI 无法确认工具隔离、加载了额外指令文件或要求调用工具，本次请求会失败。更新 CLI 后可重试。
 
-按 Control + G 或开启[停顿自动补全](../README.md#控制中心与智能补全)后，只发送拼音、最多四项标准候选以及单独授权的前文，不附应用名或截图。拼音补全最多返回两项，等待上限为 12 秒，不自动重试。
+按 Control + G 或开启[停顿自动补全](../README.md#控制中心与智能补全)后，发送拼音、最多四项标准候选、已锁定的字和位置及单独授权的前文，不附应用名或截图。普通补全最多返回两项，默认等待上限为 12 秒，不自动重试。
+
+DeepSeek 专用补全选项适用于 `https://api.deepseek.com/chat/completions` 或同域 `/v1/chat/completions`，模型名为 `deepseek-flash`、`deepseek-v4-flash` 或 `deepseek-v4-pro`。Control + Shift + G 预览后可选择仅 `deepseek-flash` 直接补全，或由它先提取截图语境，再调用 `deepseek-v4-pro` 处理文字。原始图片只交给 Flash。是否接受图片和思考强度参数取决于服务与账号。Pro 请求可能等待更长时间，Max 最长 5 分钟。
 
 也可在设置中选择兼容 Chat Completions 的 API。填写完整的 HTTPS 地址（例如 `https://api.openai.com/v1/chat/completions`）和模型名称。接口地址不可包含用户名、密码、查询串或片段。请求不跟随重定向。该模式会把指令和应用名发送给所填服务商，按该服务商的规则计费。
 

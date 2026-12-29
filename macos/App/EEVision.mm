@@ -54,6 +54,8 @@
     _window.level = NSStatusWindowLevel + 1;
     _window.hidesOnDeactivate = NO;
     _window.releasedWhenClosed = NO;
+    _window.sharingType = NSWindowSharingNone;
+    _window.restorable = NO;
     _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorCanJoinAllSpaces;
     _window.backgroundColor = NSColor.windowBackgroundColor;
     NSView *root = _window.contentView;
@@ -99,8 +101,11 @@
     [_window center];
     [_window orderFrontRegardless];
     __weak EEVision *weak = self;
-    _timer = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *timer) {
-        if (![weak current]) [weak click:nil];
+    _timer = [NSTimer timerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *timer) {
+        EEVision *preview = weak;
+        if (!preview || timer != preview->_timer) { [timer invalidate]; return; }
+        if (![preview current]) [preview click:nil];
     }];
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 @end
