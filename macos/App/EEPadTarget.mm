@@ -1,5 +1,8 @@
 #import "EEPadTarget.h"
 #import "EEVault.h"
+#import "EECapture.h"
+#import "EECompletion.h"
+#import "EEAddressTarget.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 
@@ -39,6 +42,34 @@ BOOL fits(CFRange range, CFIndex count) {
         range.length<=count-range.location;
 }
 BOOL equalRange(CFRange a, CFRange b) { return a.location==b.location && a.length==b.length; }
+BOOL ordinaryCaptureApp(NSString *bundle) {
+    if (!bundle.length || EEIsTerminal(bundle) || [EEAddressTarget browser:bundle]) return NO;
+    return [bundle rangeOfString:@"safari|chrome|chromium|firefox|torbrowser|brave|microsoftedge|browser|"
+        @"vivaldi|opera|librewolf|waterfox|orion|thebrowser|password|keychain|authenticator|bitwarden|keepass|"
+        @"remote.?desktop|screensharing|teamviewer|anydesk|parallels|vmware|virtualbox"
+        options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location==NSNotFound;
+}
+// Match the same top layer-zero window EECapture will use against the
+// accessibility window of the original field. Never fall through a sheet.
+BOOL sameWindowBounds(id window,pid_t pid) {
+    id origin=readAX(window,@"AXPosition"), size=readAX(window,@"AXSize");
+    CGRect ax={};
+    if (!origin || !size || CFGetTypeID((__bridge CFTypeRef)origin)!=AXValueGetTypeID() ||
+        CFGetTypeID((__bridge CFTypeRef)size)!=AXValueGetTypeID() ||
+        !AXValueGetValue((__bridge AXValueRef)origin,kAXValueTypeCGPoint,&ax.origin) ||
+        !AXValueGetValue((__bridge AXValueRef)size,kAXValueTypeCGSize,&ax.size)) return NO;
+    NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    for (NSDictionary *row in windows) {
+        if (![row[(__bridge NSString *)kCGWindowIsOnscreen] boolValue] ||
+            ![row[(__bridge NSString *)kCGWindowLayer] isEqual:@0]) continue;
+        NSDictionary *bounds=row[(__bridge NSString *)kCGWindowBounds];
+        CGRect cg={};
+        return [row[(__bridge NSString *)kCGWindowOwnerPID] intValue]==pid && bounds &&
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds,&cg) && CGRectEqualToRect(ax,cg);
+    }
+    return NO;
+}
 BOOL selection(id field, CFRange& range, CFIndex& count) {
     id value=readAX(field,@"AXSelectedTextRange");
     id length=readAX(field,@"AXNumberOfCharacters");
@@ -69,6 +100,7 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     CFRange _range;
     CFIndex _length;
     NSString *_selected;
+    BOOL (^_windowGuard)(void);
 }
 + (instancetype)fromShortcut:(NSRunningApplication *)origin {
     EEPadTarget *target=[self new];
@@ -109,6 +141,13 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     _replaced=_range.length;
     _reason=nil;
 }
+- (void)prepareCapture {
+    if (!EEVaultOffline() && NSThread.isMainThread && !_windowGuard && ordinaryCaptureApp(_bundle) &&
+        EEAllowedApp(_bundle) && eligible(_pid,_origin) && sameWindowBounds(_window,_pid)) {
+        BOOL (^guard)(void)=[EECapture windowGuard:_bundle];
+        if (guard && guard()) _windowGuard=guard.copy;
+    }
+}
 - (BOOL)focusOK {
     if (EEVaultOffline() || !AXIsProcessTrusted() || IsSecureEventInputEnabled() || !eligible(_pid,_origin) ||
         !owned(_window,_pid) || !owned(_field,_pid) || !same(_window,readAX(_app,@"AXFocusedWindow")) ||
@@ -136,6 +175,22 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     if (![self focusOK] || !selection(_field,range,count)) return NO;
     NSString *selected=range.length ? readAX(_field,@"AXSelectedText") : @"";
     return sameSelection(range,count,selected,_range,_length,_selected);
+}
+- (BOOL)canCapture {
+    return NSThread.isMainThread && !EEVaultOffline() && _windowGuard && !_origin.terminated &&
+        AXIsProcessTrusted() && !IsSecureEventInputEnabled() && EEAllowedApp(_bundle) && ordinaryCaptureApp(_bundle);
+}
+- (BOOL)activateCaptureOrigin {
+    return self.canCapture && [EECapture authorized] &&
+        [NSWorkspace.sharedWorkspace.frontmostApplication isEqual:NSRunningApplication.currentApplication] &&
+        [_origin activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+}
+- (BOOL)isCaptureOrigin {
+    return !EEVaultOffline() && _windowGuard && eligible(_pid,_origin);
+}
+- (BOOL)matchesCaptureOrigin {
+    return self.canCapture && [self isCaptureOrigin] && _windowGuard() &&
+        [self unchanged] && sameWindowBounds(_window,_pid);
 }
 - (BOOL)verified:(NSString *)text {
     CFRange range{};
@@ -186,6 +241,9 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
 
 BOOL EETestPadTarget(void) {
     if (!EEVaultOffline() || !NSThread.isMainThread) return NO;
+    if (!ordinaryCaptureApp(@"org.example.editor") || ordinaryCaptureApp(@"com.google.Chrome") ||
+        ordinaryCaptureApp(@"org.example.browser") || ordinaryCaptureApp(@"com.apple.Terminal") ||
+        ordinaryCaptureApp(@"org.example.passwords") || [EEPadTarget fromShortcut:nil].canCapture) return NO;
     if (!ordinary(@"AXTextArea",@"",YES,YES,NO) || ordinary(@"AXTextField",@"AXSecureTextField",YES,YES,NO) ||
         ordinary(@"AXTextField",@"验证码",YES,YES,NO) || ordinary(@"AXButton",@"",YES,YES,NO) ||
         ordinary(@"AXTextArea",@"",NO,YES,NO) || ordinary(@"AXTextField",@"",YES,NO,NO) ||

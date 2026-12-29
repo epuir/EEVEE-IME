@@ -1,8 +1,9 @@
 #import "EESheets.h"
-#import "EESheetsFormula.h"
+#import "EESheetsWorkbook.h"
 #import "EEModel.h"
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <cmath>
 
 namespace {
 using eesheets::Formula;
@@ -10,6 +11,18 @@ using eesheets::Range;
 enum Mode : NSInteger { Grid, Edit, Fill, Pixels };
 NSString *const codes=@".KROYGBPN";
 NSArray *glyphs() { return @[@"⬜",@"⬛",@"🟥",@"🟧",@"🟨",@"🟩",@"🟦",@"🟪",@"🟫"]; }
+NSColor *inkColor(NSUInteger index) {
+    static NSArray<NSColor *> *colors;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        NSMutableArray *values=[NSMutableArray array];
+        for (unsigned rgb:eesheets::xlsx::rgb)
+            [values addObject:[NSColor colorWithSRGBRed:(rgb>>16)/255.0 green:((rgb>>8)&255)/255.0
+                blue:(rgb&255)/255.0 alpha:1]];
+        colors=values.copy;
+    });
+    return index<colors.count ? colors[index] : NSColor.clearColor;
+}
 NSString *trim(NSString *s) { return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
 BOOL matches(NSString *s,NSString *pattern) {
     return s.length && [s rangeOfString:pattern options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
@@ -23,7 +36,7 @@ NSString *target(Range range,int height,int width) {
 }
 BOOL parseTarget(NSString *text,Range &range) {
     NSString *s=trim(text);
-    return s.length && s.length<=32 && s.UTF8String && Formula(s.UTF8String).address(range);
+    return s.length && s.length<=32 && !matches(s,@"[^A-Z0-9:$]") && s.UTF8String && Formula(s.UTF8String).address(range);
 }
 NSString *formula(NSString *raw,int dr,int dc) {
     if (raw.length>8192 || !raw.UTF8String) return nil;
@@ -41,17 +54,34 @@ NSString *literal(NSString *s) {
 BOOL restricted(NSString *raw) {
     return matches(raw,@"[\\p{Cf}\\p{Zl}\\p{Zp}\\x{0000}-\\x{0008}\\x{000B}-\\x{000C}\\x{000E}-\\x{001F}\\x{007F}-\\x{009F}]");
 }
-NSArray *pixels(NSString *line) {
+NSString *pixelValue(NSString *token) {
+    if (!token.length) return glyphs().firstObject;
+    NSString *p=[token stringByReplacingOccurrencesOfString:@"\ufe0f" withString:@""];
+    if (!p.length) return nil;
+    if ([p isEqual:@"W"]) p=@".";
+    if ([p isEqual:@"#"]) p=@"K";
+    NSUInteger index=p.length==1 ? [codes rangeOfString:p options:NSLiteralSearch].location : [glyphs() indexOfObject:p];
+    return index==NSNotFound ? nil : glyphs()[index];
+}
+NSArray *pixels(NSString *line,BOOL separated) {
     NSMutableArray *cells=[NSMutableArray array];
-    if (!line.length || line.length>256) return nil;
+    if (line.length>256) return nil;
+    if (separated) {
+        NSArray *values=[line componentsSeparatedByString:@"\t"];
+        if (values.count>64) return nil;
+        for (NSString *token in values) {
+            NSString *glyph=pixelValue(token);
+            if (!glyph) return nil;
+            [cells addObject:glyph];
+        }
+        return cells;
+    }
     for (NSUInteger i=0;i<line.length;) {
         NSRange r=[line rangeOfComposedCharacterSequenceAtIndex:i];
-        NSString *p=[[line substringWithRange:r] stringByReplacingOccurrencesOfString:@"\ufe0f" withString:@""];
+        NSString *glyph=pixelValue([line substringWithRange:r]);
         i=NSMaxRange(r);
-        if (!p.length || cells.count>=64) return nil;
-        NSUInteger index=p.length==1 ? [codes rangeOfString:p options:NSLiteralSearch].location : [glyphs() indexOfObject:p];
-        if (index==NSNotFound) return nil;
-        [cells addObject:glyphs()[index]];
+        if (!glyph || cells.count>=64) return nil;
+        [cells addObject:glyph];
     }
     return cells;
 }
@@ -76,8 +106,9 @@ NSDictionary *grid(NSString *raw,Range to,Mode mode,int expectedRows,int expecte
     if (lines.count>500) { *error=@"单次最多 500 行。"; return nil; }
     NSMutableArray *input=[NSMutableArray array];
     int w=0,h=(int)lines.count;
+    BOOL separated=mode==Pixels && [raw containsString:@"\t"];
     for (NSString *line in lines) {
-        NSArray *row=mode==Pixels ? pixels(line) : [line componentsSeparatedByString:@"\t"];
+        NSArray *row=mode==Pixels ? pixels(line,separated) : [line componentsSeparatedByString:@"\t"];
         if (!row.count || row.count>64 || (w && (int)row.count!=w)) {
             if (mode==Pixels) *error=@"像素码仅支持 .KROYGBPN 和对应方块，各行等宽且不超过 64 列。";
             return nil;
@@ -138,6 +169,23 @@ NSDictionary *grid(NSString *raw,Range to,Mode mode,int expectedRows,int expecte
         @"count":@(count),@"tsv":output.copy,@"pixel":@(mode==Pixels)};
 }
 
+NSData *workbookData(NSDictionary *plan,Range to,BOOL formulas) {
+    NSArray *rows=plan[@"rows"];
+    if (!rows.count || rows.count>500) return nil;
+    eesheets::xlsx::Cells cells;
+    for (NSArray *row in rows) {
+        if (!row.count || row.count>64) return nil;
+        cells.emplace_back();
+        for (NSString *value in row) {
+            NSData *encoded=[value dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+            if (!encoded) return nil;
+            cells.back().emplace_back(encoded.length ? (const char *)encoded.bytes : "",encoded.length);
+        }
+    }
+    auto output=eesheets::xlsx::workbook(cells,to,[plan[@"pixel"] boolValue],formulas);
+    return output.empty() ? nil : [NSData dataWithBytes:output.data() length:output.size()];
+}
+
 NSArray *plans(NSString *reply,Range to,Mode mode,int h,int w,NSInteger limit,NSString *__autoreleasing *error) {
     NSString *s=trim(reply);
     if ([s hasPrefix:@"\x60\x60\x60json\n"] && [s hasSuffix:@"\x60\x60\x60"] && s.length>11)
@@ -191,6 +239,36 @@ BOOL EESheetsRequested(NSString *prompt) {
     return matches(trim(prompt),@"\\A(?:表格|填充公式|像素表格|修改表格|编辑表格|公式[：:]|(?:Excel|WPS)(?:\\s|[：:]|表格))");
 }
 
+// Both previews use the workbook palette. Emoji rendering can vary by font.
+@interface EESheetSwatch : NSView
+@property NSUInteger paletteIndex;
+@end
+@implementation EESheetSwatch
+- (void)drawRect:(NSRect)dirty {
+    [inkColor(self.paletteIndex) setFill];
+    NSRectFill(self.bounds);
+}
+@end
+
+@interface EESheetArtwork : NSView
+@property(copy) NSArray<NSArray<NSString *> *> *pixels;
+@end
+@implementation EESheetArtwork
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    NSUInteger h=self.pixels.count,w=self.pixels.firstObject.count;
+    if (!h || !w) return;
+    CGFloat side=MAX(1.0,floor(MIN(NSWidth(self.bounds)/w,NSHeight(self.bounds)/h)));
+    CGFloat x=floor((NSWidth(self.bounds)-w*side)/2),y=floor((NSHeight(self.bounds)-h*side)/2);
+    [NSColor.controlBackgroundColor setFill];
+    NSRectFill(self.bounds);
+    for (NSUInteger r=0;r<h;++r) for (NSUInteger c=0;c<w;++c) {
+        [inkColor([glyphs() indexOfObject:self.pixels[r][c]]) setFill];
+        NSRectFill(NSMakeRect(x+c*side,y+r*side,side,side));
+    }
+}
+@end
+
 @interface EESheetPanel : NSObject <NSWindowDelegate,NSTableViewDataSource,NSTableViewDelegate>
 - (void)open:(NSString *)prompt;
 @end
@@ -201,7 +279,7 @@ BOOL EESheetsRequested(NSString *prompt) {
     NSTextField *_target, *_status, *_tip;
     NSTextView *_question, *_input, *_cell;
     NSTableView *_table;
-    NSButton *_copyCell, *_copyAll, *_save, *_generate, *_preview, *_move;
+    NSButton *_copyCell, *_copyAll, *_save, *_workbook, *_artwork, *_generate, *_preview, *_move;
     EEModel *_model;
     NSArray<NSDictionary *> *_options;
     NSDictionary *_active;
@@ -298,8 +376,9 @@ BOOL EESheetsRequested(NSString *prompt) {
     _copyCell=[self button:@"复制单元格" action:@selector(copyOne:) x:13 y:39 width:135];
     _copyAll=[self button:@"复制表格" action:@selector(copyGrid:) x:157 y:39 width:118];
     _save=[self button:@"导出 TSV…" action:@selector(exportGrid:) x:284 y:39 width:121];
-    [self label:@"粘贴前请核对预览坐标、公式与覆盖范围。" frame:NSMakeRect(430,45,414,21)];
-    NSTextField *foot=[self label:@"仅手动粘贴或导出。不会读取、写入或保存工作簿。粘贴到 Excel / WPS 或打开 TSV 时，表格软件可能计算公式。"
+    _workbook=[self button:@"另存为 XLSX…" action:@selector(exportGrid:) x:414 y:39 width:147];
+    _artwork=[self button:@"预览整幅像素画" action:@selector(showArtwork:) x:570 y:39 width:154];
+    NSTextField *foot=[self label:@"仅另存新文件，不读取或覆盖已有工作簿。粘贴或打开 TSV 前请核对公式与范围。XLSX 默认把公式作为文字保存。"
         frame:NSMakeRect(18,11,830,21)];
     foot.textColor=NSColor.secondaryLabelColor;
 }
@@ -308,22 +387,27 @@ BOOL EESheetsRequested(NSString *prompt) {
     _status.toolTip=s;
 }
 - (void)display:(NSDictionary *)plan {
-    _active=plan;
+    // Do not let a late table refresh address a column of the previous plan.
+    _active=nil;
     _cell.string=@"";
     _selected=nil;
     _copyCell.enabled=NO;
-    _save.enabled=_copyAll.enabled=plan!=nil;
+    _save.enabled=_workbook.enabled=_copyAll.enabled=plan!=nil;
     _move.enabled=plan && _prepared!=Edit;
     _choice.enabled=_options.count>1;
     for (NSTableColumn *col in _table.tableColumns.copy) [_table removeTableColumn:col];
     BOOL art=[plan[@"pixel"] boolValue];
-    _table.rowHeight=art ? 23 : 25;
+    _active=plan;
+    _artwork.hidden=!art;
+    _table.intercellSpacing=art ? NSZeroSize : NSMakeSize(3,2);
+    _table.gridStyleMask=art ? NSTableViewGridNone : NSTableViewSolidHorizontalGridLineMask|NSTableViewSolidVerticalGridLineMask;
+    _table.rowHeight=art ? 24 : 25;
     int cols=[plan[@"width"] intValue];
     for (int i=-1;i<cols && plan;++i) {
         NSTableColumn *column=[[NSTableColumn alloc] initWithIdentifier:@(i).stringValue];
         column.title=i<0 ? @"行" : nameOf(_placed.col+i);
         column.minWidth=24;
-        column.width=i<0 ? 65 : art ? 26 : 140;
+        column.width=i<0 ? 65 : art ? 24 : 140;
         [_table addTableColumn:column];
     }
     [_table reloadData];
@@ -385,6 +469,19 @@ BOOL EESheetsRequested(NSString *prompt) {
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)view { return [_active[@"rows"] count]; }
 - (NSView *)tableView:(NSTableView *)view viewForTableColumn:(NSTableColumn *)col row:(NSInteger)i {
     NSInteger j=[col.identifier integerValue];
+    if (!_active || i<0 || i>=[_active[@"height"] integerValue] || j>=[_active[@"width"] integerValue]) return nil;
+    if (j>=0 && [_active[@"pixel"] boolValue]) {
+        EESheetSwatch *swatch=[view makeViewWithIdentifier:@"pixel" owner:self];
+        if (!swatch) {
+            swatch=[[EESheetSwatch alloc] initWithFrame:NSMakeRect(0,0,24,24)];
+            swatch.identifier=@"pixel";
+        }
+        NSString *glyph=_active[@"rows"][i][j];
+        swatch.paletteIndex=[glyphs() indexOfObject:glyph];
+        swatch.needsDisplay=YES;
+        [swatch setAccessibilityLabel:glyph];
+        return swatch;
+    }
     NSTextField *label=[view makeViewWithIdentifier:@"cell" owner:self];
     if (!label) {
         label=[NSTextField labelWithString:@""];
@@ -392,8 +489,7 @@ BOOL EESheetsRequested(NSString *prompt) {
         label.lineBreakMode=NSLineBreakByTruncatingTail;
         label.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
     }
-    BOOL art=[_active[@"pixel"] boolValue];
-    label.alignment=j<0 ? NSTextAlignmentRight : art ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+    label.alignment=j<0 ? NSTextAlignmentRight : NSTextAlignmentLeft;
     label.stringValue=j<0 ? @(_placed.row+i).stringValue : _active[@"rows"][i][j];
     label.textColor=j<0 ? NSColor.secondaryLabelColor :
         [label.stringValue hasPrefix:@"="] ? NSColor.systemBlueColor : NSColor.labelColor;
@@ -524,18 +620,69 @@ BOOL EESheetsRequested(NSString *prompt) {
 }
 - (void)copyOne:(id)sender { [self copyText:_selected]; }
 - (void)copyGrid:(id)sender { [self copyText:_active[@"tsv"]]; }
+- (void)showArtwork:(id)sender {
+    if (![_active[@"pixel"] boolValue]) return;
+    NSAlert *preview=[NSAlert new];
+    preview.messageText=[NSString stringWithFormat:@"像素画 · %@ × %@",_active[@"width"],_active[@"height"]];
+    preview.informativeText=@"另存为 XLSX 可保留单元格底色和方格尺寸。复制和 TSV 仅保留彩色方块字符。";
+    CGFloat h=MAX(320.0,MIN(500.0,[_active[@"height"] doubleValue]*15.0));
+    EESheetArtwork *art=[[EESheetArtwork alloc] initWithFrame:NSMakeRect(0,0,500,h)];
+    art.pixels=_active[@"rows"];
+    preview.accessoryView=art;
+    preview.window.sharingType=NSWindowSharingNone;
+    [preview addButtonWithTitle:@"关闭"];
+    [preview runModal];
+}
 - (void)exportGrid:(id)sender {
     if (![self currentRange]) return;
+    NSDictionary *plan=_active;
+    BOOL xlsx=sender==_workbook, formulas=NO;
+    if ([plan[@"count"] integerValue]) {
+        NSAlert *check=[NSAlert new];
+        check.messageText=[NSString stringWithFormat:@"范围 %@ 包含 %@ 条公式",plan[@"range"],plan[@"count"]];
+        if (xlsx) {
+            check.informativeText=@"默认将公式另存为文字。选择「保留公式」后，Excel 或 WPS 打开文件时可能计算公式。仅允许预览中已校验的本表公式。";
+            [check addButtonWithTitle:@"存为文字"];
+            [check addButtonWithTitle:@"取消"];
+            [check addButtonWithTitle:@"保留公式"];
+        } else {
+            check.informativeText=@"TSV 保留公式原文，打开时表格软件可能自动计算。若只需要文字，请改用 XLSX 的「存为文字」。";
+            [check addButtonWithTitle:@"取消"];
+            [check addButtonWithTitle:@"继续导出 TSV"];
+        }
+        NSInteger response=[check runModal];
+        if (xlsx) {
+            if (response!=NSAlertFirstButtonReturn && response!=NSAlertThirdButtonReturn) return;
+            formulas=response==NSAlertThirdButtonReturn;
+        } else if (response!=NSAlertSecondButtonReturn) return;
+    }
+    if (_active!=plan || ![self currentRange]) return;
+    NSString *suffix=xlsx ? @"xlsx" : @"tsv";
+    UTType *type=xlsx ? [UTType typeWithFilenameExtension:suffix] : UTTypeTabSeparatedText;
+    if (!type) { [self status:@"系统未识别该文件类型。"]; return; }
     NSSavePanel *panel=[NSSavePanel savePanel];
-    panel.allowedContentTypes=@[UTTypeTabSeparatedText];
-    panel.nameFieldStringValue=@"EEVEE.tsv";
-    if ([panel runModal]!=NSModalResponseOK || !panel.URL.isFileURL ||
-        ![panel.URL.pathExtension.lowercaseString isEqual:@"tsv"] || ![self currentRange]) return;
-    // The system save panel handles overwrite confirmation. No workbook
-    // automation or application launch is involved.
-    NSString *text=[@"\ufeff" stringByAppendingString:_active[@"tsv"]];
-    BOOL saved=[text writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:nullptr];
-    [self status:saved ? @"已导出 UTF-8 TSV。打开时请检查公式和分隔符。" : @"未能保存 TSV。"];
+    panel.allowedContentTypes=@[type];
+    panel.nameFieldStringValue=[@"EEVEE" stringByAppendingPathExtension:suffix];
+    panel.message=@"请填写新文件名。只导出当前预览，不会覆盖现有文件。";
+    if ([panel runModal]!=NSModalResponseOK || _active!=plan || ![self currentRange]) return;
+    NSURL *destination=panel.URL;
+    if (!destination.isFileURL || ![destination.pathExtension.lowercaseString isEqual:suffix]) {
+        [self status:@"请选择正确扩展名的本地文件。"]; return;
+    }
+    NSData *data=xlsx ? workbookData(plan,_placed,formulas) :
+        [[@"\ufeff" stringByAppendingString:plan[@"tsv"]] dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data.length) { [self status:@"未能验证并生成文件。请检查公式、文字和坐标。"]; return; }
+    // Keep the no-replace guarantee even if another file appears after the
+    // save panel closes. Do not open or parse the destination workbook.
+    NSError *error=nil;
+    if (![data writeToURL:destination options:NSDataWritingWithoutOverwriting error:&error]) {
+        [self status:error.code==NSFileWriteFileExistsError ? @"文件名已占用，请另起文件名。未覆盖原文件。" :
+            @"未能写入新文件，请检查目录权限与可用空间。"];
+        return;
+    }
+    [self status:xlsx ? ([_active[@"pixel"] boolValue] ? @"已导出单工作表 XLSX，保留方格和底色。" :
+        formulas ? @"已另存为 XLSX，公式由表格软件计算。" : @"已另存为 XLSX，公式仅保留文字。") :
+        @"已另存为 UTF-8 TSV。打开时请检查公式和分隔符。"];
 }
 @end
 
@@ -547,7 +694,7 @@ void EEOpenSheets(NSString *prompt) {
 }
 
 BOOL EETestSheets(void) {
-    if (!eesheets::testFormulas() || !EESheetsRequested(@"Excel：创建表格") ||
+    if (!eesheets::testFormulas() || !eesheets::xlsx::testWorkbook() || !EESheetsRequested(@"Excel：创建表格") ||
         EESheetsRequested(@"帮我解释这个表格") || chosenMode(@"用 24 行 24 列画一只橘猫")!=Pixels ||
         ![literal(@"填充公式 =B2*$C$1") isEqual:@"=B2*$C$1"] || defaultCount(@"五种公式",Fill)!=5) return NO;
     Range range;
@@ -572,6 +719,12 @@ BOOL EETestSheets(void) {
     NSDictionary *art=grid(@".K.\nROY\nGBN",range,Pixels,0,0,0,0,&error);
     if (![art[@"rows"][1][1] isEqual:@"🟧"] || ![art[@"tsv"] containsString:@"⬜\t⬛\t⬜\r\n"] ||
         grid(@"...\n...",range,Pixels,0,0,0,0,&error) || grid(@"KK\nK=",range,Pixels,0,0,0,0,&error)) return NO;
+    NSDictionary *pasted=grid(art[@"tsv"],range,Pixels,0,0,0,0,&error);
+    if (![pasted[@"rows"] isEqual:art[@"rows"]] || !workbookData(art,range,NO).length ||
+        !workbookData(moved,range,YES).length || !workbookData(moved,range,NO).length ||
+        workbookData(@{@"rows":@[@[@"=WEBSERVICE(A1)"]]},range,YES)) return NO;
+    for (NSUInteger i=0;i<glyphs().count;++i)
+        if (eesheets::xlsx::pixel([glyphs()[i] UTF8String])!=(int)i) return NO;
     NSArray *options=plans(@"{\"plans\":[\"=SUM(A1:A2)\",\"=SUM(A1:A2)\",\"=CALL(A1)\",\"=A1*2\"]}",
         range,Fill,0,0,5,&error);
     return options.count==2 && !plans(@"{}",range,Grid,0,0,5,&error).count;

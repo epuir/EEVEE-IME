@@ -1,6 +1,7 @@
 #import "EEAddress.h"
 #import "EEAddressSearch.h"
 #import "EEAddressTarget.h"
+#import "EEPublicLookup.h"
 #import "EECompletion.h"
 #import "EEModel.h"
 #import "EESites.h"
@@ -225,6 +226,8 @@ static EEAddressSession *active;
     if (_stage==Stage::Blocked || _stage==Stage::Working) {
         [self label:_message ?: @"未能确认地址栏，已停止。" rect:NSMakeRect(20,265,w-40,75) heading:YES];
         if (_rows.count) [self button:@"返回原列表" rect:NSMakeRect(16,12,122,31) action:@selector(back:)];
+        if (_stage==Stage::Blocked && _target.ordinary && [_target valid] && EEAddress::safe(_request))
+            [self button:@"补充关键词…" rect:NSMakeRect(w-200,12,180,31) action:@selector(refine:)];
         return;
     }
     BOOL index = _stage==Stage::Index;
@@ -236,10 +239,20 @@ static EEAddressSession *active;
     [self preview:index ? _query : _stage==Stage::Plan ? _request : EEAddress::menu(_query,_results)];
     [self label:@"核对内容后点击确认。Esc 取消本次操作，未确认不会发送。" rect:NSMakeRect(19,48,w-38,30) heading:NO];
     if (_rows.count) [self button:@"返回原列表" rect:NSMakeRect(16,12,122,31) action:@selector(back:)];
+    if (_stage==Stage::Rank && _results.count)
+        [self button:@"直接看本批结果" rect:NSMakeRect(w-354,12,164,31) action:@selector(rawResults:)];
+    else if (_target.ordinary)
+        [self button:@"改词搜索…" rect:NSMakeRect(w-354,12,164,31) action:@selector(refine:)];
     NSString *action = index ? @"同意并搜索必应" : _stage==Stage::Plan ? @"同意提取关键词" : @"同意按编号筛选";
     [self button:action rect:NSMakeRect(w-180,12,164,31) action:@selector(send:)];
 }
 - (void)close:(id)sender { [self finish:nil notify:YES]; }
+- (void)refine:(id)sender {
+    if (![self valid] || ![_target valid] || !_target.ordinary || !EEAddress::safe(_request)) return;
+    NSString *term=_query ?: _request;
+    [self close:nil];
+    dispatch_async(dispatch_get_main_queue(),^{ EEOpenPublicLookup(term); });
+}
 - (void)back:(id)sender {
     [self stop];
     if (!_rows.count || ![self valid]) { [self close:nil]; return; }
@@ -267,6 +280,12 @@ static EEAddressSession *active;
     _message = nil;
     _stage = Stage::List;
     [self render];
+}
+- (void)rawResults:(id)sender {
+    if (_stage!=Stage::Rank || !_results.count || ![self valid]) return;
+    NSArray *rows=_results;
+    [self stop];
+    [self showRanked:rows];
 }
 - (void)send:(id)sender {
     if (![self valid] || EEVaultOffline()) { [self close:nil]; return; }

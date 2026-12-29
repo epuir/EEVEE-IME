@@ -109,6 +109,8 @@ NSArray *learned(NSArray *old, NSString *name, NSString *url) {
 BOOL safe(NSString *query) {
     return [query isKindOfClass:NSString.class] && clean(query).length && query.length<=600 &&
         !matches(query,@"[\\p{C}@＝=]|https?[:：]|www\\.|密码|口令|令牌|验证码|私钥|密钥|账号|内部资料|"
+                        @"(?:不(?:要|许|必|用|想|可)?|别|禁止|取消|避免|关闭|无需)\\s*(?:再|进行)?\\s*(?:联网|上网|搜|查网)|"
+                        @"本地回答|仅本地|只用本地|离线|\\b(?:offline|no (?:web|search|browsing)|do not (?:search|browse))\\b|"
                         @"\\b(?:password|passwd|token|cookie|bearer|secret|api[ _-]?key)\\b|"
                         @"[a-z0-9_-]{28,}|[0-9]{7,}|(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
 }
@@ -200,7 +202,8 @@ BOOL testSearch(void) {
     if (rows.count!=2 || readIndex(fixture,302).count ||
         readIndex([[@"<!DOCTYPE rss>" stringByAppendingString:text] dataUsingEncoding:NSUTF8StringEncoding],200).count ||
         ![keywords(@"{\"keywords\":\"旅行 路线\"}") isEqual:@"旅行 路线"] || keywords(@"{\"keywords\":\"https://example.org\"}") ||
-        safe(@"abc@example.org") || safe(@"密码") || ![indexURL(@"C++ 入门",1).absoluteString containsString:@"C%2B%2B"] ||
+        safe(@"abc@example.org") || safe(@"密码") || safe(@"这是官网吗？不要联网") || safe(@"别搜网页") ||
+        ![indexURL(@"C++ 入门",1).absoluteString containsString:@"C%2B%2B"] ||
         ![menu(@"旅行",rows) containsString:@"资料"] || [menu(@"旅行",rows) containsString:@"guide"] ||
         ![ranked(@"{\"ids\":[2,2,99,true,1.25,0]}",rows) isEqual:@[rows[1]]] ||
         ranked(@"{\"ids\":[1],\"url\":\"https://example.net/\"}",rows).count ||

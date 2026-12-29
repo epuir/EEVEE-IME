@@ -8,6 +8,12 @@
 @property(readonly) NSUInteger replaced;
 + (void)requestPermission;
 - (BOOL)matchesSelection:(NSRange)range;
+// An eligible shortcut binding records only the window identity, not pixels.
+@property(readonly) BOOL canCapture;
+- (void)prepareCapture;
+- (BOOL)activateCaptureOrigin;
+- (BOOL)isCaptureOrigin;
+- (BOOL)matchesCaptureOrigin;
 - (void)write:(NSString *)text valid:(BOOL (^)(void))valid completion:(void (^)(BOOL success, NSString *message))done;
 @end
 BOOL EETestPadTarget(void);

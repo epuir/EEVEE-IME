@@ -6,6 +6,7 @@
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
 #import "EEAddress.h"
+#import "EEPublicLookup.h"
 #import "EEAddressRecent.h"
 #import "EEAttachments.h"
 #import "EEDraftFrame.h"
@@ -415,12 +416,15 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestProjects());
     VERIFY(EETestSites());
     VERIFY(EETestAddress());
+    VERIFY(EETestPublicLookup());
     VERIFY(EETestRecentPages());
     VERIFY(EETestAttachments());
     VERIFY(EETestDraftFrame() && EETestProfiles());
     VERIFY(EETestTextEdit());
     VERIFY(EETestSheets());
     VERIFY(EETestScripts());
+    VERIFY(EEScriptCommand(@" /Blender 本机检查\nprint(1)") && EEScriptCommand(@"/cocos：本机检查") &&
+           !EEScriptCommand(@"/blender-extra") && !EEScriptCommand(@"说明 /cocos 的用法"));
     VERIFY(EETestContinuity());
     VERIFY(EETestAnswerWindow());
     VERIFY(EEEffectTerms(@"终端任务 窗沿接雨") && EEEffectTerms(@"屏幕双人舞") && EEEffectTerms(@"屏幕扫雪"));

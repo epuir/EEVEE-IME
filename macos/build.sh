@@ -49,8 +49,8 @@ codesign --verify --strict --all-architectures "$app"
 
 version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
 zip="EEVEE-$version-macOS-universal.zip"
-cp macos/install.sh macos/verify.sh "$work/dist/"
-chmod 755 "$work/dist/install.sh" "$work/dist/verify.sh"
+cp macos/{install,verify,manage}.sh "$work/dist/"
+chmod 755 "$work/dist/"{install,verify,manage}.sh
 cp macos/README.md "$work/dist/README.md"
 cp macos/PARITY.md LICENSE.md "$work/dist/"
 ditto -c -k --norsrc "$work/dist" "$work/$zip"

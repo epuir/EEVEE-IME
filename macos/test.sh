@@ -14,6 +14,8 @@ package="$work/EEVEE preview"
 ditto -x -k "outputs/macos/EEVEE-$version-macOS-universal.zip" "$package"
 test -x "$package/install.sh"
 test -x "$package/verify.sh"
+test -x "$package/manage.sh"
+bash -n "$package/manage.sh"
 bash -n "$package/verify.sh"
 test -s "$package/README.md"
 app="$package/EEVEE.app"
@@ -82,12 +84,37 @@ HOME="$test_home" bash "$package/install.sh" --no-activate
 codesign --verify --strict "$test_home/Library/Input Methods/EEVEE.app"
 codesign --verify --strict "$test_home/Library/Application Support/EEVEE/Backups/"*/EEVEE.app
 
+# Check rollback from a known backup, requiring explicit consent. Keep the
+# user's mock workspace intact, even after removing and restoring the app.
+manage() { HOME="$test_home" bash "$package/manage.sh" "$@"; }
+sentinel="$test_home/Library/Application Support/EEVEE/keep"
+touch "$sentinel"
+first=$(manage list | awk 'NR==1 {print $1}')
+test -n "$first"
+if manage remove || manage restore "$first" || manage restore ../outside --confirm; then
+    echo "管理脚本意外接受了未确认的请求或越界路径。" >&2
+    exit 1
+fi
+test -x "$test_home/Library/Input Methods/EEVEE.app/Contents/MacOS/EEVEE"
+manage restore "$first" --confirm
+test "$(manage list | wc -l)" -eq 2
+manage remove --confirm
+test ! -e "$test_home/Library/Input Methods/EEVEE.app"
+manage restore "$first" --confirm
+test -f "$sentinel"
+codesign --verify --strict --all-architectures "$test_home/Library/Input Methods/EEVEE.app"
+
 # A similarly named directory must never be replaced on installation.
 occupied="$work/other user/Library/Input Methods/EEVEE.app"
 mkdir -p "$occupied"
 touch "$occupied/keep"
 if HOME="$work/other user" bash "$package/install.sh" --no-activate 2>"$work/expected-error"; then
     echo "安装程序覆盖了同名目录。" >&2
+    exit 1
+fi
+test -f "$occupied/keep"
+if HOME="$work/other user" bash "$package/manage.sh" remove --confirm 2>"$work/expected-error"; then
+    echo "管理脚本移出了同名目录。" >&2
     exit 1
 fi
 test -f "$occupied/keep"

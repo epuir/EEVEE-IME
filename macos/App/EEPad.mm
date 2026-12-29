@@ -1,5 +1,8 @@
 #import "EEPad.h"
+#import "EEScript.h"
 #import "EEPadCommand.h"
+#import "EEPadCapture.h"
+#import "EECapture.h"
 #import "EEPadTarget.h"
 #import "EEPaging.h"
 #import "EEVault.h"
@@ -43,6 +46,7 @@ static EEPadTarget *pendingTarget;
 void EEPadBindFocusedTarget(NSRunningApplication *origin) {
     if (!NSThread.isMainThread || EEVaultOffline()) return;
     EEPadTarget *target=[EEPadTarget fromShortcut:origin];
+    [target prepareCapture];
     pendingTarget=target;
     dispatch_async(dispatch_get_main_queue(),^{ if (pendingTarget==target) pendingTarget=nil; });
 }
@@ -149,6 +153,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     NSMutableArray<NSArray *> *_confirmed;
     NSUInteger _profile;
     EEPadTarget *_target;
+    EEPadCapture *_shot;
+    NSButton *_shotButton;
     BOOL _returning, _command, _asking;
     NSButton *_fill, *_openCommand, *_back, *_submit, *_accept;
     NSButton *_follow, *_undoTurn, *_newCommand, *_roman;
@@ -228,6 +234,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _undoTurn=button(@"上一轮",@selector(undoTurn:));
     _newCommand=button(@"新指令",@selector(newCommand:));
     _submit=button(@"生成  >",@selector(ask:));
+    _shotButton=button(@"原窗截图…",@selector(ask:));
     _accept=button(@"选用到输出",@selector(accept:));
     _promptBox=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,33,frame.size.width,66)];
     _prompt=(EEPadPrompt *)editor(_promptBox,NO,YES);
@@ -248,7 +255,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _effort.toolTip=@"只用于下一次指令。高档位可能增加等待时间和费用，不影响拼音补全或全局设置。";
     [self addSubview:_effort];
     _commandViews=@[_commandLabel,_commandStatus,_back,_submit,_accept,_promptBox,_previewBox,_picker,
-        _follow,_undoTurn,_newCommand,_roman,_effort];
+        _follow,_undoTurn,_newCommand,_roman,_effort,_shotButton];
     for (NSView *view in _commandViews) view.hidden=YES;
     _outputLabel = label(@"输出    可在这里直接编辑", NO);
     _copy = button(@"复制全文", @selector(copyOutput:));
@@ -300,7 +307,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _accept.frame = NSMakeRect(w-108,101,108,32);
     _previewBox.frame = NSMakeRect(0,138,w,97);
     _preview.minSize = _previewBox.contentSize;
-    _commandStatus.frame = NSMakeRect(0,241,w,22);
+    _commandStatus.frame = NSMakeRect(0,241,w-108,22);
+    _shotButton.frame = NSMakeRect(w-106,235,106,30);
     _outputLabel.frame = NSMakeRect(0,279,w-303,20);
     _fill.frame = NSMakeRect(w-295,272,115,32);
     _copy.frame = NSMakeRect(w-178,272,102,32);
@@ -351,7 +359,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _commandLabel.toolTip = _commandLabel.stringValue;
     _effort.enabled = !_asking && _effort.numberOfItems>1;
     _commandStatus.toolTip = _commandStatus.stringValue;
-    _submit.title = _asking ? @"取消生成" : @"生成  >";
+    _submit.title = _asking ? @"取消生成" : @"文字  >";
+    _shotButton.enabled = _command && !_asking && (_target.canCapture || _target.needsPermission);
+    _shotButton.toolTip = _shotButton.enabled ? [NSString stringWithFormat:@"%@  仅这次截图，先核对原窗口和接收方，再裁剪确认。",EEShortcutLabel(EEShortcutVision)] :
+        @"请从普通应用的可编辑文本框按面板快捷键。浏览器、终端、隐私窗口和无法复核的目标不截图。";
     _roman.state = _localInput ? NSControlStateValueOn : NSControlStateValueOff;
     _roman.enabled = !_asking;
     _undoTurn.enabled = _history.count && !_asking;
@@ -369,10 +380,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _preview.string=@"";
     [_picker removeAllItems];
     [_picker addItemWithTitle:@"候选预览"];
-    _commandStatus.stringValue=@"输入要求或粘贴 <指令>，按 > 或 Control + 回车发送。";
+    _commandStatus.stringValue=@"按 > 或 Control + 回车只发文字。附图请点「原窗截图」。";
 }
 - (void)cancelRequests {
     ++_generation;
+    [_shot close];
+    _shot=nil;
     [_paging cancel];
     [_timer invalidate];
     _timer = nil;
@@ -381,6 +394,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _asking = NO;
 }
 - (void)suspend:(NSNotification *)note {
+    // The reviewed capture intentionally foregrounds the original window.
+    // Its session independently rejects every unrelated activation.
+    if (_shot.active && ([note.name isEqual:NSWindowDidResignKeyNotification] ||
+        [note.name isEqual:NSApplicationDidResignActiveNotification])) return;
     BOOL pending=_asking;
     [self cancelRequests];
     [_visited removeAllObjects];
@@ -575,6 +592,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     BOOL enter=code==kVK_Return || code==kVK_ANSI_KeypadEnter;
     NSUInteger flags=event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
         NSEventModifierFlagOption | NSEventModifierFlagShift);
+    if (EEShortcutMatches(EEShortcutVision,event)) {
+        if (!event.isARepeat && !_asking) [self ask:_shotButton];
+        return YES;
+    }
     if (code==kVK_Escape) {
         if (_reading.length || _asking) [self stop:nil];
         else if (_history.count) [self undoTurn:nil];
@@ -694,15 +715,59 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [review addButtonWithTitle:@"发送追问"];
     return [review runModal]==NSAlertSecondButtonReturn;
 }
+- (BOOL)confirmShot:(NSString *)request target:(EEPadTarget *)target {
+    if (EEVaultOffline()) return NO;
+    if (!target.canCapture && !target.needsPermission) return NO;
+    NSAlert *alert=[NSAlert new];
+    alert.window.sharingType=NSWindowSharingNone;
+    if (target.needsPermission || ![EECapture authorized]) {
+        alert.messageText=target.needsPermission ? @"需要辅助功能权限核对原输入框" : @"需要录屏权限截取指定窗口";
+        alert.informativeText=@"这一步只请求权限，不会截图或发送。授权后，请在原输入框重新按面板快捷键。";
+        [alert addButtonWithTitle:@"取消"];
+        [alert addButtonWithTitle:@"请求权限"];
+        if ([alert runModal]==NSAlertSecondButtonReturn) {
+            if (target.needsPermission) [EEPadTarget requestPermission];
+            else [EECapture requestAccess];
+        }
+        return NO;
+    }
+    alert.messageText=[NSString stringWithFormat:@"切回「%@」并截取原窗口一次？",target.name];
+    NSString *service=EEModel.deepSeekWriting ?
+        [NSString stringWithFormat:@"DeepSeek Flash 和 Pro。Flash 收到图片和指令，Pro 收到识别笔记和指令，分两次计费。"
+            @"改选「仅发文字」时只发送给 %@",EEProviderLabel()] : EEProviderLabel();
+    alert.informativeText=[NSString stringWithFormat:@"仅截唤起面板的一个窗口，可能含标题、侧栏和对话等敏感信息。"
+        @"先在本机预览，可裁剪或取消。再次确认才会发送下方文字与选中的图片。\n\n"
+        @"接收方为 %@。生成期间请保持原窗口和输入位置不变。",service];
+    NSScrollView *box=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,456,140)];
+    NSTextView *view=editor(box,NO);
+    view.editable=NO;
+    view.string=request;
+    alert.accessoryView=box;
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"切回并预览"];
+    return [alert runModal]==NSAlertSecondButtonReturn;
+}
 - (void)ask:(id)sender {
     if (!_command || ![self ready] || _returning || _prompt.hasMarkedText) return;
     if (_asking) {
         if (sender==_submit) [self stop:nil];
         return;
     }
+    BOOL picture=sender==_shotButton;
+    EEPadTarget *target=picture ? _target : nil;
+    if (picture && !target.canCapture && !target.needsPermission) {
+        _commandStatus.stringValue=@"无法核对安全的原输入框，请从普通文本框用面板快捷键打开。";
+        [self render];
+        return;
+    }
     if (_reading.length) [self commitReading:NO];
     NSString *raw=_prompt.string.copy;
     NSString *text=EEPadQuestion(raw);
+    if (EEScriptCommand(text)) {
+        _commandStatus.stringValue=@"脚本指令请在普通编辑器中用 <…> 提交，面板未发送。";
+        [self render];
+        return;
+    }
     if (!text.length || text.length>8000) {
         _commandStatus.stringValue=@"请输入 1 至 8,000 字指令。";
         [self render];
@@ -720,27 +785,43 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         [self render];
         return;
     }
-    if (_history.count && (![self confirmFollow:request] || ![self ready] || !_command ||
-        ![_prompt.string isEqual:raw] || ![recipient isEqual:EERecipient()] ||
-        ![request isEqual:EEPadFollowPrompt(_history,text,recipient)])) return;
-    [self stop:nil];
+    if (picture) {
+        if (![self confirmShot:request target:target] || _target!=target || !target.canCapture) return;
+    } else if (_history.count && ![self confirmFollow:request]) return;
+    if (![self ready] || !_command || ![_prompt.string isEqual:raw] || ![recipient isEqual:EERecipient()] ||
+        ![request isEqual:EEPadFollowPrompt(_history,text,recipient)]) return;
+    if (picture) {
+        [self cancelRequests];
+        _shot=[EEPadCapture new];
+    } else [self stop:nil];
     NSUInteger ticket=_generation;
     _asking=YES;
-    _commandStatus.stringValue=@"正在生成候选，按 Esc 取消并保留草稿。";
+    _commandStatus.stringValue=picture ? @"正在切回原窗口，仅确认后才发送。" : @"正在生成候选，按 Esc 取消并保留草稿。";
     [self render];
     __weak EEPad *weak=self;
-    BOOL (^valid)(void)=^BOOL{
+    __weak EEPadCapture *session=_shot;
+    BOOL (^attached)(void)=^BOOL{
         EEPad *pad=weak;
-        return pad && [pad ready] && pad->_command && pad->_asking && pad->_generation==ticket &&
+        return pad && pad->_command && pad->_asking && pad->_generation==ticket &&
+            (!picture || (session && pad->_shot==session && pad->_target==target && pad.window.isVisible &&
+                !pad.isHiddenOrHasHiddenAncestor && !pad.window.isMiniaturized)) &&
             [pad->_prompt.string isEqual:raw] && [recipient isEqual:EERecipient()];
     };
+    BOOL (^valid)(void)=^BOOL{ return attached() && (picture ? [session current] : [weak ready]); };
     NSInteger level=_effort.indexOfSelectedItem;
-    [_effort selectItemAtIndex:0];
-    _model.instructionThinkingOverride = level>0 && [_effortIdentity isEqual:recipient] ? @(level-1) : nil;
-    [_model answer:request application:@"" jpeg:nil valid:valid completion:^(NSArray<NSString *> *choices, NSString *message) {
+    void (^result)(NSArray<NSString *> *,NSString *)=^(NSArray<NSString *> *choices, NSString *message) {
         EEPad *pad=weak;
         if (!pad || pad->_generation!=ticket) return;
-        if (!valid()) { [pad stop:nil]; return; }
+        if (!valid()) {
+            if (picture) [pad suspend:nil];
+            else [pad stop:nil];
+            return;
+        }
+        if (picture) {
+            [session returnToPanel];
+            pad->_shot=nil;
+            [pad resetCommand];
+        }
         pad->_asking=NO;
         NSMutableOrderedSet *items=[NSMutableOrderedSet orderedSet];
         for (NSString *s in choices)
@@ -753,6 +834,26 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         }
         pad->_answerRecipient=recipient;
         [pad listAnswers:0];
+    };
+    void (^submit)(NSArray<NSData *> *)=^(NSArray<NSData *> *images) {
+        EEPad *pad=weak;
+        if (!pad || !valid()) return;
+        [pad->_effort selectItemAtIndex:0];
+        pad->_model.instructionThinkingOverride = level>0 && [pad->_effortIdentity isEqual:recipient] ? @(level-1) : nil;
+        if (images.count) [pad->_model answer:request application:@"" images:images valid:valid completion:result];
+        else [pad->_model answer:request application:@"" jpeg:nil valid:valid completion:result];
+    };
+    if (!picture) { submit(@[]); return; }
+    [_shot begin:target prompt:request valid:attached ready:submit failed:^(NSString *message) {
+        EEPad *pad=weak;
+        if (!pad || pad->_generation!=ticket || pad->_shot!=session) return;
+        [pad cancelRequests];
+        pad->_target=nil;
+        pad->_confirmed=nil;
+        pad->_detached=YES;
+        if (pad->_output.string.length) pad->_suppressContext=YES;
+        pad->_commandStatus.stringValue=message;
+        [pad render];
     }];
 }
 - (BOOL)textView:(NSTextView *)text shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)s {
@@ -892,7 +993,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (_command && [self ready] && self.window.firstResponder==_prompt &&
-        (EEShortcutMatches(EEShortcutPadMode,event) || (event.keyCode==kVK_Return &&
+        (EEShortcutMatches(EEShortcutPadMode,event) || EEShortcutMatches(EEShortcutVision,event) || (event.keyCode==kVK_Return &&
         (event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl)))))
         return [self commandKey:event];
     if ([self ready] && (EEShortcutMatches(EEShortcutComplete,event) || EEShortcutMatches(EEShortcutPadMode,event))
@@ -977,6 +1078,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     }];
 }
 - (void)dealloc {
+    [_shot close];
     [_timer invalidate];
     [_paging cancel];
     [_model cancel];
@@ -1126,6 +1228,17 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     // explicit acceptance inserts the selected answer, never a late reply.
     key(@"<",kVK_ANSI_Comma,NSEventModifierFlagShift);
     PAD_CHECK(_command && !_promptBox.hidden && _inputBox.hidden && !_timer);
+    PAD_CHECK(!_shotButton.enabled && !_shot);
+    NSString *beforeShot=probe.prompt.copy;
+    _prompt.string=@"截图前必须确认";
+    [self ask:_shotButton];
+    PAD_CHECK(!_asking && !_shot && ((!beforeShot && !probe.prompt) || [beforeShot isEqual:probe.prompt]));
+    _target=[EEPadTarget fromShortcut:nil];
+    [self render];
+    [self ask:_shotButton];
+    PAD_CHECK(!_shotButton.enabled && !_shot && !_asking && [_prompt.string isEqual:@"截图前必须确认"]);
+    _target=nil;
+    [self newCommand:nil];
     commandKey(@"m",kVK_ANSI_M,NSEventModifierFlagControl);
     commandKey(@"n",kVK_ANSI_N,0);
     commandKey(@"h",kVK_ANSI_H,0);
@@ -1226,7 +1339,7 @@ NSView *EEPadPage(NSRect frame) { return [[EEPad alloc] initWithFrame:frame mode
 @end
 
 BOOL EETestPad(void) {
-    if (!EETestPadTarget()) return NO;
+    if (!EETestPadTarget() || !EETestPadCapture()) return NO;
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
     NSMutableDictionary *test = [original mutableCopy] ?: [NSMutableDictionary dictionary];

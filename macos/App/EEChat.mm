@@ -1,4 +1,5 @@
 #import "EEChat.h"
+#import "EEScript.h"
 #import "EEAttachments.h"
 #import "EEAddressRecent.h"
 #import "EEModel.h"
@@ -761,6 +762,10 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     if (!_send.enabled) return;
     NSString *raw=[_draft.string copy];
     NSString *prompt=[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (EEScriptCommand(prompt)) {
+        _status.stringValue=@"脚本指令请在普通编辑器中用 <…> 提交，聊天未发送。";
+        return;
+    }
     if (!prompt.length && _materials.empty) { _status.stringValue=@"请输入问题或添加附件。"; return; }
     if (raw.length>maxTurn || _materials.length>maxTurn-raw.length) {
         _status.stringValue=@"本轮正文和附件合计不能超过 4,194,304 个 UTF-16 单元。"; return;

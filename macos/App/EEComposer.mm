@@ -7,6 +7,7 @@
 #import "EECrop.h"
 #import "EEVision.h"
 #import "EEAddress.h"
+#import "EEPublicLookup.h"
 #import "EEAddressTarget.h"
 #import "EEAddressRecent.h"
 #import "EEAttachments.h"
@@ -379,7 +380,7 @@ BOOL EELoadPinyin(void) {
     if (_mode == Mode::Draft) {
         NSString *line = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (_frames.count || _manualMedia || EEEditRequested(line) || EERecentPageRequested(line) ||
-            EECodexLinkRequested(line) || EEScriptFor([self clientID],line) || EESheetsRequested(line) ||
+            EECodexLinkRequested(line) || EEScriptFor([self clientID],line) || EESheetsRequested(line) || EEPublicQuery(line) ||
             EEProjectTerms(line) || EETerminalTerms(line) || EEEffectTerms(line)) {
             if (manual) _predictionHint = @"此草稿仅使用本地候选";
             return;
@@ -1106,6 +1107,14 @@ BOOL EELoadPinyin(void) {
     _referenceCount=0;
     if (![self resolveSpelling:NO]) return;
     NSString *request = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL explicitScript=EEScriptCommand(request);
+    if (explicitScript && (chat || _frames.count || (_attachments && !_attachments.empty) ||
+        !EEAllowedApp([self clientID]) || EEAddressProtectsDraft([self clientID]) ||
+        EEIsTerminal([self clientID]) || !EEScriptFor([self clientID],request))) {
+        _status=@"请在普通编辑器的最外层用文字指令检查脚本，未发送";
+        [self refresh];
+        return;
+    }
     if (_frames.count) { [self submitFrame:request]; return; }
     if (_attachments && !_attachments.empty) { [self submitMaterials:request chat:chat recent:NO]; return; }
     if (!request.length) { _status = @"先输入要求，再按 > 生成"; [self refresh]; return; }
@@ -1128,7 +1137,7 @@ BOOL EELoadPinyin(void) {
             page=nil;
         }
     }
-    if (EECodexLinkRequested(request)) {
+    if (!explicitScript && EECodexLinkRequested(request)) {
         if (![self foreground:clientBundle] || !EEAllowedApp(clientBundle) || (page && !page.ordinary)) {
             [self edit]; _status=@"此位置不能调阅联通对话"; [self refresh]; return;
         }
@@ -1138,13 +1147,13 @@ BOOL EELoadPinyin(void) {
         });
         return;
     }
-    if (EECompanionRecall(request)) {
+    if (!explicitScript && EECompanionRecall(request)) {
         [self finish:NO];
         dispatch_async(dispatch_get_main_queue(), ^{ EEManageCompanion(); });
         return;
     }
-    NSString *terminal = EETerminalTerms(request);
-    NSString *effect = EEEffectTerms(request);
+    NSString *terminal = explicitScript ? nil : EETerminalTerms(request);
+    NSString *effect = explicitScript ? nil : EEEffectTerms(request);
     if (terminal || effect) {
         [self finish:NO];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1153,13 +1162,13 @@ BOOL EELoadPinyin(void) {
         });
         return;
     }
-    NSString *project = EEProjectTerms(request);
+    NSString *project = explicitScript ? nil : EEProjectTerms(request);
     NSString *identifier = [self clientID];
     BOOL (^current)(void) = ^BOOL {
         EEComposer *owner = weak;
         return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
     };
-    if (!page && !project && !chat && identifier.length) {
+    if (!explicitScript && !page && !project && !chat && identifier.length) {
         // Address candidates must never use the normal screenshot, task or
         // memory pipeline. The address window also validates the focused AX field.
         BOOL (^sameClient)(void) = ^BOOL {
@@ -1221,6 +1230,7 @@ BOOL EELoadPinyin(void) {
             return;
         }
     }
+    if (explicitScript) { [self edit]; _status=@"无法确认脚本目标，未发送"; [self refresh]; return; }
     if (EEAddressProtectsDraft(identifier) && (!page || ![page validPage])) {
         [self edit]; _status=@"无法验证浏览器焦点，已停止"; [self refresh]; return;
     }
@@ -1250,6 +1260,18 @@ BOOL EELoadPinyin(void) {
         return;
     }
     EEInquiry *query = project ? nil : [EEInquiry parse:request];
+    NSString *lookup=(!query && !project && !chat && (!page || page.ordinary)) ? EEPublicQuery(request) : nil;
+    if (lookup) {
+        if (![self foreground:identifier] || !EEAllowedApp(identifier) || (page && ![page validPage])) {
+            [self edit]; _status=@"此处不能打开公开检索"; [self refresh]; return;
+        }
+        [self finish:NO];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!IsSecureEventInputEnabled() && [recipient isEqual:EERecipient()] && EEAllowedApp(identifier))
+                EEOpenPublicLookup(lookup);
+        });
+        return;
+    }
     EEWork *work = query ? [EEWork loadConnection] : nil;
     BOOL publicField = !page || page.ordinary;
     BOOL capture = publicField && !_manualMedia && !project && EEAttachWindow() && (!query ||
