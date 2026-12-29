@@ -56,11 +56,15 @@ BOOL restricted(NSString *raw) {
 }
 NSString *pixelValue(NSString *token) {
     if (!token.length) return glyphs().firstObject;
-    NSString *p=[token stringByReplacingOccurrencesOfString:@"\ufe0f" withString:@""];
+    NSString *p=[token characterAtIndex:token.length-1]==0xfe0f ?
+        [token substringToIndex:token.length-1] : token;
     if (!p.length) return nil;
     if ([p isEqual:@"W"]) p=@".";
     if ([p isEqual:@"#"]) p=@"K";
-    NSUInteger index=p.length==1 ? [codes rangeOfString:p options:NSLiteralSearch].location : [glyphs() indexOfObject:p];
+    // Both white and black squares use a single UTF-16 unit, just like
+    // the ASCII palette. Resolve every glyph before falling back to codes.
+    NSUInteger index=[glyphs() indexOfObject:p];
+    if (index==NSNotFound && p.length==1) index=[codes rangeOfString:p options:NSLiteralSearch].location;
     return index==NSNotFound ? nil : glyphs()[index];
 }
 NSArray *pixels(NSString *line,BOOL separated) {
@@ -694,37 +698,42 @@ void EEOpenSheets(NSString *prompt) {
 }
 
 BOOL EETestSheets(void) {
+    auto failed=[](int line)->BOOL { NSLog(@"EETestSheets failed at line %d",line); return NO; };
     if (!eesheets::testFormulas() || !eesheets::xlsx::testWorkbook() || !EESheetsRequested(@"Excel：创建表格") ||
         EESheetsRequested(@"帮我解释这个表格") || chosenMode(@"用 24 行 24 列画一只橘猫")!=Pixels ||
-        ![literal(@"填充公式 =B2*$C$1") isEqual:@"=B2*$C$1"] || defaultCount(@"五种公式",Fill)!=5) return NO;
+        ![literal(@"填充公式 =B2*$C$1") isEqual:@"=B2*$C$1"] || defaultCount(@"五种公式",Fill)!=5) return failed(__LINE__);
     Range range;
     NSString *error=nil;
-    if (!parseTarget(@"D2:D13",range)) return NO;
+    if (!parseTarget(@"D2:D13",range)) return failed(__LINE__);
     NSDictionary *filled=grid(@"=B2*$C$1",range,Fill,0,0,0,0,&error);
     if (![filled[@"count"] isEqual:@12] || ![filled[@"rows"][11][0] isEqual:@"=B13*$C$1"] ||
-        ![filled[@"range"] isEqual:@"D2:D13"] || grid(@"=B2\t=B3",range,Fill,0,0,0,0,&error)) return NO;
-    if (!parseTarget(@"A1",range)) return NO;
+        ![filled[@"range"] isEqual:@"D2:D13"] || grid(@"=B2\t=B3",range,Fill,0,0,0,0,&error)) return failed(__LINE__);
+    if (!parseTarget(@"A1",range)) return failed(__LINE__);
     NSDictionary *original=grid(@"名称\t数量\t总计\r\n测试\t-1.5\t=SUM(B2:B2)\n",range,Grid,0,0,0,0,&error);
-    if (![original[@"range"] isEqual:@"A1:C2"] || ![original[@"tsv"] isEqual:@"名称\t数量\t总计\r\n测试\t-1.5\t=SUM(B2:B2)"]) return NO;
-    if (grid(original[@"tsv"],range,Edit,2,2,0,0,&error)) return NO;
-    if (!parseTarget(@"C3",range)) return NO;
+    if (![original[@"range"] isEqual:@"A1:C2"] || ![original[@"tsv"] isEqual:@"名称\t数量\t总计\r\n测试\t-1.5\t=SUM(B2:B2)"]) return failed(__LINE__);
+    if (grid(original[@"tsv"],range,Edit,2,2,0,0,&error)) return failed(__LINE__);
+    if (!parseTarget(@"C3",range)) return failed(__LINE__);
     NSDictionary *moved=grid(original[@"raw"],range,Grid,0,0,2,2,&error);
-    if (![moved[@"rows"][1][2] isEqual:@"=SUM(D4:D4)"]) return NO;
+    if (![moved[@"rows"][1][2] isEqual:@"=SUM(D4:D4)"]) return failed(__LINE__);
     for (NSString *s in @[@"=SHEET2!C3",@"=RUN(A1)",@"=WEBSERVICE(A1)",@"  =1",@"＋CALL(A1)",@"@A1",@"a\tb\nc",
         @"\u200b=2",@"\"a",@"＝1",@"=A1\u2028+A2",@"+foo",@"-1+2",@"=HYPERLINK(A1)"])
-        if (grid(s,range,Grid,0,0,0,0,&error)) return NO;
+        if (grid(s,range,Grid,0,0,0,0,&error)) return failed(__LINE__);
     NSString *maximum=[@"=\"" stringByPaddingToLength:8191 withString:@"z" startingAtIndex:0];
     maximum=[maximum stringByAppendingString:@"\""];
-    if (!formula(maximum,0,0) || formula([maximum stringByAppendingString:@" "],0,0)) return NO;
+    if (!formula(maximum,0,0) || formula([maximum stringByAppendingString:@" "],0,0)) return failed(__LINE__);
     NSDictionary *art=grid(@".K.\nROY\nGBN",range,Pixels,0,0,0,0,&error);
     if (![art[@"rows"][1][1] isEqual:@"🟧"] || ![art[@"tsv"] containsString:@"⬜\t⬛\t⬜\r\n"] ||
-        grid(@"...\n...",range,Pixels,0,0,0,0,&error) || grid(@"KK\nK=",range,Pixels,0,0,0,0,&error)) return NO;
+        grid(@"...\n...",range,Pixels,0,0,0,0,&error) || grid(@"KK\nK=",range,Pixels,0,0,0,0,&error)) return failed(__LINE__);
+    if (![pixels(@"⬜\ufe0f⬛🟥🟧🟨🟩🟦🟪🟫",NO) isEqual:glyphs()] ||
+        ![pixels([glyphs() componentsJoinedByString:@"\t"],YES) isEqual:glyphs()] ||
+        ![pixels(codes,NO) isEqual:glyphs()] || pixelValue(@"#K")) return failed(__LINE__);
     NSDictionary *pasted=grid(art[@"tsv"],range,Pixels,0,0,0,0,&error);
-    if (![pasted[@"rows"] isEqual:art[@"rows"]] || !workbookData(art,range,NO).length ||
+    if (![pasted[@"rows"] isEqual:art[@"rows"]]) return failed(__LINE__);
+    if (!workbookData(art,range,NO).length ||
         !workbookData(moved,range,YES).length || !workbookData(moved,range,NO).length ||
-        workbookData(@{@"rows":@[@[@"=WEBSERVICE(A1)"]]},range,YES)) return NO;
+        workbookData(@{@"rows":@[@[@"=WEBSERVICE(A1)"]]},range,YES)) return failed(__LINE__);
     for (NSUInteger i=0;i<glyphs().count;++i)
-        if (eesheets::xlsx::pixel([glyphs()[i] UTF8String])!=(int)i) return NO;
+        if (eesheets::xlsx::pixel([glyphs()[i] UTF8String])!=(int)i) return failed(__LINE__);
     NSArray *options=plans(@"{\"plans\":[\"=SUM(A1:A2)\",\"=SUM(A1:A2)\",\"=CALL(A1)\",\"=A1*2\"]}",
         range,Fill,0,0,5,&error);
     return options.count==2 && !plans(@"{}",range,Grid,0,0,5,&error).count;

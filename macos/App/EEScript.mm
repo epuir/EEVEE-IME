@@ -511,6 +511,7 @@ void EEPrepareScript(EEScriptKind kind,NSString *request,EEModel *model,BOOL (^v
 }
 
 BOOL EETestScripts(void) {
+    auto failed=[](int line)->BOOL { NSLog(@"EETestScripts failed at line %d",line); return NO; };
     // Synthetic input only. Never start Python, open a window, send a prompt
     // or evaluate a JavaScript expression here.
     NSArray *items=unpack(@"{\"choices\":[\"const x = 1;\",\"const x = 1;\",\"function (\",\"let y\\n= 2;\"]}",EEScriptJavaScript);
@@ -524,7 +525,7 @@ BOOL EETestScripts(void) {
         ![pythonMessage(@"syntax:5:8\n") containsString:@"第 5 行，第 8 列"] ||
         ![pythonMessage(@"stub:9:0") containsString:@"占位"] || pythonMessage(@"ok:0:0\n") ||
         ![pythonMessage(@"invalid") isEqual:pythonMessage(nil)] ||
-        budget(EEScriptPython)!=1 || budget(EEScriptJavaScript)!=2) return NO;
+        budget(EEScriptPython)!=1 || budget(EEScriptJavaScript)!=2) return failed(__LINE__);
     NSString *blender=@"org.blenderfoundation.blender",*editor=@"org.example.Editor";
     if (EEScriptFor(editor,@"给我 Cocos Console 命令")!=EEScriptJavaScript ||
         EEScriptFor(blender,@"用 Python 建模")!=EEScriptPython ||
@@ -544,7 +545,7 @@ BOOL EETestScripts(void) {
         operation(body(@"/blender 修订刚才的脚本\nimport bpy\nbpy.ops.mesh.primitive_cube_add()"))!=Operation::newCode ||
         operation(body(@"/blender 上一版"))!=Operation::previous || operation(body(@"/blender 下一版"))!=Operation::next ||
         choice(@"修改第2条",3)!=1 || choice(@"修复",2)!=NSNotFound || choice(@"修复",1)!=0 ||
-        choice(@"调整第11条",10)!=NSNotFound || choice(@"第0条",2)!=NSNotFound) return NO;
+        choice(@"调整第11条",10)!=NSNotFound || choice(@"第0条",2)!=NSNotFound) return failed(__LINE__);
     EEScriptHistory *h=[EEScriptHistory new];
     __block BOOL same=YES;
     h.window=^BOOL { return same; };
@@ -552,22 +553,22 @@ BOOL EETestScripts(void) {
     h.pid=7;
     h.recipient=@"fixture";
     if (![h matches:editor process:7 service:@"fixture"] || [h matches:blender process:7 service:@"fixture"] ||
-        [h matches:editor process:8 service:@"fixture"] || [h matches:editor process:7 service:@"other"]) return NO;
+        [h matches:editor process:8 service:@"fixture"] || [h matches:editor process:7 service:@"other"]) return failed(__LINE__);
     same=NO;
-    if ([h matches:editor process:7 service:@"fixture"]) return NO;
+    if ([h matches:editor process:7 service:@"fixture"]) return failed(__LINE__);
     [h append:@[@"secret=fixture"] issue:nil at:0];
-    if (h.rows.count) return NO;
+    if (h.rows.count) return failed(__LINE__);
     [h append:@[@"x=0"] issue:@"合成诊断" at:0];
     [h append:@[@"x=1"] issue:nil at:5];
     [h append:@[@"x=1"] issue:nil at:6];
-    if (h.rows.count!=2 || h.index!=1) return NO;
+    if (h.rows.count!=2 || h.index!=1) return failed(__LINE__);
     h.index=0;
     [h append:@[@"x=2"] issue:nil at:7];
-    if (h.rows.count!=2 || ![h.item[@"scripts"] isEqual:@[@"x=2"]]) return NO;
+    if (h.rows.count!=2 || ![h.item[@"scripts"] isEqual:@[@"x=2"]]) return failed(__LINE__);
     [h expire:lifetime];
-    if (h.index!=0 || h.rows.count!=1) return NO;
+    if (h.index!=0 || h.rows.count!=1) return failed(__LINE__);
     [h expire:lifetime+7];
-    if (h.item) return NO;
+    if (h.item) return failed(__LINE__);
     for (NSUInteger i=0;i<8;i++) [h append:@[[NSString stringWithFormat:@"n=%lu",(unsigned long)i]] issue:nil at:i];
     return h.rows.count==historyLimit && h.index+1==historyLimit && [h.rows.firstObject[@"scripts"] isEqual:@[@"n=3"]];
 }
