@@ -2,14 +2,16 @@
 
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
 
-<p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe">下载 Windows 安装包 · 2.95.2</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2">更新说明与校验值</a>
-  &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
-  &nbsp; · &nbsp; <a href="macos/README.md">macOS 预览版</a>
-</p>
+## 选择系统
 
-**Mac 用户**　[查看安装步骤与功能范围](macos/README.md)。预览版支持 Apple 芯片和 Intel Mac，可离线混拼、翻页选词，也能用 `<…>` 获取 AI 候选。下方演示及功能说明针对 Windows 正式版。
+| 系统 | 源码分支 | 安装与使用 |
+| --- | --- | --- |
+| Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.95.2](https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe) · [校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
+| macOS | [macos](https://github.com/epuir/EEVEE-IME/tree/macos) | [Apple 芯片和 Intel Mac 安装指南](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md) · [预览版构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos) |
+
+默认分支 `main` 用于项目首页和版本汇总。查看最新代码或参与开发，请选择对应系统的分支。
+
+## Windows 功能与演示
 
 <p align="center">
   <picture>

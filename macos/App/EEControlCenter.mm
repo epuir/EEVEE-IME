@@ -409,7 +409,7 @@ NSStatusItem *status;
         .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
 }
 - (void)guide:(id)sender {
-    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/epuir/EEVEE-IME/blob/macos-preview/macos/README.md"]];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md"]];
 }
 - (BOOL)checkPagesAtSize:(NSSize)size {
     [self.window setContentSize:size];

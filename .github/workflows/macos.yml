@@ -9,7 +9,7 @@ on:
         default: macos-26
         options: [macos-15, macos-26, macos-latest]
   push:
-    branches: [macos-preview]
+    branches: [macos]
     paths:
       - 'macos/**'
       - 'portable/pinyin/**'

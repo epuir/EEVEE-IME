@@ -6,7 +6,7 @@
 
 ## 安装
 
-1. 登录 GitHub，进入 [macos-preview 分支的构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos-preview)。选择 **EEVEE macOS preview**，在 **Artifacts** 区域下载 `EEVEE-2.99.9-macOS-universal.zip`。Intel 任务通过后生成通用包，Apple 芯片原生测试结果需另看 arm64 任务。预览产物保留 14 天。
+1. 登录 GitHub，进入 [macos 分支的构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos)。选择 **EEVEE macOS preview**，在 **Artifacts** 区域下载 `EEVEE-2.99.9-macOS-universal.zip`。Intel 任务通过后生成通用包，Apple 芯片原生测试结果需另看 arm64 任务。预览产物保留 14 天。
 2. 完整解压，在包含 `EEVEE.app` 和 `install.sh` 的文件夹中打开终端，运行 `bash install.sh`。仅为当前用户安装，无需 sudo。升级会把旧应用备份到 `~/Library/Application Support/EEVEE/Backups`。
 3. 安装程序会向系统注册 EEVEE、请求启用，并重新检查已启用列表。出现系统提示时请核对后确认。看到「已启用」后，从菜单栏切换到 EEVEE。在「文本编辑」输入 `nihao`，按空格应得到「你好」。
 
@@ -119,7 +119,7 @@ EEVEE 使用 [macOS 登录项](https://developer.apple.com/documentation/service
 
 ## 模型和隐私
 
-- 默认使用 Mac 上已用 ChatGPT 登录的 Codex CLI。也可以从输入法菜单选择「设置兼容 API」，填写完整 HTTPS Chat Completions 地址、模型和密钥。密钥保存在登录钥匙串。详见 [模型设置](https://github.com/epuir/EEVEE-IME/blob/macos-preview/macos/Model/README.md)。
+- 默认使用 Mac 上已用 ChatGPT 登录的 Codex CLI。也可以从输入法菜单选择「设置兼容 API」，填写完整 HTTPS Chat Completions 地址、模型和密钥。密钥保存在登录钥匙串。详见 [模型设置](https://github.com/epuir/EEVEE-IME/blob/macos/macos/Model/README.md)。
 - 普通候选请求发送指令和应用名，开启截图后还会附图。候选格式异常时可能重试一次。独立聊天仅在内存中保留本窗口对话，普通文字追问最多附带最近 6 轮纯文字对话，图片消息、查单结果和摘要不进入后续文字上下文。清空或关闭后丢弃，已发送内容仍受所选服务的数据政策约束。
 - 「记住本机选词」默认关闭。启用后最多保留 256 条普通拼音和所选词的对应关系，保存在当前用户偏好中。可在菜单中清空。AI 草稿和答案不参与选词学习。
 - 项目绑定、笔记、记忆任务、应用授权和终端记录以加密文件保存在 `~/Library/Application Support/EEVEE/Workspace`，密钥位于本机钥匙串的 `EEVEE-IME.macOS.Workspace`。项目与记忆授权默认关闭，分别绑定模型服务和来源应用。切换服务后请核对权限。使用项目或任务记忆的回答不加入普通追问历史。
@@ -130,14 +130,14 @@ EEVEE 使用 [macOS 登录项](https://developer.apple.com/documentation/service
 Mac 上需要含 macOS 14 或更新 SDK 的 Xcode 或 Command Line Tools，以及 Python 3.9 或以上。以下命令从独立预览分支构建。
 
 ```sh
-git clone --branch macos-preview --single-branch https://github.com/epuir/EEVEE-IME.git
+git clone --branch macos --single-branch https://github.com/epuir/EEVEE-IME.git
 cd EEVEE-IME
 bash macos/build.sh
 bash macos/test.sh
 bash macos/install.sh
 ```
 
-输出在 `outputs/macos/`。词库由 [离线拼音引擎](https://github.com/epuir/EEVEE-IME/tree/macos-preview/portable/pinyin) 和仓库内数据生成，许可证随应用打包。九套外观取自同版本的 Windows 图形资源，维护者可在 Windows 运行 `macos/export-theme.ps1` 更新。
+输出在 `outputs/macos/`。词库由 [离线拼音引擎](https://github.com/epuir/EEVEE-IME/tree/macos/portable/pinyin) 和仓库内数据生成，许可证随应用打包。九套外观取自同版本的 Windows 图形资源，维护者可在 Windows 运行 `macos/export-theme.ps1` 更新。
 
 本地测试覆盖拼音排序、原生候选窗、输入服务启动、菜单、AppKit 文本控件、离线模型通信、合成图裁剪、独立聊天、查单识别、模拟 MCP 服务、取消过期结果和临时目录安装。新增测试用内存密钥和临时资料检查存取、检索和跨应用权限，并运行固定的本机测试命令检查进程控制。测试不注册输入源，不读取真实窗口或连接实际服务。
 
