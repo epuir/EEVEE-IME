@@ -690,7 +690,7 @@ void EEProjectAnswer(NSWindow *window, EEModel *model, NSString *source, NSStrin
         for (NSString *key in s[@"pictures"])
             [pictures addObject:@{@"key":key,@"name":[label stringByAppendingFormat:@" · 图 %lu",(unsigned long)++i]}];
     }
-    EEProjectLookup lookup=^(NSString *terms,NSString *target,NSUInteger first,void (^found)(NSString *,NSSet *)){
+    EEProjectLookup lookup=^(NSString *terms,NSString *target,NSUInteger first,void (^found)(NSString *,NSSet<NSString *> *)){
         NSMutableSet *readable=[NSMutableSet set];
         search(chosen,terms,allowed,^(NSString *excerpt){
             found(excerpt,readable.copy);

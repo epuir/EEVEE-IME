@@ -273,7 +273,7 @@ NSString *EEProjectAutoTerms(NSString *prompt) {
     [_seen addObject:action];
     _progress(action[@"读取"] ? @"正在核对已确认资料的行号…" : @"正在本机搜索已授权的项目范围…");
     NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
-    _lookup(action[@"查找"] ?: @"",action[@"读取"],[action[@"起始行"] unsignedIntegerValue],^(NSString *excerpt,NSSet *labels){
+    _lookup(action[@"查找"] ?: @"",action[@"读取"],[action[@"起始行"] unsignedIntegerValue],^(NSString *excerpt,NSSet<NSString *> *labels){
         self.elapsed+=NSProcessInfo.processInfo.systemUptime-start;
         if (![self current]) { [self finish:nil message:@"权限或项目已变化，未发送。"]; return; }
         if (self.elapsed>=activeLimit || excerpt.length>maxEvidence-self.length) {
@@ -355,9 +355,9 @@ BOOL EETestProjectResearch(void) {
     __block BOOL allowed=YES;
     __block NSString *reply=nil;
     turn.valid=^BOOL{ return allowed; };
-    turn.progress=^(NSString *status){};
-    turn.completion=^(NSString *answer,NSString *error){ reply=answer; };
-    turn.lookup=^(NSString *term,NSString *label,NSUInteger first,void (^found)(NSString *,NSSet *)){
+    turn.progress=^(NSString *status){ (void)status; };
+    turn.completion=^(NSString *answer,NSString *error){ (void)error; reply=answer; };
+    turn.lookup=^(NSString *term,NSString *label,NSUInteger first,void (^found)(NSString *,NSSet<NSString *> *)){
         if ([term isEqual:@"样本"]) found(@"样本/说明.md",labels);
         else if (label && [labels containsObject:label] && first==2) found(@"第二行",labels);
         else if ([term isEqual:@"风速"]) found(@"晴朗",labels);
@@ -365,8 +365,9 @@ BOOL EETestProjectResearch(void) {
     };
     [turn step:@{@"查找":turn.question}];
     if (model.count!=3 || ![reply isEqual:@"核对完成"]) return NO;
-    turn.completion=^(NSString *answer,NSString *error){ reply=error; };
-    turn.lookup=^(NSString *term,NSString *label,NSUInteger first,void (^found)(NSString *,NSSet *)){
+    turn.completion=^(NSString *answer,NSString *error){ (void)answer; reply=error; };
+    turn.lookup=^(NSString *term,NSString *label,NSUInteger first,void (^found)(NSString *,NSSet<NSString *> *)){
+        (void)term; (void)label; (void)first;
         allowed=NO;
         found(@"不得发出",labels);
     };
