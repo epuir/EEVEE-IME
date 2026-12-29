@@ -84,6 +84,15 @@ static int fakeServer(void) {
     readRequest(@"config/read");
     sendJSON(@{@"id":@3, @"result":@{@"config":@{@"web_search":@"disabled"}}});
     NSDictionary *frame=readRequest(nil);
+    BOOL excerpt=[frame[@"method"] isEqual:@"thread/list"] && [frame[@"id"] isEqual:@30];
+    if (excerpt) {
+        NSDictionary *params=frame[@"params"];
+        CHECK([params[@"currentAccountOnly"] isEqual:@YES] && [params[@"archived"] isEqual:@NO] &&
+            ![params.description containsString:@"离线请求"]);
+        sendJSON(@{@"id":@30,@"result":@{@"data":@[@{@"id":exampleThread,@"ephemeral":@NO}]}});
+        if (![params[@"includedThreadIds"] isEqual:@[exampleThread]]) return 0;
+        frame=readRequest(nil);
+    }
     if ([frame[@"method"] isEqual:@"thread/list"]) return fakeThreads(frame[@"params"]);
     CHECK([frame[@"method"] isEqual:@"thread/start"]);
     NSDictionary *options = frame[@"params"];
@@ -92,7 +101,7 @@ static int fakeServer(void) {
     CHECK([options[@"sandbox"] isEqual:@"read-only"] && [options[@"approvalPolicy"] isEqual:@"never"]);
     CHECK(![options.description containsString:@"离线请求"]);
     NSString *rules = options[@"baseInstructions"];
-    BOOL chat = [rules hasPrefix:@"离线规则"];
+    BOOL chat = [rules hasPrefix:@"离线规则"] || (excerpt && [rules containsString:@"excerpt"]);
     BOOL spelling = [rules hasPrefix:@"你是中文拼音输入法"];
     CHECK(chat || [rules containsString:@"choices"]);
     CHECK([NSFileManager.defaultManager contentsOfDirectoryAtPath:@"." error:nil].count == 0);
@@ -118,6 +127,8 @@ static int fakeServer(void) {
     } else CHECK(!retry);
     CHECK([prompt hasPrefix:@"离线请求"]);
     if ([prompt hasSuffix:@"档位"]) CHECK([turn[@"effort"] isEqual:chat ? @"medium" : @"high"]);
+    if ([prompt hasSuffix:@"窗口强度"]) CHECK([turn[@"effort"] isEqual:@"low"]);
+    if ([prompt hasSuffix:@"单次强度"]) CHECK([turn[@"effort"] isEqual:@"ultra"]);
     if ([prompt containsString:@"带图"]) {
         CHECK([turn[@"input"] count] == 2 && [turn[@"input"][1][@"type"] isEqual:@"image"]);
         checkImage(turn[@"input"][1][@"url"]);
@@ -140,6 +151,11 @@ static int fakeServer(void) {
     sendJSON(@{@"method":@"item/completed", @"params":@{@"threadId":@"a", @"turnId":@"b",
         @"item":@{@"type":@"agentMessage", @"text":@"[]", @"phase":@"commentary"}}});
     NSString *status = [prompt hasSuffix:@"截断"] ? @"failed" : @"completed";
+    if ([prompt hasSuffix:@"上限"]) {
+        sendJSON(@{@"method":@"turn/completed",@"params":@{@"threadId":@"a",@"turn":
+            @{@"id":@"b",@"status":@"incomplete",@"incompleteDetails":@{@"reason":@"max_output_tokens"}}}});
+        return 0;
+    }
     sendJSON(@{@"method":@"turn/completed", @"params":@{@"threadId":@"a",
         @"turn":@{@"id":@"b", @"status":status}}});
     return 0;
@@ -237,9 +253,11 @@ static void checkAPI(EEModel *model) {
         return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[
             @{@"finish_reason":@"stop", @"message":@{@"content":text, @"tool_calls":NSNull.null}}]} options:0 error:nil];
     }];
-    checkChat(model, @"离线请求", nil, YES);
+    model.chatThinkingOverride=@3;
+    checkChat(model, @"离线请求", nil, YES); // Generic APIs never receive the override.
     checkChat(model, @"离线请求带图", fixtureJPEG(), YES);
     checkImageChoices(model);
+    model.chatThinkingOverride=nil;
     checkChat(model, @"离线请求带图", [NSData data], NO);
     checkChat(model, @"离线请求带图", [NSMutableData dataWithLength:2 * 1024 * 1024 + 1], NO);
     CHECK(calls == 3);
@@ -429,6 +447,38 @@ static void checkVision(EEModel *model) {
     [prefs setVolatileDomain:saved forName:NSArgumentDomain];
 }
 
+static void checkPartialResponses(EEModel *model) {
+    __block BOOL done=NO;
+    [model plainChat:@"离线请求上限" instructions:@"离线规则" valid:^BOOL{ return YES; }
+        completion:^(NSString *reply,NSString *message) {
+            CHECK([reply isEqual:@"第一行\n第二行"] && [message isEqual:EEModelTruncated]); done=YES;
+        }];
+    waitFor(^BOOL{ return done; });
+    checkChat(model,@"离线请求上限",nil,NO);
+    checkAnswer(model,@"离线请求上限",NO);
+    __block int calls=0;
+    for (int scenario=0;scenario<6;++scenario) {
+        done=NO;
+        [EEModel testAPI:^NSData *(NSURLRequest *request) {
+            ++calls;
+            NSString *content=scenario==1 ? @"{\"choices\":[" : scenario==2 ? @"\x60\x60\x60js\nlet value" : @"部分正文";
+            NSDictionary *response=@{@"choices":@[@{@"finish_reason":scenario==4 ? @"content_filter" : @"length",
+                @"message":@{@"content":content,@"tool_calls":scenario==5 ? @[@{}] : @[]}}]};
+            return [NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
+        }];
+        [model plainChat:scenario==3 ? @"生成脚本" : @"写个故事" instructions:@"仅返回正文" valid:^BOOL{ return YES; }
+            completion:^(NSString *reply,NSString *message) {
+                if (scenario==0) CHECK([reply isEqual:@"部分正文"] && [message isEqual:EEModelTruncated]);
+                else CHECK(!reply.length && message.length);
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+    }
+    checkChat(model,@"离线请求",nil,NO);
+    CHECK(calls==7);
+    [EEModel testAPI:nil];
+}
+
 static void checkParagraphs(EEModel *model) {
     NSString *maximum=[@"" stringByPaddingToLength:200000 withString:@"a" startingAtIndex:0];
     [EEModel testAPI:^NSData *(NSURLRequest *request) {
@@ -471,11 +521,31 @@ static void checkReader(void) {
             }];
         waitFor(^BOOL{ return done; });
     }
+    EEModel *model=[EEModel new];
+    for (int scenario=0; scenario<3; ++scenario) {
+        done=NO;
+        NSString *uid=scenario==1 ? @"22222222-2222-3333-4444-555555555555" : exampleThread;
+        [model codexExcerpt:@"离线请求已核对的资料" sourceThread:uid valid:^BOOL{ return scenario!=2; }
+            completion:^(NSString *reply,NSString *error) {
+                if (!scenario) CHECK([reply isEqual:@"第一行\n第二行"] && !error.length);
+                else CHECK(!reply.length && error.length);
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+    }
 }
 
 static void checkProfiles(EEModel *model) {
     [EEModel setCodexInstruction:3 chat:2];
+    model.instructionThinkingOverride=@4;
+    checkAnswer(model,@"离线请求单次强度",YES);
+    CHECK(!model.instructionThinkingOverride);
+    model.instructionThinkingOverride=@4;
+    model.chatThinkingOverride=@1;
+    checkChat(model,@"离线请求窗口强度",nil,YES);
+    CHECK(!model.instructionThinkingOverride);
     checkAnswer(model,@"离线请求档位",YES);
+    model.chatThinkingOverride=nil;
     checkChat(model,@"离线请求档位",nil,YES);
     NSString *endpoint=@"https://api.deepseek.com/chat/completions";
     NSString *modelName=@"deepseek-v4-pro";
@@ -497,8 +567,11 @@ static void checkProfiles(EEModel *model) {
     __block NSInteger calls=0;
     [EEModel testAPI:^NSData *(NSURLRequest *request) {
         NSDictionary *body=[NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
-        BOOL chat=++calls==2;
-        CHECK([body[@"reasoning_effort"] isEqual:chat ? @"max" : @"low"]);
+        ++calls;
+        BOOL chat=calls==2 || calls==3;
+        if (calls==3) CHECK(!body[@"reasoning_effort"] && [body[@"thinking"][@"type"] isEqual:@"disabled"]);
+        else if (calls==4) CHECK([body[@"reasoning_effort"] isEqual:@"high"]);
+        else CHECK([body[@"reasoning_effort"] isEqual:chat ? @"max" : @"low"]);
         NSString *text=chat ? @"第一行\n第二行" : @"{\"choices\":[\"甲\"]}";
         return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":text}}]} options:0 error:nil];
     }];
@@ -508,11 +581,26 @@ static void checkProfiles(EEModel *model) {
     }];
     waitFor(^BOOL{ return done; });
     checkChat(model,@"离线请求",nil,YES);
+    model.chatThinkingOverride=@0;
+    checkChat(model,@"离线请求",nil,YES);
+    model.chatThinkingOverride=nil;
+    for (int i=0;i<2;++i) {
+        done=NO;
+        if (!i) model.instructionThinkingOverride=@2;
+        [model answer:@"一次性设置" application:@"模拟客户端" completion:^(NSArray *choices,NSString *message) {
+            CHECK(!message.length && [choices.firstObject isEqual:@"甲"]); done=YES;
+        }];
+        waitFor(^BOOL{ return done; });
+        CHECK(!model.instructionThinkingOverride);
+    }
+    model.instructionThinkingOverride=@3;
+    [model cancel];
+    CHECK(!model.instructionThinkingOverride);
     done=NO;
     [model answer:@"待取消" application:@"模拟客户端" completion:^(NSArray *choices,NSString *message) {
         CHECK(!choices.count && [message containsString:@"变化"]); done=YES;
     }];
-    CHECK([EEModel selectProfile:second] && done && calls==2);
+    CHECK([EEModel selectProfile:second] && done && calls==5);
     CHECK([EEModel selectProfile:first]);
     CHECK([EEModel saveProfile:first name:@"重命名" endpoint:endpoint model:modelName key:@""
         instruction:1 chat:1 manual:1 error:nil] && [EEModel.profileIdentity isEqual:recipient]);
@@ -553,6 +641,7 @@ int main(int argc, char **argv) {
         checkAPI(model);
         checkSpelling(model);
         checkVision(model);
+        checkPartialResponses(model);
         checkParagraphs(model);
         checkReader();
         checkProfiles(model);

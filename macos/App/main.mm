@@ -1,6 +1,8 @@
 #import "EEComposer.h"
 #import "EEAddress.h"
 #import "EEAddressRecent.h"
+#import "EEContinuity.h"
+#import "EEAnswerWindow.h"
 #import "EEShortcuts.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
@@ -9,6 +11,7 @@
 #import "EECandidates.h"
 #import "EEModel.h"
 #import "EEProfiles.h"
+#import "EESheets.h"
 #import "EEActivation.h"
 #import "EEChat.h"
 #import "EEWork.h"
@@ -158,10 +161,13 @@ void EEConfigureAPI(void) {
     option(menu, @"控制中心…", @selector(center:));
     option(menu, @"输入面板…", @selector(pad:));
     option(menu, @"项目资料库…", @selector(projects:));
+    option(menu, @"表格与公式…", @selector(sheets:));
     option(menu, @"网站管理器…", @selector(sites:));
     option(menu, @"官网记忆…", @selector(officialSites:));
     option(menu, @"记住当前网页…", @selector(rememberPage:));
     option(menu, @"网页短期记忆…", @selector(recentPages:));
+    option(menu, @"同一输入框续问", @selector(continuity:), EESameFieldEnabled());
+    option(menu, @"清空临时记录…", @selector(clearTemporary:));
     option(menu, @"主人记忆与偏好…", @selector(companion:));
     option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
@@ -199,10 +205,23 @@ void EEConfigureAPI(void) {
 - (void)center:(id)sender { [self endSession]; EEOpenCenter(NO); }
 - (void)pad:(id)sender { [self endSession]; EEOpenCenter(YES); }
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
+- (void)sheets:(id)sender { [self endSession]; EEOpenSheets(@""); }
 - (void)sites:(id)sender { [self endSession]; EEOpenSites(); }
 - (void)officialSites:(id)sender { [self endSession]; EEManageAddressMemory(); }
 - (void)rememberPage:(id)sender { [self endSession]; EERememberCurrentPage(); }
 - (void)recentPages:(id)sender { [self endSession]; EEManageRecentPages(); }
+- (void)continuity:(id)sender { [self endSession]; EEToggleSameField(); }
+- (void)clearTemporary:(id)sender {
+    [self endSession];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *a=[NSAlert new];
+    a.messageText=@"关闭独立预览并清空同框问答和网页短期记忆？";
+    a.informativeText=@"已保存的任务问答和独立聊天窗口仍会保留。";
+    [a addButtonWithTitle:@"取消"]; [a addButtonWithTitle:@"清空"];
+    if ([a runModal]==NSAlertSecondButtonReturn) {
+        [EEAnswerWindow closeAll]; EEClearTemporaryHistory();
+    }
+}
 - (void)companion:(id)sender { [self endSession]; EEManageCompanion(); }
 - (void)shortcuts:(id)sender { [self endSession]; EEOpenShortcuts(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
@@ -278,9 +297,10 @@ int main(int argc, const char *argv[]) {
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
         [NSNotificationCenter.defaultCenter addObserverForName:EEModelProfileChanged object:nil
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *change) {
-                EEClearRecentPages();
+                (void)change;
+                [EEAnswerWindow closeAll];
+                EEClearTemporaryHistory();
                 EECancelAddress();
-                EEPreferencesChanged();
             }];
         EEPrepareCenter();
         NSBundle *bundle = NSBundle.mainBundle;

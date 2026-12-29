@@ -1,4 +1,5 @@
 #include "EEQuickEngine.h"
+#include "EEPagingSearch.h"
 #include "Engine.hpp"
 #include <chrono>
 #include <iostream>
@@ -18,6 +19,20 @@ int main(int argc, char **argv) try {
     eevee::Engine base;
     eevee::quick::Engine quick;
     check(base.load(argv[1]),"portable dictionary unavailable");
+    auto first=base.lookup("shi");
+    auto wide=eevee::paging::lookup(base,"shi",false,120);
+    check(first.size()==60 && wide.words.size()>first.size() &&
+          std::find_if(wide.words.begin(),wide.words.end(),[&](const std::string &word){
+              return std::find(first.begin(),first.end(),word)==first.end();
+          })!=wide.words.end(),"paging did not search past the first dictionary limit");
+    auto both=eevee::paging::lookup(base,"nh",true,120);
+    auto split=base.lookup("n'h",120);
+    check(!split.empty() && both.words.size()>=split.size() &&
+          std::equal(split.rbegin(),split.rend(),both.words.rbegin()),"missing separated initials");
+    for (const std::string key:{"'n","n'","n''h","na1","a'b","?"})
+        check(eevee::paging::lookup(base,key,true,120).words.empty(),"invalid aligned search");
+    check(eevee::paging::lookup(base,"xi'an",false,120).words==base.lookup("xi'an",120) &&
+          eevee::paging::lookup(base,std::string(129,'a'),false,120).words.empty(),"paging changed explicit boundaries");
     auto start=std::chrono::steady_clock::now();
     check(quick.load(argv[1]),"quick dictionary unavailable");
     auto loaded=std::chrono::steady_clock::now();

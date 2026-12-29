@@ -9,6 +9,12 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// One active request per input controller. Call on the main thread only.
 /// A new request supersedes the old one. Cancelled requests never call back.
 @interface EEModel : NSObject
+/// Window-local override for chats only. nil follows the profile. Codex
+/// supports 0…4, DeepSeek Pro 0…3. Other providers keep their native settings.
+@property(nullable,copy) NSNumber *chatThinkingOverride;
+/// One-shot setting. Set immediately before an ordinary answer: call only.
+/// Consumed on entry, including validation failure, and cleared on cancel.
+@property(nullable,copy) NSNumber *instructionThinkingOverride;
 + (BOOL)deepSeekWriting;
 /// Public profile descriptors never contain keys. Scene preferences are
 /// snapshotted per request and the identity changes when credentials change.
@@ -49,6 +55,16 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions jpeg:(nullable NSData *)jpeg
        valid:(BOOL (^)(void))valid
   completion:(void (^)(NSString *reply, NSString *message))completion;
+/// Opt in only for display-only prose. Explicit output-limit responses may
+/// return both text and EEModelTruncated. Never treat this as a complete answer.
+- (void)plainChat:(NSString *)prompt instructions:(NSString *)instructions
+            valid:(BOOL (^)(void))valid
+       completion:(void (^)(NSString *reply, NSString *message))completion;
+/// A confirmed excerpt must still belong to the current Codex account.
+/// Verify membership again in the temporary answering process. No resume/write.
+- (void)codexExcerpt:(NSString *)prompt sourceThread:(NSString *)identifier
+               valid:(BOOL (^)(void))valid
+          completion:(void (^)(NSString *reply, NSString *message))completion;
 /// Explicit attachment flow only. Up to four normalized in-memory JPEGs.
 /// With DeepSeek the user must confirm Flash for pictures and Pro for text.
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions images:(NSArray<NSData *> *)images
@@ -83,5 +99,6 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 @end
 
 FOUNDATION_EXPORT NSNotificationName const EEModelProfileChanged;
+FOUNDATION_EXPORT NSString *const EEModelTruncated;
 
 NS_ASSUME_NONNULL_END

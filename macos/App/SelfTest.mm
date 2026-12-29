@@ -2,6 +2,7 @@
 #import "EEComposer.h"
 #import "EESites.h"
 #import "EEVision.h"
+#import "EECrop.h"
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
 #import "EEAddress.h"
@@ -9,6 +10,10 @@
 #import "EEAttachments.h"
 #import "EEDraftFrame.h"
 #import "EETextEdit.h"
+#import "EEContinuity.h"
+#import "EEAnswerWindow.h"
+#import "EESheets.h"
+#import "EEScript.h"
 #import "EEProfiles.h"
 #import "EEShortcuts.h"
 #import "EEFieldHint.h"
@@ -192,6 +197,29 @@ static NSInteger writingTools(void) {
     panel.choose(1);
     VERIFY(!panel.pinned && field.writes==4);
     [c finish:NO];
+    return 0;
+}
+static NSInteger deepPagesAndWindow(void) {
+    EETestClient *field=[EETestClient new];
+    EETestModel *model=[EETestModel new];
+    EECandidates *panel=[EECandidates new];
+    EEComposer *c=[[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    VERIFY(typeKeys(c,@"shi") && key(c,@"",kVK_UpArrow));
+    NSArray *initial=[c valueForKey:@"choices"];
+    VERIFY(initial.count>5 && key(c,@"",kVK_PageDown));
+    NSDate *until=[NSDate dateWithTimeIntervalSinceNow:3];
+    while ([[c valueForKey:@"choices"] count]==initial.count && until.timeIntervalSinceNow>0)
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    NSArray *expanded=[c valueForKey:@"choices"];
+    VERIFY(expanded.count>initial.count && [[expanded subarrayWithRange:NSMakeRange(0,initial.count)] isEqual:initial]);
+    VERIFY(!field.writes && !model.request && key(c,@"",kVK_Escape));
+    VERIFY(typeKeys(c,@"<X") && panel.effortTitle.length);
+    panel.cycleEffort();
+    VERIFY(key(c,@">") && panel.canDetach && [model.instructionThinkingOverride isEqual:@0]);
+    panel.detachResult();
+    model.reply(@[@"独立预览"],@"");
+    VERIFY(!field.writes && !key(c,@" ",kVK_Space));
+    [EEAnswerWindow closeAll];
     return 0;
 }
 static NSInteger layers(void) {
@@ -391,6 +419,11 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestAttachments());
     VERIFY(EETestDraftFrame() && EETestProfiles());
     VERIFY(EETestTextEdit());
+    VERIFY(EETestSheets());
+    VERIFY(EETestScripts());
+    VERIFY(EETestContinuity());
+    VERIFY(EETestAnswerWindow());
+    VERIFY(EEEffectTerms(@"终端任务 窗沿接雨") && EEEffectTerms(@"屏幕双人舞") && EEEffectTerms(@"屏幕扫雪"));
     puts("Address field routing and offline website candidate verification passed.");
     puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
@@ -408,9 +441,11 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestPad());
     VERIFY(EETestCenter());
     VERIFY(visionButtons()==0);
+    VERIFY(EETestCrop());
     VERIFY(writingTools()==0);
     VERIFY(commandMaterials()==0);
     VERIFY(layers()==0);
+    VERIFY(deepPagesAndWindow()==0);
     puts("Website documents, locked initials and repeated insertion passed.");
     puts("Control center navigation, input pad and native page layout passed.");
     EETestClient *field = [EETestClient new];

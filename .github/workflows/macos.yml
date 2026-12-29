@@ -23,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: eevee-mac-${{ github.ref }}
+  # Let each batch finish on both CPUs even when one runner is still queued.
+  group: eevee-mac-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -32,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ${{ inputs.apple_runner || 'macos-26' }}
+          - runner: ${{ inputs.apple_runner || 'macos-15' }}
             arch: arm64
           - runner: macos-26-intel
             arch: x86_64

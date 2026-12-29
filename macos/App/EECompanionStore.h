@@ -12,4 +12,7 @@ NSArray *records(NSString *query);
 BOOL forgetRows(NSArray *selected);
 BOOL clearRows();
 BOOL testPanel();
+BOOL interactionsEnabled();
+NSString *feedbackLine(EECompanionEvent event,NSUInteger variant);
+BOOL testFeedback(BOOL enabled);
 }

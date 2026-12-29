@@ -178,6 +178,7 @@ NSString *stage(Phase phase) {
         if (![self current]) { [self complete:nil status:@"授权或窗口发生变化，已停止。"]; return; }
         NSNumber *slot = slots[i];
         void (^received)(NSString *,NSString *) = ^(NSString *answer, NSString *error) {
+            (void)error;
             EETerminalTeam *owner = weak;
             if (!owner || owner->_serial!=ticket) return;
             if (![owner current]) { [owner complete:nil status:@"授权或服务变化，已停止协作。"]; return; }
@@ -253,11 +254,12 @@ NSString *stage(Phase phase) {
     [team start:@"测试" valid:^BOOL{ return YES; } approve:^BOOL(NSString *stageName,NSString *rules,NSString *payload,NSUInteger n){
         ++approvals;
         return stageName.length && rules.length && payload.length && n>=1 && n<=2;
-    } progress:^(NSString *status){} finish:^(NSString *merged,NSString *message){ result = merged; }];
+    } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
     if (!result || ![result containsString:@"修订完成"] || [result containsString:@"初版"] ||
         first!=2 || second!=2 || reviews!=2 || calls!=9 || approvals!=7) return NO;
-    [team start:@"不授权" valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *rules,NSString *body,NSUInteger count){ return NO; }
-        progress:^(NSString *status){} finish:^(NSString *merged,NSString *message){ result = merged; }];
+    [team start:@"不授权" valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *rules,NSString *body,NSUInteger count){
+            (void)label; (void)rules; (void)body; (void)count; return NO;
+        } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
     return calls==9 && !result && [steps(json(@{@"steps":plan})) isEqual:plan] && !steps(json(@{@"steps":@[plan[0]]})) &&
         [ordered(@{@2:@"乙",@1:@"甲"},2) isEqual:@[@"甲",@"乙"]] && !ordered(@{@1:@"缺失"},2) &&
         [script containsString:@"eevee_step_2 || exit $?"] && !merge(@[@"pwd",@"# 只有注释"]) &&

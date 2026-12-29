@@ -384,6 +384,7 @@ static NSMutableArray<EETerminalEditor *> *editors;
     for (NSDictionary *option in options) {
         if (_versions.count>=64) break;
         NSUInteger i = [_versions indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger index, BOOL *stop) {
+            (void)index; (void)stop;
             return [row[@"script"] isEqual:option[@"script"]];
         }];
         if (i==NSNotFound) {

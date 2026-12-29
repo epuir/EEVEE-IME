@@ -2,6 +2,7 @@
 #import "EEModel.h"
 #import "EETasks.h"
 #import "EECapture.h"
+#import "EEVault.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 
@@ -104,6 +105,7 @@ NSDictionary *manualSettings(NSArray *names, NSDictionary *previous, NSString *t
     return nil;
 }
 BOOL save(NSDictionary *value) {
+    if (EEVaultOffline()) return NO;
     NSDictionary *key = itemKey();
     if (!value) {
         OSStatus s = SecItemDelete((__bridge CFDictionaryRef)key);
@@ -128,6 +130,7 @@ BOOL save(NSDictionary *value) {
     NSUInteger _version;
 }
 + (instancetype)loadConnection {
+    if (EEVaultOffline()) return [EEWork new];
     NSMutableDictionary *key = itemKey().mutableCopy;
     key[(__bridge id)kSecReturnData] = @YES;
     CFTypeRef result = NULL;

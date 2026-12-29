@@ -9,7 +9,10 @@ constexpr int palettes[Kinds][8] = {
     {0xffe1a2,0xfff7d9,0xbde7ff,0xffecce,0xcbbdff,0xffffff,0xffd3ce,0xffeea2},
     {0xff5369,0xffb437,0x65e5cb,0x905ef7,0x60adff,0xff83b3,0x66daf6,0xf5e45a},
     {0xff94b6,0xffc5dd,0xffe0e8,0xffbad8,0xff8d9e,0xffabc4,0xffa4b0,0xffd3da},
-    {0xf9fb72,0xbeff73,0xaffec0,0xfdcc58,0xfeef91,0xd6ff85,0xffeb58,0xcafc66}
+    {0xf9fb72,0xbeff73,0xaffec0,0xfdcc58,0xfeef91,0xd6ff85,0xffeb58,0xcafc66},
+    {0xffe9bc,0xffe9bc,0xffe9bc,0xffe9bc,0xffe9bc,0xffe9bc,0xffe9bc,0xffe9bc},
+    {0xff609c,0xffb449,0xffeb84,0x83ffb7,0x55efff,0x7bafff,0xab80ff,0xf5a2ff},
+    {0x64f6ff,0xff94c7}
 };
 
 struct Tint {
@@ -92,6 +95,8 @@ id makeSprite(int kind, unsigned index, int custom) {
         CGContextAddQuadCurveToPoint(c,4,-4,0,26);
         CGContextAddCurveToPoint(c,22,72,60,3,0,-44);
         CGContextFillPath(c);
+    } else if (kind == Light) {
+        color.halo(c);
     } else {
         color.halo(c);
         CGContextSetRGBFillColor(c,1,1,.93,1);
@@ -101,11 +106,50 @@ id makeSprite(int kind, unsigned index, int custom) {
     CGContextRelease(c);
     return CFBridgingRelease(image);
 }
+
+NSColor *ink(int color,CGFloat alpha) {
+    Tint t(color);
+    return [NSColor colorWithSRGBRed:t.r green:t.g blue:t.b alpha:alpha];
+}
+
+// Project the silhouette outward from each far edge. The near edges instead
+// catch the light. Window interiors remain unobscured by their own shadows.
+void project(const Input &in,Settings s,CGMutablePathRef shade,CGMutablePathRef light,double radius) {
+    if (!in.cursor) return;
+    for (const Pane &pane : in.panes) {
+        double x = pane.x, y = pane.y, r = x+pane.w, top = pane.top();
+        double d = std::hypot(in.x-std::clamp(in.x,x,r),in.y-std::clamp(in.y,y,top));
+        if (d>=radius) continue;
+        double length = (1-d/radius)*radius*(.14+.028*s.wind);
+        auto projectPoint = [&](CGPoint p) {
+            double dx = p.x-in.x, dy = p.y-in.y;
+            double k = length/std::max(2.,std::hypot(dx,dy));
+            return CGPointMake(p.x+k*dx,p.y+k*dy);
+        };
+        auto edge = [&](CGPoint a,CGPoint b,bool near) {
+            if (!in.exposed(pane.id,(a.x+b.x)/2,(a.y+b.y)/2)) return;
+            if (near) {
+                CGPathMoveToPoint(light,nullptr,a.x,a.y);
+                CGPathAddLineToPoint(light,nullptr,b.x,b.y);
+            } else {
+                CGPoint points[] = {a,b,projectPoint(b),projectPoint(a)};
+                CGPathAddLines(shade,nullptr,points,4);
+                CGPathCloseSubpath(shade);
+            }
+        };
+        edge({x,y},{r,y},in.y<=y);
+        edge({r,y},{r,top},in.x>=r);
+        edge({r,top},{x,top},in.y>=top);
+        edge({x,top},{x,y},in.x<=x);
+    }
+}
 }
 
 @implementation EEEffectsCanvas {
     Field _field;
+    Input _input;
     CAShapeLayer *_bank;
+    CAShapeLayer *_demo, *_shadow, *_line[2];
     NSMutableArray<CALayer *> *_sprites;
     NSMutableArray *_textures;
     int _color;
@@ -115,12 +159,74 @@ id makeSprite(int kind, unsigned index, int custom) {
     _field = Field(seed);
     _layer = [CALayer layer];
     _layer.masksToBounds = YES;
+    _demo = [CAShapeLayer layer];
+    _demo.fillColor = ink(0x162444,.80).CGColor;
+    _demo.strokeColor = ink(0xc3dcff,.45).CGColor;
+    [_layer addSublayer:_demo];
+    _shadow = [CAShapeLayer layer];
+    _shadow.fillColor = ink(0x02061a,.24).CGColor;
+    [_layer addSublayer:_shadow];
+    for (int i=0;i<2;++i) {
+        _line[i] = [CAShapeLayer layer];
+        _line[i].lineJoin = kCALineJoinRound;
+        _line[i].lineCap = kCALineCapRound;
+        _line[i].fillColor = nil;
+        [_layer addSublayer:_line[i]];
+    }
     _bank = [CAShapeLayer layer];
     _bank.opacity = .84;
     [_layer addSublayer:_bank];
     _sprites = [NSMutableArray array];
     _textures = [NSMutableArray array];
     return self;
+}
+- (void)setInput:(const Input &)input { _input = input; }
+- (void)preview:(Settings)s size:(CGSize)size seconds:(double)seconds {
+    _input = Input::demo(s,_field.kind==s.kind ? _field.time : 0,size.width,size.height);
+    [self advance:s size:size count:Field::count(s,0,1,1,true) seconds:seconds];
+}
+- (void)geometry:(Settings)s size:(CGSize)size {
+    _demo.hidden = !_input.preview || _input.panes.empty();
+    _shadow.hidden = s.kind!=Light;
+    _line[0].hidden = s.kind!=Light && s.kind!=Dance;
+    _line[1].hidden = s.kind!=Dance;
+    if (!_demo.hidden) {
+        CGMutablePathRef panes = CGPathCreateMutable();
+        for (auto &p : _input.panes) {
+            CGPathAddRoundedRect(panes,nullptr,CGRectMake(p.x,p.y,p.w,p.h),7,7);
+            CGPathMoveToPoint(panes,nullptr,p.x,p.top()-15);
+            CGPathAddLineToPoint(panes,nullptr,p.x+p.w,p.top()-15);
+            for (int i=0;i<3;++i)
+                CGPathAddEllipseInRect(panes,nullptr,CGRectMake(p.x+7+i*7,p.top()-10,4,4));
+        }
+        _demo.path = panes;
+        CGPathRelease(panes);
+    }
+    if (s.kind==Light) {
+        CGMutablePathRef shade = CGPathCreateMutable(), edge = CGPathCreateMutable();
+        project(_input,s,shade,edge,std::min(size.width,size.height)*(.27+.22*s.density));
+        _shadow.path = shade;
+        _line[0].path = edge;
+        _line[0].strokeColor = ink(s.color<0 ? palettes[Light][0] : s.color,.64).CGColor;
+        _line[0].lineWidth = 1.7;
+        CGPathRelease(shade);
+        CGPathRelease(edge);
+    }
+    if (s.kind==Dance && _field.particles.size()>=26) {
+        constexpr int edges[][2] = {{0,1},{1,2},{2,3},{3,4},{1,5},{5,6},{6,7},{1,8},{8,9},{9,10},{8,11},{11,12}};
+        for (int side=0;side<2;++side) {
+            CGMutablePathRef joints = CGPathCreateMutable();
+            for (auto &e : edges) {
+                const Particle &a = _field.particles[side*13+e[0]], &b = _field.particles[side*13+e[1]];
+                CGPathMoveToPoint(joints,nullptr,a.x,a.y);
+                CGPathAddLineToPoint(joints,nullptr,b.x,b.y);
+            }
+            _line[side].path = joints;
+            _line[side].strokeColor = ink(s.color<0 ? palettes[Dance][side] : s.color,.79).CGColor;
+            _line[side].lineWidth = 2+s.density+2*std::clamp(self.intensity,0.,1.);
+            CGPathRelease(joints);
+        }
+    }
 }
 - (void)advance:(Settings)s size:(CGSize)size count:(int)count seconds:(double)seconds {
     [CATransaction begin];
@@ -135,8 +241,10 @@ id makeSprite(int kind, unsigned index, int custom) {
     if (!CGSizeEqualToSize(_layer.bounds.size,size)) {
         _layer.frame = CGRectMake(0,0,size.width,size.height);
         _bank.frame = _layer.bounds;
+        _demo.frame = _shadow.frame = _line[0].frame = _line[1].frame = _layer.bounds;
     }
-    _field.step(s,size.width,size.height,count,seconds);
+    _field.step(s,size.width,size.height,count,seconds,_input,self.intensity);
+    [self geometry:s size:size];
     if (_field.bankChanged) {
         CGMutablePathRef path = CGPathCreateMutable();
         CGPathMoveToPoint(path,nullptr,0,0);
@@ -213,10 +321,17 @@ BOOL EETestEffectPixels(void) {
         Settings s;
         s.kind = k;
         s.pile = k == Snow;
+        s.interactive = k==Rain || k==Snow;
         CGSize size = CGSizeMake(320,192);
+        canvas.intensity = k==Dance ? .6 : 0;
+        [canvas setInput:Input::demo(s,0,size.width,size.height)];
         [canvas advance:s size:size count:47 seconds:0];
-        [canvas advance:s size:size count:42 seconds:.04];
-        if (canvas.layer.sublayers.count != 43) return NO;
+        Input input = Input::demo(s,1.5,size.width,size.height);
+        input.preview = false; // Only effect layers should contribute pixels.
+        [canvas setInput:input];
+        int count = Field::count(s,0,1,1,true);
+        [canvas advance:s size:size count:count seconds:.04];
+        if (canvas.layer.sublayers.count != NSUInteger(count+5)) return NO;
         std::vector<uint8_t> bytes(320*192*4);
         CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
         CGContextRef ctx = CGBitmapContextCreate(bytes.data(),320,192,8,320*4,rgb,kCGImageAlphaPremultipliedLast);

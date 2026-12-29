@@ -111,7 +111,7 @@ NSDictionary *EEProjectMatchContact(NSArray *rows, NSString *query) {
     button.enabled=_load!=nil;
     button.toolTip=@"先选中已授权的项目目录。仅从该目录最近的提交中读取可用作者名。";
     for (NSView *field in @[_search,_picker,_name,_tag,_account,button]) [v addSubview:field];
-    [self controlTextDidChange:nil];
+    [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_search]];
     a.accessoryView=v;
     [a addButtonWithTitle:@"保存绑定"];
     [a addButtonWithTitle:@"取消"];

@@ -4,6 +4,9 @@
 #import "EEProjectDocuments.h"
 #import "EEProjectPeople.h"
 #import "EEProjectGit.h"
+#import "EEProjectResearch.h"
+#import "EEWork.h"
+#import <CommonCrypto/CommonDigest.h>
 #import "EEWeb.h"
 #import "EEVault.h"
 #import "EEMemory.h"
@@ -32,6 +35,7 @@ NSTimer *webTimer;
 std::atomic<NSUInteger> job{0};
 BOOL fetching;
 void cancelWeb() { ++job; fetching = NO; }
+void pruneScopes(NSArray *items);
 typedef BOOL (^Check)(void);
 typedef void (^Reply)(NSString *);
 
@@ -160,6 +164,7 @@ BOOL store(NSArray *items) {
     cancelWeb();
     ++revision;
     EEPageCapturePrune(before,items);
+    pruneScopes(items);
     return YES;
 }
 NSArray *prioritize(NSArray *eligible, NSString *topic) {
@@ -258,14 +263,29 @@ struct Scan {
     Check valid;
     NSMutableArray *hits = [NSMutableArray array];
     EEProjectAssets *assets = nil;
+    NSString *target=nil;
+    NSUInteger first=0, copies=0;
     NSUInteger visits = 6000, files = 640, bytes = 12*1024*1024;
     NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
     BOOL active() {
         if (NSProcessInfo.processInfo.systemUptime-start>7) visits = files = 0;
         return valid();
     }
-    void consider(NSString *label, NSString *body) {
+    void consider(NSString *label, NSString *body, BOOL readable=NO) {
         if (label.length>240 || sensitive(label)) return;
+        if (target) {
+            if (!readable || ![label isEqual:target] || !body.length || ++copies>1) return;
+            NSMutableString *lines=[NSMutableString string];
+            __block NSUInteger number=0;
+            [body enumerateLinesUsingBlock:^(NSString *line,BOOL *stop) {
+                if (++number<first) return;
+                if (number-first>=48 || lines.length>=5000) { *stop=YES; return; }
+                if (!line.length || line.length>768 || sensitive(line)) return;
+                [lines appendFormat:@"%lu  %@\n",(unsigned long)number,line];
+            }];
+            if (lines.length) [hits addObject:@{@"text":[NSString stringWithFormat:@"%@\n%@",label,lines]}];
+            return;
+        }
         NSInteger nameScore = score(label.lastPathComponent.lowercaseString,words);
         __block NSInteger best = 0;
         __block NSString *excerpt = @"";
@@ -295,11 +315,12 @@ struct Scan {
             if ([hit[@"rank"] integerValue]>=points) ++i;
         }
         if (i<6) {
-            [hits insertObject:@{@"rank":@(points),@"text":result} atIndex:i];
+            [hits insertObject:@{@"rank":@(points),@"text":result,@"label":readable?label:@""} atIndex:i];
             if (hits.count>6) [hits removeLastObject];
         }
     }
     void file(int fd, NSString *label) {
+        if (target && ![label isEqual:target]) return;
         struct stat st;
         if (!files || fstat(fd,&st) || st.st_size<1 || st.st_nlink!=1 || label.length>240 || sensitive(label)) return;
         --files;
@@ -315,12 +336,12 @@ struct Scan {
         if (read(fd,data.mutableBytes,size)!=(ssize_t)size) return;
         if (EEProjectOffice(label)) {
             NSString *body=EEProjectOfficeText(data,label);
-            if (body.length) consider(label,body);
+            if (body.length) consider(label,body,YES);
             return;
         }
         if ([assets index:label data:data] || memchr(data.bytes,0,size)) return;
         NSString *body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (body.length) consider(label,body);
+        if (body.length) consider(label,body,YES);
     }
     void folder(int fd, NSString *label, NSUInteger depth = 0) {
         struct stat st;
@@ -375,15 +396,19 @@ void gitResults(Scan& scan,int fd,NSString *label,NSString *query,NSDictionary *
     }
 }
 
-NSString *scan(NSArray *items, NSString *query, Check valid) {
+NSString *scan(NSArray *items, NSString *query, Check valid, NSString *target=nil, NSUInteger first=0,
+               NSMutableSet *readable=nil) {
     Scan s{terms(query ?: @""),valid};
-    if (!s.words.count) return @"";
+    if (target && (!target.length || !first || first>100000 || target.length>240 || sensitive(target))) return @"";
+    s.target=target;
+    s.first=first;
+    if (!target && !s.words.count) return @"";
     static NSRegularExpression *history=pattern(@"\\bgit\\b|提交|贡献|历史|分支|作者|补丁|差异|改动|谁做|相关人员|\\bdiff\\b");
     static NSRegularExpression *people=pattern(@"联系人|账号|作者|提交|贡献|相关人员|\\bgit\\b");
-    BOOL logs=matches(history,query);
+    BOOL logs=!target && matches(history,query);
     // Give manually curated text and explicit files priority over directories.
     for (int folders=0; folders<=1; ++folders) for (NSDictionary *p in items) {
-        NSDictionary *contact=matches(people,query) ? EEProjectMatchContact(p[@"contacts"],query) : nil;
+        NSDictionary *contact=!target && matches(people,query) ? EEProjectMatchContact(p[@"contacts"],query) : nil;
         if (!folders && contact) s.consider([p[@"name"] stringByAppendingString:@" · 联系人"],
             [NSString stringWithFormat:@"%@ · 本项目绑定的 Git 作者 %@，不代表当前负责人",contact[@"name"],contact[@"author"]]);
         for (NSDictionary *g in p[@"groups"]) for (NSDictionary *src in g[@"sources"]) @autoreleasepool {
@@ -395,11 +420,11 @@ NSString *scan(NSArray *items, NSString *query, Check valid) {
             NSString *task = g[@"name"];
             NSString *label = [NSString stringWithFormat:@"%@/%@%@",p[@"name"],task.length?[task stringByAppendingString:@"/"]:@"",name];
             if (!path) {
-                s.consider(label,src[@"body"]);
+                s.consider(label,src[@"body"],YES);
                 if ([src[@"kind"] isEqual:@"link"] && [src[@"summary"] length])
-                    s.consider([label stringByAppendingString:@" · 任务概览"],src[@"summary"]);
+                    s.consider([label stringByAppendingString:@" · 任务概览"],src[@"summary"],YES);
                 if ([src[@"kind"] isEqual:@"link"] && [src[@"snapshot"] length])
-                    s.consider([label stringByAppendingString:@" · 网页正文"],src[@"snapshot"]);
+                    s.consider([label stringByAppendingString:@" · 网页正文"],src[@"snapshot"],YES);
                 continue;
             }
             if (!s.files || !s.bytes) continue;
@@ -415,10 +440,13 @@ NSString *scan(NSArray *items, NSString *query, Check valid) {
             s.assets=nil;
         }
     }
+    if (target && s.copies!=1) return @"";
+    if (readable) for (NSDictionary *row in s.hits) if ([row[@"label"] length]) [readable addObject:row[@"label"]];
     return [[s.hits valueForKey:@"text"] componentsJoinedByString:@"\n\n"];
 }
 
-void search(NSArray *items, NSString *query, Check valid, Reply done) {
+void search(NSArray *items, NSString *query, Check valid, Reply done, NSString *target=nil, NSUInteger first=0,
+            NSMutableSet *readable=nil) {
     static dispatch_queue_t queue = dispatch_queue_create("eevee.projects",DISPATCH_QUEUE_SERIAL);
     NSUInteger ticket = revision.load();
     NSString *text = [query copy];
@@ -433,7 +461,7 @@ void search(NSArray *items, NSString *query, Check valid, Reply done) {
                 __block BOOL ok = NO;
                 dispatch_sync(dispatch_get_main_queue(),^{ ok = valid(); });
                 return ok;
-            });
+            },target,first,readable);
             dispatch_async(dispatch_get_main_queue(),^{ done(revision.load()==ticket && valid() ? excerpt : @""); });
         }
     });
@@ -479,6 +507,70 @@ BOOL EEProjectSetMemoryLinks(NSString *topic, NSIndexSet *selected, NSUInteger v
 }
 
 namespace {
+// A remembered choice is a permission to search locally, not to transmit.
+// Scope identity includes the exact bindings and their Git opt-ins. Changing
+// them or removing the project expires the grant. Automatic refresh timestamps
+// and cached web text do not alter the set of bindings.
+NSString *const scopeArea=@"project-scopes";
+NSString *fingerprint(id values) {
+    NSData *payload=[NSJSONSerialization dataWithJSONObject:values options:NSJSONWritingSortedKeys error:nullptr];
+    if (!payload.length) return nil;
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(payload.bytes,(CC_LONG)payload.length,bytes);
+    return [[NSData dataWithBytes:bytes length:sizeof(bytes)] base64EncodedStringWithOptions:0];
+}
+NSString *scopeKey(NSDictionary *p,NSDictionary *g) {
+    if (!p || !g || ![g[@"sources"] count]) return nil;
+    NSMutableArray *bindings=[NSMutableArray array];
+    for (NSDictionary *s in g[@"sources"]) {
+        if ([s[@"kind"] isEqual:@"link"]) [bindings addObject:@[s[@"kind"],s[@"name"],s[@"url"]]];
+        else [bindings addObject:s];
+    }
+    return fingerprint(@[p[@"name"],g[@"name"],bindings,[g[@"name"] length]?@[]:(p[@"contacts"] ?: @[])]);
+}
+NSDictionary *grants() {
+    NSDictionary *all=EEVaultRead(scopeArea);
+    if (!all || all.count>2048) return nil;
+    for (NSString *key in all) {
+        NSArray *owners=all[key];
+        if (key.length!=44 || ![owners isKindOfClass:NSArray.class] || owners.count>64) return nil;
+        for (NSString *owner in owners) if (![owner isKindOfClass:NSString.class] || owner.length!=44) return nil;
+    }
+    return all;
+}
+void pruneScopes(NSArray *items) {
+    NSDictionary *saved=grants();
+    if (!saved.count) return;
+    NSMutableDictionary *keep=[NSMutableDictionary dictionary];
+    for (NSDictionary *p in items) if ([p[@"enabled"] boolValue]) for (NSDictionary *g in p[@"groups"]) {
+        NSString *key=scopeKey(p,g);
+        if (key && saved[key]) keep[key]=saved[key];
+    }
+    if (keep.count!=saved.count) EEVaultWrite(scopeArea,keep);
+}
+BOOL rememberScopes(NSArray *chosen, NSString *owner) {
+    NSMutableDictionary *next=grants().mutableCopy;
+    if (!next || !owner.length) return NO;
+    for (NSDictionary *p in chosen) for (NSDictionary *g in p[@"groups"]) {
+        NSString *key=scopeKey(p,g);
+        if (!key) return NO;
+        NSArray *apps=next[key] ?: @[];
+        if (![apps containsObject:owner]) {
+            if (apps.count>=64) return NO;
+            next[key]=[apps arrayByAddingObject:owner];
+        }
+    }
+    return next.count<=2048 && EEVaultWrite(scopeArea,next.copy);
+}
+BOOL revokeScope(NSString *key) {
+    NSMutableDictionary *next=grants().mutableCopy;
+    if (!next || !key) return NO;
+    [next removeObjectForKey:key];
+    if (!EEVaultWrite(scopeArea,next.copy)) return NO;
+    ++revision;
+    [NSNotificationCenter.defaultCenter postNotificationName:webChanged object:nil];
+    return YES;
+}
 NSArray *selectedRanges(NSArray *projects,NSIndexSet *indexes) {
     NSMutableArray *chosen=[NSMutableArray array];
     NSUInteger index=0, tasks=0;
@@ -497,22 +589,48 @@ NSArray *selectedRanges(NSArray *projects,NSIndexSet *indexes) {
     }
     return chosen.copy;
 }
-NSArray *pickRanges(NSArray *items,NSDictionary *initial,BOOL local) {
+NSArray *pickRanges(NSArray *items,NSDictionary *initial,BOOL local,NSString *source=nil,NSString *query=nil,Check valid=nil) {
     NSMutableArray<NSButton *> *rows=[NSMutableArray array];
+    NSString *owner=source.length ? fingerprint(@[source,EERecipient()]) : nil;
+    NSDictionary *saved=owner ? grants() : nil;
+    NSMutableIndexSet *known=[NSMutableIndexSet indexSet], *matches=[NSMutableIndexSet indexSet];
+    NSUInteger longest=0;
     for (NSDictionary *p in items) for (NSDictionary *g in p[@"groups"]) if ([g[@"sources"] count]) {
         NSString *title=[NSString stringWithFormat:@"%@　/　%@",p[@"name"],[g[@"name"] length] ? g[@"name"] : @"公共资料"];
+        if (owner) {
+            NSString *key=scopeKey(p,g);
+            if (key && [saved[key] containsObject:owner]) {
+                [known addIndex:rows.count];
+                title=[@"已授权 · " stringByAppendingString:title];
+            }
+            NSString *name=[g[@"name"] length] ? g[@"name"] : p[@"name"];
+            if (name.length>=2 && name.length>=longest && [query localizedCaseInsensitiveContainsString:name]) {
+                if (name.length>longest) [matches removeAllIndexes];
+                longest=name.length;
+                [matches addIndex:rows.count];
+            }
+        }
         NSButton *check=[NSButton checkboxWithTitle:title target:nil action:nullptr];
         check.toolTip=title;
         check.lineBreakMode=NSLineBreakByTruncatingTail;
         check.state=(initial ? initial==g : !rows.count) ? NSControlStateValueOn : NSControlStateValueOff;
         [rows addObject:check];
     }
-    if (!rows.count || (!local && rows.count==1)) return items;
+    if (!rows.count) return @[];
+    if (owner) {
+        if (rows.count==1 && known.count==1) return selectedRanges(items,known);
+        if (matches.count==1) {
+            for (NSUInteger i=0;i<rows.count;++i)
+                rows[i].state=[matches containsIndex:i] ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+    } else if (!local && rows.count==1) return items;
     NSAlert *a=[NSAlert new];
     a.window.sharingType=NSWindowSharingNone;
     a.messageText=local ? @"选择本机搜索范围" : @"允许本次指令在本机检索哪些范围？";
     a.informativeText=local ? @"仅在本机查看，可对比多个项目的公共资料，最多同时查一个子任务。" :
         @"仅列出已启用的项目。可多选公共资料和一个子任务，发送匹配片段前还会请你确认。";
+    if (owner) a.informativeText=[NSString stringWithFormat:
+        @"来源为 %@，服务为 %@。仅在勾选范围内多次只读查证，最多一个子任务。「记住」只免除单一范围的读取提示，发送文字和图片仍需确认。可在「项目资料库」撤销。",source,EEProviderLabel()];
     NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,446,MIN(330,rows.count*28+8))];
     scroll.hasVerticalScroller=YES;
     scroll.borderType=NSBezelBorder;
@@ -526,15 +644,59 @@ NSArray *pickRanges(NSArray *items,NSDictionary *initial,BOOL local) {
     a.accessoryView=scroll;
     [a addButtonWithTitle:@"取消"];
     [a addButtonWithTitle:@"仅本次检索"];
-    while ([a runModal]==NSAlertSecondButtonReturn) {
+    if (owner && saved && known.count!=rows.count) [a addButtonWithTitle:@"允许并记住"];
+    for (;;) {
+        NSInteger answer=[a runModal];
+        if ((answer!=NSAlertSecondButtonReturn && answer!=NSAlertThirdButtonReturn) || (valid && !valid())) break;
         NSMutableIndexSet *indexes=[NSMutableIndexSet indexSet];
         for (NSUInteger i=0;i<rows.count;++i) if (rows[i].state==NSControlStateValueOn) [indexes addIndex:i];
         NSArray *chosen=selectedRanges(items,indexes);
-        if (chosen.count) return chosen;
+        if (chosen.count) {
+            if (answer==NSAlertThirdButtonReturn && !rememberScopes(chosen,owner)) {
+                a.informativeText=@"未能保存授权，可选「仅本次检索」或取消。";
+                continue;
+            }
+            return chosen;
+        }
         a.informativeText=@"请至少选择一项，每次最多选择一个子任务。";
     }
     return nil;
 }
+}
+
+void EEProjectAnswer(NSWindow *window, EEModel *model, NSString *source, NSString *query, Check valid,
+                     Reply progress, void (^done)(NSString *,NSString *)) {
+    if (!NSThread.isMainThread || EEVaultOffline() || !window || !model || !valid || !query.length ||
+        query.length>2048 || sensitive(query)) {
+        done(@"",@"请使用 2048 字以内的查询，移除网址、绝对路径和疑似敏感信息。");
+        return;
+    }
+    NSUInteger access=EEAccessRevision(), version=revision.load();
+    NSString *recipient=EERecipient();
+    Check allowed=^BOOL{
+        return valid() && version==revision.load() && access==EEAccessRevision() &&
+            [recipient isEqual:EERecipient()] && EEAccessAllowed(area,source);
+    };
+    if (!allowed()) { done(@"",@"项目权限已变化，请重新核对。"); return; }
+    NSArray *items=prioritize(enabledProjects(),EEMemoryTopicForSearch(source,query));
+    NSArray *chosen=pickRanges(items,nil,NO,source,query,allowed);
+    if (!chosen.count || !allowed()) { done(@"",@"未选择可用范围，已取消查证。"); return; }
+    NSMutableArray *pictures=[NSMutableArray array];
+    for (NSDictionary *p in chosen) for (NSDictionary *g in p[@"groups"]) for (NSDictionary *s in g[@"sources"]) {
+        if (![s[@"manual"] isEqual:@YES] || ![s[@"pictures"] count]) continue;
+        NSString *label=[NSString stringWithFormat:@"%@ / %@ / %@",p[@"name"],[g[@"name"] length]?g[@"name"]:@"公共资料",s[@"name"]];
+        if (sensitive(label)) continue;
+        NSUInteger i=0;
+        for (NSString *key in s[@"pictures"])
+            [pictures addObject:@{@"key":key,@"name":[label stringByAppendingFormat:@" · 图 %lu",(unsigned long)++i]}];
+    }
+    EEProjectLookup lookup=^(NSString *terms,NSString *target,NSUInteger first,void (^found)(NSString *,NSSet *)){
+        NSMutableSet *readable=[NSMutableSet set];
+        search(chosen,terms,allowed,^(NSString *excerpt){
+            found(excerpt,readable.copy);
+        },target,first,readable);
+    };
+    EEProjectResearch(window,model,query,pictures.copy,lookup,allowed,progress,done);
 }
 
 void EEProjectSearch(NSString *source, NSString *query, Check valid, Reply done) {
@@ -550,7 +712,7 @@ void EEProjectSearch(NSString *source, NSString *query, Check valid, Reply done)
     // text, identifiers or linked task names are added to an excerpt.
     NSArray *selected=prioritize(items,topic);
     NSUInteger version=revision.load();
-    if (!EEVaultOffline() && items.count) selected=pickRanges(selected,nil,NO);
+    if (!EEVaultOffline() && items.count) selected=pickRanges(selected,nil,NO,source,query,allowed);
     if (!selected.count || version!=revision.load() || !allowed()) { done(@""); return; }
     search(selected,query,allowed,done);
 }
@@ -583,10 +745,10 @@ NSAlert *dialog(NSString *title, NSString *message) {
     a.window.sharingType = NSWindowSharingNone;
     return a;
 }
-BOOL confirm(NSString *title, NSString *detail) {
+BOOL confirm(NSString *title, NSString *detail, NSString *action=@"删除") {
     NSAlert *a = dialog(title,detail);
     [a addButtonWithTitle:@"取消"];
-    [a addButtonWithTitle:@"删除"].hasDestructiveAction = YES;
+    [a addButtonWithTitle:action].hasDestructiveAction = YES;
     return [a runModal]==NSAlertSecondButtonReturn;
 }
 NSString *askName(NSString *action, NSString *old, NSArray *siblings) {
@@ -817,7 +979,7 @@ void EEStopProjectWeb(void) {
     NSPopUpButton *_projects, *_groups;
     NSButton *_create, *_rename, *_delete, *_access, *_allow, *_addTask, *_dropTask, *_link;
     NSButton *_addFile, *_addNote, *_addLink, *_snapshot, *_edit, *_remove, *_go;
-    NSButton *_ranges, *_people, *_git;
+    NSButton *_ranges, *_people, *_git, *_revoke;
     NSScrollView *_list, *_result;
     NSTableView *_table;
     NSTextField *_empty, *_query, *_status, *_help;
@@ -907,6 +1069,8 @@ void EEStopProjectWeb(void) {
     _people.toolTip=@"管理本项目的姓名与 Git 作者关系。选择已启用历史查询的目录可以读取本地作者。";
     _git=[NSButton buttonWithTitle:@"启用 Git…" target:self action:@selector(git:)];
     _git.toolTip=@"选中仓库根目录后单独授权。搜索「Git 提交 关键词」或「Git 补丁 提交号」。";
+    _revoke=[NSButton buttonWithTitle:@"撤销授权…" target:self action:@selector(revoke:)];
+    _revoke.toolTip=@"移除本范围为所有来源应用和模型服务记住的本机检索许可。";
     _result = textPane(NO);
     _preview = (NSTextView *)_result.documentView;
     _help = [NSTextField labelWithString:@""];
@@ -917,7 +1081,7 @@ void EEStopProjectWeb(void) {
         label.textColor = NSColor.secondaryLabelColor;
     }
     for (NSView *v in @[_projects,_create,_rename,_delete,_access,_allow,_groups,_addTask,_dropTask,_link,
-        _addFile,_addNote,_addLink,_snapshot,_edit,_remove,_list,_empty,_query,_go,_ranges,_people,_git,_result,_status,_help]) [self addSubview:v];
+        _addFile,_addNote,_addLink,_snapshot,_edit,_remove,_list,_empty,_query,_go,_ranges,_people,_git,_revoke,_result,_status,_help]) [self addSubview:v];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(permissions:) name:EEAccessChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(webChanged:) name:webChanged object:nil];
     _items = library();
@@ -956,11 +1120,12 @@ void EEStopProjectWeb(void) {
     _go.frame = NSMakeRect(w-102,top+9,102,29);
     _result.frame = NSMakeRect(0,top+45,w,h-top-95);
     _status.frame = NSMakeRect(0,h-44,w,19);
-    _help.frame = NSMakeRect(0,h-22,w,19);
+    _help.frame = NSMakeRect(0,h-22,w-112,19);
+    _revoke.frame=NSMakeRect(w-108,h-27,108,27);
 }
 - (void)permissions:(NSNotification *)notification {
     if (notification && ![notification.object isEqual:area]) return;
-    _help.stringValue = EEAccessOn(area) ? @"授权后，用指令「<查项目 关键词>」或在独立聊天中输入「查项目 关键词」，确认后再发送。" :
+    _help.stringValue = EEAccessOn(area) ? @"可问「查项目 商店入口」或「这个节点的骨骼文件在哪」。发送前核对片段。" :
         @"指令查询已关闭。本机搜索不联网，开启「使用权限」并勾选项目后才可在指令中查询。";
 }
 - (void)message:(NSString *)text error:(BOOL)error {
@@ -998,6 +1163,7 @@ void EEStopProjectWeb(void) {
     _link.title = [self scope][@"topic"] ? @"已关联…" : @"关联记忆…";
     _addTask.enabled = p && _groups.numberOfItems<=(NSInteger)taskLimit;
     _sources = [self scope][@"sources"];
+    _revoke.enabled=_sources.count>0;
     _addFile.enabled = _addNote.enabled = _addLink.enabled = p && _sources.count<sourceLimit;
     _query.enabled = _ranges.enabled = _items.count!=0;
     _go.enabled = _sources.count!=0;
@@ -1046,6 +1212,17 @@ void EEStopProjectWeb(void) {
     if (!i && !sources.count) [project removeObjectForKey:@"contacts"];
     NSInteger p=_projects.indexOfSelectedItem;
     [self save:replacing(_items,p,project.copy) project:p group:i];
+}
+- (void)revoke:(id)sender {
+    NSString *key=scopeKey([self current],[self scope]);
+    NSDictionary *all=grants();
+    if (!all) { [self message:@"无法读取范围授权，请检查本机钥匙串。" error:YES]; return; }
+    if (!key || ![all[key] count]) { [self message:@"当前范围没有记住的授权。" error:NO]; return; }
+    if (!confirm(@"撤销当前范围的检索授权？",@"下次检索前会重新询问。项目资料、图片和应用权限不变。",@"撤销")) return;
+    if (![key isEqual:scopeKey([self current],[self scope])] || !revokeScope(key)) {
+        [self message:@"未能撤销，请检查范围和钥匙串后重试。" error:YES]; return;
+    }
+    [self message:@"当前范围的检索授权已撤销。" error:NO];
 }
 - (void)git:(id)sender {
     NSDictionary *source=[self selected];
@@ -1357,7 +1534,7 @@ BOOL EETestProjects(void) {
     @try {
         PROJECT_CHECK(EETestWeb() && EETestPageCapture());
         PROJECT_CHECK(EETestProjectDocuments() && EETestProjectAssets());
-        PROJECT_CHECK(EETestProjectPeople() && EETestProjectGit());
+        PROJECT_CHECK(EETestProjectPeople() && EETestProjectGit() && EETestProjectResearch());
         PROJECT_CHECK(gitPath(@"src/index.cpp") && !gitPath(@"../outside.cpp") &&
             !gitPath(@"project/.env") && !gitPath(@"config/token.json") && !gitPath(@"images/data.skel"));
         EEStartProjectWeb();
@@ -1390,6 +1567,24 @@ BOOL EETestProjects(void) {
         NSArray *subset=selectedRanges(@[p],publicOnly);
         PROJECT_CHECK(subset.count==1 && [subset[0][@"groups"] count]==1 &&
             ![scan(subset,@"海风计划",^BOOL{ return YES; }) containsString:@"需要三人"]);
+        NSMutableSet *readable=[NSMutableSet set];
+        auto yes=^BOOL{ return YES; };
+        NSString *label=@"样例/docs/index.md";
+        PROJECT_CHECK(scan(subset,@"海风计划",yes,nil,0,readable).length && [readable containsObject:label]);
+        NSString *rows=scan(subset,@"",yes,label,1);
+        PROJECT_CHECK([rows containsString:@"1  未命中的行"] && [rows containsString:@"2  海风计划"] &&
+            ![rows containsString:@"隐去此行"] && !scan(subset,@"",yes,@"样例/测试/安排",1).length &&
+            !scan(@[p,p],@"",yes,label,1).length && !scan(subset,@"",yes,label,0).length);
+        NSString *owner=fingerprint(@[@"org.example.Editor",@"本机模拟"]);
+        NSString *scope=scopeKey(p,p[@"groups"][0]);
+        PROJECT_CHECK(!grants().count && rememberScopes(subset,owner) && [grants()[scope] containsObject:owner] &&
+            ![grants()[scope] containsObject:fingerprint(@[@"org.example.Other",@"本机模拟"])] &&
+            !grants()[scopeKey(p,p[@"groups"][1])]);
+        PROJECT_CHECK(revokeScope(scope) && !grants().count && rememberScopes(subset,owner));
+        pruneScopes(@[p]);
+        PROJECT_CHECK(grants().count==1);
+        pruneScopes(@[]);
+        PROJECT_CHECK(!grants().count);
         NSMutableIndexSet *both=[NSMutableIndexSet indexSetWithIndex:1];
         [both addIndex:3];
         PROJECT_CHECK(!selectedRanges(@[p,p],both));

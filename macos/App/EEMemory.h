@@ -4,6 +4,10 @@
 // Main thread. Only confirmed text and successful ordinary instructions.
 NSView *EEMemoryPage(NSRect frame);
 void EEMemoryRecord(NSString *bundle, NSString *text, BOOL instruction);
+// Replace EEMemoryRecord(...,YES) on a successful ordinary text-only answer.
+// Pass the revision used to build the request. Pass nil for an unshareable
+// answer to keep only the existing short-term instruction behavior.
+void EEMemoryRecordAnswer(NSString *source, NSString *question, NSString *answer, NSUInteger expectedRevision);
 // Empty when out of scope. Completion receives a brief, never the journal.
 NSString *EEMemoryContext(NSString *bundle, NSString *prompt, BOOL completion);
 NSUInteger EEMemoryRevision(void);
@@ -11,4 +15,5 @@ NSUInteger EEMemoryRevision(void);
 NSArray<NSDictionary *> *EEMemoryTopics(void);
 BOOL EEPinMemoryTopic(NSString *identifier);
 NSString *EEMemoryTopicForSearch(NSString *bundle, NSString *query);
+NSString *EEAllowedCodexTopic(NSString *source, NSString *query);
 BOOL EETestMemory(void);

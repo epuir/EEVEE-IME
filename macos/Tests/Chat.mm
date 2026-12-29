@@ -1,5 +1,6 @@
 #import "../App/EEChat.h"
 #import "../App/EEAttachments.h"
+#import "../App/EEProfiles.h"
 #import "../Model/EEModel.h"
 #import "../App/EEWork.h"
 #import "../App/EETasks.h"
@@ -26,6 +27,10 @@
 - (void)reuse:(id)sender;
 - (void)retry:(id)sender;
 - (void)pin:(id)sender;
+- (void)adoptQuestion:(NSString *)question answer:(NSString *)answer recipient:(NSString *)recipient;
+- (void)chooseEffort:(NSPopUpButton *)sender;
+- (void)useOption:(NSInteger)number;
+- (void)continuePartial:(id)sender;
 - (BOOL)importPasteboard:(NSPasteboard *)board;
 @end
 // These tests never launch the control center or a command.
@@ -33,6 +38,15 @@ void EEOpenTerminal(NSString *request) { CHECK(false); }
 void EEOpenMemory(void) { CHECK(false); }
 static NSString *effectRequest;
 void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
+static NSUInteger linkOpens;
+static NSString *linkPrompt,*linkSource;
+void EEOpenCodexTask(NSString *prompt,NSString *source) {
+    CHECK(EECodexLinkRequested(prompt));
+    ++linkOpens;
+    linkPrompt=prompt.copy;
+    linkSource=source.copy;
+    // Simulate the local authorization check declining a request.
+}
 
 // Keep both boundaries asynchronous from the controller's perspective.
 // The test explicitly delivers the reply or cancels the pending operation.
@@ -44,9 +58,14 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 @property(copy) BOOL (^valid)(void);
 @property(copy) void (^pending)(NSString *, NSString *);
 - (void)reply:(NSString *)answer;
+- (void)fail:(NSString *)error;
 @end
 
 @implementation EEChatModelFixture
+- (void)plainChat:(NSString *)prompt instructions:(NSString *)instructions valid:(BOOL (^)(void))valid
+       completion:(void (^)(NSString *, NSString *))completion {
+    [self chat:prompt instructions:instructions jpeg:nil valid:valid completion:completion];
+}
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions jpeg:(NSData *)jpeg
        valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
     CHECK(NSThread.isMainThread && !_pending && valid && valid());
@@ -69,6 +88,13 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
     self.pending = nil;
     self.valid = nil;
     callback(answer, @"");
+}
+- (void)fail:(NSString *)error {
+    CHECK(_pending && _valid());
+    auto callback=self.pending;
+    self.pending=nil;
+    self.valid=nil;
+    callback(@"",error);
 }
 - (void)cancel {
     if (_pending) ++_stopped;
@@ -261,10 +287,10 @@ static void checkChatMaterials() {
     memset(rep.bitmapData,0xff,256);
     NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     CHECK(![files() addJPEG:png] && ![files() addJPEG:png]);
-    for (NSString *restricted in @[@"查一下我的需求",@"查项目 样例",@"终端任务 统计",@"我想要屏幕下雪",@"总结刚才的网页"]) {
+    for (NSString *restricted in @[@"查一下我的需求",@"查项目 样例",@"终端任务 统计",@"我想要屏幕下雪",@"总结刚才的网页",@"问联通 还有什么任务",@"联通摘要"]) {
         draft.string=restricted;
         [room send:nil];
-        CHECK(!model.pending && [draft.string isEqual:restricted] && files().images.count==2);
+        CHECK(!linkOpens && !model.pending && [draft.string isEqual:restricted] && files().images.count==2);
     }
     draft.string=@"分析本轮材料";
     [room send:nil];
@@ -327,6 +353,99 @@ static void checkChatMaterials() {
     puts("Chat attachment boundaries, paste, retry, image reuse and stale callbacks passed.");
 }
 
+static void checkChatRecovery() {
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEChat *room=[[EEChat alloc] initWithModel:model];
+    NSTextView *draft=[room valueForKey:@"draft"], *log=[room valueForKey:@"logView"];
+    NSPopUpButton *effort=[room valueForKey:@"thinking"];
+    CHECK(effort.enabled && effort.numberOfItems==6 && !model.chatThinkingOverride);
+    [effort selectItemAtIndex:4]; [room chooseEffort:effort];
+    CHECK([model.chatThinkingOverride isEqual:@3]);
+    [effort selectItemAtIndex:0]; [room chooseEffort:effort];
+    CHECK(!model.chatThinkingOverride);
+    auto submit=^(NSString *value) {
+        draft.string=value;
+        [room send:nil];
+        CHECK(model.pending && !effort.enabled && !model.image);
+    };
+    submit(@"测试日志清理");
+    [model reply:@"\ufeff[[EEVEE_CHAT]][[EEVEE_CHAT]]\n[[EEVEE_EXPLAIN]]\033[32m有效正文\033[0m\u200b"];
+    CHECK([log.string containsString:@"有效正文"] && ![log.string containsString:@"EEVEE_CHAT"] &&
+          ![log.string containsString:@"32m"] && effort.enabled && model.calls==1);
+    submit(@"怎么处理这个问题？");
+    NSString *original=model.prompt;
+    [model reply:@"问题：怎么处理这个问题"];
+    CHECK(model.calls==3 && model.pending && [model.prompt isEqual:original] && [model.rules containsString:@"重新回答"]);
+    [model reply:@"1. 先核对设置\n2. 再收集错误日志"];
+    CHECK(!model.pending && [[room valueForKey:@"suggestions"] count]==2);
+    draft.string=@"已有草稿";
+    [room useOption:2]; [room useOption:0];
+    CHECK([draft.string hasPrefix:@"已有草稿\n再收集错误日志"] && [draft.string containsString:@"请改成"] && !model.pending);
+    [room clear:nil];
+    submit(@"这个例子怎么理解");
+    [model fail:@"没有收到文字回答，请重试"];
+    CHECK(model.pending && model.calls==5);
+    [model reply:@"[[EEVEE_CHAT]]\n*#*"];
+    CHECK(!model.pending && model.calls==5 && [draft.string isEqual:@"这个例子怎么理解"]);
+    submit(@"失败的传输");
+    [model fail:@"网络不可用"];
+    CHECK(!model.pending && model.calls==6);
+    submit(@"不处理工具消息");
+    [model reply:@"[[EEVEE_TOOL]]动作"];
+    CHECK(!model.pending && model.calls==7 && ![log.string containsString:@"EEVEE_TOOL"]);
+    submit(@"password=mock");
+    [model reply:@""];
+    CHECK(!model.pending && model.calls==8);
+    submit(@"取消后禁止重试");
+    auto late=model.pending;
+    [room stop:nil];
+    late(@"",@"");
+    CHECK(!model.pending && model.calls==9);
+    [room clear:nil];
+    CHECK(![EEChat canContinueQuestion:@"问题" answer:@"回答" recipient:@"another-recipient"]);
+    CHECK(![EEChat canContinueQuestion:@"问题" answer:@"to\u200bken=synthetic" recipient:EERecipient()]);
+    CHECK(![EEChat canContinueQuestion:@"查一下我的需求" answer:@"本地结果" recipient:EERecipient()]);
+    CHECK([EEChat canContinueQuestion:@"写一段开场白" answer:@"今天一起讨论" recipient:EERecipient()]);
+    [room adoptQuestion:@"写一段开场白" answer:@"今天一起讨论" recipient:EERecipient()];
+    CHECK(model.calls==9 && !model.pending && [log.string containsString:@"今天一起讨论"] && !draft.string.length);
+    submit(@"再补一段");
+    CHECK([model.prompt containsString:@"写一段开场白"] && [model.prompt containsString:@"今天一起讨论"]);
+    [model reply:@"=SUM(A1:A3)"];
+    CHECK([[room valueForKey:@"suggestions"] count]==1);
+    [room clear:nil];
+    submit(@"写一段短文");
+    auto partial=model.pending;
+    model.pending=nil;
+    partial(@"现有的开头",EEModelTruncated);
+    CHECK(!model.pending && [log.string containsString:@"现有的开头"] && [log.string containsString:@"不完整"] &&
+        ![[room valueForKey:@"history"] count] && !draft.string.length);
+    [room continuePartial:nil];
+    CHECK(!model.pending && [draft.string containsString:@"现有的开头"] && [draft.string containsString:@"写一段短文"]);
+    [room send:nil];
+    CHECK(model.pending && [model.prompt containsString:@"现有的开头"]);
+    [model reply:@"后续段落"];
+    CHECK(![[room valueForKey:@"history"] count]);
+    submit(@"换个话题");
+    excludes(model,@[@"现有的开头",@"后续段落"]);
+    [model reply:@"好的"];
+    [room clear:nil];
+    NSUInteger calls=model.calls;
+    draft.string=@"问联通还有哪些待办";
+    [room send:nil];
+    CHECK(linkOpens==1 && [linkPrompt isEqual:@"问联通还有哪些待办"] && [linkSource isEqual:@"eevee.chat"]);
+    [room begin:@"联通摘要：排期" inquiry:nil work:nil image:nil captured:NO source:@"org.example.Editor"];
+    CHECK(linkOpens==2 && [linkPrompt isEqual:@"联通摘要：排期"] && [linkSource isEqual:@"org.example.Editor"]);
+    [room begin:@"问联通 上周结论" inquiry:nil work:nil image:[NSData data] captured:YES source:@"org.example.Editor"];
+    CHECK(linkOpens==2 && !log.string.length && !draft.string.length && ![[room valueForKey:@"history"] count] &&
+          model.calls==calls && !model.pending);
+    CHECK(![EEChat canContinueQuestion:@"联通摘要" answer:@"本机资料" recipient:EERecipient()]);
+    submit(@"普通聊天");
+    excludes(model,@[@"联通摘要",@"排期",@"问联通",@"上周结论"]);
+    [model reply:@"普通回答"];
+    [room clear:nil];
+    puts("Chat cleanup, one-shot recovery, draft options, local effort and continuation passed.");
+}
+
 int main() {
     @autoreleasepool {
         // NSArgumentDomain is volatile and local to this test process.
@@ -339,6 +458,7 @@ int main() {
         CHECK(EETestVault());
         checkManualWorkspace();
         checkChatMaterials();
+        checkChatRecovery();
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
         EEChatTasksFixture *tasks = [EEChatTasksFixture new];

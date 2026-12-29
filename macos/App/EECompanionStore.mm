@@ -333,18 +333,38 @@ void EECompanionAnswered(NSString *request, NSUInteger token) {
     if (![state[@"length"] integerValue]) state[@"lengths"] = votes(state[@"lengths"],h.length,YES);
     writeProfile(state,NO);
 }
-NSString *EECompanionLine(EECompanionEvent event) {
+BOOL EECompanion::interactionsEnabled() {
+    return !secure() && [settings()[@"interactive"] boolValue];
+}
+NSString *EECompanion::feedbackLine(EECompanionEvent event,NSUInteger variant) {
+    if (event<EECompanionTyping || event>=EECompanionEventCount || !interactionsEnabled()) return @"";
     NSDictionary *state = settings();
-    if (![state[@"interactive"] boolValue] || event<EECompanionTyping || event>EECompanionAnsweredLine || secure()) return @"";
     BOOL enabled = [state[@"enabled"] boolValue];
     NSString *name = enabled && [state[@"name"] length] ? state[@"name"] : @"主人";
     NSInteger v = enabled ? voice(state) : 1;
-    NSArray *words = @[@[@"慢慢打，我在。",@"挑个合适的吧。",@"想写什么呢？",@"稍等一会儿。",@"看看这几条吧。"],
-                       @[@"跟上啦！",@"这条怎么样？",@"来个新点子？",@"马上就好啦。",@"准备好啦！"],
-                       @[@"请继续输入。",@"请核对选词。",@"请说说需求。",@"正在整理。",@"请核对结果。"]];
-    NSString *line = words[v-1][event];
+    static NSArray *voices;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        voices = @[
+            @[@"慢慢打，我在。|我听着呢。",@"挑个合适的吧。|这条合适吗？",@"想写什么呢？|今天想聊什么？",
+              @"稍等一会儿。|我陪你等。",@"先看看合不合适。|结果出来啦。",@"好快呀，我跟上啦。|慢慢来就好。",
+              @"换一页看看。|再找找看。",@"接着说吧。|还想补充什么？",@"已经复制好啦。",@"再改一改吧。|不急，慢慢改。",
+              @"先核对要附的图片。",@"看看填入的位置吧。",@"去聊天窗接着说。",@"这次只用文字。"],
+            @[@"跟上啦！|继续继续！",@"这条怎么样？|我陪你挑！",@"来个新点子？|开始吧！",
+              @"稍等一下呀。|一起等一会儿。",@"准备好啦！|快看看吧！",@"手速好快！|我追上啦！",
+              @"再翻一页！|看看下一组！",@"接着聊！|下一个问题呢？",@"复制好啦！",@"换个说法试试！|再来一版？",
+              @"看看图片选对了吗？",@"填入啦，再检查一眼！",@"去聊天窗吧！",@"好，这次只发文字！"],
+            @[@"请继续输入。|等你写好。",@"请核对选词。|确认后再选用。",@"请说说需求。|准备好了。",
+              @"正在整理。|请稍候。",@"请核对结果。|可以查看结果了。",@"我还在听。|请继续。",
+              @"已换页。|请查看这一页。",@"请补充问题。|接着上一轮。",@"已复制所选内容。",@"可以继续修改。|请核对修改内容。",
+              @"请确认附图范围。",@"请核对填入内容。",@"可在聊天窗继续。",@"本次仅使用文字。"]
+        ];
+    });
+    NSArray *versions = [voices[v-1][event] componentsSeparatedByString:@"|"];
+    NSString *line = versions[variant%versions.count];
     return event==EECompanionAsking ? [NSString stringWithFormat:@"%@，%@",name,line] : line;
 }
+NSString *EECompanionLine(EECompanionEvent event) { return feedbackLine(event,0); }
 BOOL EECompanionHabitsEnabled(void) { return !secure() && [settings()[@"habits"] boolValue]; }
 NSArray<NSString *> *EECompanionWords(NSString *bundle, NSString *spelling, BOOL initials, NSArray<NSString *> *local) {
     if (![settings()[@"habits"] boolValue] || secure()) return local;
@@ -371,7 +391,8 @@ BOOL checkOwner() {
         ![EECompanionPrompt(request) isEqual:request] || !EECompanionRecall(@"伊布，你记得我什么？") ||
         EECompanionRecall(@"请帮我回复伊布，你记得我什么？") || !EECompanionLine(EECompanionTyping).length ||
         save(@"超过六个字的称呼",0,0,YES,YES,YES,NO) || save(@"a|b",0,0,YES,YES,YES,NO) ||
-        !save(@"小林",0,0,YES,YES,YES,NO) || ![EECompanionLine(EECompanionAsking) containsString:@"小林"]) return NO;
+        !save(@"小林",0,0,YES,YES,YES,NO) || ![EECompanionLine(EECompanionAsking) containsString:@"小林"] ||
+        !testFeedback(YES)) return NO;
     if (![EECompanionPrompt(@"写个开场白") containsString:@"温柔"] ||
         ![EECompanionPrompt(@"原样翻译") isEqual:@"原样翻译"] ||
         ![EECompanionPrompt(@"这是密码") isEqual:@"这是密码"] || ![EECompanionPrompt(request) isEqual:request]) return NO;
@@ -388,7 +409,7 @@ BOOL checkOwner() {
     NSString *saved = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:EEVaultRead(ownerArea)
         options:0 error:nullptr] encoding:NSUTF8StringEncoding];
     if ([saved containsString:@"帮我"] || [saved containsString:@"回复"] || [saved containsString:@"活泼"] ||
-        !save(@"小林",3,2,YES,NO,NO,NO) || EECompanionLine(EECompanionSelecting).length ||
+        !save(@"小林",3,2,YES,NO,NO,NO) || EECompanionLine(EECompanionSelecting).length || !testFeedback(NO) ||
         ![EECompanionPrompt(@"写点新鲜的") containsString:@"沉稳"] ||
         ![EECompanionPrompt(@"写点新鲜的") containsString:@"分步"]) return NO;
     EECompanionAnswered(request,EECompanionRevision());

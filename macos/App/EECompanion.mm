@@ -83,7 +83,7 @@ BOOL confirm(NSString *action, NSString *detail) {
 }
 - (void)buildProfile {
     _interactive = [self button:_profile text:@"伊布互动" box:NSMakeRect(2,333,140,24) action:@selector(edited:) check:YES];
-    label(_profile,@"根据打字和选词显示本机短句，不读取输入内容。",NSMakeRect(139,333,524,21),YES);
+    label(_profile,@"打字、翻页和追问时显示本机短句。减少动态效果时只显示静态提示。",NSMakeRect(139,333,524,21),YES);
     _owner = [self button:_profile text:@"启用主人记忆" box:NSMakeRect(2,290,145,25) action:@selector(edited:) check:YES];
     label(_profile,@"普通 AI 指令可附加语气与篇幅偏好。称呼和统计不会发给模型。",NSMakeRect(139,290,524,22),YES);
     label(_profile,@"称呼",NSMakeRect(5,240,44,21));

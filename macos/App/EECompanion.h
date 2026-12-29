@@ -4,9 +4,22 @@
 // Main thread only. Interaction lines are local UI, never candidate text.
 typedef NS_ENUM(NSInteger, EECompanionEvent) {
     EECompanionTyping, EECompanionSelecting, EECompanionAsking,
-    EECompanionWaiting, EECompanionAnsweredLine
+    EECompanionWaiting, EECompanionAnsweredLine, EECompanionSprint,
+    EECompanionFlip, EECompanionFollow, EECompanionCopied, EECompanionEdit,
+    EECompanionPicture, EECompanionInserted, EECompanionChat, EECompanionPlain,
+    EECompanionEventCount
 };
 NSString *EECompanionLine(EECompanionEvent event);
+
+// One passive view per panel. present: can be called on every redraw.
+// note: is for an actual gesture, never text or application identifiers.
+@interface EECompanionFeedback : NSView
+@property(nonatomic,readonly) CGFloat preferredHeight;
+- (void)present:(EECompanionEvent)event;
+- (void)note:(EECompanionEvent)event;
+- (void)attachTo:(NSView *)parent frame:(NSRect)frame tint:(NSColor *)color;
+- (void)reset;
+@end
 void EEManageCompanion(void);
 BOOL EECompanionRecall(NSString *request);
 

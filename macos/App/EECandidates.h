@@ -1,10 +1,12 @@
 #import <AppKit/AppKit.h>
+@class EECompanionFeedback;
 
 static const NSUInteger EEPageSize = 5;
 NSArray<NSString *> *EESkins(void);
 NSInteger EESkinIndex(void);
 
 @interface EECandidates : NSObject
+@property(nonatomic,readonly) EECompanionFeedback *feedback;
 @property (nonatomic, copy) void (^choose)(NSUInteger index);
 @property (nonatomic, copy) void (^chooseSuggestion)(NSUInteger index);
 @property (nonatomic, copy) NSArray<NSString *> *suggestions;
@@ -20,6 +22,12 @@ NSInteger EESkinIndex(void);
 @property (nonatomic,copy) void (^follow)(void);
 @property (nonatomic,copy) void (^copyResult)(void);
 @property (nonatomic) BOOL child,canFollow;
+@property (nonatomic) BOOL copyOnly,canContinue;
+@property (nonatomic,copy) void (^continueChat)(void);
+@property (nonatomic,copy) void (^detachResult)(void);
+@property (nonatomic) BOOL canDetach;
+@property (nonatomic,copy) NSString *effortTitle;
+@property (nonatomic,copy) void (^cycleEffort)(void);
 @property (nonatomic, copy) void (^lockRange)(NSUInteger index, NSRange range);
 @property (nonatomic) NSUInteger initialCount;
 @property (nonatomic, copy) NSString *locks;

@@ -1,4 +1,5 @@
 #import "EECandidates.h"
+#import "EECompanion.h"
 #import <QuartzCore/QuartzCore.h>
 
 namespace {
@@ -53,9 +54,15 @@ NSInteger EESkinIndex(void) {
 
 @interface EECard : NSView <NSDraggingDestination>
 @property (copy) BOOL (^drop)(NSPasteboard *);
+@property (copy) void (^movePage)(NSInteger);
 @end
 @implementation EECard
 - (BOOL)isFlipped { return YES; }
+- (void)scrollWheel:(NSEvent *)event {
+    if (!self.movePage) { [super scrollWheel:event]; return; }
+    if (event.momentumPhase!=NSEventPhaseNone || event.scrollingDeltaY==0) return;
+    self.movePage(event.scrollingDeltaY>0 ? -1 : 1);
+}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     return self.drop && (sender.draggingSourceOperationMask & NSDragOperationCopy) ? NSDragOperationCopy : NSDragOperationNone;
 }
@@ -108,9 +115,16 @@ NSInteger EESkinIndex(void) {
 
 @implementation EECandidates {
     NSPanel *_panel;
+    NSTimeInterval _lastScroll;
+    EECompanionFeedback *_feedback;
+}
+- (EECompanionFeedback *)feedback {
+    if (!_feedback) _feedback=[[EECompanionFeedback alloc] initWithFrame:NSZeroRect];
+    return _feedback;
 }
 
 - (void)hide {
+    [_feedback reset];
     [_panel orderOut:nil];
     _panel.contentView = nil;
     self.images = nil;
@@ -125,6 +139,9 @@ NSInteger EESkinIndex(void) {
     }
     else if (sender.tag == -30) { if (self.canFollow && self.follow) self.follow(); }
     else if (sender.tag == -31) { if (self.copyResult) self.copyResult(); }
+    else if (sender.tag == -32) { if (self.canContinue && self.continueChat) self.continueChat(); }
+    else if (sender.tag == -33) { if (self.canDetach && self.detachResult) self.detachResult(); }
+    else if (sender.tag == -34) { if (self.effortTitle.length && self.cycleEffort) self.cycleEffort(); }
     else if (sender.tag <= -100) {
         if (self.canAttach && self.removeAttachment)
             self.removeAttachment(sender.tag > -200,(NSUInteger)((sender.tag > -200 ? -100 : -200)-sender.tag));
@@ -173,14 +190,25 @@ NSInteger EESkinIndex(void) {
     NSUInteger pages = (items.count + EEPageSize - 1) / EEPageSize;
     NSUInteger extra = self.suggestions.count;
     BOOL attachments = self.canAttach && (self.images.count || self.documents.count);
-    CGFloat width = (preview || extra || self.canAttach) ? 424 : 356;
+    CGFloat width = (self.canDetach || self.effortTitle.length) ? 486 : (preview || extra || self.canAttach) ? 424 : 356;
     BOOL expanded = preview && items.count && (items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
     BOOL tools = preview && items.count && self.copyResult;
     CGFloat top = 50 + (attachments ? 51 : tools ? 28 : 0);
-    CGFloat height = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
+    CGFloat bodyHeight = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
+    CGFloat strip=self.feedback.preferredHeight, height=bodyHeight+strip;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
     EECard *root = [[EECard alloc] initWithFrame:NSMakeRect(0,0,width,height)];
+    if (self.page && count) {
+        __weak EECandidates *weak=self;
+        root.movePage=^(NSInteger direction) {
+            EECandidates *owner=weak;
+            NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+            if (!owner || now-owner->_lastScroll<0.16) return;
+            owner->_lastScroll=now;
+            owner.page(direction);
+        };
+    }
     tint(root, p.paper, 13);
     root.layer.borderWidth = 1;
     root.layer.borderColor = color(p.border).CGColor;
@@ -188,8 +216,8 @@ NSInteger EESkinIndex(void) {
     portrait.image = [NSImage imageNamed:[NSString stringWithFormat:@"Skin%ld", (long)skin]];
     portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
     [root addSubview:portrait];
-    BOOL pin = preview && !self.child && self.togglePin && items.count;
-    CGFloat titleWidth = width - ((pin || self.canAttach) ? 151 : 90);
+    BOOL pin = preview && !self.child && !self.copyOnly && self.togglePin && items.count;
+    CGFloat titleWidth = width - ((pin || self.canAttach) ? 151 : 90) - (self.canDetach || self.effortTitle.length ? 84 : 0);
     label(root, NSMakeRect(53,5,titleWidth,16), title, p.accent, 11, NSFontWeightSemibold);
     NSTextField *line = label(root, NSMakeRect(53,21,titleWidth,24), draft, p.ink, 15, NSFontWeightMedium);
     if (self.canAttach) {
@@ -230,6 +258,16 @@ NSInteger EESkinIndex(void) {
         label(root, NSMakeRect(width-98,14,62,22),name,p.accent,12,NSFontWeightSemibold).alignment = NSTextAlignmentCenter;
         [self addButton:root frame:NSMakeRect(width-98,6,62,34) tag:-4 label:name];
     }
+    if (self.canDetach) {
+        CGFloat x=width-(pin ? 179 : 117);
+        label(root,NSMakeRect(x,14,82,22),@"独立预览",p.accent,12,NSFontWeightSemibold).alignment=NSTextAlignmentCenter;
+        [self addButton:root frame:NSMakeRect(x,6,82,34) tag:-33 label:@"转到独立预览，切换应用后仍继续生成"];
+    }
+    if (self.effortTitle.length) {
+        CGFloat x=width-(self.canAttach ? 182 : 117);
+        label(root,NSMakeRect(x,14,78,22),self.effortTitle,p.accent,12,NSFontWeightSemibold).alignment=NSTextAlignmentCenter;
+        [self addButton:root frame:NSMakeRect(x,6,78,34) tag:-34 label:@"切换本次指令的思考档位"];
+    }
     if (tools) {
         label(root,NSMakeRect(14,51,100,20),@"复制结果",p.accent,12,NSFontWeightMedium);
         [self addButton:root frame:NSMakeRect(9,46,96,30) tag:-31 label:@"复制所选结果"];
@@ -237,7 +275,11 @@ NSInteger EESkinIndex(void) {
             label(root,NSMakeRect(116,51,123,20),@"＋ 追问    ⌃↩",p.accent,12,NSFontWeightMedium);
             [self addButton:root frame:NSMakeRect(110,46,120,30) tag:-30 label:@"针对当前候选追问"];
         }
-        label(root,NSMakeRect(width-158,51,145,20),self.child ? @"回车填回上层" : @"回车填入原输入框",
+        if (self.canContinue) {
+            label(root,NSMakeRect(221,51,59,20),@"转聊天",p.accent,12,NSFontWeightMedium);
+            [self addButton:root frame:NSMakeRect(218,46,60,30) tag:-32 label:@"转到独立聊天"];
+        }
+        label(root,NSMakeRect(width-143,51,129,20),self.copyOnly ? @"回车仅复制" : self.child ? @"回车填回上层" : @"回车填入原输入框",
             p.accent,11).alignment=NSTextAlignmentRight;
     }
     line.lineBreakMode = NSLineBreakByTruncatingHead;
@@ -259,6 +301,10 @@ NSInteger EESkinIndex(void) {
               current ? NSFontWeightSemibold : NSFontWeightRegular);
         EEHitButton *hit = [self addButton:root frame:row tag:(NSInteger)(start+i)
                   label:[NSString stringWithFormat:@"%@　%@", number, item]];
+        if (item.length>20 || ![oneLine isEqual:item]) {
+            NSRange excerpt=[item rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,MIN(item.length,500u))];
+            hit.toolTip=[[item substringWithRange:excerpt] stringByAppendingString:item.length>500 ? @"…" : @""];
+        }
         if (self.initialCount && item.length == self.initialCount && self.lockRange &&
             [item rangeOfString:@"\\A[\\u3400-\\u9fff]+\\z" options:NSRegularExpressionSearch].location != NSNotFound) {
             NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:item
@@ -290,7 +336,7 @@ NSInteger EESkinIndex(void) {
                   label:[NSString stringWithFormat:@"%@  AI 补全  %@",key,self.suggestions[i]]];
     }
     if (expanded) {
-        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(11,height-118,width-22,84)];
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(11,bodyHeight-118,width-22,84)];
         scroll.hasVerticalScroller = YES;
         scroll.drawsBackground = NO;
         NSTextView *body = [[NSTextView alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,84)];
@@ -306,19 +352,20 @@ NSInteger EESkinIndex(void) {
         scroll.documentView = body;
         [root addSubview:scroll];
     }
-    label(root, NSMakeRect(13,height-23,width-(pages>1 ? 118 : 25),18), hint, p.accent, 11);
+    label(root, NSMakeRect(13,bodyHeight-23,width-(pages>1 ? 118 : 25),18), hint, p.accent, 11);
     if (pages > 1) {
         NSString *page = [NSString stringWithFormat:@"%lu / %lu",
             (unsigned long)(start/EEPageSize+1), (unsigned long)pages];
-        label(root, NSMakeRect(width-84,height-24,54,18), page, p.accent, 12).alignment = NSTextAlignmentCenter;
+        label(root, NSMakeRect(width-84,bodyHeight-24,54,18), page, p.accent, 12).alignment = NSTextAlignmentCenter;
         for (NSInteger d = 0; d <= 1; d++) {
             CGFloat x = width-101+d*77;
-            label(root, NSMakeRect(x,height-28,17,23), d ? @"›" : @"‹", p.accent, 18);
-            [self addButton:root frame:NSMakeRect(x-7,height-31,24,29)
+            label(root, NSMakeRect(x,bodyHeight-28,17,23), d ? @"›" : @"‹", p.accent, 18);
+            [self addButton:root frame:NSMakeRect(x-7,bodyHeight-31,24,29)
                         tag:-1-d label:d ? @"下一页" : @"上一页"];
         }
     }
     [_panel setFrame:frame display:NO];
+    [self.feedback attachTo:root frame:NSMakeRect(12,bodyHeight,width-24,strip) tint:color(p.accent)];
     _panel.contentView = root;
     [_panel orderFrontRegardless];
     [_panel invalidateShadow];

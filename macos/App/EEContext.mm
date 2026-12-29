@@ -1,4 +1,6 @@
 #import "EEContext.h"
+#import "EEProjects.h"
+#import "EEWork.h"
 
 namespace {
 NSString *arguments(NSString *prompt, NSString *pattern) {
@@ -9,7 +11,11 @@ NSString *arguments(NSString *prompt, NSString *pattern) {
 }
 }
 NSString *EEProjectTerms(NSString *prompt) {
-    return arguments(prompt,@"\\A(?:查项目资料库|查项目资料|查项目|查资料|项目资料库|项目资料|/project(?=\\s|[:：]|\\z))[\\s:：]*");
+    NSString *explicitQuery=arguments(prompt,@"\\A(?:查项目资料库|查项目资料|查项目|查资料|项目资料库|项目资料|/project(?=\\s|[:：]|\\z))[\\s:：]*");
+    if (explicitQuery) return explicitQuery;
+    if (!prompt.length || [EEInquiry parse:prompt] || EETerminalTerms(prompt) || EEEffectTerms(prompt) ||
+        arguments(prompt,@"\\A(?:查单|查询需求|表格|像素表格|公式|WPS|Excel|修改选区|/edit|/cocos|/blender|问联通|联通摘要)")) return nil;
+    return EEProjectAutoTerms(prompt);
 }
 NSString *EETerminalTerms(NSString *prompt) {
     return arguments(prompt,@"\\A(?:终端任务|/terminal(?=\\s|[:：]|\\z))[\\s:：]*");
@@ -21,7 +27,7 @@ NSString *EEEffectTerms(NSString *prompt) {
     NSString *explicitRequest = arguments(line,@"\\A(?:桌面特效|屏幕特效|/effects?(?=\\s|[:：]|\\z))[\\s:：]*");
     if (explicitRequest) return explicitRequest;
     if ([line isEqual:@"播放本地音乐"] || [line isEqual:@"音乐联动"] || [line isEqual:@"像素滤镜"]) return line;
-    NSString *scene = @"(?:下雪|飘雪|积雪|下雨|雨幕|星光|星空|彩纸|礼花|樱花|花瓣|流萤|萤火虫|像素滤镜)";
+    NSString *scene = @"(?:下雪|飘雪|积雪|下雨|雨幕|星光|星空|彩纸|礼花|樱花|花瓣|流萤|萤火虫|像素滤镜|窗沿接雨|接雨|扫雪|鼠标光影|彩虹粒子|双人舞)";
     NSString *pattern = [@"\\A(?:请|帮我|我想要?|给|让|把|打开|开启|来点|想让|在)*(?:我的)?(?:电脑)?(?:桌面|屏幕)(?:上|里|来点|显示|打开|加点|添加|开始|飘点|飘|落下|的|\\s)*" stringByAppendingString:scene];
     if ([line rangeOfString:pattern options:NSRegularExpressionSearch].location==0) return line;
     if (terminal && [line rangeOfString:[@"\\A" stringByAppendingString:scene] options:NSRegularExpressionSearch].location==0)

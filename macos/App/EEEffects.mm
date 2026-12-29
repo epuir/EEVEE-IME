@@ -4,11 +4,17 @@
 #import "EELogin.h"
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
+#import <CoreGraphics/CoreGraphics.h>
 #include <cstdlib>
 
 using namespace EEWeather;
 namespace {
-NSArray<NSString *> *names() { return @[@"飘雪",@"雨幕",@"星光",@"彩纸",@"樱花",@"流萤"]; }
+NSArray<NSString *> *names() { return @[@"飘雪",@"雨幕",@"星光",@"彩纸",@"樱花",@"流萤",@"鼠标光影",@"彩虹粒子",@"双人舞"]; }
+NSString *titleFor(Settings s) {
+    if (s.interactive) return s.kind==Snow ? @"鼠标扫雪" : @"窗沿接雨";
+    if (s.pile) return @"底部积雪";
+    return names()[s.kind];
+}
 NSArray<NSString *> *colors() { return @[@"自然配色",@"月白",@"冰蓝",@"松绿",@"金黄",@"樱粉",@"紫罗兰",@"珊瑚红",@"自定义…"]; }
 constexpr int shades[] = {-1,0xffffff,0x85cfff,0x70edb4,0xffca56,0xffa9cb,0xbd95fb,0xff6565};
 NSString *hex(int color) { return color < 0 ? @"" : [NSString stringWithFormat:@"#%06X",color]; }
@@ -31,9 +37,12 @@ Settings requestSettings(NSString *request) {
     auto has = [r](NSString *pattern) {
         return [r rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound;
     };
-    if (has(@"萤火|流萤|firefl(?:y|ies)")) s.kind = Fireflies;
+    if (has(@"双人舞|duet|dance")) s.kind = Dance;
+    else if (has(@"光影|鼠标光晕|cursor light")) s.kind = Light;
+    else if (has(@"彩虹粒子|rainbow")) s.kind = Rainbow;
+    else if (has(@"萤火|流萤|firefl(?:y|ies)")) s.kind = Fireflies;
     else if (has(@"樱花|花瓣|落花|sakura|petals?|blossom")) s.kind = Sakura;
-    else if (has(@"彩纸|彩虹粒子|纸屑|礼花|confetti")) s.kind = Confetti;
+    else if (has(@"彩纸|纸屑|礼花|confetti")) s.kind = Confetti;
     else if (has(@"星光|星空|星星|繁星|stars?")) s.kind = Stars;
     else if (has(@"雨|rain")) s.kind = Rain;
     if (has(@"慢|缓缓|slow")) s.speed = .6;
@@ -45,7 +54,8 @@ Settings requestSettings(NSString *request) {
     s.speed = parameter(r,@"速度|speed",s.speed,.2,4);
     s.density = parameter(r,@"密度|density",s.density,.1,3);
     s.wind = parameter(r,@"风力|wind",s.wind,-3,3);
-    s.pile = s.kind == Snow && has(@"堆积|积雪|堆雪|pile=on") && !has(@"(?:不要|不|关闭|取消)(?:底部)?(?:堆积|积雪)|pile=off");
+    s.pile = s.kind == Snow && has(@"堆积|积雪|堆雪|扫雪|pile=on") && !has(@"(?:不要|不|关闭|取消)(?:底部)?(?:堆积|积雪)|pile=off");
+    s.interactive = (s.pile && has(@"扫雪")) || (s.kind == Rain && has(@"窗沿|接雨"));
     NSArray<NSString *> *tints = @[@"白色|white",@"蓝色|冰蓝|blue",@"绿色|绿光|green",@"金色|黄色|gold|yellow",
         @"粉色|粉红|pink",@"紫色|紫光|purple",@"红色|red"];
     for (NSUInteger i=0;i<tints.count;++i) if (has(tints[i])) { s.color = shades[i+1]; break; }
@@ -55,8 +65,10 @@ Settings requestSettings(NSString *request) {
 }
 
 NSDictionary *encode(Settings s) {
-    return @{@"kind":@(s.kind),@"speed":@(s.speed),@"density":@(s.density),@"wind":@(s.wind),
-        @"color":@(s.color),@"pile":@(s.pile)};
+    NSMutableDictionary *item = [@{@"kind":@(s.kind),@"speed":@(s.speed),@"density":@(s.density),@"wind":@(s.wind),
+        @"color":@(s.color),@"pile":@(s.pile)} mutableCopy];
+    if (s.interactive) item[@"interactive"] = @YES;
+    return item.copy;
 }
 bool decode(NSDictionary *item, Settings &s) {
     if (![item isKindOfClass:NSDictionary.class]) return false;
@@ -69,6 +81,8 @@ bool decode(NSDictionary *item, Settings &s) {
     v.wind = [item[@"wind"] doubleValue];
     v.color = [item[@"color"] intValue];
     v.pile = [item[@"pile"] boolValue];
+    if (item[@"interactive"] && ![item[@"interactive"] isKindOfClass:NSNumber.class]) return false;
+    v.interactive = [item[@"interactive"] boolValue];
     if (!v.valid() || ![encode(v) isEqual:item]) return false;
     s = v;
     return true;
@@ -86,17 +100,73 @@ NSArray *stored() {
 BOOL save(NSArray *presets) {
     return presets.count <= 24 && EEVaultWrite(@"effects",@{@"presets":presets});
 }
+
+// CGWindow positions are measured downward from the top of the primary
+// display. Convert once per sample, then translate to each display locally.
+Input visiblePanes() {
+    Input out;
+    out.valid = false;
+    if (EEVaultOffline() || !NSScreen.screens.count) return out;
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    if (!list) return out;
+    double top = NSMaxY(NSScreen.screens.firstObject.frame);
+    out.valid = true;
+    for (NSDictionary *item in list) {
+        if ([item[(__bridge id)kCGWindowLayer] intValue]!=0 ||
+            [item[(__bridge id)kCGWindowAlpha] doubleValue]<.1) continue;
+        uint32_t key = [item[(__bridge id)kCGWindowNumber] unsignedIntValue];
+        NSDictionary *bounds = item[(__bridge id)kCGWindowBounds];
+        CGRect rect;
+        if (!key || !bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds,&rect) ||
+            rect.size.width<96 || rect.size.height<48 || CGRectIsInfinite(rect)) continue;
+        out.panes.push_back({key,rect.origin.x,top-CGRectGetMaxY(rect),rect.size.width,rect.size.height});
+        if (out.panes.size()>=32) break;
+    }
+    return out;
+}
+Input localInput(const Input &world,NSRect frame,Settings s) {
+    Input result;
+    if (s.pointer() && world.cursor && NSPointInRect(NSMakePoint(world.x,world.y),frame)) {
+        result.cursor = true;
+        result.x = world.x-frame.origin.x;
+        result.y = world.y-frame.origin.y;
+    }
+    if (s.windows()) {
+        result.valid = world.valid;
+        for (Pane p : world.panes) {
+            if (!NSIntersectsRect(frame,NSMakeRect(p.x,p.y,p.w,p.h))) continue;
+            p.x -= frame.origin.x;
+            p.y -= frame.origin.y;
+            result.panes.push_back(p);
+        }
+    }
+    return result;
+}
+BOOL allowInteraction(Settings s) {
+    if (!s.needsConsent()) return YES;
+    if (EEVaultOffline()) return NO;
+    NSAlert *a = [NSAlert new];
+    a.messageText = [NSString stringWithFormat:@"允许这次「%@」互动？",titleFor(s)];
+    NSString *data = s.windows() ? (s.pointer() ? @"鼠标位置、可见窗口的编号和边界" : @"可见窗口的编号和边界") : @"鼠标位置";
+    a.informativeText = [NSString stringWithFormat:@"运行期间只在本机内存中使用%@。不会读取窗口标题或截屏，不写入收藏，也不会上传。"
+        "关闭设置窗口后仍会运行。暂停或停止该效果即可停止它的取样。",data];
+    [a addButtonWithTitle:@"取消"];
+    [a addButtonWithTitle:@"允许这一次"];
+    return [a runModal]==NSAlertSecondButtonReturn;
+}
 }
 
 // One non-activating, transparent panel per display, regardless of the
-// number of effects. Never read screen pixels, window titles or pointer data.
+// number of effects. Only opted-in scenes receive the requested geometry.
 @interface EEEffectsOverlay : NSPanel
 - (instancetype)initOnScreen:(NSScreen *)screen;
-- (void)showScenes:(const Scenes *)scenes screens:(int)screens elapsed:(double)dt;
+- (void)showScenes:(const Scenes *)scenes screens:(int)screens elapsed:(double)dt input:(const Input &)world;
 @end
 
 @implementation EEEffectsOverlay {
     NSMutableDictionary<NSNumber *,EEEffectsCanvas *> *_fields;
+    BOOL _primary;
 }
 - (instancetype)initOnScreen:(NSScreen *)screen {
     if (!(self = [super initWithContentRect:screen.frame
@@ -118,15 +188,17 @@ BOOL save(NSArray *presets) {
     self.contentView.layer.backgroundColor = NSColor.clearColor.CGColor;
     [self setFrame:screen.frame display:NO];
     _fields = [NSMutableDictionary dictionary];
+    _primary = [screen isEqual:NSScreen.screens.firstObject];
     return self;
 }
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
-- (void)showScenes:(const Scenes *)scenes screens:(int)screens elapsed:(double)dt {
+- (void)showScenes:(const Scenes *)scenes screens:(int)screens elapsed:(double)dt input:(const Input &)world {
     if (dt == 0) {
         for (NSNumber *key in _fields.allKeys) {
             bool found = false;
-            for (const Scene &v : scenes->list) if (v.id == key.intValue) found = true;
+            for (const Scene &v : scenes->list)
+                if (v.id == key.intValue && (_primary || v.settings.kind!=Dance)) found = true;
             if (found) continue;
             [_fields[key].layer removeFromSuperlayer];
             [_fields removeObjectForKey:key];
@@ -134,14 +206,16 @@ BOOL save(NSArray *presets) {
     }
     CGSize size = self.contentView.bounds.size;
     for (const Scene &v : scenes->list) {
+        if (!_primary && v.settings.kind==Dance) continue;
         EEEffectsCanvas *canvas = _fields[@(v.id)];
         if (!canvas) {
             canvas = [[EEEffectsCanvas alloc] initWithSeed:arc4random()];
             [self.contentView.layer addSublayer:canvas.layer];
             _fields[@(v.id)] = canvas;
-        } else if (v.paused && dt > 0) continue;
+        } else if (v.paused) continue;
         int count = Field::count(v.settings,size.width*size.height,screens,int(scenes->list.size()),false);
         canvas.intensity = v.intensity;
+        [canvas setInput:localInput(world,self.frame,v.settings)];
         [canvas advance:v.rendered() size:size count:count seconds:(v.paused ? 0 : dt)];
     }
 }
@@ -187,13 +261,15 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     BOOL _open, _asleep, _locked;
     NSTimer *_clock;
     CFTimeInterval _last;
+    CFTimeInterval _sampled;
+    Input _world;
     NSMutableArray<EEEffectsOverlay *> *_displays;
     EEEffectsCanvas *_preview;
     NSPopUpButton *_kind, *_color, *_presets;
     NSTextField *_code, *_status, *_header, *_empty, *_description;
     NSSlider *_sliders[3];
     NSTextField *_values[3];
-    NSButton *_pile, *_start, *_pause, *_stop, *_stopAll, *_save, *_delete, *_login;
+    NSButton *_pile, *_interactive, *_start, *_pause, *_stop, *_stopAll, *_save, *_delete, *_login;
     NSButton *_rows[maxScenes];
     NSButton *_pixel, *_audio;
     NSArray<NSDictionary *> *_saved;
@@ -255,9 +331,12 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
         _values[i].alignment = NSTextAlignmentRight;
         _values[i].font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
     }
-    _pile = [NSButton checkboxWithTitle:@"在屏幕底部堆积雪花" target:self action:@selector(adjust:)];
-    _pile.frame = NSMakeRect(19,86,165,26);
+    _pile = [NSButton checkboxWithTitle:@"底部积雪" target:self action:@selector(adjust:)];
+    _pile.frame = NSMakeRect(16,86,83,26);
     [v addSubview:_pile];
+    _interactive = [NSButton checkboxWithTitle:@"鼠标扫雪" target:self action:@selector(adjust:)];
+    _interactive.frame = NSMakeRect(99,86,83,26);
+    [v addSubview:_interactive];
     _audio = button(v,@"本地音乐…",self,@selector(audio:),NSMakeRect(180,82,100,32));
     _pixel = button(v,@"像素滤镜…",self,@selector(pixel:),NSMakeRect(280,82,100,32));
     button(v,@"重置",self,@selector(reset:),NSMakeRect(380,82,82,32));
@@ -295,6 +374,11 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 - (void)change:(Settings)s {
     if (!s.valid()) return;
     Scene *scene = _scenes.find(_selected);
+    if (scene && s.needsConsent() && (s.kind!=scene->settings.kind || !scene->settings.needsConsent())) {
+        int key = _selected;
+        if (!allowInteraction(s) || _selected!=key || !_scenes.find(key)) { [self refresh]; return; }
+        scene = _scenes.find(key);
+    }
     if (scene) scene->settings = s; else _draft = s;
     [self refresh];
 }
@@ -322,7 +406,7 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 - (void)audio:(id)sender {
     Scene *active = _scenes.find(_selected);
-    NSString *name = active ? [NSString stringWithFormat:@"#%d %@",active->id,names()[active->settings.kind]] : @"";
+    NSString *name = active ? [NSString stringWithFormat:@"#%d %@",active->id,titleFor(active->settings)] : @"";
     EEOpenAudio(active ? active->id : 0,name);
     if (active && active->paused) EEPauseAudio(active->id,YES);
 }
@@ -348,6 +432,8 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     [self screens:nil];
 }
 - (void)removeDisplays {
+    _world = Input();
+    _sampled = 0;
     for (EEEffectsOverlay *window in _displays) [window close];
     [_displays removeAllObjects];
 }
@@ -384,15 +470,31 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 - (void)frame:(double)dt {
     if (_locked || _asleep) return;
-    for (Scene &v : _scenes.list)
-        if (!v.paused) v.intensity = EEAudioIntensity(v.id);
+    bool windows = false, pointer = false;
+    for (Scene &v : _scenes.list) {
+        if (v.paused) continue;
+        v.intensity = EEAudioIntensity(v.id);
+        windows |= v.settings.windows();
+        pointer |= v.settings.pointer();
+    }
+    if (!windows || !_displays.count || EEVaultOffline()) {
+        _world = Input();
+        _sampled = 0;
+    } else if (!_sampled || CACurrentMediaTime()-_sampled>=.125) {
+        _world = visiblePanes();
+        _sampled = CACurrentMediaTime();
+    }
+    _world.cursor = pointer && _displays.count && !EEVaultOffline();
+    NSPoint p = _world.cursor ? NSEvent.mouseLocation : NSZeroPoint;
+    _world.x = p.x;
+    _world.y = p.y;
     for (EEEffectsOverlay *display in _displays)
-        [display showScenes:&_scenes screens:int(_displays.count) elapsed:dt];
+        [display showScenes:&_scenes screens:int(_displays.count) elapsed:dt input:_world];
     Scene *scene = _scenes.find(_selected);
     if (!dt || ([self canPreview] && (!scene || !scene->paused))) {
         Settings s = scene ? scene->rendered() : _draft;
         _preview.intensity = scene ? scene->intensity : 0;
-        [_preview advance:s size:CGSizeMake(440,245) count:Field::count(s,0,1,1,true) seconds:dt];
+        [_preview preview:s size:CGSizeMake(440,245) seconds:dt];
     }
 }
 - (void)refreshPresets {
@@ -403,7 +505,7 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     for (NSDictionary *item in _saved) {
         Settings s;
         if (!decode(item,s)) continue;
-        NSString *title = [NSString stringWithFormat:@"%d   %@   %.1f / %.1f / %+.1f  %@",++index,names()[s.kind],
+        NSString *title = [NSString stringWithFormat:@"%d   %@   %.1f / %.1f / %+.1f  %@",++index,titleFor(s),
             s.density,s.speed,s.wind,s.color < 0 ? @"原色" : hex(s.color)];
         [_presets addItemWithTitle:title];
     }
@@ -419,12 +521,11 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
         if (row.hidden) continue;
         const Scene &active = _scenes.list[i];
         row.tag = active.id;
-        row.title = [NSString stringWithFormat:@"  #%d     %@     ·     %@%@",active.id,names()[active.settings.kind],
+        row.title = [NSString stringWithFormat:@"  #%d     %@     ·     %@%@",active.id,titleFor(active.settings),
             active.paused ? @"已暂停" : @"运行中", EEAudioLinked(active.id) ? @"  ♪" : @""];
         row.state = active.id == _selected ? NSControlStateValueOn : NSControlStateValueOff;
     }
     _start.enabled = self.count < maxScenes;
-    _start.title = selected ? @"另启动一份" : @"启动到桌面";
     _pause.enabled = _stop.enabled = selected != nullptr;
     _pause.title = selected && selected->paused ? @"继续" : @"暂停";
     _pixel.title = EEPixelActive() ? @"关闭滤镜" : @"像素滤镜…";
@@ -444,16 +545,25 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     _values[1].stringValue = [NSString stringWithFormat:@"%.1f ×",s.speed];
     _values[2].stringValue = s.wind == 0 ? @"无风" :
         [NSString stringWithFormat:@"%@ %.1f",s.wind < 0 ? @"向左" : @"向右",std::abs(s.wind)];
-    _pile.enabled = s.kind == Snow;
+    _pile.hidden = s.kind != Snow;
     _pile.state = s.pile ? NSControlStateValueOn : NSControlStateValueOff;
+    _interactive.hidden = s.kind != Rain && s.kind != Snow;
+    _interactive.frame = NSMakeRect(s.kind==Rain ? 16 : 99,86,83,26);
+    _interactive.title = s.kind==Rain ? @"窗沿接雨" : @"鼠标扫雪";
+    _interactive.state = s.interactive ? NSControlStateValueOn : NSControlStateValueOff;
     BOOL exists = [_saved containsObject:encode(s)];
+    _start.title = selected ? @"另启动一份" : (exists ? @"重播收藏" : @"启动到桌面");
     _save.enabled = _saved && !exists && _saved.count < 24;
     _delete.enabled = exists;
-    _login.enabled = exists;
-    _login.state = exists && EEEffectLoginOn(encode(s)) ? NSControlStateValueOn : NSControlStateValueOff;
-    _description.stringValue = exists ? @"改动参数后需另存并重新授权自启。" : @"收藏后可选登录自启，默认关闭。";
+    _login.enabled = exists && !s.needsConsent();
+    _login.state = _login.enabled && EEEffectLoginOn(encode(s)) ? NSControlStateValueOn : NSControlStateValueOff;
+    _description.stringValue = s.needsConsent() ? @"互动需逐次确认，可手动重播收藏。" :
+        (exists ? @"改动参数后需另存并重新授权自启。" : @"收藏后可选登录自启，默认关闭。");
     if (!_start.enabled) [self notice:@"已有 6 个效果，停止其中一个即可继续添加。"];
     else if (selected) [self notice:[NSString stringWithFormat:@"正在调节 #%d。关闭窗口后，桌面效果会保留。",_selected]];
+    else if (s.kind==Dance) [self notice:@"双人舞仅在主屏显示，启动后可选音乐联动。"];
+    else if (s.kind==Rainbow) [self notice:@"预览用模拟窗口。启动后关闭或最小化窗口即可看到粒子。"];
+    else if (s.needsConsent()) [self notice:@"预览使用模拟数据。启动互动前会再次确认。"];
     else [self notice:@"左侧是预览。启动后显示在所有屏幕上，鼠标可以穿透。"];
     [self frame:0];
     [self updateClock];
@@ -461,6 +571,7 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 - (void)kind:(id)sender {
     Settings s = [self settings];
     s.kind = int(_kind.indexOfSelectedItem);
+    s.interactive = false;
     if (s.kind != Snow) s.pile = false;
     [self change:s];
 }
@@ -497,6 +608,11 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     s.speed = std::round(_sliders[1].doubleValue*10)/10;
     s.wind = std::round(_sliders[2].doubleValue*10)/10;
     s.pile = s.kind == Snow && _pile.state == NSControlStateValueOn;
+    s.interactive = (s.kind==Rain || s.kind==Snow) && _interactive.state == NSControlStateValueOn;
+    if (s.kind==Snow && s.interactive) {
+        if (sender==_pile && !s.pile) s.interactive = false;
+        else s.pile = true;
+    }
     [self change:s];
 }
 - (void)reset:(id)sender {
@@ -514,14 +630,16 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     [self refresh];
 }
 - (void)start:(id)sender {
-    int key = _scenes.start([self settings]);
+    Settings s = [self settings];
+    if (!allowInteraction(s)) return;
+    int key = _scenes.start(s);
     if (!key) return;
     _selected = key;
     if (!_displays.count) [self screens:nil];
     [self refresh];
 }
 - (BOOL)startFavorite:(Settings)s {
-    if (!_scenes.start(s)) return NO;
+    if (s.needsConsent() || !_scenes.start(s)) return NO;
     if (!_displays.count) [self screens:nil];
     [self refresh];
     return YES;
@@ -576,16 +694,17 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     [self notice:adding ? @"参数已收藏到本机，重新登录时不会自动启动。" : @"已取消这一组参数的收藏。"];
 }
 - (void)login:(id)sender {
-    NSDictionary *current = encode([self settings]);
+    Settings s = [self settings];
+    if (s.needsConsent()) return;
+    NSDictionary *current = encode(s);
     BOOL enable = _login.state == NSControlStateValueOn;
     [self refresh];
     if (![_saved containsObject:current] || enable == EEEffectLoginOn(current)) return;
     if (enable) {
-        Settings s = [self settings];
         NSAlert *a = [NSAlert new];
         a.messageText = @"允许这组收藏在登录后自动启动？";
         a.informativeText = [NSString stringWithFormat:@"将 EEVEE 注册为当前用户的登录项。每次登录这台 Mac 后，"
-            "以下效果会自动显示在所有屏幕上，无需再次确认。可随时在收藏中关闭。\n\n"
+            "以下效果会自动显示（双人舞仅在主屏），无需再次确认。可随时在收藏中关闭。\n\n"
             "效果　%@\n密度　%.1f ×\n速度　%.1f ×\n风力　%+.1f（负数向左）\n颜色　%@\n底部堆积　%@",
             names()[s.kind],s.density,s.speed,s.wind,s.color < 0 ? @"自然配色" : hex(s.color),s.pile ? @"开启" : @"关闭"];
         [a addButtonWithTitle:@"取消"];
@@ -611,6 +730,9 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     a.messageText = @"让桌面动起来";
     a.informativeText = @"选择左侧效果，调好密度、速度、风力和颜色，点击「启动到桌面」。预览中的山景只在此窗口显示。\n\n"
         "在右侧选择一项实时调节、暂停或停止。最多同时显示 6 项。选择「新建预览」可以先试其他效果。\n\n"
+        "在雨幕中打开「窗沿接雨」，雨滴会在窗沿短暂停留。飘雪中打开「鼠标扫雪」，把指针移向屏幕底部即可扫开积雪。\n\n"
+        "「鼠标光影」会随指针投射窗口阴影。「彩虹粒子」在窗口退出当前屏幕时散开。预览使用模拟窗口和指针。"
+        "这些互动在启动或重播时需要确认，不能登录自启。「双人舞」仅在主屏显示。\n\n"
         "选中已启动的效果后点「音乐联动」，可按本地歌曲或系统播放声音的响度改变速度、亮度和大小。未选效果时可单独播放本地音乐。\n\n"
         "「像素滤镜」需要屏幕录制权限。按 ⌃⌥Esc 退出滤镜。录屏时可能显示原画面，不能用于遮挡隐私。\n\n"
         "试试「粉色樱花向左飘」「大雪慢一点，底部堆积」「蓝色星光 密度 1.5」。请求只预选参数，不会启动或修改当前效果。\n\n"
@@ -645,7 +767,7 @@ void EEStopEffects(void) {
 BOOL EEStartFavoriteEffect(NSDictionary *preset) {
     if (!NSThread.isMainThread || EEVaultOffline() || !EELoginEnabled()) return NO;
     Settings s;
-    if (!decode(preset,s) || ![stored() containsObject:encode(s)] || !EEEffectLoginOn(encode(s))) return NO;
+    if (!decode(preset,s) || s.needsConsent() || ![stored() containsObject:encode(s)] || !EEEffectLoginOn(encode(s))) return NO;
     if (!manager) manager = [EEEffectsManager new];
     return [manager startFavorite:s];
 }
@@ -664,15 +786,17 @@ static bool motionChecks() {
         s.density = 3;
         s.wind = k%2 ? 3 : -3;
         s.speed = 4;
-        int key = scenes.start(s);
-        if (!key || !scenes.find(key) || !scenes.running()) return false;
-        scenes.find(key)->paused = true;
-        if (scenes.running()) return false;
+        if (k<maxScenes) {
+            int key = scenes.start(s);
+            if (!key || !scenes.find(key) || !scenes.running()) return false;
+            scenes.find(key)->paused = true;
+            if (scenes.running()) return false;
+        }
         Field f(42+k);
         int n = Field::count(s,8e6,2,6,false);
         if (n*2*6 > 960 || n <= 0) return false;
         for (int j=0;j<240;++j) {
-            f.step(s,640,320,n,1./24);
+            f.step(s,640,320,n,1./24,Input::demo(s,j/24.,640,320),.5);
             for (const Particle &p : f.particles) {
                 if (!(p.x >= -16 && p.x <= 656 && p.y >= -80 && p.y <= 350 &&
                       p.width > 0 && p.height > 0 && p.alpha >= 0 && p.alpha <= 1 &&
@@ -691,23 +815,97 @@ static bool motionChecks() {
     return !scenes.find(3) && !scenes.running() && scenes.start(Settings()) == 7;
 }
 
+static bool interactionChecks() {
+    Settings rain;
+    rain.kind = Rain;
+    rain.interactive = true;
+    Field f(82);
+    Input in;
+    in.panes.push_back({1,100,40,220,96});
+    f.step(rain,640,320,1,0,in);
+    Particle &p = f.particles[0];
+    p.x = 180;
+    p.y = 140;
+    f.step(rain,640,320,1,.04,in);
+    if (p.pane!=1 || p.y!=137) return false;
+    in.panes[0].y+=20;
+    f.step(rain,640,320,1,.04,in);
+    if (p.y!=157) return false;
+    p.life = .01;
+    f.step(rain,640,320,1,.04,in);
+    if (p.pane || p.y>=156) return false;
+    // A rear edge covered by a closer window cannot catch a drop.
+    in.panes.insert(in.panes.begin(),{2,60,12,230,210});
+    p.x = 180;
+    p.y = 161;
+    p.pane = 0;
+    f.step(rain,640,320,1,.04,in);
+    if (p.pane || p.y>=156) return false;
+    Settings snow;
+    snow.pile = snow.interactive = true;
+    f.step(snow,640,320,48,0);
+    f.deposit(24,18);
+    Input cursor;
+    cursor.cursor = true;
+    cursor.x = 192;
+    cursor.y = 17;
+    f.step(snow,640,320,48,.04,cursor);
+    if (f.bank[24]>=2 || !f.bankChanged || f.particles.front().life<=0) return false;
+    Settings burst;
+    burst.kind = Rainbow;
+    f.step(burst,640,320,32,.04,in);
+    Input missing;
+    missing.valid = false;
+    f.step(burst,640,320,32,.04,missing);
+    if (f.particles.front().alpha>0) return false;
+    f.step(burst,640,320,32,.04);
+    if (f.particles.front().alpha<=0) return false;
+    for (int i=0;i<50;++i) f.step(burst,640,320,32,.04);
+    for (const auto &spark : f.particles) if (spark.alpha!=0) return false;
+    Settings glow;
+    glow.kind = Light;
+    f.step(glow,640,320,1,.04,cursor);
+    if (f.particles.front().x!=cursor.x || f.particles.front().alpha<=0) return false;
+    f.step(glow,640,320,1,.04);
+    if (f.particles.front().alpha!=0) return false;
+    Settings dance;
+    dance.kind = Dance;
+    Field other;
+    f.step(dance,640,320,26,.08,{},1.);
+    other.step(dance,640,320,26,.08,{},0.);
+    return f.particles.front().y>other.particles.front().y && f.particles[0].tint!=f.particles[13].tint;
+}
+
 BOOL EETestEffects(void) {
     if (!NSThread.isMainThread || !EEVaultOffline() || EEActiveEffects() || !motionChecks() ||
-        !EETestEffectPixels()) return NO;
-    NSArray<NSString *> *samples = @[@"大雪，底部堆积",@"雨幕向右",@"蓝色星光",@"彩纸",@"樱花雨",@"萤火虫"];
+        !interactionChecks() || !EETestEffectPixels()) return NO;
+    NSArray<NSString *> *samples = @[@"大雪，底部堆积",@"雨幕向右",@"蓝色星光",@"彩纸",@"樱花雨",@"萤火虫",@"鼠标光影",@"彩虹粒子",@"双人舞"];
+    if (names().count!=Kinds || samples.count!=Kinds) return NO;
     for (int k=0; k<Kinds; ++k) if (requestSettings(samples[k]).kind != k) return NO;
+    Settings touch = requestSettings(@"窗沿接雨"), sweep = requestSettings(@"鼠标扫雪");
+    if (!touch.windows() || touch.pointer() || !sweep.pointer() || sweep.windows() ||
+        requestSettings(@"底部积雪").needsConsent() || requestSettings(@"雨幕").needsConsent()) return NO;
+    Input world;
+    world.cursor = true;
+    world.x = -120;
+    world.y = 180;
+    world.panes.push_back({7,-200,70,220,160});
+    Input local = localInput(world,NSMakeRect(-640,0,640,320),requestSettings(@"鼠标光影"));
+    if (!local.cursor || local.x!=520 || local.panes.size()!=1 || local.panes.front().x!=440) return NO;
     Settings s = requestSettings(@"飘雪 底部堆积 风力 -2.2 密度 1.7 速度 1.4 #32A4ED");
     if (!s.pile || s.wind != -2.2 || s.density != 1.7 || s.speed != 1.4 || s.color != 0x32a4ed) return NO;
     Settings capped = requestSettings(@"雨幕 speed=10 density=0 wind=-6");
     if (capped.speed != 4 || capped.density != .1 || capped.wind != -3) return NO;
     NSDictionary *item = encode(s);
     Settings test;
+    if (!decode(encode(sweep),test) || !test.interactive || !test.pile || encode(s)[@"interactive"]) return NO;
     NSMutableDictionary *bad = item.mutableCopy;
     bad[@"speed"] = @42;
     if (!decode(item,test) || decode(bad,test) || decode(@{},test)) return NO;
     NSDictionary *before = EEVaultRead(@"effects");
     if (!before || before.count) return NO;
-    BOOL ok = save(@[item]) && [stored() isEqual:@[item]] && !EEStartFavoriteEffect(item) &&
+    NSArray *favorites = @[item,encode(sweep),encode(touch),encode(requestSettings(@"双人舞"))];
+    BOOL ok = save(favorites) && [stored() isEqual:favorites] && !EEStartFavoriteEffect(item) &&
         EEActiveEffects() == 0 && EEVaultWrite(@"effects",@{@"presets":@[bad]}) && !stored();
     return EEVaultWrite(@"effects",before) && ok;
 }
