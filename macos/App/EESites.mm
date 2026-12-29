@@ -552,7 +552,7 @@ NSView *EESitesPage(NSRect frame) {
     return page;
 }
 
-void EESitesFromAddress(NSArray *sources, NSString *question, BOOL split) {
+void EESitesFromAddress(NSArray<NSDictionary *> *sources, NSString *question, BOOL split) {
     if (EEVaultOffline()) return;
     EEOpenSites();
     [currentSites useSources:sources question:question split:split];

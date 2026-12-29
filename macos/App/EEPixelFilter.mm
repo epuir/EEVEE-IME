@@ -190,6 +190,9 @@ static EEPixelSession *active;
     return !_ready || [_panel updateOpenings];
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    [self interrupted];
+}
+- (void)interrupted {
     dispatch_async(dispatch_get_main_queue(),^{
         if (!self->_stopped) [self.owner finish:@"屏幕采集已中断，像素滤镜已关闭。"];
     });
@@ -228,13 +231,13 @@ static EEPixelSession *active;
         if (!state || state.integerValue==SCFrameStatusStarted) return;
         NSInteger status = state.integerValue;
         if (status!=SCFrameStatusComplete && status!=SCFrameStatusIdle) {
-            [self stream:stream didStopWithError:nil];
+            [self interrupted];
             return;
         }
         id image=nil;
         if (status==SCFrameStatusComplete) {
             image=CFBridgingRelease(processed(CMSampleBufferGetImageBuffer(sample),_size));
-            if (!image) { [self stream:stream didStopWithError:nil]; return; }
+            if (!image) { [self interrupted]; return; }
         }
         // Replace a queued frame with the newest one. Dropping the newer
         // frame could leave an old view when the desktop goes idle.

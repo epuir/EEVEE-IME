@@ -1,5 +1,8 @@
 #import "EEComposer.h"
 #import "EEAddress.h"
+#import "EEShortcuts.h"
+#import "EEFieldHint.h"
+#import "EECompanion.h"
 #import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
@@ -87,18 +90,21 @@ void EEConfigureAPI(void) {
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown; }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || event.type != NSEventTypeKeyDown || NSApp.modalWindow) return NO;
-    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|
-        NSEventModifierFlagControl|NSEventModifierFlagShift);
-    BOOL center = event.keyCode == kVK_ANSI_Comma && flags == NSEventModifierFlagControl;
-    BOOL pad = event.keyCode == kVK_ANSI_J && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
-    BOOL projects = event.keyCode == kVK_ANSI_M && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
-    BOOL terminal = event.keyCode == kVK_ANSI_T && flags == (NSEventModifierFlagControl|NSEventModifierFlagOption);
-    if ((center || pad || projects || terminal) && ![settings() boolForKey:@"EEDisableCenterKeys"]) {
+    EEHideFieldHint();
+    BOOL pad = EEShortcutMatches(EEShortcutPad,event);
+    BOOL projects = EEShortcutMatches(EEShortcutProjects,event);
+    BOOL terminal = EEShortcutMatches(EEShortcutTerminal,event);
+    BOOL sites = EEShortcutMatches(EEShortcutSites,event);
+    BOOL memory = EEShortcutMatches(EEShortcutMemory,event);
+    if ((pad || projects || terminal || sites || memory || EEShortcutMatches(EEShortcutCenter,event)) &&
+        ![settings() boolForKey:@"EEDisableCenterKeys"]) {
         if (!event.isARepeat) {
             [self endSession];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (projects) EEOpenProjects();
                 else if (terminal) EEOpenTerminal(nil);
+                else if (sites) EEOpenSites();
+                else if (memory) EEOpenMemory();
                 else EEOpenCenter(pad);
             });
         }
@@ -141,6 +147,8 @@ void EEConfigureAPI(void) {
     option(menu, @"项目资料库…", @selector(projects:));
     option(menu, @"网站管理器…", @selector(sites:));
     option(menu, @"官网记忆…", @selector(officialSites:));
+    option(menu, @"主人记忆与偏好…", @selector(companion:));
+    option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
     option(menu, @"终端任务中心…", @selector(terminal:));
     option(menu, @"桌面特效…", @selector(effects:));
@@ -176,6 +184,8 @@ void EEConfigureAPI(void) {
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
 - (void)sites:(id)sender { [self endSession]; EEOpenSites(); }
 - (void)officialSites:(id)sender { [self endSession]; EEManageAddressMemory(); }
+- (void)companion:(id)sender { [self endSession]; EEManageCompanion(); }
+- (void)shortcuts:(id)sender { [self endSession]; EEOpenShortcuts(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
 - (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
 - (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }

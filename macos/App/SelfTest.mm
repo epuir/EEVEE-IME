@@ -5,6 +5,9 @@
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
 #import "EEAddress.h"
+#import "EEShortcuts.h"
+#import "EEFieldHint.h"
+#import "EECompanion.h"
 #import "EEModel.h"
 #import "EECompletion.h"
 #import "EEControlCenter.h"
@@ -144,6 +147,10 @@ static NSInteger writingTools(void) {
     EETestModel *model = [EETestModel new];
     EECandidates *panel = [EECandidates new];
     EEComposer *c = [[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    VERIFY(key(c,@"<") && key(c,@"",kVK_ANSI_Semicolon,NSEventModifierFlagControl));
+    VERIFY(typeKeys(c,@"nihao>") && [model.request isEqual:@"nihao"]);
+    VERIFY(![NSUserDefaults.standardUserDefaults boolForKey:@"Latin"]);
+    [c finish:NO];
     VERIFY([EEReadingKeys(@"nh",YES) isEqual:@"n'h"]);
     VERIFY(typeKeys(c,@"nh") && key(c,@"",kVK_Tab));
     VERIFY(key(c,@"g",kVK_ANSI_G,NSEventModifierFlagControl) && [model.request isEqual:@"n'h"]);
@@ -280,6 +287,9 @@ NSInteger EESelfTest(void) {
         forName:NSArgumentDomain];
     EEStartOfflineVault();
     VERIFY(EETestVault());
+    VERIFY(EETestShortcuts() && EETestFieldHint());
+    VERIFY(EETestCompanion());
+    puts("Shortcut scopes, field classification, preferences and local ranking passed.");
     VERIFY([EEProjectTerms(@"查项目 商店入口") isEqual:@"商店入口"]);
     VERIFY([EEProjectTerms(@"/project demo") isEqual:@"demo"]);
     VERIFY(!EEProjectTerms(@"帮我写项目资料库的说明") && !EEProjectTerms(@"/projects"));

@@ -18,6 +18,7 @@ plutil -lint macos/Info.plist macos/Resources/*.lproj/InfoPlist.strings
 cp macos/Info.plist "$app/Contents/"
 ditto --norsrc macos/Resources "$resources"
 python3 portable/pinyin/prepare.py "$resources/pinyin"
+cp src/grammar.txt src/everyday.txt portable/pinyin/readings.tsv "$resources/pinyin/"
 
 flags=(-arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -O2 -Wall -Wextra
        -Iportable/pinyin -Imacos/Model -Imacos/App)

@@ -9,6 +9,9 @@
 #import "EEWorkspace.h"
 #import "EEProjects.h"
 #import "EESites.h"
+#import "EEShortcuts.h"
+#import "EEFieldHint.h"
+#import "EECompanion.h"
 #import "EEMemory.h"
 #import "EETerminal.h"
 #import "EEEffects.h"
@@ -157,7 +160,7 @@ NSStatusItem *status;
     _excluded = nil;
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification {
-    if (_page && (_index==ChatsPage || _index==HomePage)) [self show:_index];
+    if (_page && (_index==ChatsPage || _index==HomePage || _index==InputPage || _index==GeneralPage)) [self show:_index];
 }
 - (void)show:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)titles().count) index = HomePage;
@@ -249,6 +252,7 @@ NSStatusItem *status;
     else if ([key isEqual:@"pad"]) EEToggleAuto(YES);
     else if ([key isEqual:@"context"]) EEToggleContext();
     else if ([key isEqual:@"shot"]) EEToggleWindow();
+    else if ([key isEqual:@"fieldHint"]) EEToggleFieldHint();
     else {
         BOOL on = sender.state == NSControlStateValueOn;
         if ([key isEqual:@"EEHideMenuIcon"] || [key isEqual:@"EEDisableCenterKeys"]) on = !on;
@@ -300,15 +304,19 @@ NSStatusItem *status;
 - (void)api:(id)sender { EEConfigureAPI(); [self show:AI]; }
 - (void)codex:(id)sender { [EEModel useCodex]; EEPreferencesChanged(); [self show:AI]; }
 - (void)forget:(id)sender { EEForgetAPI(); [self show:AI]; }
+- (void)shortcuts:(id)sender { EEOpenShortcuts(); }
+- (void)companion:(id)sender { EEManageCompanion(); }
 - (void)input {
     [self setting:0 title:@"英文直通" detail:@"英文模式仍可输入 < 发起 AI 指令" key:@"Latin" on:[prefs() boolForKey:@"Latin"]];
-    [self setting:71 title:@"中文标点" detail:@"使用中文逗号、句号、括号和其他常用符号" key:@"ChinesePunctuation" on:[prefs() boolForKey:@"ChinesePunctuation"]];
-    [self setting:142 title:@"记住本机选词" detail:@"只学习确认过的词库候选，在「伊布记忆」中管理" key:@"Learn" on:[prefs() boolForKey:@"Learn"]];
-    [self row:213 title:@"词库与偏好" detail:@"添加常用表达、搜索词条或清空已学习的记录"];
-    [self link:213 title:@"管理词库" to:LexiconPage];
-    tile(_page,284,136);
-    text(_page,@"不使用 AI 拼音补全的应用",16,297,480,14);
-    text(_page,@"常见终端和密码管理器默认禁用。此处的例外同时阻止 ⌃G 和自动补全。",16,326,532,12,YES);
+    [self setting:65 title:@"中文标点" detail:@"使用中文逗号、句号、括号和其他常用符号" key:@"ChinesePunctuation" on:[prefs() boolForKey:@"ChinesePunctuation"]];
+    [self setting:130 title:@"记住本机选词" detail:@"只学习确认过的词库候选，在「伊布记忆」中管理" key:@"Learn" on:[prefs() boolForKey:@"Learn"]];
+    [self setting:195 title:@"点击输入框时提示用途" detail:@"需辅助功能授权。仅本机识别控件，不读取输入内容" key:@"fieldHint" on:EEFieldHintEnabled()];
+    button(_page,self,@selector(navigate:),@"管理词库",0,261,150,LexiconPage);
+    button(_page,self,@selector(companion:),@"主人记忆与偏好…",153,261,198);
+    button(_page,self,@selector(shortcuts:),@"快捷键…",354,261,150);
+    tile(_page,300,122);
+    text(_page,@"不使用 AI 拼音补全的应用",16,311,480,14);
+    text(_page,@"常见终端和密码管理器默认禁用。下列应用禁用手动、截图及自动补全。",16,337,532,12,YES);
     NSArray *items = [prefs() stringArrayForKey:@"EEExcludedApps"];
     _excluded = [[NSPopUpButton alloc] initWithFrame:rect(_page,14,365,NSWidth(_page.bounds)-239,30) pullsDown:NO];
     [_excluded addItemsWithTitles:items.count ? items : @[@"未添加额外应用"]];
@@ -406,7 +414,7 @@ NSStatusItem *status;
     [self popup:0 items:titles() selected:[prefs() integerForKey:@"EEStartPage"] tag:GeneralPage];
     [self setting:76 title:@"显示菜单栏图标" detail:@"点按伊布打开控制中心，也可使用系统输入法菜单"
         key:@"EEHideMenuIcon" on:![prefs() boolForKey:@"EEHideMenuIcon"]];
-    [self setting:152 title:@"控制中心快捷键" detail:@"⌃, 控制中心　⌃⌥J 面板　⌃⌥M 资料库　⌃⌥T 终端任务"
+    [self setting:152 title:@"控制中心快捷键" detail:@"开关六个页面的快捷入口，可在「输入设置」调整按键"
         key:@"EEDisableCenterKeys" on:![prefs() boolForKey:@"EEDisableCenterKeys"]];
     [self row:228 title:@"输入与选词帮助" detail:@"查看拼音、AI 指令、补全和只读查询的使用方法"];
     button(_page,self,@selector(help:),@"使用帮助",NSWidth(_page.bounds)-144,244,130)
@@ -445,11 +453,13 @@ NSStatusItem *status;
 namespace { EEHub *hub; }
 void EEPrepareCenter(void) {
     appearance();
+    EEStartFieldHint();
     hub = [EEHub new];
     [hub statusIcon];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
         object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){
             EEStopProjectWeb();
+            EEStopFieldHint();
             EEStopEffects();
             EETerminalShutdown();
         }];

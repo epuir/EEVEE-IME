@@ -1,0 +1,33 @@
+#import "EEQuick.h"
+#include "EEQuickEngine.h"
+
+namespace {
+eevee::quick::Engine quick;
+NSCache<NSString *,NSArray<NSString *> *> *recent;
+}
+
+BOOL EELoadQuick(NSString *directory) {
+    if (!directory.length || !quick.load(directory.fileSystemRepresentation)) return NO;
+    recent=[NSCache new];
+    recent.countLimit=96;
+    return YES;
+}
+
+NSArray<NSString *> *EEQuickWords(NSString *spelling, BOOL initials, NSString *locks, NSArray<NSString *> *standard) {
+    if (!recent || locks.length || spelling.length<2 || spelling.length>40 || [spelling containsString:@"'"]) return standard;
+    NSString *key=initials ? [@"'" stringByAppendingString:spelling] : spelling;
+    NSArray *cached=[recent objectForKey:key];
+    if (cached) return cached;
+    eevee::quick::Engine::Page page;
+    page.reserve(standard.count+3);
+    for (NSString *word in standard) page.emplace_back(word.UTF8String);
+    page=quick.rank(spelling.UTF8String,initials,false,std::move(page));
+    NSMutableArray *words=[NSMutableArray arrayWithCapacity:page.size()];
+    for (auto& item:page) {
+        NSString *word=[NSString stringWithUTF8String:item.c_str()];
+        if (word.length) [words addObject:word];
+    }
+    NSArray *result=words.copy;
+    [recent setObject:result forKey:key.copy];
+    return result;
+}

@@ -4,6 +4,8 @@
 #import "EELexicon.h"
 #import "EEModel.h"
 #import "EEWork.h"
+#import "EEShortcuts.h"
+#import "EECompanion.h"
 #import <Carbon/Carbon.h>
 
 @interface EEPad : NSView <NSTextViewDelegate>
@@ -104,6 +106,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     EEModel *_model;
     NSTimer *_timer;
     BOOL _busy, _strictInitials;
+    BOOL _inserting;
+    NSMutableArray<NSArray *> *_confirmed;
+    NSUInteger _profile;
 }
 - (instancetype)initWithFrame:(NSRect)frame model:(EEModel *)model {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -164,6 +169,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     [self addSubview:_outputBox];
     _output.delegate = _keys.delegate = self;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(settings:) name:EECompletionChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(settings:) name:@"EEShortcutsChanged" object:nil];
     [self settings:nil];
     return self;
 }
@@ -228,14 +234,20 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     [self render];
 }
 - (void)settings:(NSNotification *)note {
+    if (_confirmed.count && _profile!=EECompanionRevision()) _confirmed = nil;
     _automatic.state = EEAutoEnabled(YES) ? NSControlStateValueOn : NSControlStateValueOff;
     _privacy.stringValue = [NSString stringWithFormat:@"补全发送拼音、标准词典候选%@至 %@",
         EEContextEnabled() ? @"和面板光标前最多 512 字" : @"", EEProviderLabel()];
     _privacy.toolTip = _privacy.stringValue;
     if (_keys.string.length>64 || [_keys.string containsString:@"'"]) _strictInitials = NO;
-    _spellingLabel.stringValue = _strictInitials ? @"简拼    一个字母对应一个汉字    ⌃M 切回混拼" :
-        @"混拼    全拼和简拼可混用，试试 nihaosj    ⌃M 切换简拼";
-    _words = _keys.string.length ? EEReadingWords(_keys.string.lowercaseString,_strictInitials,YES) : @[];
+    _spellingLabel.stringValue = [NSString stringWithFormat:_strictInitials ?
+        @"简拼    一个字母对应一个汉字    %@ 切回混拼" : @"混拼    全拼和简拼可混用，试试 nihaosj    %@ 切换简拼",
+        EEShortcutLabel(EEShortcutPadMode)];
+    _request.title = [@"智能补全  " stringByAppendingString:EEShortcutLabel(EEShortcutComplete)];
+    _request.toolTip = _request.title;
+    NSString *spelling = _keys.string.lowercaseString;
+    _words = spelling.length ? EECompanionWords(EECompanionPad,spelling,_strictInitials,
+        EEReadingWords(spelling,_strictInitials,YES)) : @[];
     _offset = 0;
     [self stop:nil];
 }
@@ -292,7 +304,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
         [s rangeOfCharacterFromSet:letters.invertedSet].location == NSNotFound;
 }
 - (void)textDidChange:(NSNotification *)note {
-    if (note.object != _keys) { [self stop:nil]; return; }
+    if (note.object != _keys) {
+        if (!_inserting) _confirmed = nil;
+        [self stop:nil]; return;
+    }
     [self settings:nil];
     if (![self ready] || !EEAutoEnabled(YES) || !EECanPredict(_keys.string.lowercaseString, NO)) return;
     __weak EEPad *weak = self;
@@ -322,7 +337,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
 - (void)insertWord:(NSString *)text {
     if (!text.length) return;
     [self stop:nil];
-    [_output insertText:text replacementRange:_output.selectedRange];
+    if (_output.selectedRange.length) _confirmed = nil;
+    _inserting = YES;
+    @try { [_output insertText:text replacementRange:_output.selectedRange]; }
+    @finally { _inserting = NO; }
     [_output scrollRangeToVisible:_output.selectedRange];
     _keys.string = @"";
     [self settings:nil];
@@ -332,22 +350,29 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     NSUInteger n = sender.tag;
     if (n < EEPageSize && _offset+n < _words.count) {
         NSString *word = _words[_offset+n];
-        EERememberWord(_keys.string.lowercaseString, word);
+        NSString *spelling = _keys.string.lowercaseString;
         [self insertWord:word];
+        EERememberWord(spelling,word);
+        if (EECompanionHabitsEnabled()) {
+            if (!_confirmed) _confirmed = [NSMutableArray array];
+            _profile = EECompanionRevision();
+            if (_confirmed.count>=32) [_confirmed removeObjectAtIndex:0];
+            [_confirmed addObject:@[spelling,@(_strictInitials),word]];
+        }
     }
     else if (n >= EEPageSize && n-EEPageSize < _suggestions.count) [self insertWord:_suggestions[n-EEPageSize]];
 }
 - (BOOL)shortcut:(NSEvent *)event {
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagShift | NSEventModifierFlagControl);
-    if (flags == NSEventModifierFlagControl && event.keyCode == kVK_ANSI_M) {
+    if (EEShortcutMatches(EEShortcutPadMode,event)) {
         if (!event.isARepeat) {
             _strictInitials = !_strictInitials;
             [self settings:nil];
         }
         return YES;
     }
-    if (flags == NSEventModifierFlagControl && event.keyCode == kVK_ANSI_G) {
+    if (EEShortcutMatches(EEShortcutComplete,event)) {
         if (_request.enabled && !event.isARepeat) [self request:nil];
         return YES;
     }
@@ -358,7 +383,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     return NO;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if ([self ready] && (event.keyCode == kVK_ANSI_G || event.keyCode == kVK_ANSI_M) && (event.modifierFlags & NSEventModifierFlagControl)
+    if ([self ready] && (EEShortcutMatches(EEShortcutComplete,event) || EEShortcutMatches(EEShortcutPadMode,event))
         && [self shortcut:event]) return YES;
     return [super performKeyEquivalent:event];
 }
@@ -367,6 +392,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     else { _keys.string = @""; [self settings:nil]; }
 }
 - (void)clear:(id)sender {
+    _confirmed = nil;
     _keys.string = _output.string = @"";
     [self settings:nil];
     [self.window makeFirstResponder:_keys];
@@ -375,7 +401,14 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     if (!_output.string.length) return;
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
-    if (![board setString:_output.string forType:NSPasteboardTypeString]) NSBeep();
+    if (![board setString:_output.string forType:NSPasteboardTypeString]) { NSBeep(); return; }
+    [self confirmPicks];
+}
+- (void)confirmPicks {
+    NSArray *entries = _confirmed;
+    _confirmed = nil;
+    if (entries.count && _profile == EECompanionRevision())
+        for (NSArray *entry in entries) EECompanionPicked(EECompanionPad,entry[0],[entry[1] boolValue],entry[2]);
 }
 - (void)dealloc {
     [_timer invalidate];
@@ -385,6 +418,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw) {
     [super viewWillMoveToWindow:window];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     if (self.window) {
+        _confirmed = nil;
         [center removeObserver:self name:nil object:self.window];
         [self stop:nil];
     }

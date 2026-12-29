@@ -379,7 +379,7 @@ BOOL EETestAddress(void) {
     __block BOOL ended = NO, inserted = NO, network = NO;
     [[EEAddressIndex new] search:@"离线" page:0 completion:^(NSArray *rows){ network = !rows.count; }];
     BOOL handled = EEAddressRequest(@"com.apple.Safari",@"测试",^BOOL{ return YES; },
-        ^(NSString *s){ inserted = YES; },^{ ended = YES; });
+        ^(NSString * __unused s){ inserted = YES; },^{ ended = YES; });
     return handled && ended && !inserted && network && !active &&
         !EEAddressRequest(@"org.example.Editor",@"写作",nil,nil,nil) &&
         EEAddressProtectsDraft(@"com.google.Chrome") && !EEAddressProtectsDraft(@"org.example.Editor");

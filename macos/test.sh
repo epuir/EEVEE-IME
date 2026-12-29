@@ -32,6 +32,9 @@ xcrun --sdk macosx clang++ -std=c++17 -mmacosx-version-min=13.0 -O2 \
     -Iportable/pinyin portable/pinyin/Engine.cpp portable/pinyin/Tests.cpp \
     -o "$work/PinyinTests"
 "$work/PinyinTests" "$resources/pinyin"
+xcrun --sdk macosx clang++ -std=c++17 -mmacosx-version-min=13.0 -O2 \
+    -Imacos/App -Iportable/pinyin portable/pinyin/Engine.cpp macos/Tests/Quick.cpp -o "$work/Quick"
+"$work/Quick" "$resources/pinyin"
 
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     -framework Foundation -framework Security -DEE_MODEL_TESTS \
