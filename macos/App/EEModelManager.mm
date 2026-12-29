@@ -82,12 +82,13 @@ NSDictionary *lookup(NSArray<NSDictionary *> *rows,NSString *uid) {
     for (NSDictionary *r in rows) if ([r[@"id"] isEqual:uid]) return r;
     return nil;
 }
-NSString *modelID(NSDictionary *row) {
-    if ([row[@"provider"] isEqual:@"aioa"] && [row[@"model"] isEqual:@"AIOA"]) return @"";
-    return row[@"model"] ?: @"";
+NSString *normalizedModel(NSString *provider,NSString *uid) {
+    return [provider isEqual:@"aioa"] && [uid isEqual:@"AIOA"] ? @"" : uid ?: @"";
 }
+NSString *modelID(NSDictionary *row) { return normalizedModel(row[@"provider"],row[@"model"]); }
 NSString *destination(NSDictionary *row) {
     if (!row) return @"原连接不可用";
+    if ([row[@"invalid"] boolValue]) return @"Codex · 配置不可用，请重新保存";
     NSString *host=[NSURL URLWithString:row[@"endpoint"] ?: @""].host;
     return [NSString stringWithFormat:@"%@ · %@ · %@",row[@"name"],host ?: @"本机登录",modelID(row).length ? modelID(row) : @"默认模型"];
 }
@@ -100,6 +101,26 @@ NSString *entryTitle(NSDictionary *entry) {
     NSString *name=entry[@"name"], *uid=entry[@"id"];
     return !name.length || [name isEqual:uid] ? uid : [NSString stringWithFormat:@"%@ · %@",name,uid];
 }
+// Defaults are a separate primary-connection choice. Only real model IDs
+// (including previously saved manual IDs) can appear in the role picker.
+void addModels(NSPopUpButton *menu,NSDictionary *connection,NSArray *entries,NSString *provider) {
+    NSMutableSet *known=[NSMutableSet set];
+    for (NSDictionary *entry in entries) {
+        NSString *uid=normalizedModel(provider,entry[@"id"]);
+        if (!uid.length || [known containsObject:uid]) continue;
+        [known addObject:uid];
+        option(menu,entryTitle(entry),uid);
+    }
+    NSString *current=modelID(connection);
+    if (current.length && ![known containsObject:current])
+        option(menu,[@"已保存 · " stringByAppendingString:current],current);
+    for (NSDictionary *settings in connection[@"modelOptions"]) {
+        NSString *uid=normalizedModel(provider,settings[@"model"]);
+        if (!uid.length || [uid isEqual:current] || [known containsObject:uid]) continue;
+        [known addObject:uid];
+        option(menu,[@"已保存 · " stringByAppendingString:uid],uid);
+    }
+}
 NSArray *legacyLevels(NSString *provider,NSString *model) {
     if ([provider isEqual:@"codex"]) return @[@"low",@"medium",@"high",@"ultra"];
     if ([provider isEqual:@"deepseek"] && [model isEqual:@"deepseek-v4-pro"]) return @[@"low",@"high",@"max"];
@@ -111,17 +132,9 @@ BOOL needsCodexLogin(NSString *primary,NSDictionary *roles) {
     for (NSString *role in roles) if ([roles[role][@"id"] isEqual:@"codex"]) return YES;
     return NO;
 }
-NSArray *levelsFor(NSDictionary *connection,NSString *model) {
-    NSString *uid=model.length ? model : modelID(connection);
-    if ([uid isEqual:modelID(connection)] && connection[@"efforts"]) return connection[@"efforts"];
-    return lookup(connection[@"catalog"],uid)[@"efforts"] ?: legacyLevels(connection[@"provider"],uid);
-}
-NSNumber *imageInput(NSDictionary *connection,NSString *model) {
-    NSString *uid=model.length ? model : modelID(connection);
-    if ([uid isEqual:modelID(connection)]) {
-        if ([connection[@"images"] isEqual:@"yes"]) return @YES;
-        if ([connection[@"images"] isEqual:@"no"]) return @NO;
-    }
+NSNumber *imageInput(NSDictionary *connection,NSString *uid,NSDictionary *settings) {
+    if ([settings[@"images"] isEqual:@"yes"]) return @YES;
+    if ([settings[@"images"] isEqual:@"no"]) return @NO;
     NSNumber *value=lookup(connection[@"catalog"],uid)[@"images"];
     if (!value && [uid isEqual:@"deepseek-v4-pro"] && [connection[@"provider"] isEqual:@"deepseek"]) return @NO;
     return value;
@@ -152,6 +165,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
                       detail:(NSString *)detail fallback:(NSString *)fallback top:(CGFloat)y;
 - (void)load:(NSDictionary *)choice connections:(NSArray *)rows;
 - (BOOL)collect:(NSMutableDictionary *)settings problem:(NSString **)problem;
+- (BOOL)checkTargets:(NSArray *)rows;
 - (BOOL)check;
 @end
 
@@ -174,7 +188,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _models=popup(page,[title stringByAppendingString:@"子模型"],self,@selector(pickModel:),398,y+43,248);
     label(page,@"模型 ID",28,y+82,54);
     _model=edit(page,[title stringByAppendingString:@"模型 ID"],self,86,y+79,302);
-    _model.placeholderString=@"留空使用连接当前模型";
+    _model.placeholderString=@"请选择或输入具体模型 ID";
     label(page,@"思考",404,y+82,46);
     _effort=popup(page,[title stringByAppendingString:@"思考强度"],self,@selector(requireConsent:),448,y+78,198);
     if (review) {
@@ -184,7 +198,10 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _consent=button(page,@"",self,@selector(didChange:),28,y+(review ? 145 : 115),612,YES);
     return self;
 }
-- (NSDictionary *)connection { return lookup(_connections,selected(_connection)); }
+- (NSDictionary *)connection {
+    NSDictionary *row=lookup(_connections,selected(_connection));
+    return [row[@"invalid"] boolValue] ? nil : row;
+}
 - (void)didChange:(id)sender { if (_onChange) _onChange(); }
 - (void)requireConsent:(id)sender {
     _consent.state=NSControlStateValueOff;
@@ -192,15 +209,19 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
 }
 - (void)updateEffort:(NSString *)value {
     NSDictionary *row=self.connection;
-    NSString *uid=clean(_model.stringValue);
-    effortOptions(_effort,levelsFor(row,uid),value,@"跟随服务默认");
-    BOOL blocked=[_role isEqual:@"vision"] && [imageInput(row,uid) isEqual:@NO];
-    _consent.enabled=row && !blocked;
-    _consent.title=!row ? @"未启用独立协作连接" : blocked ? @"所选模型仅支持文字，请改选支持图片的模型。" :
+    NSString *uid=normalizedModel(row[@"provider"],clean(_model.stringValue));
+    BOOL concrete=row && uid.length;
+    NSDictionary *settings=concrete ? [EEModel optionsForConnection:row model:uid] : nil;
+    NSArray *levels=settings[@"efforts"] ?: lookup(row[@"catalog"],uid)[@"efforts"] ?: legacyLevels(row[@"provider"],uid);
+    effortOptions(_effort,concrete ? levels : @[],value,@"跟随服务默认");
+    BOOL blocked=[_role isEqual:@"vision"] && [imageInput(row,uid,settings) isEqual:@NO];
+    _consent.enabled=concrete && !blocked;
+    _consent.title=!row ? @"未启用独立协作连接" : !concrete ? @"协作需要指定具体模型，请从目录选择或输入 ID。" :
+        blocked ? @"所选模型仅支持文字，请改选支持图片的模型。" :
         [NSString stringWithFormat:@"允许「%@」将上述资料发送给所选模型，可能产生额外费用。",_title];
     _consent.toolTip=row ? connectionTitle(row,_connections) : nil;
     [_consent setAccessibilityLabel:_consent.title];
-    _includeImages.enabled=row!=nil;
+    _includeImages.enabled=concrete;
     _includeImages.state=NSControlStateValueOff;
     [self requireConsent:nil];
 }
@@ -212,14 +233,16 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _model.enabled=manual;
     _model.stringValue=manual ? @"" : selected(_models);
     [self updateEffort:@""];
-    if (manual) [_model.window makeFirstResponder:_model];
+    if (manual && sender) [_model.window makeFirstResponder:_model];
 }
 - (void)pickConnection:(id)sender {
     NSDictionary *row=self.connection;
     [_models removeAllItems];
-    option(_models,@"使用连接当前模型",@"");
-    for (NSDictionary *entry in row[@"catalog"]) option(_models,entryTitle(entry),entry[@"id"]);
-    if (row) option(_models,@"手动填写 ID",NSNull.null);
+    if (row) {
+        addModels(_models,row,row[@"catalog"],row[@"provider"]);
+        option(_models,@"手动填写 ID",NSNull.null);
+        if (!selectValue(_models,modelID(row))) [_models selectItemAtIndex:_models.numberOfItems-1];
+    } else option(_models,@"请先选择连接",@"");
     _models.enabled=row!=nil;
     [self pickModel:nil];
 }
@@ -227,15 +250,16 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _connections=rows;
     [_connection removeAllItems];
     option(_connection,_fallback,@"");
-    for (NSDictionary *row in rows) option(_connection,connectionTitle(row,rows),row[@"id"]);
+    for (NSDictionary *row in rows)
+        if (![row[@"invalid"] boolValue]) option(_connection,connectionTitle(row,rows),row[@"id"]);
     NSString *identifier=choice[@"id"];
     if (identifier.length && !selectValue(_connection,identifier)) {
-        option(_connection,@"原连接已移除，请重新选择",identifier);
+        option(_connection,@"原连接不可用，请重新选择",identifier);
         selectValue(_connection,identifier);
     }
     [self pickConnection:nil];
     if (!self.connection) return;
-    NSString *uid=choice[@"model"] ?: @"";
+    NSString *uid=normalizedModel(self.connection[@"provider"],choice[@"model"]);
     if (!selectValue(_models,uid)) [_models selectItemAtIndex:_models.numberOfItems-1];
     _model.enabled=_models.selectedItem.representedObject==NSNull.null;
     _model.stringValue=uid;
@@ -246,16 +270,28 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
 }
 - (BOOL)collect:(NSMutableDictionary *)settings problem:(NSString **)problem {
     if (!selected(_connection).length) return YES;
-    if (!self.connection || !_consent.enabled || !checked(_consent)) {
+    NSString *uid=normalizedModel(self.connection[@"provider"],clean(_model.stringValue));
+    if (!self.connection || !uid.length || !_consent.enabled || !checked(_consent)) {
         *problem=[NSString stringWithFormat:@"请核对「%@」的接收方并勾选授权，或选择首项取消分工。",_title];
         return NO;
     }
-    NSMutableDictionary *choice=[@{@"id":selected(_connection),@"model":clean(_model.stringValue),
+    NSMutableDictionary *choice=[@{@"id":selected(_connection),@"model":uid,
         @"effort":selected(_effort),@"consent":@YES} mutableCopy];
     if (_includeImages) choice[@"includeImageDraft"]=@(checked(_includeImages));
     choice[@"identity"]=self.connection[@"identity"];
     settings[_role]=choice.copy;
     return YES;
+}
+- (BOOL)checkTargets:(NSArray *)rows {
+    [self load:@{@"id":@"business",@"model":@"",@"consent":@YES} connections:rows];
+    if (_consent.enabled || checked(_consent) || !_model.enabled || _model.stringValue.length ||
+        selectValue(_connection,@"codex") || selectValue(_models,@"") || selectValue(_models,@"AIOA")) return NO;
+    if (!selectValue(_models,@"specific")) return NO;
+    [self pickModel:nil];
+    if (!selectValue(_effort,@"careful") || !_consent.enabled || checked(_consent)) return NO;
+    if (!selectValue(_models,@"text")) return NO;
+    [self pickModel:nil];
+    return !_effort.enabled && _consent.enabled==![_role isEqual:@"vision"];
 }
 - (BOOL)check {
     NSString *problem=nil;
@@ -297,7 +333,7 @@ NSString *preset(NSString *provider) {
     EEManagerPage *_main, *_roles;
     NSTextField *_active, *_status, *_name, *_endpoint, *_key, *_model, *_levels, *_features, *_hint;
     NSPopUpButton *_connections, *_provider, *_catalog, *_images, *_instruction, *_chat, *_manual;
-    NSButton *_save, *_test, *_cancel, *_revoke, *_enable, *_remove, *_manualModel, *_manualLevels;
+    NSButton *_save, *_test, *_cancel, *_revoke, *_enable, *_remove, *_refresh, *_manualModel, *_manualLevels;
     NSButton *_business;
     NSPopUpButton *_experts, *_connectors;
     NSArray<EEManagerRole *> *_editors;
@@ -390,7 +426,7 @@ NSString *preset(NSString *provider) {
     label(_main,@"刷新后按 ID 保留所选项。没有目录时可手动填写。",167,255,470,YES);
     label(_main,@"模型目录",28,290,72);
     _catalog=popup(_main,@"模型目录",self,@selector(pickModel:),98,285,425);
-    button(_main,@"刷新目录",self,@selector(refresh:),527,282,118);
+    _refresh=button(_main,@"刷新目录",self,@selector(refresh:),527,282,118);
     _manualModel=button(_main,@"手动填写 ID",self,@selector(toggleManual:),28,321,132,YES);
     _model=edit(_main,@"模型 ID",self,160,320,482);
     label(_main,@"图片输入",28,361,72);
@@ -399,7 +435,7 @@ NSString *preset(NSString *provider) {
     option(_images,@"仅文字",@"no");
     option(_images,@"支持图片",@"yes");
     _features=label(_main,@"",322,361,320,YES);
-    label(_main,@"使用仅文字模型时，可以在「多模型协作」中指定识图助手。",28,389,614,YES);
+    label(_main,@"图片与思考设置按模型分别保存。仅文字模型可在「多模型协作」中指定识图助手。",28,389,614,YES);
 
     group(_main,@"思考强度",425,159);
     label(_main,@"档位越高，等待时间和费用可能增加。",167,438,476,YES);
@@ -451,13 +487,17 @@ NSString *preset(NSString *provider) {
     _status.toolTip=message;
     _status.textColor=error ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
 }
+- (BOOL)activeAvailable {
+    NSDictionary *row=lookup(_rows,_activeID);
+    return row && ![row[@"invalid"] boolValue];
+}
 - (void)stop {
     ++_generation;
     [_operation cancel];
     _operation=nil;
     _cancel.hidden=YES;
     _test.hidden=_tabs.selectedSegment!=0;
-    _save.enabled=YES;
+    _save.enabled=_tabs.selectedSegment!=1 || self.activeAvailable;
     _save.hidden=NO;
 }
 - (void)cancel:(id)sender {
@@ -470,21 +510,32 @@ NSString *preset(NSString *provider) {
     BOOL roles=_tabs.selectedSegment==1;
     _scroll.documentView=roles ? _roles : _main;
     [_scroll.documentView scrollPoint:NSZeroPoint];
-    _save.title=roles ? @"保存协作设置" : @"保存并启用";
+    _save.title=roles ? @"保存协作设置" : [_editing[@"invalid"] boolValue] ? @"重新保存并启用" : @"保存并启用";
     _revoke.hidden=!roles;
+    _revoke.enabled=self.activeAvailable;
+    if (roles && !self.activeAvailable) {
+        [self report:@"当前主连接不可用，请先在「模型连接」选择可用连接或重新保存。" error:YES];
+        return;
+    }
     [self report:roles ? @"当前页的更改需单独保存。共享前请核对接收方及费用。" :
         @"保存并启用会切换当前连接。更换模型或密钥后需要重新授权。" error:NO];
 }
 
+- (NSDictionary *)matchingConnection {
+    if ([_editing[@"invalid"] boolValue] || _key.stringValue.length ||
+        ![selected(_provider) isEqual:_editing[@"provider"]] || ![clean(_endpoint.stringValue) isEqual:_editing[@"endpoint"]])
+        return nil;
+    return _editing;
+}
+- (NSString *)modelSelection { return normalizedModel(selected(_provider),clean(_model.stringValue)); }
 - (void)showChoices {
-    NSString *uid=clean(_model.stringValue);
+    NSString *uid=self.modelSelection;
     NSString *kind=selected(_provider);
-    NSDictionary *item=lookup(_entries,uid);
     [_catalog removeAllItems];
     BOOL defaultModel=[kind isEqual:@"codex"] || [kind isEqual:@"aioa"];
     if (defaultModel) option(_catalog,@"服务默认模型",@"");
-    if (uid.length && !item) option(_catalog,[@"保留当前 ID · " stringByAppendingString:uid],uid);
-    for (NSDictionary *entry in _entries) option(_catalog,entryTitle(entry),entry[@"id"]);
+    addModels(_catalog,self.matchingConnection,_entries,kind);
+    if (uid.length && !selectValue(_catalog,uid)) option(_catalog,[@"保留当前 ID · " stringByAppendingString:uid],uid);
     if (!uid.length && !defaultModel) {
         option(_catalog,@"请选择模型或手动输入",@"");
         _manualModel.state=NSControlStateValueOn;
@@ -494,11 +545,11 @@ NSString *preset(NSString *provider) {
 }
 - (NSArray *)dynamicLevels {
     if (checked(_manualLevels)) return parseLevels(_levels.stringValue);
-    return lookup(_entries,clean(_model.stringValue))[@"efforts"];
+    return lookup(_entries,self.modelSelection)[@"efforts"];
 }
-- (void)changeImage:(id)sender { [self showLevels:NO]; }
-- (void)showLevels:(BOOL)restore {
-    NSString *kind=selected(_provider), *uid=clean(_model.stringValue);
+- (void)changeImage:(id)sender { [self showLevels:nil]; }
+- (void)showLevels:(NSDictionary *)saved {
+    NSString *kind=selected(_provider), *uid=self.modelSelection;
     NSArray *legacy=legacyLevels(kind,uid);
     NSArray *dynamic=self.dynamicLevels;
     if (!checked(_manualLevels)) _levels.stringValue=[dynamic componentsJoinedByString:@", "] ?: @"";
@@ -509,14 +560,23 @@ NSString *preset(NSString *provider) {
         !checked(_manualLevels) && [selected(_images) isEqual:@"auto"] && !lookup(_entries,uid)[@"images"] &&
         [@[@"https://api.deepseek.com/chat/completions",@"https://api.deepseek.com/v1/chat/completions"]
             containsObject:clean(_endpoint.stringValue)];
+    if (pair) {
+        NSDictionary *connection=self.matchingConnection;
+        NSDictionary *flash=connection ? [EEModel optionsForConnection:connection model:@"deepseek-flash"] : nil;
+        NSDictionary *entry=lookup(_entries,@"deepseek-flash");
+        pair=!entry[@"images"] && !entry[@"efforts"] && !flash[@"efforts"] &&
+            (!flash[@"images"] || [flash[@"images"] isEqual:@"auto"]);
+    }
     NSString *fallback=dynamic ? @"模型默认" : codex ? @"自动" : pair ? @"关闭思考" : @"服务默认";
     for (NSString *scene in @[@"instruction",@"chat"]) {
         NSPopUpButton *menu=[scene isEqual:@"chat"] ? _chat : _instruction;
         NSString *prior=selected(menu);
-        if (restore) {
-            prior=_editing[[scene stringByAppendingString:@"Effort"]];
+        if (saved) {
+            prior=saved[[scene stringByAppendingString:@"Effort"]];
             if (!prior) {
-                NSInteger index=codex ? [EEModel codexThinkingForChat:menu==_chat] : [_editing[scene] integerValue];
+                NSInteger index=[saved[scene] integerValue];
+                if (codex && !saved[scene] && saved.count && [uid isEqual:modelID(_editing)])
+                    index=[EEModel codexThinkingForChat:menu==_chat];
                 prior=index>0 && index<=(NSInteger)legacy.count ? legacy[index-1] : @"";
             }
         }
@@ -525,22 +585,22 @@ NSString *preset(NSString *provider) {
     _manual.enabled=pair;
 }
 - (void)showCapabilities:(BOOL)reset {
-    NSString *uid=clean(_model.stringValue);
+    NSString *uid=self.modelSelection;
     NSDictionary *entry=lookup(_entries,uid);
     NSString *imageHint=entry[@"images"] ? ([entry[@"images"] boolValue] ? @"支持图片" : @"仅文字") : @"未声明图片能力";
     NSString *effortHint=entry[@"efforts"] ? [NSString stringWithFormat:@"%lu 个思考档位",(unsigned long)[entry[@"efforts"] count]] : @"未声明档位";
-    _features.stringValue=[NSString stringWithFormat:@"目录 · %@ · %@",imageHint,effortHint];
-    BOOL same=[uid isEqual:modelID(_editing)] && [selected(_provider) isEqual:_editing[@"provider"]] &&
-              [clean(_endpoint.stringValue) isEqual:_editing[@"endpoint"]];
+    _features.stringValue=!uid.length && ([selected(_provider) isEqual:@"codex"] || [selected(_provider) isEqual:@"aioa"]) ?
+        @"服务默认模型 · 单独保存设置" : [NSString stringWithFormat:@"目录 · %@ · %@",imageHint,effortHint];
+    NSDictionary *saved=nil;
     if (reset) {
-        selectValue(_images,same ? (_editing[@"images"] ?: @"auto") : @"auto");
-        _manualLevels.state=same && _editing[@"efforts"] ? NSControlStateValueOn : NSControlStateValueOff;
-        _levels.stringValue=same ? ([_editing[@"efforts"] componentsJoinedByString:@", "] ?: @"") : @"";
-        [_manual selectItemAtIndex:same ? MAX(0,MIN(3,[_editing[@"manual"] integerValue])) : 0];
-        [_instruction removeAllItems];
-        [_chat removeAllItems];
+        NSDictionary *row=self.matchingConnection;
+        saved=row ? [EEModel optionsForConnection:row model:uid] : @{};
+        selectValue(_images,saved[@"images"] ?: @"auto");
+        _manualLevels.state=saved[@"efforts"] ? NSControlStateValueOn : NSControlStateValueOff;
+        _levels.stringValue=[saved[@"efforts"] componentsJoinedByString:@", "] ?: @"";
+        [_manual selectItemAtIndex:MAX(0,MIN(3,[saved[@"manual"] integerValue]))];
     }
-    [self showLevels:reset && same];
+    [self showLevels:saved];
 }
 - (void)pickModel:(id)sender {
     [self stop];
@@ -558,7 +618,7 @@ NSString *preset(NSString *provider) {
 }
 - (void)toggleLevels:(id)sender {
     [self stop];
-    [self showLevels:NO];
+    [self showLevels:nil];
     if (_levels.enabled) [self.window makeFirstResponder:_levels];
 }
 - (void)showConnectors:(NSArray *)list {
@@ -619,7 +679,7 @@ NSString *preset(NSString *provider) {
         if (field==_endpoint) _key.stringValue=@"";
         [self clearDirectories];
         [self showChoices];
-        [self showCapabilities:field==_endpoint];
+        [self showCapabilities:YES];
         _key.placeholderString=[clean(_endpoint.stringValue) isEqual:_editing[@"endpoint"]] ?
             @"留空沿用本连接原密钥" : @"地址已更改，请填写新密钥";
     }
@@ -627,7 +687,7 @@ NSString *preset(NSString *provider) {
         _business.state=NSControlStateValueOff;
         [self showCapabilities:YES];
     }
-    if (field==_levels) [self showLevels:NO];
+    if (field==_levels) [self showLevels:nil];
 }
 - (void)setService:(NSString *)kind {
     BOOL codex=[kind isEqual:@"codex"], business=[kind isEqual:@"aioa"];
@@ -675,9 +735,13 @@ NSString *preset(NSString *provider) {
     [self showExperts:@[] selected:row[@"expert"]];
     [self changeBusiness:nil];
     _business.state=_business.enabled && [row[@"businessConsent"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
-    _enable.enabled=row && ![row[@"id"] isEqual:_activeID];
+    BOOL invalid=[row[@"invalid"] boolValue];
+    _enable.enabled=row && !invalid && ![row[@"id"] isEqual:_activeID];
+    _test.enabled=_refresh.enabled=!invalid;
+    if (_tabs.selectedSegment==0) _save.title=invalid ? @"重新保存并启用" : @"保存并启用";
     _remove.enabled=row && !codex;
     [self setService:kind];
+    if (invalid) _hint.stringValue=@"原配置不可用，核对后重新保存可恢复连接。";
     [self showChoices];
     [self showCapabilities:YES];
     [_main scrollPoint:NSZeroPoint];
@@ -685,6 +749,10 @@ NSString *preset(NSString *provider) {
 - (void)switchRow:(id)sender {
     NSDictionary *row=lookup(_rows,selected(_connections));
     [self editRow:row];
+    if ([row[@"invalid"] boolValue]) {
+        [self report:@"原配置不可用。重新保存将替换原配置，旧协作授权不会恢复。" error:YES];
+        return;
+    }
     [self report:@"「启用所选」直接使用已保存的信息。如有修改，请点「保存并启用」。" error:NO];
 }
 - (void)add:(id)sender {
@@ -701,10 +769,15 @@ NSString *preset(NSString *provider) {
     _active.toolTip=_active.stringValue;
     [_connections removeAllItems];
     for (NSDictionary *row in _rows)
-        option(_connections,[([row[@"id"] isEqual:_activeID] ? @"使用中 · " : @"") stringByAppendingString:connectionTitle(row,_rows)],row[@"id"]);
-    selectValue(_connections,_activeID);
+        option(_connections,[([row[@"id"] isEqual:_activeID] && ![row[@"invalid"] boolValue] ? @"使用中 · " : @"")
+            stringByAppendingString:connectionTitle(row,_rows)],row[@"id"]);
+    if (!selectValue(_connections,_activeID)) {
+        option(_connections,@"原连接不可用 · 请选择或新增连接",@"");
+        selectValue(_connections,@"");
+    }
     [self editRow:lookup(_rows,_activeID)];
     [self loadRoles];
+    _revoke.enabled=self.activeAvailable;
 }
 - (void)loadRoles {
     NSDictionary *settings=EEModel.roleSettings;
@@ -717,7 +790,7 @@ NSString *preset(NSString *provider) {
         [self report:@"档位最多 20 项，每项限 32 位英文、数字、点、下划线或短横线，不能重复。" error:YES];
         return nil;
     }
-    NSString *kind=selected(_provider), *model=clean(_model.stringValue);
+    NSString *kind=selected(_provider), *model=self.modelSelection;
     NSArray *legacy=legacyLevels(kind,model);
     NSMutableDictionary *values=[@{@"name":clean(_name.stringValue),@"provider":kind,
         @"endpoint":clean(_endpoint.stringValue),@"model":model,@"catalog":_entries,@"images":selected(_images),
@@ -752,6 +825,7 @@ NSString *preset(NSString *provider) {
     [self commitRoles:@{}];
 }
 - (void)confirmRoles:(NSDictionary *)roles {
+    if (!self.activeAvailable) { [self report:@"当前主连接不可用，请先选择可用连接。" error:YES]; return; }
     if (!needsCodexLogin(_activeID,roles)) { [self commitRoles:roles]; return; }
     NSUInteger token=[self begin:@"正在核对本机 Codex 登录…"];
     __weak EEManagerWindow *weak=self;
@@ -791,7 +865,7 @@ NSString *preset(NSString *provider) {
 }
 - (void)enable:(id)sender {
     [self stop];
-    if (![_rows isEqual:EEModel.connections] || ![EEModel selectProfile:_editing[@"id"]]) {
+    if ([_editing[@"invalid"] boolValue] || ![_rows isEqual:EEModel.connections] || ![EEModel selectProfile:_editing[@"id"]]) {
         [self report:@"连接不可用，请重新选择。" error:YES];
         return;
     }
@@ -855,7 +929,7 @@ NSString *preset(NSString *provider) {
             }
             [merged addObject:entry.copy];
         }
-        NSString *active=clean(_model.stringValue);
+        NSString *active=self.modelSelection;
         if (merged.count<4096 && known[active] && !lookup(merged,active)) [merged addObject:known[active]];
         _entries=merged.copy;
         [self showChoices];
@@ -909,7 +983,42 @@ NSString *preset(NSString *provider) {
     _key.stringValue=@"";
     if (manager==self) manager=nil;
 }
+- (BOOL)checkModelOptions {
+    NSDictionary *invalid=@{@"id":@"codex",@"name":@"Codex",@"provider":@"codex",@"identity":@"unavailable",
+        @"model":@"",@"endpoint":@"",@"invalid":@YES};
+    NSDictionary *business=@{@"id":@"business",@"name":@"离线测试",@"provider":@"aioa",@"identity":@"business",
+        @"endpoint":@"https://offline.example.invalid/v1/responses",@"model":@"AIOA",@"images":@"no",
+        @"manual":@1,@"efforts":@[@"brief"],@"instructionEffort":@"brief",@"chatEffort":@"",
+        @"catalog":@[@{@"id":@"text",@"images":@YES,@"efforts":@[@"low"]}],
+        @"modelOptions":@[@{@"model":@"specific",@"images":@"yes",@"efforts":@[@"careful"],@"manual":@2,
+            @"chatEffort":@"careful"},@{@"model":@"text",@"images":@"no",@"efforts":@[]}]};
+    [self editRow:business];
+    if (![self.fields[@"model"] isEqual:@""] || selectValue(_catalog,@"AIOA") || !selectValue(_catalog,@"specific")) return NO;
+    [self pickModel:nil];
+    if (![selected(_images) isEqual:@"yes"] || selected(_instruction).length || ![selected(_chat) isEqual:@"careful"] ||
+        _manual.indexOfSelectedItem!=2 || !selectValue(_catalog,@"")) return NO;
+    [self pickModel:nil];
+    if (![selected(_images) isEqual:@"no"] || ![selected(_instruction) isEqual:@"brief"] || selected(_chat).length ||
+        _manual.indexOfSelectedItem!=1 || _model.stringValue.length || ![self.fields[@"model"] isEqual:@""]) return NO;
+    _key.stringValue=@"temporary";
+    [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_key]];
+    if (selectValue(_catalog,@"specific") || ![selected(_images) isEqual:@"auto"] || checked(_manualLevels)) return NO;
+
+    NSDictionary *codex=@{@"id":@"codex",@"name":@"Codex",@"identity":@"codex",@"provider":@"codex",@"endpoint":@"",
+        @"model":@"named",@"images":@"yes",@"instruction":@2,@"chat":@1,
+        @"modelOptions":@[@{@"model":@"",@"images":@"no",@"instruction":@1,@"chat":@3}]};
+    [self editRow:codex];
+    if (![selected(_instruction) isEqual:@"medium"] || !selectValue(_catalog,@"")) return NO;
+    [self pickModel:nil];
+    if (![self.fields[@"model"] isEqual:@""] || ![selected(_images) isEqual:@"no"] ||
+        ![selected(_instruction) isEqual:@"low"] || ![selected(_chat) isEqual:@"high"]) return NO;
+    [self editRow:invalid];
+    if (_enable.enabled || _test.enabled || _refresh.enabled || !_save.enabled || ![self.fields[@"model"] isEqual:@""]) return NO;
+    for (EEManagerRole *editor in _editors) if (![editor checkTargets:@[invalid,business]]) return NO;
+    return YES;
+}
 - (BOOL)check {
+    if (![self checkModelOptions]) return NO;
     NSArray *catalog=@[@{@"id":@"visible",@"name":@"支持图片",@"images":@YES,@"efforts":@[@"light",@"deep"]},
                        @{@"id":@"text",@"images":@NO,@"efforts":@[]}];
     NSDictionary *row=@{@"id":@"sample",@"name":@"测试连接",@"identity":@"sample",@"model":@"visible",
@@ -959,9 +1068,16 @@ NSString *preset(NSString *provider) {
     _entries=@[@{@"id":_model.stringValue,@"efforts":@[@"custom"]}];
     [self showCapabilities:YES];
     if (_manual.enabled || !selectValue(_chat,@"custom")) return NO;
+    _entries=@[@{@"id":@"deepseek-flash",@"images":@YES}];
+    [self showCapabilities:YES];
+    if (_manual.enabled) return NO;
     _entries=@[];
     _endpoint.stringValue=@"https://offline.example.invalid/v1/chat/completions";
     [self showCapabilities:YES];
+    if (_manual.enabled) return NO;
+    [self editRow:@{@"id":@"deep",@"name":@"DeepSeek",@"provider":@"deepseek",@"identity":@"deep",
+        @"endpoint":preset(@"deepseek"),@"model":@"deepseek-v4-pro",@"images":@"auto",
+        @"modelOptions":@[@{@"model":@"deepseek-flash",@"efforts":@[]}]}];
     if (_manual.enabled) return NO;
 
     NSDictionary *apiRoles=@{@"vision":@{@"id":@"sample"}};

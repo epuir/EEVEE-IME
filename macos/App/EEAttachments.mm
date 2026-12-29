@@ -202,7 +202,22 @@ NSString *excerpt(NSArray *docs,NSDictionary *request,NSUInteger remaining) {
     result->_photos=_photos.mutableCopy;
     result->_sizes=_sizes.mutableCopy;
     result->_documents=_documents.mutableCopy;
+    result->_pictureRecipient=_pictureRecipient;
     return result;
+}
++ (NSString *)pictureErrorForRecipient:(NSString *)recipient {
+    NSString *current=EEModel.pictureRecipient;
+    if (!current.length) {
+        if (EEModel.roleSettings[@"vision"])
+            return @"识图助手不可用。请检查助手的图片能力和授权，或改用纯文字。";
+        return @"当前连接不能接收图片。请切换到支持图片的模型、授权识图助手，或只添加文字和代码。";
+    }
+    if (recipient && ![recipient isEqual:current])
+        return @"图片接收方已变更。请移除原图，核对新接收方后重新添加。";
+    return nil;
+}
+- (NSString *)pictureError {
+    return _photos.count ? [EEAttachments pictureErrorForRecipient:_pictureRecipient ?: @""] : nil;
 }
 - (NSArray *)images { return _photos.copy; }
 - (NSArray *)texts { return _documents.copy; }
@@ -218,11 +233,15 @@ NSString *excerpt(NSArray *docs,NSDictionary *request,NSUInteger remaining) {
     NSString *type=source ? (__bridge NSString *)CGImageSourceGetType(source) : nil;
     if (source && type && [@[@"public.jpeg",@"public.png",@"public.heic",@"public.tiff",@"com.microsoft.bmp",
         @"com.compuserve.gif"] containsObject:type]) {
+        NSString *recipient=_pictureRecipient ?: EEModel.pictureRecipient;
+        NSString *error=[EEAttachments pictureErrorForRecipient:recipient];
+        if (error) { CFRelease(source); return error; }
         NSUInteger pixels=0,available=pixelLimit;
         for (NSNumber *size in _sizes) available-=size.unsignedIntegerValue;
         NSData *image=_photos.count<4 ? normalized(source,available,&pixels) : nil;
         CFRelease(source);
         if (!image) return imageError;
+        _pictureRecipient=recipient.copy;
         [_photos addObject:image];
         [_sizes addObject:@(pixels)];
         return nil;
@@ -242,13 +261,15 @@ NSString *excerpt(NSArray *docs,NSDictionary *request,NSUInteger remaining) {
         }
     }
     _photos=next->_photos; _documents=next->_documents; _sizes=next->_sizes;
+    _pictureRecipient=next->_pictureRecipient;
     return nil;
 }
 - (NSString *)addJPEG:(NSData *)jpeg { return [self append:jpeg name:nil imageOnly:YES]; }
 - (NSString *)addPasteboard:(NSPasteboard *)pasteboard {
     NSArray *urls=[pasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     if (urls.count) return [self addURLs:urls];
-    for (NSString *type in @[NSPasteboardTypePNG,@"public.jpeg",NSPasteboardTypeTIFF]) {
+    for (NSString *type in @[NSPasteboardTypePNG,@"public.jpeg",NSPasteboardTypeTIFF,
+                            @"public.heic",@"com.compuserve.gif",@"com.microsoft.bmp"]) {
         NSData *data=[pasteboard dataForType:type];
         if (data.length) return [self addJPEG:data];
     }
@@ -271,9 +292,12 @@ NSString *excerpt(NSArray *docs,NSDictionary *request,NSUInteger remaining) {
 - (void)removeText:(NSUInteger)i { if (i<_documents.count) [_documents removeObjectAtIndex:i]; }
 - (void)removeImage:(NSUInteger)i {
     if (i<_photos.count) { [_photos removeObjectAtIndex:i]; [_sizes removeObjectAtIndex:i]; }
+    if (!_photos.count) _pictureRecipient=nil;
 }
 - (NSString *)promptFor:(NSString *)question error:(NSString **)error {
     if (error) *error=nil;
+    NSString *problem=self.pictureError;
+    if (problem) { if (error) *error=problem; return nil; }
     if (self.length+question.length>textLimit) { if (error) *error=tooLong; return nil; }
     if (!self.length && question.length<=12000)
         return question.length ? question : _photos.count ? @"请依次说明本轮图片中的内容。" : @"";

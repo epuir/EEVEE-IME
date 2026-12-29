@@ -64,6 +64,26 @@ static void checkCollaboration(EEModel *model) {
     }];
     CHECK([ask(model,@"attachment",YES) isEqual:@"revised"] && n==4);
     CHECK([EEModel.selectedProfile isEqual:primary]);
+    CHECK(EEModel.canAcceptPictures && EEModel.pictureRecipient.length>0);
+    CHECK([EEModel saveRoles:@{@"vision":reader} error:nil]);
+    for (NSNumber *failure in @[@408,@429,@502,@401]) {
+        n=0;
+        [EEModel testAPI:^NSData *(NSURLRequest *r) {
+            ++n;
+            NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+            if ([body[@"model"] isEqual:@"eyes"]) {
+                [EEModel testStatus:failure.integerValue];
+                return nil;
+            }
+            CHECK([body[@"model"] isEqual:@"writer"] && ![body.description containsString:@"base64"]);
+            return answerPacket(@"{\"choices\":[\"original_writer\"]}");
+        }];
+        NSString *result=ask(model,@"screenshot",YES);
+        BOOL retry=failure.integerValue!=401;
+        CHECK(retry ? ([result isEqual:@"original_writer"] && n==2) : (!result && n==1));
+        CHECK(!ask(model,@"attachment",YES) && n==(retry ? 3 : 2));
+    }
+    CHECK([EEModel saveRoles:roles error:nil]);
     n=0;
     [EEModel testAPI:^NSData *(NSURLRequest *r) {
         NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
@@ -114,6 +134,7 @@ static void checkCollaboration(EEModel *model) {
     restricted[@"catalog"]=@[@{@"id":@"eyes",@"images":@NO}];
     CHECK([EEModel saveConnection:restricted key:@"" error:nil] && [EEModel selectProfile:primary]);
     CHECK([EEModel.roleSettings[@"vision"][@"stale"] boolValue]);
+    CHECK(!EEModel.canAcceptPictures && !EEModel.pictureRecipient.length);
     CHECK(!ask(model,@"attachment",YES) && n==2);
     CHECK([EEModel saveRoles:@{@"team":developer} error:nil]);
     CHECK(![version isEqual:EEModel.collaborationIdentity]);
@@ -165,6 +186,38 @@ static void checkCollaboration(EEModel *model) {
     waitFor(^BOOL{ return catalog; });
     CHECK([EEModel.selectedProfile isEqual:primary] && n==2);
     CHECK([EEModel removeProfile:aux] && [EEModel removeProfile:primary]);
+    NSMutableDictionary *service=[@{@"provider":@"aioa",@"name":@"service",@"model":@"",
+        @"images":@"no",@"endpoint":@"https://service.invalid/v1/responses",
+        @"efforts":@[@"small",@"large"],@"instructionEffort":@"small",@"manual":@2} mutableCopy];
+    CHECK([EEModel saveConnection:service key:@"service-fixture" error:nil]);
+    NSString *serviceID=EEModel.selectedProfile;
+    CHECK(!EEModel.apiModel.length && !EEModel.canAcceptPictures);
+    NSDictionary *emptyRole=@{@"id":serviceID,@"model":@"",@"consent":@YES};
+    CHECK(![EEModel saveRoles:@{@"team":emptyRole} error:nil]);
+    n=0;
+    [EEModel testAPI:^NSData *(NSURLRequest *r) {
+        ++n;
+        NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+        CHECK(!body[@"model"] && [body[@"reasoning"][@"effort"] isEqual:@"small"]);
+        CHECK([body[@"connectors"] isEqual:@[]] && !body[@"expert"]);
+        return packet(@{@"status":@"completed",@"output":@[@{@"type":@"message",@"role":@"assistant",
+            @"content":@[@{@"type":@"output_text",@"text":@"{\"choices\":[\"default\"]}"}]}]});
+    }];
+    CHECK([ask(model,nil,NO) isEqual:@"default"] && n==1);
+    service[@"id"]=serviceID;
+    service[@"model"]=@"another";
+    service[@"images"]=@"yes";
+    service[@"instructionEffort"]=@"large";
+    service[@"manual"]=@0;
+    CHECK([EEModel saveConnection:service key:@"" error:nil] && EEModel.canAcceptPictures);
+    NSDictionary *defaultSettings=[EEModel optionsForConnection:EEModel.connections.lastObject model:@""];
+    CHECK([defaultSettings[@"images"] isEqual:@"no"] && [defaultSettings[@"manual"] isEqual:@2] &&
+          [defaultSettings[@"instructionEffort"] isEqual:@"small"] && !defaultSettings[@"provider"]);
+    [service addEntriesFromDictionary:defaultSettings];
+    CHECK([EEModel saveConnection:service key:@"" error:nil] && !EEModel.canAcceptPictures);
+    NSDictionary *other=[EEModel optionsForConnection:EEModel.connections.lastObject model:@"another"];
+    CHECK([other[@"images"] isEqual:@"yes"] && [other[@"instructionEffort"] isEqual:@"large"]);
+    CHECK([EEModel removeProfile:serviceID]);
     [EEModel testAPI:nil];
     puts("Model manager, per-turn permissions, role revocation, directory and image fallback passed.");
 }

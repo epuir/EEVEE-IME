@@ -54,6 +54,23 @@
     BOOL mayRoute=self.optionalImage || [purpose isEqual:@"attachment"] || [purpose isEqual:@"attachmentOnly"];
     NSDictionary *first=team ? roles[[purpose isEqual:@"team"] ? @"team" : @"review"] :
         (mayRoute && self.images.count ? roles[@"vision"] : nil);
+    if (first && !self.loginVerified && self.endpoint && ![first[@"id"] isEqual:self.profile[@"id"]]) {
+        // A copied preferences file cannot authorize another service if the
+        // original connection's key is unavailable, locked or mismatched.
+        NSDictionary *owner=self.profile;
+        __weak EEModelRequest *weak=self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            BOOL unlocked=readKey(owner).length>0;
+            dispatch_async(dispatch_get_main_queue(),^{
+                EEModelRequest *turn=weak;
+                if (![turn allowed]) return;
+                if (!unlocked) { [turn finish:@[] message:@"无法核对主连接的钥匙串密钥，未发送协作材料。"]; return; }
+                turn.loginVerified=YES;
+                [turn beginTurn];
+            });
+        });
+        return;
+    }
     // An API helper can run before (or instead of) the owner's first Codex turn.
     // Check the current login without opening a thread or sending the pending payload.
     if (first && !self.loginVerified && [self.profile[@"id"] isEqual:@"codex"] && ![first[@"id"] isEqual:@"codex"]) {

@@ -58,6 +58,7 @@
 @interface EEChatMessage : NSObject
 @property(copy) NSString *text;
 @property(copy) NSArray<NSData *> *images;
+@property(copy) NSString *pictureRecipient;
 @property NSUInteger length;
 @end
 @implementation EEChatMessage
@@ -183,7 +184,7 @@ NSTextView *editor(NSView *base, NSRect rect, BOOL editable, EEChat *room=nil) {
     scroll.documentView = text;
     [base addSubview:scroll];
     if (room) [text registerForDraggedTypes:@[NSPasteboardTypeFileURL,NSPasteboardTypePNG,NSPasteboardTypeTIFF,
-        NSPasteboardTypeString,@"public.jpeg",@"com.compuserve.gif",@"com.microsoft.bmp"]];
+        NSPasteboardTypeString,@"public.jpeg",@"public.heic",@"com.compuserve.gif",@"com.microsoft.bmp"]];
     return text;
 }
 BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
@@ -453,16 +454,27 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         else return;
     }
 }
-- (void)reuse:(id)sender {
-    if (!_send.enabled || !self.selected.images.count) return;
-    EEAttachments *next=[_materials copy];
-    for (NSData *image in self.selected.images) {
-        NSString *error=[next addJPEG:image];
-        if (error.length) { _status.stringValue=error; return; }
+- (BOOL)finishImport:(EEAttachments *)next recipient:(NSString *)recipient error:(NSString *)error {
+    if (!error && next.images.count>_materials.images.count) {
+        error=[EEAttachments pictureErrorForRecipient:recipient] ?: next.pictureError;
+        if (![_recipient isEqual:EERecipient()]) error=@"主模型已切换，请新建聊天后再添加图片。";
     }
+    if (error) { _status.stringValue=error; _status.toolTip=error; return NO; }
     _materials=next;
     [self refreshMaterials];
-    [self.window makeFirstResponder:_draft];
+    return YES;
+}
+- (void)reuse:(id)sender {
+    if (!_send.enabled || !self.selected.images.count) return;
+    NSString *recipient=self.selected.pictureRecipient ?: @"";
+    NSString *error=[EEAttachments pictureErrorForRecipient:recipient];
+    if (error) { _status.stringValue=error; _status.toolTip=error; return; }
+    EEAttachments *next=[_materials copy];
+    for (NSData *image in self.selected.images) {
+        error=[next addJPEG:image];
+        if (error) break;
+    }
+    if ([self finishImport:next recipient:recipient error:error]) [self.window makeFirstResponder:_draft];
 }
 - (void)append:(NSString *)name text:(NSString *)text {
     if (!text.length) return;
@@ -618,7 +630,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     _strip.documentView=bar;
     if (_send.enabled) {
         if (count)
-            _status.stringValue=EERouting::destination(YES,!_materials.texts.count);
+            _status.stringValue=_materials.pictureError ?: EERouting::destination(YES,!_materials.texts.count);
         else if (!_materials.empty)
             _status.stringValue=@"附件仅用于本轮普通聊天。发送后不会自动附到追问中。";
         else if (!_history.count && !_fromPartial && EEModel.businessEnabled)
@@ -669,6 +681,11 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     if (n<count) [_materials removeImage:n]; else [_materials removeText:n-count];
     [self refreshMaterials];
 }
+- (BOOL)importURLs:(NSArray<NSURL *> *)urls recipient:(NSString *)recipient {
+    EEAttachments *next=_materials.copy;
+    NSString *error=[next addURLs:urls];
+    return [self finishImport:next recipient:recipient error:error];
+}
 - (void)chooseFiles:(id)sender {
     if (!_send.enabled) return;
     NSOpenPanel *picker=[NSOpenPanel openPanel];
@@ -677,33 +694,38 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     picker.canChooseFiles=YES;
     picker.sharingType=NSWindowSharingNone;
     picker.prompt=@"添加";
-    picker.message=@"选择本地图片、纯文本或代码文件。请先检查内容是否适合发送给当前模型。";
+    NSString *recipient=EEModel.pictureRecipient;
+    picker.message=EEModel.canAcceptPictures ?
+        [@"选择本地图片、纯文本或代码文件。图片接收方为 " stringByAppendingString:EERouting::destination(YES,YES)] :
+        @"当前只能添加纯文本或代码文件。若要添加图片，请在模型管理器核对识图能力和授权。";
     NSUInteger ticket=_serial;
     [picker beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
         if (result!=NSModalResponseOK || ticket!=self->_serial || !self->_send.enabled) return;
-        NSString *error=[self->_materials addURLs:picker.URLs];
-        if (error.length) self->_status.stringValue=error;
-        else [self refreshMaterials];
+        [self importURLs:picker.URLs recipient:recipient];
     }];
 }
 - (BOOL)importPasteboard:(NSPasteboard *)board {
     if (!_send.enabled || self.window.attachedSheet) return NO;
+    NSString *recipient=EEModel.pictureRecipient;
     NSString *type=[board availableTypeFromArray:@[NSPasteboardTypeFileURL,NSPasteboardTypePNG,NSPasteboardTypeTIFF,
-        @"public.jpeg",@"com.compuserve.gif",@"com.microsoft.bmp",NSPasteboardTypeString]];
-    NSString *error=nil;
+        @"public.jpeg",@"public.heic",@"com.compuserve.gif",@"com.microsoft.bmp",NSPasteboardTypeString]];
     if ([type isEqual:NSPasteboardTypeString]) {
         NSString *text=[board stringForType:NSPasteboardTypeString];
         if (!text.length) return NO;
-        if (text.length>longText) error=[_materials addText:text name:@"粘贴文本"];
+        if (text.length>longText) {
+            NSString *error=[_materials addText:text name:@"粘贴文本"];
+            if (error) { _status.stringValue=error; return NO; }
+            [self refreshMaterials];
+        }
         else {
             [_draft insertText:text replacementRange:_draft.selectedRange];
             [self updateCount];
-            return YES;
         }
-    } else error=[_materials addPasteboard:board];
-    if (error.length) { _status.stringValue=error; return NO; }
-    [self refreshMaterials];
-    return YES;
+        return YES;
+    }
+    EEAttachments *next=_materials.copy;
+    NSString *error=[next addPasteboard:board];
+    return [self finishImport:next recipient:recipient error:error];
 }
 - (void)paste:(id)sender { [self importPasteboard:NSPasteboard.generalPasteboard]; }
 - (void)idle {
@@ -738,6 +760,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
 }
 - (void)retry:(id)sender {
     if (!_send.enabled || !_retryTurn) return;
+    NSString *problem=_retryTurn.materials.pictureError;
+    if (problem) { _status.stringValue=problem; _status.toolTip=problem; return; }
     BOOL unchanged=[_draft.string isEqual:_retryTurn.prompt] &&
         [_materials.images isEqual:_retryTurn.materials.images] && [_materials.texts isEqual:_retryTurn.materials.texts];
     if (!unchanged) {
@@ -788,6 +812,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         _status.stringValue=@"本轮正文和附件合计不能超过 4,194,304 个 UTF-16 单元。"; return;
     }
     if (![_recipient isEqual:EERecipient()]) { [self notice:@"模型已更换。请从菜单新建独立聊天。"]; return; }
+    NSString *problem=_materials.pictureError;
+    if (problem) { _status.stringValue=problem; _status.toolTip=problem; return; }
     if (EECodexLinkRequested(prompt)) {
         if (!_materials.empty || _fromPartial) { _status.stringValue=@"联通仅接受新问题，请先移除附件或清空续写草稿。"; return; }
         if (prompt.length>8000) { _status.stringValue=@"联通问题最多支持 8,000 字。"; return; }
@@ -864,11 +890,13 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     if (![_recipient isEqual:EERecipient()]) { [self notice:changed]; return; }
     NSUInteger ticket=_serial;
     NSString *routing=EEModel.collaborationIdentity;
+    NSString *pictureRecipient=files.pictureRecipient;
     __weak EEChat *weak=self;
     BOOL (^valid)(void)=^BOOL {
         EEChat *room=weak;
         return room && ticket==room->_serial && [room->_recipient isEqual:EERecipient()] &&
             [routing isEqual:EEModel.collaborationIdentity] &&
+            (!pictureRecipient || [pictureRecipient isEqual:EEModel.pictureRecipient]) &&
             (recent || ((!query || work.allowed) && (!captured || EEAttachWindow())));
     };
     if (recent) {
@@ -968,6 +996,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         [room append:@"EEVEE" text:reply];
         if (files.images.count) {
             room->_messages.lastObject.images=files.images;
+            room->_messages.lastObject.pictureRecipient=files.pictureRecipient;
             // Only manually supplied pictures can be explicitly selected again.
             // Automated window captures and contact headers never reach this store.
             NSUInteger groups=0;

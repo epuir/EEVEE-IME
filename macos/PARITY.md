@@ -2,7 +2,7 @@
 
 对照 [Windows 2.99.9 使用手册](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md) 和同次提交的实现。以用户实际操作为准。每批随 `macos` 分支提交，查看[两种芯片的原生测试](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos)。自动测试只用合成资料和临时数据。
 
-模型管理器和多模型协作另按 Windows 2.99.21 的操作流程核对。Mac 端独立使用 AppKit、钥匙串和本机 Codex CLI，见[模型连接与协作](Model/README.md)。
+模型管理器和多模型协作另按 Windows 2.99.22 的操作流程核对。Mac 端独立使用 AppKit、钥匙串和本机 Codex CLI，见[模型连接与协作](Model/README.md)。
 
 ## 系统输入与候选
 

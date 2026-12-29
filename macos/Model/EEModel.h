@@ -14,6 +14,9 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 @property(nullable,copy) NSString *requestPurpose;
 @property(nullable,copy) NSString *reviewQuestion;
 + (NSArray<NSDictionary *> *)connections;
++ (NSDictionary *)optionsForConnection:(NSDictionary *)row model:(NSString *)uid;
++ (BOOL)canAcceptPictures;
++ (NSString *)pictureRecipient;
 + (BOOL)saveConnection:(NSDictionary *)fields key:(NSString *)key error:(NSError **)error;
 + (id)fetchCatalog:(NSDictionary *)fields key:(NSString *)key
         completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *message))done;

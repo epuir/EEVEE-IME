@@ -509,7 +509,7 @@ BOOL EELoadPinyin(void) {
             [owner->_panel hide];
             NSString *details = [NSString stringWithFormat:@"拼音   %@\n锁定   %@\n前文   %@",reading,
                 locks.length ? locks : @"无",prior.length ? prior : @"无"];
-            NSString *target = EEModel.deepSeekWriting ? @"DeepSeek  ·  api.deepseek.com" : EEProviderLabel();
+            NSString *target = EEProviderLabel();
             [owner->_preview preview:image details:details recipient:target deepSeek:EEModel.deepSeekWriting
                 valid:valid reply:^(BOOL confirmed, EEWritingMode mode) {
                 EEComposer *current = weak;

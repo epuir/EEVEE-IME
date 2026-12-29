@@ -22,8 +22,9 @@ NSString *EEProviderLabel(void) {
         NSString *model=EEModel.connections.firstObject[@"model"];
         return model.length ? [@"Codex · " stringByAppendingString:model] : @"Codex";
     }
+    NSString *model=EEModel.apiModel;
     return [NSString stringWithFormat:@"%@ · %@ · %@",[EEModel profileName] ?: @"API",
-        [EEModel apiModel], [NSURL URLWithString:[EEModel apiEndpoint]].host ?: @"API"];
+        model.length ? model : @"服务默认", [NSURL URLWithString:[EEModel apiEndpoint]].host ?: @"API"];
 }
 static NSString *const captureKey = @"EEWindowRecipient";
 // Keep old single-recipient grants valid only while no assistant is used.

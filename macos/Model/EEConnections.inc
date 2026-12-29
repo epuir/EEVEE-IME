@@ -12,11 +12,16 @@ static BOOL plainID(id name, NSUInteger limit) {
         [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
 }
 
+static BOOL validOptions(NSDictionary *row);
 static NSDictionary *codexProfile(void) {
-    NSDictionary *saved=dictionary(setting(EECodexKey));
+    id stored=setting(EECodexKey);
+    NSDictionary *saved=dictionary(stored);
     if ([saved[@"id"] isEqual:@"codex"] && [saved[@"provider"] isEqual:@"codex"] &&
-        [saved[@"endpoint"] isEqual:@""] && ([saved[@"identity"] isEqual:@"codex"] ||
-        identifierValid(stringValue(saved[@"identity"])))) return saved;
+        [saved[@"endpoint"] isEqual:@""] && plainID(saved[@"name"],128) &&
+        ([saved[@"model"] isEqual:@""] || plainID(saved[@"model"],256)) && validOptions(saved) &&
+        ([saved[@"identity"] isEqual:@"codex"] || identifierValid(stringValue(saved[@"identity"])))) return saved;
+    if (stored) return @{@"id":@"codex",@"name":@"Codex（请重新保存）",@"identity":@"unavailable",
+            @"provider":@"codex",@"endpoint":@"",@"model":@"",@"invalid":@YES};
     return @{@"id":@"codex",@"name":@"Codex",@"identity":@"codex",@"provider":@"codex",
              @"endpoint":@"",@"model":@"",@"images":@"auto"};
 }
@@ -29,7 +34,10 @@ static NSString *providerID(NSDictionary *row) {
 }
 
 static NSDictionary *connection(NSString *uid) {
-    if ([uid isEqual:@"codex"]) return codexProfile();
+    if ([uid isEqual:@"codex"]) {
+        NSDictionary *row=codexProfile();
+        return row[@"invalid"] ? nil : row;
+    }
     NSDictionary *item=profile(uid);
     if (!item || item[@"provider"]) return item;
     NSMutableDictionary *fields=item.mutableCopy;
@@ -45,18 +53,58 @@ static NSDictionary *catalogItem(NSDictionary *row, NSString *model) {
     return nil;
 }
 
+// Only model-specific settings travel across a model switch. Do not copy
+// credentials, business grants, roles or the service catalog into this cache.
+static NSString *optionID(NSDictionary *row) {
+    NSString *model=stringValue(row[@"model"]);
+    return [row[@"provider"] isEqual:@"aioa"] && [model isEqual:@"AIOA"] ? @"" : model;
+}
+static NSDictionary *modelOptions(NSDictionary *row, NSString *model) {
+    if (!row || !model) return @{};
+    if ([row[@"provider"] isEqual:@"aioa"] && [model isEqual:@"AIOA"]) model=@"";
+    NSDictionary *found=nil;
+    if ([optionID(row) isEqual:model]) found=row;
+    else if ([row[@"modelOptions"] isKindOfClass:NSArray.class]) {
+        for (id item in row[@"modelOptions"]) {
+            if ([dictionary(item)[@"model"] isEqual:model]) { found=item; break; }
+        }
+    }
+    if (!found || found[@"invalid"]) return @{};
+    NSMutableDictionary *copy=[@{@"model":model} mutableCopy];
+    for (NSString *key in @[@"images",@"efforts",@"instructionEffort",@"chatEffort",@"manual",@"instruction",@"chat"])
+        if (found[key]) copy[key]=found[key];
+    return copy.copy;
+}
+static void retainOptions(NSMutableDictionary *row,NSDictionary *old) {
+    if (!old || old[@"invalid"] || ![old[@"endpoint"] isEqual:row[@"endpoint"]] ||
+        ![providerID(old) isEqual:providerID(row)]) return;
+    NSMutableArray *others=[NSMutableArray array];
+    NSString *current=optionID(row), *prior=optionID(old);
+    if (![prior isEqual:current]) [others addObject:modelOptions(old,prior)];
+    for (NSDictionary *entry in old[@"modelOptions"]) {
+        NSString *model=entry[@"model"];
+        if (![model isEqual:current] && ![model isEqual:prior]) [others addObject:entry];
+        if (others.count>=128) break;
+    }
+    if (others.count) row[@"modelOptions"]=others.copy;
+}
+
 static BOOL legacyPair(NSDictionary *row) {
     NSString *model=row[@"model"];
-    NSDictionary *entry=catalogItem(row,model);
-    return [providerID(row) isEqual:@"deepseek"] && [row[@"images"] isEqual:@"auto"] &&
-        !row[@"efforts"] && !entry[@"efforts"] && !entry[@"images"] &&
+    if (![providerID(row) isEqual:@"deepseek"]) return NO;
+    for (NSString *target in @[model ?: @"",@"deepseek-flash",@"deepseek-v4-pro"]) {
+        NSDictionary *entry=catalogItem(row,target), *saved=modelOptions(row,target);
+        if (entry[@"efforts"] || entry[@"images"] || saved[@"efforts"] ||
+            (saved[@"images"] && ![saved[@"images"] isEqual:@"auto"])) return NO;
+    }
+    return [row[@"images"] isEqual:@"auto"] &&
         [@[@"https://api.deepseek.com/chat/completions",@"https://api.deepseek.com/v1/chat/completions"]
             containsObject:row[@"endpoint"]] &&
         [@[@"deepseek-flash",@"deepseek-v4-flash",@"deepseek-v4-pro"] containsObject:model];
 }
 
 static NSArray *effortsFor(NSDictionary *row, NSString *model) {
-    id manual=[model isEqual:row[@"model"]] ? row[@"efforts"] : nil;
+    id manual=modelOptions(row,model)[@"efforts"];
     NSArray *levels=[EEProvider validatedEfforts:manual ?: catalogItem(row,model)[@"efforts"]];
     if (!levels && [providerID(row) isEqual:@"deepseek"] && [model isEqual:@"deepseek-v4-pro"] &&
         !legacyPair(row)) return @[@"low",@"high",@"max"];
@@ -64,10 +112,9 @@ static NSArray *effortsFor(NSDictionary *row, NSString *model) {
 }
 
 static BOOL textOnly(NSDictionary *row, NSString *model) {
-    if ([model isEqual:row[@"model"]]) {
-        if ([row[@"images"] isEqual:@"yes"]) return NO;
-        if ([row[@"images"] isEqual:@"no"]) return YES;
-    }
+    NSString *images=modelOptions(row,model)[@"images"];
+    if ([images isEqual:@"yes"]) return NO;
+    if ([images isEqual:@"no"]) return YES;
     NSNumber *flag=catalogItem(row,model)[@"images"];
     if ([flag isKindOfClass:NSNumber.class]) return !flag.boolValue;
     return [providerID(row) isEqual:@"deepseek"] && [model isEqual:@"deepseek-v4-pro"];
@@ -130,9 +177,46 @@ static NSDictionary *publicOptions(NSDictionary *fields, NSError **error) {
     return result.copy;
 }
 
+static BOOL validChoices(NSDictionary *row) {
+    if (row[@"images"] && ![@[@"auto",@"yes",@"no"] containsObject:row[@"images"]]) return NO;
+    if (row[@"efforts"] && ![EEProvider validatedEfforts:row[@"efforts"]]) return NO;
+    for (NSString *key in @[@"instructionEffort",@"chatEffort"])
+        if (row[key] && ![row[key] isKindOfClass:NSString.class]) return NO;
+    for (NSString *key in @[@"instruction",@"chat",@"manual"])
+        if (row[key] && ![row[key] isKindOfClass:NSNumber.class]) return NO;
+    return YES;
+}
+static BOOL validOptions(NSDictionary *row) {
+    if (!validChoices(row)) return NO;
+    for (NSString *key in @[@"catalog",@"modelOptions",@"connectors"])
+        if (row[key] && ![row[key] isKindOfClass:NSArray.class]) return NO;
+    if ([row[@"catalog"] count]>4096 || [row[@"modelOptions"] count]>128 ||
+        (row[@"expert"] && ![row[@"expert"] isKindOfClass:NSString.class])) return NO;
+    for (id tool in row[@"connectors"]) if (!plainID(tool,512)) return NO;
+    for (id item in row[@"catalog"]) {
+        if (!plainID(dictionary(item)[@"id"],512) ||
+            (item[@"name"] && !plainID(item[@"name"],512)) ||
+            (item[@"images"] && ![item[@"images"] isKindOfClass:NSNumber.class]) ||
+            (item[@"efforts"] && ![EEProvider validatedEfforts:item[@"efforts"]])) return NO;
+    }
+    for (id item in row[@"modelOptions"])
+        if (![dictionary(item)[@"model"] isKindOfClass:NSString.class] || !validChoices(item)) return NO;
+    return YES;
+}
+
 static NSDictionary *activeRoles(void) {
     NSDictionary *bindings=dictionary(setting(EERolesKey));
-    return dictionary(bindings[EEModel.profileIdentity]);
+    NSString *owner=EEModel.profileIdentity;
+    if ([owner isEqual:@"unavailable"]) return @{};
+    NSDictionary *roles=dictionary(bindings[owner]);
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    for (NSString *key in @[@"vision",@"review",@"team"]) {
+        if (!roles[key]) continue;
+        NSDictionary *role=dictionary(roles[key]);
+        result[key]=plainID(role[@"id"],64) && plainID(role[@"model"],512) &&
+            (!role[@"effort"] || [role[@"effort"] isKindOfClass:NSString.class]) ? role : @{@"stale":@YES};
+    }
+    return result.copy;
 }
 
 static NSString *boundModel(NSDictionary *row,NSDictionary *role) {
@@ -140,11 +224,11 @@ static NSString *boundModel(NSDictionary *row,NSDictionary *role) {
 }
 
 static NSDictionary *authorizedConnection(NSDictionary *role, BOOL vision) {
-    if (![role[@"consent"] isEqual:@YES]) return nil;
+    if (![role[@"consent"] isEqual:@YES] || !plainID(role[@"model"],512)) return nil;
     NSDictionary *row=connection(role[@"id"]);
     if (!row || ![role[@"identity"] isEqual:row[@"identity"]]) return nil;
     NSString *model=boundModel(row,role);
-    if (vision && textOnly(row,model)) return nil;
+    if (([row[@"provider"] isEqual:@"aioa"] && [model isEqual:@"AIOA"]) || (vision && textOnly(row,model))) return nil;
     NSArray *levels=effortsFor(row,model);
     if ([role[@"effort"] length] && levels && ![levels containsObject:role[@"effort"]]) return nil;
     return row;
@@ -185,9 +269,11 @@ static BOOL checkCodexLogin(NSDictionary *response, BOOL *identified) {
         if (!old.length) return;
         ok=NO;
         NSMutableDictionary *row=codexProfile().mutableCopy;
+        if (row[@"invalid"]) return;
         forgetOwner(profileToken(row));
         row[@"identity"]=NSUUID.UUID.UUIDString;
         [row removeObjectForKey:@"catalog"];
+        [row removeObjectForKey:@"modelOptions"];
         put(EECodexKey,row.copy);
         changed();
     });

@@ -4,6 +4,10 @@
 @class EEModel;
 @interface EEAttachments : NSObject <NSCopying>
 @property(nonatomic,readonly) NSArray<NSData *> *images;
+// Only manually supplied pictures carry this recipient across copies and retries.
+@property(nonatomic,readonly,copy) NSString *pictureRecipient;
+@property(nonatomic,readonly) NSString *pictureError;
++ (NSString *)pictureErrorForRecipient:(NSString *)recipient;
 @property(nonatomic,readonly) NSArray<NSDictionary<NSString *,NSString *> *> *texts;
 @property(nonatomic,readonly) NSUInteger length;
 @property(nonatomic,readonly) BOOL empty;

@@ -32,6 +32,7 @@
 - (void)useOption:(NSInteger)number;
 - (void)continuePartial:(id)sender;
 - (BOOL)importPasteboard:(NSPasteboard *)board;
+- (BOOL)importURLs:(NSArray<NSURL *> *)urls recipient:(NSString *)recipient;
 @end
 // These tests never launch the control center or a command.
 void EEOpenTerminal(NSString *request) { CHECK(false); }
@@ -261,11 +262,23 @@ static void excludes(EEChatModelFixture *model, NSArray<NSString *> *values) {
 // This fixture never reads the general pasteboard or files on disk.
 @interface EEChatBoard : NSObject
 @property(copy) NSString *text;
+@property(copy) NSData *picture;
 @end
 @implementation EEChatBoard
-- (NSString *)availableTypeFromArray:(NSArray *)types { return NSPasteboardTypeString; }
+- (NSString *)availableTypeFromArray:(NSArray *)types { return self.picture ? NSPasteboardTypePNG : NSPasteboardTypeString; }
 - (NSString *)stringForType:(NSString *)type { return self.text; }
+- (NSData *)dataForType:(NSString *)type { return [type isEqual:NSPasteboardTypePNG] ? self.picture : nil; }
+- (NSArray *)readObjectsForClasses:(NSArray *)classes options:(NSDictionary *)options { return nil; }
+- (NSPasteboard *)draggingPasteboard { return (NSPasteboard *)self; }
 @end
+
+static NSData *pictureFixture() {
+    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:8 pixelsHigh:8
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:32 bitsPerPixel:32];
+    CHECK(rep);
+    memset(rep.bitmapData,0xff,256);
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
 
 static void checkChatMaterials() {
     EEChatModelFixture *model=[EEChatModelFixture new];
@@ -286,11 +299,7 @@ static void checkChatMaterials() {
     board.text=[@"code-start" stringByPaddingToLength:12100 withString:@"a" startingAtIndex:0];
     CHECK([room importPasteboard:(NSPasteboard *)board] && !draft.string.length && files().length==12100);
     CHECK(![files() replaceText:0 text:@"code-only-here"]);
-    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:8 pixelsHigh:8
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:32 bitsPerPixel:32];
-    CHECK(rep);
-    memset(rep.bitmapData,0xff,256);
-    NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    NSData *png=pictureFixture();
     CHECK(![files() addJPEG:png] && ![files() addJPEG:png]);
     for (NSString *restricted in @[@"查一下我的需求",@"查项目 样例",@"终端任务 统计",@"我想要屏幕下雪",@"总结刚才的网页",@"问联通 还有什么任务",@"联通摘要"]) {
         draft.string=restricted;
@@ -465,6 +474,90 @@ static void checkChatRecovery() {
     puts("Chat cleanup, one-shot recovery, draft options, local effort and continuation passed.");
 }
 
+static void checkPictureRecipients(NSUserDefaults *defaults) {
+    NSDictionary *original=[defaults volatileDomainForName:NSArgumentDomain];
+    NSString *identity=NSUUID.UUID.UUIDString;
+    NSMutableDictionary *primary=[@{@"id":@"codex",@"provider":@"codex",@"model":@"writer",@"endpoint":@"",
+        @"name":@"Codex",@"identity":identity,@"images":@"no",
+        @"modelOptions":@[@{@"model":@"reader-a",@"images":@"yes"},@{@"model":@"reader-b",@"images":@"yes"},
+                           @{@"model":@"text-only",@"images":@"no"}]} mutableCopy];
+    auto useReader=^(NSString *modelID) {
+        [defaults removeVolatileDomainForName:NSArgumentDomain];
+        NSMutableDictionary *domain=[@{@"EEModel.UseAPI":@NO,@"EEModel.CodexProfile.v1":primary.copy,
+            @"EEModel.Roles.v1":@{}} mutableCopy];
+        [defaults setVolatileDomain:domain forName:NSArgumentDomain];
+        if (modelID) {
+            NSString *owner=EEModel.profileIdentity;
+            NSDictionary *grant=@{@"id":@"codex",@"identity":identity,@"model":modelID,@"consent":@YES};
+            [defaults removeVolatileDomainForName:NSArgumentDomain];
+            domain[@"EEModel.Roles.v1"]=@{owner:@{@"vision":grant}};
+            [defaults setVolatileDomain:domain forName:NSArgumentDomain];
+        }
+        [NSNotificationCenter.defaultCenter postNotificationName:EEModelProfileChanged object:nil];
+    };
+    useReader(nil);
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEChat *room=[[EEChat alloc] initWithModel:model];
+    NSTextView *draft=[room valueForKey:@"draft"];
+    auto files=^EEAttachments *{ return [room valueForKey:@"materials"]; };
+    EEChatBoard *board=[EEChatBoard new];
+    board.picture=pictureFixture();
+    auto paste=^BOOL { return [room importPasteboard:(NSPasteboard *)board]; };
+    auto drop=^BOOL { return [(id<NSDraggingDestination>)draft performDragOperation:(id<NSDraggingInfo>)board]; };
+    CHECK(!EEModel.canAcceptPictures && !paste() && !drop() && files().empty);
+
+    // Only these two fresh synthetic files are used by the picker callback.
+    NSURL *base=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    NSURL *png=[base URLByAppendingPathExtension:@"png"], *code=[base URLByAppendingPathExtension:@"mm"];
+    CHECK([board.picture writeToURL:png atomically:YES]);
+    CHECK([@"int value = 4;" writeToURL:code atomically:YES encoding:NSUTF8StringEncoding error:nullptr]);
+    CHECK(![room importURLs:@[code,png] recipient:EEModel.pictureRecipient] && files().empty);
+    CHECK([room importURLs:@[code] recipient:EEModel.pictureRecipient] && files().texts.count==1);
+    draft.string=@"检查这段代码";
+    [room send:nil];
+    CHECK(model.pending && !model.images.count && [model.prompt containsString:@"int value = 4;"]);
+    [model reply:@"代码说明"];
+
+    useReader(@"reader-a");
+    NSString *first=EEModel.pictureRecipient;
+    CHECK(first.length && paste() && files().images.count==1);
+    draft.string=@"描述附件";
+    useReader(@"reader-b");
+    CHECK(EEModel.canAcceptPictures && ![first isEqual:EEModel.pictureRecipient]);
+    [room send:nil];
+    CHECK(!model.pending && files().images.count==1 && [draft.string isEqual:@"描述附件"]);
+    CHECK(!drop() && files().images.count==1);
+    [files() removeImage:0];
+    CHECK(![room importURLs:@[png] recipient:first] && files().empty);
+    CHECK([room importURLs:@[png] recipient:EEModel.pictureRecipient] && drop());
+    [room send:nil];
+    CHECK(model.pending && model.images.count==2);
+    [model reply:@"图片说明"];
+    useReader(@"reader-a");
+    [room reuse:nil];
+    CHECK(files().empty);
+    useReader(@"reader-b");
+    [room reuse:nil];
+    CHECK(files().images.count==2);
+    [room send:nil];
+    CHECK(model.pending);
+    [room stop:nil];
+    useReader(nil);
+    [room retry:nil];
+    CHECK(!model.pending && files().images.count==2);
+    [room clear:nil];
+    primary[@"images"]=@"yes";
+    useReader(@"text-only");
+    CHECK(!EEModel.canAcceptPictures && !paste() && files().empty);
+    useReader(nil);
+    CHECK(EEModel.canAcceptPictures && paste());
+    [room clear:nil];
+    CHECK([NSFileManager.defaultManager removeItemAtURL:png error:nullptr]);
+    CHECK([NSFileManager.defaultManager removeItemAtURL:code error:nullptr]);
+    [defaults removeVolatileDomainForName:NSArgumentDomain];
+    [defaults setVolatileDomain:original forName:NSArgumentDomain];
+}
+
 static void checkCollaborators(NSUserDefaults *defaults) {
     NSDictionary *original=[defaults volatileDomainForName:NSArgumentDomain];
     auto apply=^(NSDictionary *values) {
@@ -473,9 +566,13 @@ static void checkCollaborators(NSUserDefaults *defaults) {
     };
     // A window consent for just the primary must not authorize the vision role.
     NSDictionary *vision=@{@"id":@"codex",@"identity":@"codex",@"consent":@YES,@"model":@"reader"};
-    apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":@{},
+    NSDictionary *standard=@{@"id":@"codex",@"provider":@"codex",@"model":@"",@"endpoint":@"",
+        @"name":@"Codex",@"identity":@"codex"};
+    apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":standard,
             @"EEModel.Roles.v1":@{@"codex":@{@"vision":vision}}});
     CHECK([EERecipient() isEqual:@"codex"] && !EEAttachWindow());
+    apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":@{}});
+    CHECK(![EERecipient() isEqual:@"codex"] && !EEAttachWindow() && !EEModel.canAcceptPictures);
     NSDictionary *codex=@{@"id":@"codex",@"provider":@"codex",@"model":@"custom",@"endpoint":@"",
         @"name":@"Codex",@"identity":NSUUID.UUID.UUIDString};
     apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":codex});
@@ -529,6 +626,7 @@ int main() {
         checkManualWorkspace();
         checkChatMaterials();
         checkChatRecovery();
+        checkPictureRecipients(defaults);
         checkCollaborators(defaults);
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
