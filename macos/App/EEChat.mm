@@ -540,7 +540,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     [_picker removeAllItems];
     _ordinal=_stored=0;
     _peer=_revision=nil;
-    [self windowDidDeminiaturize:nil];
+    [self windowDidDeminiaturize:[NSNotification notificationWithName:NSWindowDidDeminiaturizeNotification object:self.window]];
     [self idle];
 }
 - (void)windowWillClose:(NSNotification *)note {

@@ -8,6 +8,7 @@
 #import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
+#import "EEProfiles.h"
 #import "EEActivation.h"
 #import "EEChat.h"
 #import "EEWork.h"
@@ -93,6 +94,12 @@ void EEConfigureAPI(void) {
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if (!sender || event.type != NSEventTypeKeyDown || NSApp.modalWindow) return NO;
     EEHideFieldHint();
+    if (IsSecureEventInputEnabled()) {
+        EEComposer *old=_composer;
+        _composer=nil;
+        @try { [old finish:NO]; } @catch (NSException *exception) {}
+        return NO;
+    }
     BOOL pad = EEShortcutMatches(EEShortcutPad,event);
     BOOL projects = EEShortcutMatches(EEShortcutProjects,event);
     BOOL terminal = EEShortcutMatches(EEShortcutTerminal,event);
@@ -180,6 +187,8 @@ void EEConfigureAPI(void) {
     option(menu, @"外部连接…", @selector(workSettings:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"使用 Codex", @selector(codex:), ![EEModel usesAPI]);
+    option(menu, @"模型配置与思考强度…", @selector(profiles:));
+    option(menu, @"联通 Codex 对话…", @selector(codexLinks:));
     option(menu, @"设置兼容 API…", @selector(apiSettings:), [EEModel usesAPI]);
     if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
     [menu addItem:NSMenuItem.separatorItem];
@@ -230,6 +239,8 @@ void EEConfigureAPI(void) {
     [_composer refresh];
 }
 - (void)codex:(id)sender { [self endSession]; [EEModel useCodex]; EEPreferencesChanged(); }
+- (void)profiles:(id)sender { [self endSession]; EEOpenProfiles(); }
+- (void)codexLinks:(id)sender { [self endSession]; EEOpenCodexLinks(); }
 - (void)showPreferences:(id)sender { [self center:sender]; }
 - (void)apiSettings:(id)sender { [self endSession]; EEConfigureAPI(); }
 - (void)forget:(id)sender { [self endSession]; EEForgetAPI(); }
@@ -265,6 +276,12 @@ int main(int argc, const char *argv[]) {
         if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
         editingCommands();
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
+        [NSNotificationCenter.defaultCenter addObserverForName:EEModelProfileChanged object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *change) {
+                EEClearRecentPages();
+                EECancelAddress();
+                EEPreferencesChanged();
+            }];
         EEPrepareCenter();
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *name = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];

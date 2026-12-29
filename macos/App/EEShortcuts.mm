@@ -90,6 +90,7 @@ NSString *invalid(int i, Key key) {
     NSString *s=keyName(code);
     if ((key&~(mask|0xff)) || !s.length) return @"暂不支持该按键，请换一个。";
     if (key==(ctrl|opt|kVK_Escape)) return @"⌃⌥Esc 已保留给像素滤镜紧急关闭。";
+    if (key==(ctrl|kVK_Return)) return @"⌃↩ 用于追问和填回上层指令。";
     if (code==kVK_Escape || ((mods&cmd) && (code==kVK_Tab || code==kVK_Space || code==kVK_ANSI_Grave)) ||
         ((mods&ctrl) && code==kVK_Space) || key==(cmd|ctrl|kVK_ANSI_Q) ||
         ((mods&(cmd|shift))==(cmd|shift) && [@[@"3",@"4",@"5",@"6"] containsObject:s]) ||

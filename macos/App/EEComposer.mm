@@ -6,8 +6,11 @@
 #import "EECapture.h"
 #import "EEVision.h"
 #import "EEAddress.h"
+#import "EEAddressTarget.h"
 #import "EEAddressRecent.h"
 #import "EEAttachments.h"
+#import "EEDraftFrame.h"
+#import "EETextEdit.h"
 #import "EECompanion.h"
 #import "EEQuick.h"
 #import "EEShortcuts.h"
@@ -27,7 +30,7 @@ eevee::Engine engine;
 NSCache<NSString *, NSArray<NSString *> *> *recent;
 constexpr NSUInteger maxSpelling = 128;
 constexpr NSUInteger maxPrompt = 8000;
-enum class Mode { Typing, Draft, Waiting, Answer };
+enum class Mode { Typing, Draft, Waiting, Answer, ConfirmChild };
 NSRange replacement() { return NSMakeRange(NSNotFound, 0); }
 NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 
@@ -141,6 +144,9 @@ BOOL EELoadPinyin(void) {
     NSString *_spelling;
     NSMutableString *_draft;
     NSUInteger _caret;
+    NSUInteger _selectionAnchor;
+    NSMutableArray<EEDraftFrame *> *_frames;
+    NSString *_answerRecipient;
     NSString *_status;
     NSArray<NSString *> *_choices;
     NSUInteger _index;
@@ -176,13 +182,17 @@ BOOL EELoadPinyin(void) {
         _panel.choose = ^(NSUInteger n){ [weak choose:n]; };
         _panel.chooseSuggestion = ^(NSUInteger n){ [weak chooseSuggestion:n]; };
         _panel.page = ^(NSInteger d){ [weak page:d]; };
-        _panel.dismiss = ^{ [weak finish:NO]; };
+        _panel.dismiss = ^{ [weak dismissLayer]; };
+        _panel.follow = ^{ [weak follow]; };
+        _panel.copyResult = ^{ [weak copyResult]; };
         _panel.togglePin = ^{ [weak togglePin]; };
         _panel.attach = ^BOOL(NSPasteboard *board){ return [weak attach:board]; };
         _panel.removeAttachment = ^(BOOL photo, NSUInteger i){ [weak removePhoto:photo index:i]; };
         _panel.lockRange = ^(NSUInteger i, NSRange range){ [weak toggleLock:i range:range]; };
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferences:)
             name:EECompletionChanged object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modelChanged:)
+            name:EEModelProfileChanged object:nil];
     }
     return self;
 }
@@ -217,6 +227,22 @@ BOOL EELoadPinyin(void) {
     }
     return lockedWords(_spelling,words,_locks);
 }
+- (void)modelChanged:(NSNotification *)note {
+    [self clearPin];
+    [self stopPrediction];
+    if (_mode!=Mode::Typing) {
+        ++_generation;
+        [self cancelAddress];
+        [_model cancel];
+        while (_frames.count) [self restoreFrame];
+        _answerRecipient=nil;
+        _mode=Mode::Draft;
+        _choices=[self localChoices];
+        _status=@"模型配置已变更，请核对草稿和附件后重新提交";
+        _index=0;
+    }
+    [self refresh];
+}
 - (void)preferences:(NSNotification *)note {
     if (!_spelling.length) return;
     [self stopPrediction];
@@ -225,6 +251,7 @@ BOOL EELoadPinyin(void) {
     _index = 0;
     [self refresh];
 }
+- (BOOL)secureInput { return IsSecureEventInputEnabled(); }
 - (BOOL)foreground:(NSString *)app {
     return !IsSecureEventInputEnabled() &&
         [NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier isEqual:app];
@@ -245,6 +272,7 @@ BOOL EELoadPinyin(void) {
     _panel.pinned = NO;
 }
 - (void)togglePin {
+    if ([self nested]) return;
     if (_mode != Mode::Answer && !_pinnedAnswers.count) return;
     if (!_panel.pinned && !_pinnedAnswers.count) {
         _pinApp = [self clientID];
@@ -327,7 +355,8 @@ BOOL EELoadPinyin(void) {
     if (!EECanPredict(_spelling,manual) || (!manual && !EEAutoEnabled(NO))) return;
     if (_mode == Mode::Draft) {
         NSString *line = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (_manualMedia || EERecentPageRequested(line) || EEProjectTerms(line) || EETerminalTerms(line) || EEEffectTerms(line)) {
+        if (_frames.count || _manualMedia || EEEditRequested(line) || EERecentPageRequested(line) ||
+            EEProjectTerms(line) || EETerminalTerms(line) || EEEffectTerms(line)) {
             if (manual) _predictionHint = @"此草稿仅使用本地候选";
             return;
         }
@@ -423,7 +452,7 @@ BOOL EELoadPinyin(void) {
             else [owner->_model completeSpelling:reading context:prior candidates:words valid:valid completion:done];
         };
         if (!picture) {
-            NSInteger effort = [prefs() integerForKey:@"EEManualThinking"];
+            NSInteger effort = [EEModel manualThinking];
             BOOL pro = manual && EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"];
             send(nil,pro ? (EEWritingMode)(EEWritingPro + (effort>=0 && effort<=3 ? effort : 0)) : EEWritingSelected);
             return;
@@ -493,7 +522,102 @@ BOOL EELoadPinyin(void) {
     } @catch (NSException *exception) {}
     return @"macOS";
 }
+- (BOOL)nested {
+    for (EEDraftFrame *frame in _frames) if (!frame.answers.count) return YES;
+    return NO;
+}
+- (NSRange)draftSelection {
+    if (_selectionAnchor>_draft.length) return NSMakeRange(_caret,0);
+    return NSMakeRange(MIN(_caret,_selectionAnchor),MAX(_caret,_selectionAnchor)-MIN(_caret,_selectionAnchor));
+}
+- (void)copyResult {
+    NSString *text=nil;
+    if (_mode==Mode::Answer && _index<_choices.count) text=_choices[_index];
+    else if (_mode==Mode::Typing && _pinIndex<_pinnedAnswers.count && [self canFillPin]) text=_pinnedAnswers[_pinIndex];
+    else if (_mode==Mode::Draft && [self draftSelection].length) text=[_draft substringWithRange:[self draftSelection]];
+    if (!text.length || IsSecureEventInputEnabled()) return;
+    [NSPasteboard.generalPasteboard clearContents];
+    BOOL copied=[NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+    _status=copied ? @"已复制" : @"复制失败";
+    [self refresh];
+}
+- (void)saveFrame:(BOOL)answer {
+    [self stopPrediction];
+    [self clearPin];
+    if (!_frames) _frames=[NSMutableArray array];
+    EEDraftFrame *frame=[EEDraftFrame new];
+    frame.draft=_draft;
+    frame.anchor=_selectionAnchor;
+    frame.caret=_caret;
+    frame.latin=_draftLatin;
+    frame.materials=_attachments;
+    frame.manual=_manualMedia;
+    frame.attachmentRecipient=_attachmentRecipient;
+    frame.application=[self clientID];
+    frame.recipient=answer ? _answerRecipient : EERecipient();
+    if (answer) { frame.answers=_choices; frame.selected=_index; }
+    [_frames addObject:frame];
+    _mode=Mode::Draft; _status=nil; _draft=[NSMutableString string];
+    _spelling=@""; _choices=@[]; _index=0; _caret=0; _selectionAnchor=NSNotFound;
+    _attachments=nil; _attachmentRecipient=nil; _answerRecipient=nil;
+    [self refresh];
+}
+- (void)follow {
+    if (_mode!=Mode::Answer || !_panel.canFollow || _index>=_choices.count) return;
+    if (_frames.count>=20 || ![_answerRecipient isEqual:EERecipient()]) {
+        _status=@"已到追问上限或服务已切换，请新开指令"; [self refresh]; return;
+    }
+    [self saveFrame:YES];
+}
+- (void)restoreFrame {
+    EEDraftFrame *frame=_frames.lastObject;
+    if (!frame) return;
+    [self stopPrediction]; [_model cancel]; [self clearPin]; ++_generation;
+    _draft=frame.draft.mutableCopy; _caret=frame.caret; _selectionAnchor=frame.anchor;
+    _draftLatin=frame.latin; _attachments=frame.materials; _manualMedia=frame.manual;
+    _attachmentRecipient=frame.attachmentRecipient;
+    _spelling=@""; _choices=frame.answers ?: @[]; _index=frame.selected;
+    _mode=frame.answers.count ? Mode::Answer : Mode::Draft;
+    _answerRecipient=frame.answers.count ? frame.recipient : nil;
+    _status=nil;
+    [_frames removeLastObject];
+}
+- (void)dismissLayer {
+    if (_mode==Mode::ConfirmChild) {
+        _mode=Mode::Draft; _choices=@[]; _index=0; _status=nil;
+    } else if (_frames.count) [self restoreFrame];
+    else { [self finish:NO]; return; }
+    [self refresh];
+}
+- (void)fillParent:(NSString *)text {
+    EEDraftFrame *parent=nil;
+    for (EEDraftFrame *frame in _frames.reverseObjectEnumerator) {
+        if (!frame.answers.count) { parent=frame; break; }
+    }
+    if (!parent || !text.length) return;
+    if (parent.draft.length-parent.selection.length+text.length>200000) {
+        _status=@"填回后超过 20 万字，请先复制结果"; [self refresh]; return;
+    }
+    while (_frames.lastObject!=parent) [self restoreFrame];
+    [self restoreFrame];
+    [self write:text];
+    [self refresh];
+}
+- (void)askChild {
+    if (![self resolveSpelling:NO]) return;
+    NSUInteger depth=1;
+    for (EEDraftFrame *frame in _frames) if (!frame.answers.count) ++depth;
+    if (depth>=5 || _frames.count>=20 || EEAddressProtectsDraft([self clientID]) || !EEAllowedApp([self clientID])) {
+        _status=@"此处不能再创建子指令，可粘贴小于号"; [self refresh]; return;
+    }
+    [self stopPrediction];
+    _mode=Mode::ConfirmChild; _index=0;
+    NSRange selection=[self draftSelection];
+    _choices=@[selection.length ? @"创建子指令，改写选区" : @"创建子指令，填回光标处",@"只输入 <",@"取消"];
+    [self refresh];
+}
 - (BOOL)mayAttach {
+    if (_frames.count) return NO;
     NSString *app=[self clientID];
     return _mode==Mode::Draft && EEAllowedApp(app) && !EEAddressProtectsDraft(app) && [self foreground:app];
 }
@@ -522,6 +646,9 @@ BOOL EELoadPinyin(void) {
     _panel.initialCount = [self initials] ? _spelling.length : 0;
     _panel.locks = _locks;
     _panel.focusRange = [self selection];
+    _panel.child = [self nested];
+    _panel.canFollow = _mode==Mode::Answer && _answerRecipient && [_answerRecipient isEqual:EERecipient()] &&
+        EEAllowedApp([self clientID]) && !EEAddressProtectsDraft([self clientID]);
     _panel.canAttach = [self mayAttach];
     _panel.images = _panel.canAttach ? _attachments.images : nil;
     _panel.documents = _panel.canAttach ? [_attachments.texts valueForKey:@"name"] : nil;
@@ -542,12 +669,21 @@ BOOL EELoadPinyin(void) {
         if (_attachments && !_attachments.empty)
             title = [title stringByAppendingFormat:@"   ·   %lu 图 %lu 文",(unsigned long)_attachments.images.count,
                 (unsigned long)_attachments.texts.count];
+        else if (EEAddressProtectsDraft([self clientID])) title = [title stringByAppendingString:@"   ·   地址栏仅文字"];
         else if (!_manualMedia && EEAttachWindow()) title = [title stringByAppendingString:@"   ·   已开启窗口截图"];
         line = _draft.length || _spelling.length ?
             [NSString stringWithFormat:@"%@%@│%@", [_draft substringToIndex:_caret],
              _spelling, [_draft substringFromIndex:_caret]] : @"输入要求，按 > 生成候选";
+        if (_frames.count) title = [title stringByAppendingString:_frames.lastObject.answers.count ? @" · 追问" : @" · 子指令"];
+        if (_mode==Mode::Draft && [self draftSelection].length) {
+            NSRange range=[self draftSelection];
+            title=[title stringByAppendingFormat:@" · 选中 %lu 字",(unsigned long)range.length];
+            line=[NSString stringWithFormat:@"「%@」%@",[_draft substringWithRange:range],_spelling];
+        }
         if (_mode == Mode::Waiting) hint = @"正在生成…    Esc 停止并返回草稿";
-        else if (_mode == Mode::Answer) hint = @"空格填入    ↑ ↓ 选择    Esc 修改";
+        else if (_mode == Mode::ConfirmChild) hint = [self draftSelection].length ?
+            @"回车创建    提交时附选区    Esc 保留原文" : @"回车创建    提交时附左右各 240 字以内    Esc 保留原文";
+        else if (_mode == Mode::Answer) hint = _status.length ? _status : @"空格确认    ↑ ↓ 选择    Esc 修改    ⌘C 复制";
         else if (_status.length) hint = _status;
         else if (_attachments && !_attachments.empty) {
             NSString *serviceName=_attachments.images.count && EEModel.deepSeekWriting ? @"DeepSeek Flash 识图、Pro 回答" : EEProviderLabel();
@@ -555,6 +691,8 @@ BOOL EELoadPinyin(void) {
                 _attachments.length+_draft.length>48000 ? @"在聊天中发送并按需调阅" : @"发送",serviceName];
         }
         else if (_spelling.length) hint = @"空格选字    回车保留拼音    > 提交";
+        else if (_frames.lastObject.answers.count) hint = @"> 追问当前回答    仅附上一问和所选文字    Esc 返回";
+        else if (_frames.count) hint = @"> 生成    ⌃↩ 原文填回上层    Esc 撤销本层";
         else hint = [NSString stringWithFormat:@"> 生成候选    %@ 独立聊天    ⌘V 粘贴    Esc 取消",EEShortcutLabel(EEShortcutChat)];
     }
     if (_spelling.length) {
@@ -586,11 +724,14 @@ BOOL EELoadPinyin(void) {
     _generation++;
     [self cancelAddress];
     [_model cancel];
-    BOOL marked = _marked;
+    BOOL marked = _marked && ![self secureInput];
     NSString *raw = _spelling;
     _marked = NO;
     _mode = Mode::Typing;
     _draft = nil;
+    _frames=nil;
+    _answerRecipient=nil;
+    _selectionAnchor=NSNotFound;
     _attachments = nil;
     _attachmentRecipient = nil;
     _manualMedia = NO;
@@ -634,14 +775,16 @@ BOOL EELoadPinyin(void) {
     [self refresh];
 }
 - (BOOL)write:(NSString *)text {
-    if (_draft.length + text.length > maxPrompt) {
-        _status = @"指令最多 8,000 字，请缩短后再试";
+    NSRange replace=[self draftSelection];
+    if (_draft.length-replace.length+text.length>200000) {
+        _status = @"指令最多 20 万字，请缩短后再试";
         [self refresh];
         return NO;
     }
     _status = nil;
-    [_draft insertString:text atIndex:_caret];
-    _caret += text.length;
+    [_draft replaceCharactersInRange:replace withString:text];
+    _caret=replace.location+text.length;
+    _selectionAnchor=NSNotFound;
     return YES;
 }
 - (BOOL)resolveSpelling:(BOOL)raw {
@@ -666,6 +809,7 @@ BOOL EELoadPinyin(void) {
     return YES;
 }
 - (void)choose:(NSUInteger)index {
+    if ([self secureInput]) { [self finish:NO]; return; }
     if (_pinnedAnswers.count && !_spelling.length && _mode == Mode::Typing) {
         if (index >= _pinnedAnswers.count || ![self canFillPin]) { [self finish:NO]; return; }
         _pinIndex = index;
@@ -676,7 +820,16 @@ BOOL EELoadPinyin(void) {
     }
     if (index >= _choices.count) return;
     _index = index;
+    if (_mode==Mode::ConfirmChild) {
+        if (index==0) [self saveFrame:NO];
+        else {
+            [self dismissLayer];
+            if (index==1) { [self write:@"<"]; [self refresh]; }
+        }
+        return;
+    }
     if (_mode == Mode::Answer) {
+        if ([self nested]) { [self fillParent:_choices[index]]; return; }
         if (_panel.pinned) {
             if (![self canFillPin]) { [self finish:NO]; return; }
             _pinnedAnswers = _choices;
@@ -718,9 +871,9 @@ BOOL EELoadPinyin(void) {
         _status=@"应用或服务已变更，请重新添加材料或打开独立聊天";
         [self refresh]; return;
     }
-    if (!recent && (EERecentPageRequested(request) || [EEInquiry parse:request] || EEProjectTerms(request) ||
+    if (!recent && (EEEditRequested(request) || EERecentPageRequested(request) || [EEInquiry parse:request] || EEProjectTerms(request) ||
         EETerminalTerms(request) || EEEffectTerms(request) || EECompanionRecall(request))) {
-        _status=@"查单、网页、项目、偏好、终端和特效指令不接收附件";
+        _status=@"编辑选区、查单、网页、项目和终端等专用指令不接收附件";
         [self refresh]; return;
     }
     EEAttachments *frozen=recent ? nil : _attachments.copy;
@@ -747,7 +900,8 @@ BOOL EELoadPinyin(void) {
         owner->_choices=choices ?: @[];
         owner->_mode=choices.count ? Mode::Answer : Mode::Draft;
         owner->_index=0;
-        owner->_status=message.length ? message : @"未得到回答，请重试";
+        owner->_answerRecipient=recent ? nil : service;
+        owner->_status=choices.count ? nil : message.length ? message : @"未得到回答，请重试";
         [owner refresh];
     };
     if (chat || frozen.length+request.length>48000) {
@@ -769,9 +923,54 @@ BOOL EELoadPinyin(void) {
         [_model answer:text application:[self application] images:frozen.images valid:valid completion:result];
     }
 }
+- (void)submitFrame:(NSString *)request {
+    EEDraftFrame *frame=_frames.lastObject;
+    NSString *app=frame.application;
+    if (![frame.recipient isEqual:EERecipient()] || ![app isEqual:[self clientID]] ||
+        !EEAllowedApp(app) || ![self foreground:app]) {
+        _status=@"服务或输入位置已变化，本次没有发送"; [self refresh]; return;
+    }
+    NSString *input=[frame request:request];
+    if (!input.length) { _status=@"请填写要求并检查原选区"; [self refresh]; return; }
+    [self stopPrediction];
+    _mode=Mode::Waiting;
+    [self refresh];
+    NSUInteger generation=++_generation;
+    __weak EEComposer *weak=self;
+    BOOL picture=!_manualMedia && EEAttachWindow();
+    BOOL (^current)(void)=^BOOL {
+        EEComposer *owner=weak;
+        return owner && owner->_mode==Mode::Waiting && owner->_generation==generation;
+    };
+    BOOL (^valid)(void)=^BOOL {
+        return current() && [frame.recipient isEqual:EERecipient()] && [app isEqual:[weak clientID]] &&
+            EEAllowedApp(app) && [weak foreground:app] && (!picture || EEAttachWindow());
+    };
+    void (^done)(NSArray *,NSString *)=^(NSArray *choices,NSString *error){
+        EEComposer *owner=weak;
+        if (!current()) return;
+        if (!valid()) { [owner dismissLayer]; return; }
+        owner->_choices=choices ?: @[];
+        owner->_index=0;
+        owner->_answerRecipient=frame.recipient;
+        owner->_status=choices.count ? nil : error.length ? error : @"没有可用的结果";
+        owner->_mode=choices.count ? Mode::Answer : Mode::Draft;
+        [owner refresh];
+    };
+    void (^send)(NSData *,NSString *)=^(NSData *jpeg,NSString *error){
+        EEComposer *owner=weak;
+        if (!valid() || (picture && !jpeg)) { done(@[],error); return; }
+        [owner->_model answer:input application:[owner application] images:jpeg ? @[jpeg] : @[]
+            valid:valid completion:done];
+    };
+    if (picture) [EECapture captureApplication:app headerOnly:NO valid:valid completion:send];
+    else send(nil,nil);
+}
 - (void)submit:(BOOL)chat {
+    if ([self secureInput]) { [self finish:NO]; return; }
     if (![self resolveSpelling:NO]) return;
     NSString *request = [_draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (_frames.count) { [self submitFrame:request]; return; }
     if (_attachments && !_attachments.empty) { [self submitMaterials:request chat:chat recent:NO]; return; }
     if (!request.length) { _status = @"先输入要求，再按 > 生成"; [self refresh]; return; }
     _mode = Mode::Waiting;
@@ -779,6 +978,20 @@ BOOL EELoadPinyin(void) {
     NSUInteger token = ++_generation;
     __weak EEComposer *weak = self;
     NSString *recipient = EERecipient();
+    NSString *clientBundle=[self clientID];
+    EEAddressTarget *page=nil;
+    if (EEAddressProtectsDraft(clientBundle)) {
+        page=[EEAddressTarget probe:clientBundle];
+        if (![page validPage]) {
+            if (chat || EEProjectTerms(request) || EECompanionRecall(request) || EETerminalTerms(request) ||
+                EEEffectTerms(request) || [EEInquiry parse:request] || EEEditRequested(request) || EERecentPageRequested(request)) {
+                [self edit]; _status=@"请切到网页正文或从菜单打开聊天，未发送也未截图";
+                [self refresh]; return;
+            }
+            // A bare address lookup will revalidate its own target below.
+            page=nil;
+        }
+    }
     if (EECompanionRecall(request)) {
         [self finish:NO];
         dispatch_async(dispatch_get_main_queue(), ^{ EEManageCompanion(); });
@@ -800,7 +1013,7 @@ BOOL EELoadPinyin(void) {
         EEComposer *owner = weak;
         return owner && owner->_generation == token && owner->_mode == Mode::Waiting;
     };
-    if (!project && !chat && identifier.length) {
+    if (!page && !project && !chat && identifier.length) {
         // Address candidates must never use the normal screenshot, task or
         // memory pipeline. The address window also validates the focused AX field.
         BOOL (^sameClient)(void) = ^BOOL {
@@ -825,6 +1038,29 @@ BOOL EELoadPinyin(void) {
         _address = NO;
         if (!current()) return;
     }
+    if (EEAddressProtectsDraft(identifier) && (!page || ![page validPage])) {
+        [self edit]; _status=@"无法验证浏览器焦点，已停止"; [self refresh]; return;
+    }
+    if (!chat && !project && EEEditRequested(request)) {
+        BOOL (^editValid)(void)=^BOOL {
+            return current() && EEAllowedApp(identifier) && !EEAddressProtectsDraft(identifier) &&
+                [recipient isEqual:EERecipient()] && [[weak clientID] isEqual:identifier] && [weak foreground:identifier];
+        };
+        EEReviewEdit(_client,request,_model,editValid,^(NSRange range,NSString *value,NSString *error) {
+            EEComposer *owner=weak;
+            if (!current()) return;
+            if (!value || !editValid() || range.location==NSNotFound || !range.length) {
+                [owner edit];
+                owner->_status=error.length ? error : @"原始位置已变化，本次未修改";
+                [owner refresh]; return;
+            }
+            id<IMKTextInput, NSObject> client=owner->_client;
+            [owner finish:NO];
+            @try { [client insertText:value replacementRange:range]; }
+            @catch (NSException *exception) { NSBeep(); }
+        });
+        return;
+    }
     if (!project && EERecentPageRequested(request)) {
         _mode=Mode::Draft;
         [self submitMaterials:request chat:chat recent:YES];
@@ -832,9 +1068,10 @@ BOOL EELoadPinyin(void) {
     }
     EEInquiry *query = project ? nil : [EEInquiry parse:request];
     EEWork *work = query ? [EEWork loadConnection] : nil;
-    BOOL capture = !_manualMedia && !project && EEAttachWindow() && (!query ||
+    BOOL publicField = !page || page.ordinary;
+    BOOL capture = publicField && !_manualMedia && !project && EEAttachWindow() && (!query ||
         (work.allowed && query.contact && [EEInquiry isMessenger:identifier]));
-    BOOL eligible = !capture && !query && [self foreground:identifier];
+    BOOL eligible = publicField && !capture && !query && [self foreground:identifier];
     NSString *source = eligible ? identifier : @"";
     BOOL remember = !project && !chat && eligible && EEAccessAllowed(@"memory",source);
     BOOL adapt = !project && !chat && eligible && EEAllowedApp(identifier);
@@ -843,7 +1080,8 @@ BOOL EELoadPinyin(void) {
     NSString *memory = remember ? EEMemoryContext(source,request,NO) : @"";
     NSUInteger access = EEAccessRevision(), version = remember ? EEMemoryRevision() : 0;
     BOOL (^valid)(void) = ^BOOL {
-        return current() && [recipient isEqual:EERecipient()] &&
+        return current() && ![weak secureInput] && [recipient isEqual:EERecipient()] &&
+            (!page || [page validPage]) &&
             (!adapt || (profile==EECompanionRevision() && [weak foreground:identifier] && EEAllowedApp(identifier))) &&
             (!remember || (EEAccessRevision()==access && EEAccessAllowed(@"memory",source) &&
                 EEMemoryRevision()==version && [weak foreground:source])) &&
@@ -852,6 +1090,7 @@ BOOL EELoadPinyin(void) {
     void (^result)(NSArray *,NSString *) = ^(NSArray *choices, NSString *message) {
         EEComposer *owner = weak;
         if (!current()) return;
+        if ([owner secureInput] || (page && ![page validPage])) { [owner finish:NO]; return; }
         if (adapt && !valid()) { choices = @[]; message = @"输入位置或偏好已变更，请重新提交"; }
         if (remember && !valid()) { choices = @[]; message = @"记忆或授权已变更，请重新提交"; }
         if (remember && choices.count) EEMemoryRecord(source,request,YES);
@@ -859,7 +1098,8 @@ BOOL EELoadPinyin(void) {
         owner->_choices = choices;
         owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
         owner->_index = 0;
-        owner->_status = message.length ? message : @"未得到候选，按 > 重试";
+        owner->_answerRecipient = recipient;
+        owner->_status = choices.count ? nil : message.length ? message : @"未得到候选，按 > 重试";
         [owner refresh];
     };
     void (^ready)(NSData *,NSString *) = ^(NSData *image, NSString *error) {
@@ -881,7 +1121,7 @@ BOOL EELoadPinyin(void) {
         } else {
             EEComposer *owner = weak;
             NSString *app = [owner application];
-            if (image || remember || ![personalized isEqual:request])
+            if (page || image || remember || ![personalized isEqual:request])
                 [owner->_model answer:EEWithMemory(personalized,memory) application:app jpeg:image valid:valid completion:result];
             else [owner->_model answer:request application:app completion:result];
         }
@@ -891,6 +1131,7 @@ BOOL EELoadPinyin(void) {
 }
 - (BOOL)handle:(NSEvent *)event {
     if (event.type != NSEventTypeKeyDown) return NO;
+    if ([self secureInput]) { [self finish:NO]; return NO; }
     if (_address && EEAddressKey(event)) return YES;
     unsigned short key = event.keyCode;
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
@@ -903,6 +1144,29 @@ BOOL EELoadPinyin(void) {
         if (key == kVK_Escape) return YES;
     }
     if (!composing && _pinnedAnswers.count && key == kVK_Escape) { [self finish:NO]; return YES; }
+    if (_mode==Mode::ConfirmChild) {
+        if (key==kVK_Escape) [self dismissLayer];
+        else if (enter || key==kVK_Space) [self choose:_index];
+        else if (key==kVK_UpArrow || key==kVK_DownArrow) {
+            _index=(_index+(key==kVK_UpArrow ? 2 : 1))%3; [self refresh];
+        } else if (event.characters.length==1 && [event.characters integerValue]>=1 && [event.characters integerValue]<=3)
+            [self choose:(NSUInteger)[event.characters integerValue]-1];
+        return YES;
+    }
+    if (enter && flags==NSEventModifierFlagControl) {
+        if (_mode==Mode::Answer) { [self follow]; return YES; }
+        if (_mode==Mode::Draft && [self nested]) {
+            if ([self resolveSpelling:NO]) [self fillParent:_draft.copy];
+            return YES;
+        }
+    }
+    if ((_mode==Mode::Answer || _mode==Mode::Draft) && flags==NSEventModifierFlagCommand) {
+        if (key==kVK_ANSI_C) { [self copyResult]; return YES; }
+        if (_mode==Mode::Draft && key==kVK_ANSI_A) {
+            if ([self resolveSpelling:NO]) { _selectionAnchor=0; _caret=_draft.length; [self refresh]; }
+            return YES;
+        }
+    }
     if ((_mode==Mode::Typing || _mode==Mode::Draft) && EEShortcutMatches(EEShortcutLatin,event)) {
         if (event.isARepeat) return YES;
         if (![self resolveSpelling:YES]) return YES;
@@ -951,7 +1215,7 @@ BOOL EELoadPinyin(void) {
             [self attach:board]; return YES;
         }
         NSString *paste = [board stringForType:NSPasteboardTypeString];
-        if (paste.length+_draft.length>maxPrompt) { [self attach:board]; return YES; }
+        if (!_frames.count && paste.length+_draft.length-[self draftSelection].length>maxPrompt) { [self attach:board]; return YES; }
         if (paste.length && [self resolveSpelling:NO]) [self write:paste];
         [self refresh];
         return YES;
@@ -966,6 +1230,7 @@ BOOL EELoadPinyin(void) {
     if (key == kVK_Escape && composing) {
         if (_mode == Mode::Answer || _mode == Mode::Waiting) [self edit];
         else if (_mode == Mode::Draft && _spelling.length) [self spell:@""];
+        else if (_mode == Mode::Draft && _frames.count) [self dismissLayer];
         else [self finish:NO];
         return YES;
     }
@@ -1000,14 +1265,16 @@ BOOL EELoadPinyin(void) {
     if (_mode == Mode::Typing && !_spelling.length && ch == '<') {
         [self clearPin];
         _draft = [NSMutableString string];
+        _selectionAnchor=NSNotFound;
         _mode = Mode::Draft;
         [self refresh];
         return YES;
     }
-    if (_mode == Mode::Draft && ch == '<' && !_draft.length && !_spelling.length && !_manualMedia) {
+    if (_mode == Mode::Draft && ch == '<' && !_draft.length && !_spelling.length && !_manualMedia && !_frames.count) {
         [self commit:@"<"];
         return YES;
     }
+    if (_mode==Mode::Draft && ch=='<') { [self askChild]; return YES; }
     if (_mode == Mode::Draft && ch == '>') { [self submit:NO]; return YES; }
     if (!_spelling.length && _mode == Mode::Typing && [prefs() boolForKey:@"Latin"]) return NO;
     if ((ch >= 'a' && ch <= 'z' && !_draftLatin && !(flags & (NSEventModifierFlagShift | NSEventModifierFlagCapsLock))) ||
@@ -1025,8 +1292,18 @@ BOOL EELoadPinyin(void) {
         if (![self resolveSpelling:NO]) return YES;
     }
     if (_mode == Mode::Draft) {
+        if (enter && (flags & NSEventModifierFlagShift)) { [self write:@"\n"]; [self refresh]; return YES; }
+        if (enter && _frames.lastObject.answers.count) { [self submit:NO]; return YES; }
+        BOOL moving=key==kVK_LeftArrow || key==kVK_RightArrow || key==kVK_Home || key==kVK_End;
+        if (moving) {
+            if (flags & NSEventModifierFlagShift) {
+                if (_selectionAnchor==NSNotFound) _selectionAnchor=_caret;
+            } else _selectionAnchor=NSNotFound;
+        }
         if (key == kVK_Delete || key == kVK_ForwardDelete) {
-            if (!_draft.length && key == kVK_Delete && (!_attachments || _attachments.empty)) { [self finish:NO]; return YES; }
+            if ([self draftSelection].length) { [self write:@""]; [self refresh]; return YES; }
+            _selectionAnchor=NSNotFound;
+            if (!_draft.length && key == kVK_Delete && (!_attachments || _attachments.empty)) { [self dismissLayer]; return YES; }
             BOOL back = key == kVK_Delete;
             if (back ? _caret > 0 : _caret < _draft.length) {
                 NSRange r = [_draft rangeOfComposedCharacterSequenceAtIndex:back ? _caret-1 : _caret];

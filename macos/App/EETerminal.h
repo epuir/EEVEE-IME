@@ -7,3 +7,4 @@ NSUInteger EETerminalRunning(void);
 void EETerminalDraft(NSString *request);
 void EETerminalShutdown(void);
 BOOL EETestTerminal(void);
+BOOL EETestTerminalEditor(void);

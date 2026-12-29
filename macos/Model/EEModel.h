@@ -10,6 +10,21 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// A new request supersedes the old one. Cancelled requests never call back.
 @interface EEModel : NSObject
 + (BOOL)deepSeekWriting;
+/// Public profile descriptors never contain keys. Scene preferences are
+/// snapshotted per request and the identity changes when credentials change.
++ (NSArray<NSDictionary *> *)apiProfiles;
++ (NSString *)profileIdentity;
++ (NSString *)profileName;
++ (NSString *)selectedProfile;
++ (BOOL)selectProfile:(NSString *)identifier;
++ (BOOL)removeProfile:(NSString *)identifier;
++ (BOOL)saveProfile:(nullable NSString *)identifier name:(NSString *)name endpoint:(NSString *)endpoint
+             model:(NSString *)model key:(NSString *)key instruction:(NSInteger)instruction
+              chat:(NSInteger)chat manual:(NSInteger)manual error:(NSError * _Nullable * _Nullable)error;
++ (NSInteger)manualThinking;
++ (void)setManualThinking:(NSInteger)level;
++ (NSInteger)codexThinkingForChat:(BOOL)chat;
++ (void)setCodexInstruction:(NSInteger)instruction chat:(NSInteger)chat;
 /// Locked positions use one Han glyph per initial, with dots for free positions.
 /// A JPEG must already have been previewed and confirmed for this mode.
 - (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
@@ -57,5 +72,16 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 + (void)testAPI:(NSData * (^ _Nullable)(NSURLRequest *request))responder;
 #endif
 @end
+
+/// Runs a separate read-only stdio connection, only after an explicit gesture.
+@interface EECodexReader : NSObject
+- (void)list:(nullable NSString *)cursor valid:(BOOL (^)(void))valid
+  completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *next, NSString *message))completion;
+- (void)read:(NSString *)identifier valid:(BOOL (^)(void))valid
+  completion:(void (^)(NSString *excerpt, NSString *message))completion;
+- (void)cancel;
+@end
+
+FOUNDATION_EXPORT NSNotificationName const EEModelProfileChanged;
 
 NS_ASSUME_NONNULL_END

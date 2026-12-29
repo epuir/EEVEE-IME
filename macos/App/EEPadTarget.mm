@@ -126,6 +126,10 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
         AXUIElementIsAttributeSettable(element(_field),kAXSelectedTextAttribute,&writable)==kAXErrorSuccess &&
         ordinary(role,metadata,[readAX(_field,@"AXEnabled") isEqual:@YES],writable,protectedField && ![protectedField isEqual:@NO]);
 }
+- (BOOL)matchesSelection:(NSRange)range {
+    return _bundle.length && _range.location>=0 && _range.length>=0 &&
+        range.location==(NSUInteger)_range.location && range.length==(NSUInteger)_range.length && [self unchanged];
+}
 - (BOOL)unchanged {
     CFRange range{};
     CFIndex count=0;

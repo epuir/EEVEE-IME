@@ -47,7 +47,7 @@ xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_LEXICON_TESTS \
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_TASK_TESTS \
     macos/App/EETasks.mm macos/Tests/Tasks.mm -o "$work/Tasks" && "$work/Tasks" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_CAPTURE_TESTS \
-    macos/App/EECapture.mm macos/Tests/Capture.mm -framework AppKit -framework ScreenCaptureKit \
+    macos/App/EECapture.mm macos/Tests/Capture.mm -framework AppKit -framework ScreenCaptureKit -framework Carbon \
     -framework CoreGraphics -framework ImageIO -o "$work/Capture" && "$work/Capture" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" \
     macos/App/EEInquiry.mm macos/Tests/Inquiry.mm -framework AppKit -o "$work/Inquiry" && "$work/Inquiry" || failed=1
@@ -56,10 +56,12 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
 xcrun --sdk macosx swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" \
     -emit-object macos/App/EESealer.swift -o "$work/EESealer.o"
 swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
-xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
-    macos/App/{EEChat,EEAttachments,EEAddressTarget,EEAddressRecent,EEInquiry,EEWork,EETasks,EECapture,EEWorkspace}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
-    macos/App/{EEContext,EECompletion,EEProjects,EEPageCapture,EEWeb,EEMemory,EEVault}.mm "$work/EESealer.o" \
-    -isystem "$(xcrun --sdk macosx --show-sdk-path)/usr/include/libxml2" -lxml2 -lcurl \
+bash macos/compile.sh "$work/chat-objects" -mmacosx-version-min=13.0 -Imacos/App -Imacos/Model -- \
+    macos/App/{EEChat,EEAttachments,EEReview,EEAddressTarget,EEAddressRecent,EEInquiry,EEWork,EETasks,EECapture,EEWorkspace}.mm macos/Tests/Chat.mm \
+    macos/App/{EEContext,EECompletion,EEProjects,EEPageCapture,EEWeb,EEMemory,EEVault}.mm \
+    macos/App/{EEProjectAssets,EEProjectDocuments,EEProjectPeople,EEProjectGit}.mm
+xcrun --sdk macosx clang++ -mmacosx-version-min=13.0 -framework Foundation \
+    "$work/chat-objects"/*.o "$work/EEModel.o" "$work/EESealer.o" -lxml2 -lcurl -lz \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" \
     -framework CryptoKit -framework UniformTypeIdentifiers -framework InputMethodKit -framework Carbon -framework WebKit -framework ApplicationServices \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"

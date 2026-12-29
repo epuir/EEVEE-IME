@@ -1,5 +1,6 @@
 #import "EECapture.h"
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <algorithm>
@@ -38,6 +39,7 @@ Target firstWindow(NSArray *windows, pid_t pid) {
 }
 
 Target front(NSString *bundleID) {
+    if (IsSecureEventInputEnabled()) return {};
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!bundleID.length || app.terminated || ![app.bundleIdentifier isEqualToString:bundleID] ||
         app.processIdentifier == NSRunningApplication.currentApplication.processIdentifier) return {};

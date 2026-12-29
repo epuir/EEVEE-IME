@@ -4,6 +4,7 @@
 #import "EEChat.h"
 #import "EELexicon.h"
 #import "EEModel.h"
+#import "EEProfiles.h"
 #import "EEPad.h"
 #import "EEWork.h"
 #import "EEWorkspace.h"
@@ -277,7 +278,7 @@ NSStatusItem *status;
     NSInteger i = sender.indexOfSelectedItem;
     if (i<0) return;
     if (sender.tag == AI) [prefs() setInteger:[@[@300,@600,@900,@1200,@1500,@2000][i] integerValue] forKey:@"EEPauseMillis"];
-    if (sender.tag == -1) [prefs() setInteger:i forKey:@"EEManualThinking"];
+    if (sender.tag == -1) [EEModel setManualThinking:i];
     if (sender.tag == GeneralPage) [prefs() setInteger:i forKey:@"EEStartPage"];
     if (sender.tag == StylePage) { [prefs() setInteger:i forKey:@"EEAppearance"]; appearance(); }
     EEPreferencesChanged();
@@ -286,12 +287,13 @@ NSStatusItem *status;
     CGFloat w = NSWidth(_page.bounds);
     tile(_page,0,83);
     text(_page,[@"当前服务   " stringByAppendingString:EEProviderLabel()],16,10,w-28,14);
-    button(_page,self,@selector(codex:),@"使用 Codex",10,40,121).enabled = EEModel.usesAPI;
-    button(_page,self,@selector(api:),@"配置兼容 API…",132,40,148);
-    if (EEModel.apiEndpoint.length) button(_page,self,@selector(forget:),@"移除 API 配置…",282,40,150);
+    button(_page,self,@selector(codex:),@"使用 Codex",10,40,108).enabled = EEModel.usesAPI;
+    button(_page,self,@selector(profiles:),@"模型与思考…",119,40,124);
+    button(_page,self,@selector(api:),@"配置 API…",244,40,105);
+    button(_page,self,@selector(codexLinks:),@"联通对话…",350,40,110);
     if (EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"]) {
         [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]
-            selected:[prefs() integerForKey:@"EEManualThinking"] tag:-1];
+            selected:[EEModel manualThinking] tag:-1];
     }
     [self setting:93 title:@"系统拼音自动补全" detail:@"停顿后发送拼音、标准候选和本次锁定字" key:@"system" on:EEAutoEnabled(NO)];
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
@@ -302,6 +304,8 @@ NSStatusItem *status;
     [self popup:369 items:@[@"0.3 秒",@"0.6 秒",@"0.9 秒",@"1.2 秒",@"1.5 秒",@"2 秒"] selected:delay tag:AI];
 }
 - (void)api:(id)sender { EEConfigureAPI(); [self show:AI]; }
+- (void)profiles:(id)sender { EEOpenProfiles(); [self show:AI]; }
+- (void)codexLinks:(id)sender { EEOpenCodexLinks(); [self show:AI]; }
 - (void)codex:(id)sender { [EEModel useCodex]; EEPreferencesChanged(); [self show:AI]; }
 - (void)forget:(id)sender { EEForgetAPI(); [self show:AI]; }
 - (void)shortcuts:(id)sender { EEOpenShortcuts(); }

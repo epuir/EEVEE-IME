@@ -7,6 +7,7 @@
 @property(nonatomic,readonly) BOOL page, ordinary;
 @property(nonatomic,readonly) NSString *reason;
 - (BOOL)valid;
+- (BOOL)validPage;
 + (BOOL)test;
 @end
 

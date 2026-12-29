@@ -7,14 +7,16 @@
 
 NSString *EERecipient(void) {
     if (![EEModel usesAPI]) return @"codex";
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@[[EEModel apiEndpoint],[EEModel apiModel]] options:0 error:NULL];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[[EEModel apiEndpoint],[EEModel apiModel],
+        [EEModel profileIdentity] ?: @""] options:0 error:NULL];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
     return [[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
 }
 NSString *EEProviderLabel(void) {
     if (![EEModel usesAPI]) return @"Codex";
-    return [NSString stringWithFormat:@"%@ · %@",[EEModel apiModel], [NSURL URLWithString:[EEModel apiEndpoint]].host ?: @"API"];
+    return [NSString stringWithFormat:@"%@ · %@ · %@",[EEModel profileName] ?: @"API",
+        [EEModel apiModel], [NSURL URLWithString:[EEModel apiEndpoint]].host ?: @"API"];
 }
 static NSString *const captureKey = @"EEWindowRecipient";
 BOOL EEAttachWindow(void) {

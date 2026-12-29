@@ -15,6 +15,7 @@ static NSDictionary *readRequest(NSString *method) {
     CHECK(fgets(line, sizeof(line), stdin));
     NSData *data = [NSData dataWithBytes:line length:strlen(line)];
     NSDictionary *frame = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (!method) return frame;
     CHECK([frame[@"method"] isEqual:method]);
     return frame[@"params"];
 }
@@ -38,6 +39,36 @@ static void checkImage(id value) {
     CHECK([data isEqual:fixtureJPEG()]);
 }
 
+static NSString *const exampleThread=@"11111111-2222-3333-4444-555555555555";
+
+static int fakeThreads(NSDictionary *options) {
+    CHECK([options[@"currentAccountOnly"] isEqual:@YES] && [options[@"useStateDbOnly"] isEqual:@YES]);
+    CHECK([options[@"archived"] isEqual:@NO] && [options[@"limit"] isEqual:@30]);
+    NSDictionary *row=@{@"id":exampleThread,@"ephemeral":@NO,@"name":@"测试  对话",
+        @"preview":@"private first message",@"cwd":@"/private/module"};
+    if (!options[@"includedThreadIds"]) {
+        NSDictionary *child=@{@"id":exampleThread,@"ephemeral":@NO,@"parentThreadId":@"parent"};
+        NSDictionary *temporary=@{@"id":exampleThread,@"ephemeral":@YES};
+        sendJSON(@{@"id":@4,@"result":@{@"data":@[row,child,temporary,@{}],@"nextCursor":@"p2"}});
+        return 0;
+    }
+    sendJSON(@{@"id":@4,@"result":@{@"data":@[row]}});
+    if (![options[@"includedThreadIds"] isEqual:@[exampleThread]]) return 0;
+    NSDictionary *params=readRequest(@"thread/turns/list");
+    CHECK([params[@"threadId"] isEqual:exampleThread] && [params[@"limit"] isEqual:@6] &&
+        [params[@"itemsView"] isEqual:@"summary"] && [params[@"deferImages"] isEqual:@YES]);
+    NSArray *items=@[
+        @{@"type":@"userMessage",@"content":@[@{@"type":@"text",@"text":@"第一行\n第二行"},
+            @{@"type":@"text",@"text":@"# AGENTS.md instructions private"},
+            @{@"type":@"image",@"text":@"private"}]},
+        @{@"type":@"commandExecution",@"text":@"private"},
+        @{@"type":@"agentMessage",@"phase":@"commentary",@"text":@"private"},
+        @{@"type":@"agentMessage",@"phase":@"final_answer",@"text":@"回复"}];
+    sendJSON(@{@"id":@5,@"result":@{@"data":@[@{@"status":@"failed",@"items":items},
+        @{@"status":@"completed",@"items":items}]}});
+    return 0;
+}
+
 static int fakeServer(void) {
     NSArray *args = NSProcessInfo.processInfo.arguments;
     CHECK([args containsObject:@"features.shell_tool=false"]);
@@ -52,7 +83,10 @@ static int fakeServer(void) {
     sendJSON(@{@"id":@2, @"result":@{@"account":@{@"type":@"chatgpt"}}});
     readRequest(@"config/read");
     sendJSON(@{@"id":@3, @"result":@{@"config":@{@"web_search":@"disabled"}}});
-    NSDictionary *options = readRequest(@"thread/start");
+    NSDictionary *frame=readRequest(nil);
+    if ([frame[@"method"] isEqual:@"thread/list"]) return fakeThreads(frame[@"params"]);
+    CHECK([frame[@"method"] isEqual:@"thread/start"]);
+    NSDictionary *options = frame[@"params"];
     CHECK([options[@"ephemeral"] isEqual:@YES] && [options[@"isolatedDynamicTools"] isEqual:@YES]);
     CHECK([options[@"dynamicTools"] isEqual:@[]] && [options[@"environments"] isEqual:@[]]);
     CHECK([options[@"sandbox"] isEqual:@"read-only"] && [options[@"approvalPolicy"] isEqual:@"never"]);
@@ -83,6 +117,7 @@ static int fakeServer(void) {
         prompt = req[@"request"];
     } else CHECK(!retry);
     CHECK([prompt hasPrefix:@"离线请求"]);
+    if ([prompt hasSuffix:@"档位"]) CHECK([turn[@"effort"] isEqual:chat ? @"medium" : @"high"]);
     if ([prompt containsString:@"带图"]) {
         CHECK([turn[@"input"] count] == 2 && [turn[@"input"][1][@"type"] isEqual:@"image"]);
         checkImage(turn[@"input"][1][@"url"]);
@@ -99,7 +134,7 @@ static int fakeServer(void) {
     if (spelling) answer = @"{\"choices\":[\"天气\",\"你好吗\",\"你好\",\"你好\"]}";
     if (chat) answer = [prompt hasSuffix:@"空白"] ? @"  " : @"第一行\n第二行";
     if ([prompt hasSuffix:@"修复"] && !retry) answer = @"[malformed";
-    if ([prompt hasSuffix:@"失败"]) answer = @"{\"choices\":[\"a\\nb\"]}";
+    if ([prompt hasSuffix:@"失败"]) answer = @"{\"choices\":[\"a\\u0001b\",\"\\n\\t\\n\"]}";
     sendJSON(@{@"method":@"item/completed", @"params":@{@"threadId":@"a", @"turnId":@"b",
         @"item":@{@"type":@"agentMessage", @"text":answer, @"phase":@"final_answer"}}});
     sendJSON(@{@"method":@"item/completed", @"params":@{@"threadId":@"a", @"turnId":@"b",
@@ -122,7 +157,7 @@ static void checkAnswer(EEModel *model, NSString *prompt, BOOL success) {
     [model answer:prompt application:@"模拟客户端" completion:^(NSArray<NSString *> *choices, NSString *message) {
         CHECK(NSThread.isMainThread && !complete);
         if (success) {
-            NSArray *expected = @[@"甲",@"乙",@"丙",@"丁",@"戊",@"己"];
+            NSArray *expected = @[@"甲",@"乙",@"x\ny",@"丙",@"丁",@"戊",@"己"];
             CHECK([choices isEqual:expected] && !message.length);
         } else {
             CHECK(!choices.count && message.length);
@@ -394,6 +429,103 @@ static void checkVision(EEModel *model) {
     [prefs setVolatileDomain:saved forName:NSArgumentDomain];
 }
 
+static void checkParagraphs(EEModel *model) {
+    NSString *maximum=[@"" stringByPaddingToLength:200000 withString:@"a" startingAtIndex:0];
+    [EEModel testAPI:^NSData *(NSURLRequest *request) {
+        NSArray *choices=@[@"标题\r\n \n\t正文\n\n", @"标题\n\t正文",maximum,
+                           [maximum stringByAppendingString:@"b"],@"\n  \n", @"禁止\033控制符"];
+        NSData *raw=[NSJSONSerialization dataWithJSONObject:@{@"choices":choices} options:0 error:nil];
+        NSString *text=[[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
+        return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":text}}]} options:0 error:nil];
+    }];
+    __block BOOL done=NO;
+    [model answer:@"保留缩进" application:@"模拟客户端" completion:^(NSArray *choices,NSString *message) {
+        CHECK(!message.length && choices.count==2 && [choices.firstObject isEqual:@"标题\n\t正文"] &&
+              [choices.lastObject isEqual:maximum]);
+        done=YES;
+    }];
+    waitFor(^BOOL{ return done; });
+    [EEModel testAPI:nil];
+}
+
+static void checkReader(void) {
+    EECodexReader *reader=[EECodexReader new];
+    __block BOOL done=NO;
+    [reader list:nil valid:^BOOL{ return YES; } completion:^(NSArray *rows,NSString *next,NSString *error) {
+        CHECK(!error.length && rows.count==1 && [rows.firstObject[@"title"] isEqual:@"测试 对话"]);
+        CHECK([rows.firstObject[@"folder"] isEqual:@"module"] && [next isEqual:@"p2"] &&
+              ![rows.description containsString:@"private"]);
+        done=YES;
+    }];
+    waitFor(^BOOL{ return done; });
+    for (NSInteger scenario=0;scenario<4;++scenario) {
+        done=NO;
+        __block int permissions=0;
+        NSString *identifier=scenario==1 ? @"not-a-uuid" :
+            scenario==2 ? @"22222222-2222-3333-4444-555555555555" : exampleThread;
+        [reader read:identifier valid:^BOOL{ return scenario!=3 || ++permissions<3; }
+            completion:^(NSString *excerpt,NSString *error) {
+                if (scenario==0) CHECK(!error.length && [excerpt isEqual:@"用户：第一行 第二行\nCodex：回复"]);
+                else CHECK(!excerpt.length && error.length);
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+    }
+}
+
+static void checkProfiles(EEModel *model) {
+    [EEModel setCodexInstruction:3 chat:2];
+    checkAnswer(model,@"离线请求档位",YES);
+    checkChat(model,@"离线请求档位",nil,YES);
+    NSString *endpoint=@"https://api.deepseek.com/chat/completions";
+    NSString *modelName=@"deepseek-v4-pro";
+    CHECK([EEModel saveProfile:nil name:@"一" endpoint:endpoint model:modelName key:@"fake-marker-one"
+        instruction:1 chat:3 manual:0 error:nil]);
+    NSString *first=EEModel.selectedProfile, *recipient=EEModel.profileIdentity;
+    [EEModel setManualThinking:2];
+    CHECK([EEModel.profileIdentity isEqual:recipient] && EEModel.manualThinking==2);
+    CHECK([EEModel saveProfile:nil name:@"二" endpoint:endpoint model:modelName key:@"fake-marker-two"
+        instruction:0 chat:0 manual:1 error:nil]);
+    NSString *second=EEModel.selectedProfile;
+    CHECK(![EEModel.profileIdentity isEqual:recipient] && ![second isEqual:first] && EEModel.manualThinking==1);
+    CHECK(EEModel.apiProfiles.count==2 && ![EEModel.apiProfiles.description containsString:@"fake-marker"]);
+    CHECK(![EEModel selectProfile:@"unknown"] && [EEModel selectProfile:first] && EEModel.manualThinking==2);
+    CHECK([EEModel.profileIdentity isEqual:recipient] && [EEModel.profileName isEqual:@"一"]);
+    CHECK(![EEModel saveProfile:first name:@"一" endpoint:@"https://offline.invalid/other" model:modelName
+        key:@"" instruction:0 chat:0 manual:0 error:nil]);
+    CHECK([EEModel.profileIdentity isEqual:recipient]);
+    __block NSInteger calls=0;
+    [EEModel testAPI:^NSData *(NSURLRequest *request) {
+        NSDictionary *body=[NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
+        BOOL chat=++calls==2;
+        CHECK([body[@"reasoning_effort"] isEqual:chat ? @"max" : @"low"]);
+        NSString *text=chat ? @"第一行\n第二行" : @"{\"choices\":[\"甲\"]}";
+        return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":text}}]} options:0 error:nil];
+    }];
+    __block BOOL done=NO;
+    [model answer:@"指令" application:@"模拟客户端" completion:^(NSArray *choices,NSString *message) {
+        CHECK(!message.length && [choices.firstObject isEqual:@"甲"]); done=YES;
+    }];
+    waitFor(^BOOL{ return done; });
+    checkChat(model,@"离线请求",nil,YES);
+    done=NO;
+    [model answer:@"待取消" application:@"模拟客户端" completion:^(NSArray *choices,NSString *message) {
+        CHECK(!choices.count && [message containsString:@"变化"]); done=YES;
+    }];
+    CHECK([EEModel selectProfile:second] && done && calls==2);
+    CHECK([EEModel selectProfile:first]);
+    CHECK([EEModel saveProfile:first name:@"重命名" endpoint:endpoint model:modelName key:@""
+        instruction:1 chat:1 manual:1 error:nil] && [EEModel.profileIdentity isEqual:recipient]);
+    CHECK([EEModel configureAPIEndpoint:endpoint model:@"another-model" key:@"" error:nil] &&
+          ![EEModel.profileIdentity isEqual:recipient]);
+    recipient=EEModel.profileIdentity;
+    CHECK([EEModel configureAPIEndpoint:endpoint model:@"another-model" key:@"fake-marker-three" error:nil] &&
+          ![EEModel.profileIdentity isEqual:recipient]);
+    CHECK([EEModel removeProfile:first] && !EEModel.usesAPI && ![EEModel selectProfile:first]);
+    CHECK([EEModel selectProfile:second] && [EEModel forgetAPIKey] && !EEModel.apiProfiles.count);
+    [EEModel testAPI:nil];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "app-server") == 0) return fakeServer();
@@ -421,6 +553,9 @@ int main(int argc, char **argv) {
         checkAPI(model);
         checkSpelling(model);
         checkVision(model);
+        checkParagraphs(model);
+        checkReader();
+        checkProfiles(model);
         puts("EEModel offline tests passed");
     }
     return 0;

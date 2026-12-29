@@ -33,9 +33,10 @@ for cpu in arm64 x86_64; do
 done
 xcrun lipo -create "$work/sealer-arm64.o" "$work/sealer-x86_64.o" -output "$work/EESealer.o"
 swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
-xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
-    -isystem "$(xcrun --sdk macosx --show-sdk-path)/usr/include/libxml2" -lxml2 -lcurl -framework ServiceManagement \
-    macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" "$work/EESealer.o" \
+bash macos/compile.sh "$work/app-objects" "${flags[@]}" -- macos/App/*.mm
+xcrun --sdk macosx clang++ -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
+    -lxml2 -lcurl -lz -framework ServiceManagement \
+    "$work/app-objects"/*.o "$work/EEModel.o" "$work/Engine.o" "$work/EESealer.o" \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" -framework CryptoKit \
     -framework AppKit -framework Foundation -framework InputMethodKit -framework WebKit -framework CoreText \
     -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \

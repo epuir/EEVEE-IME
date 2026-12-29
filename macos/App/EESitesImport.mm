@@ -78,6 +78,7 @@ NSArray *parse(NSData *data) {
     NSMutableOrderedSet *out = [NSMutableOrderedSet orderedSet];
     [expression enumerateMatchesInString:s options:0 range:NSMakeRange(0,s.length)
         usingBlock:^(NSTextCheckingResult *hit, NSMatchingFlags flags, BOOL *stop) {
+            (void)flags;
             if (!hit || hit.numberOfRanges!=2) return;
             NSString *value = [s substringWithRange:[hit rangeAtIndex:1]];
             NSString *url = address(value);

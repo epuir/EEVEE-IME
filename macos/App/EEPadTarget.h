@@ -7,6 +7,7 @@
 @property(readonly) BOOL needsPermission;
 @property(readonly) NSUInteger replaced;
 + (void)requestPermission;
+- (BOOL)matchesSelection:(NSRange)range;
 - (void)write:(NSString *)text valid:(BOOL (^)(void))valid completion:(void (^)(BOOL success, NSString *message))done;
 @end
 BOOL EETestPadTarget(void);

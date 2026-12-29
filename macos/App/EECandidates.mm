@@ -123,6 +123,8 @@ NSInteger EESkinIndex(void) {
     if (sender.tag == -5) {
         if (self.canAttach && self.attach) self.attach(NSPasteboard.generalPasteboard);
     }
+    else if (sender.tag == -30) { if (self.canFollow && self.follow) self.follow(); }
+    else if (sender.tag == -31) { if (self.copyResult) self.copyResult(); }
     else if (sender.tag <= -100) {
         if (self.canAttach && self.removeAttachment)
             self.removeAttachment(sender.tag > -200,(NSUInteger)((sender.tag > -200 ? -100 : -200)-sender.tag));
@@ -174,7 +176,8 @@ NSInteger EESkinIndex(void) {
     CGFloat width = (preview || extra || self.canAttach) ? 424 : 356;
     BOOL expanded = preview && items.count && (items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
-    CGFloat top = 50 + (attachments ? 51 : 0);
+    BOOL tools = preview && items.count && self.copyResult;
+    CGFloat top = 50 + (attachments ? 51 : tools ? 28 : 0);
     CGFloat height = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
     EECard *root = [[EECard alloc] initWithFrame:NSMakeRect(0,0,width,height)];
@@ -185,7 +188,7 @@ NSInteger EESkinIndex(void) {
     portrait.image = [NSImage imageNamed:[NSString stringWithFormat:@"Skin%ld", (long)skin]];
     portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
     [root addSubview:portrait];
-    BOOL pin = preview && self.togglePin && items.count;
+    BOOL pin = preview && !self.child && self.togglePin && items.count;
     CGFloat titleWidth = width - ((pin || self.canAttach) ? 151 : 90);
     label(root, NSMakeRect(53,5,titleWidth,16), title, p.accent, 11, NSFontWeightSemibold);
     NSTextField *line = label(root, NSMakeRect(53,21,titleWidth,24), draft, p.ink, 15, NSFontWeightMedium);
@@ -226,6 +229,16 @@ NSInteger EESkinIndex(void) {
         NSString *name = self.pinned ? @"取消固定" : @"固定";
         label(root, NSMakeRect(width-98,14,62,22),name,p.accent,12,NSFontWeightSemibold).alignment = NSTextAlignmentCenter;
         [self addButton:root frame:NSMakeRect(width-98,6,62,34) tag:-4 label:name];
+    }
+    if (tools) {
+        label(root,NSMakeRect(14,51,100,20),@"复制结果",p.accent,12,NSFontWeightMedium);
+        [self addButton:root frame:NSMakeRect(9,46,96,30) tag:-31 label:@"复制所选结果"];
+        if (self.canFollow) {
+            label(root,NSMakeRect(116,51,123,20),@"＋ 追问    ⌃↩",p.accent,12,NSFontWeightMedium);
+            [self addButton:root frame:NSMakeRect(110,46,120,30) tag:-30 label:@"针对当前候选追问"];
+        }
+        label(root,NSMakeRect(width-158,51,145,20),self.child ? @"回车填回上层" : @"回车填入原输入框",
+            p.accent,11).alignment=NSTextAlignmentRight;
     }
     line.lineBreakMode = NSLineBreakByTruncatingHead;
     label(root, NSMakeRect(width-28,12,22,24), @"×", p.accent, 18);

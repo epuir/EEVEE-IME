@@ -7,6 +7,9 @@
 #import "EEAddress.h"
 #import "EEAddressRecent.h"
 #import "EEAttachments.h"
+#import "EEDraftFrame.h"
+#import "EETextEdit.h"
+#import "EEProfiles.h"
 #import "EEShortcuts.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
@@ -33,10 +36,10 @@
 @property(nonatomic, copy) NSString *before;
 @property(nonatomic) NSUInteger reads;
 @property(nonatomic) BOOL blocked;
-@property(nonatomic) BOOL wrongRange;
+@property(nonatomic) BOOL wrongRange, browser;
 @end
 @implementation EETestClient
-- (NSString *)bundleIdentifier { return self.blocked ? @"com.apple.Terminal" : @"org.example.Offline"; }
+- (NSString *)bundleIdentifier { return self.browser ? @"com.apple.Safari" : self.blocked ? @"com.apple.Terminal" : @"org.example.Offline"; }
 - (NSRange)selectedRange { return NSMakeRange(self.before.length+self.marked.length,0); }
 - (NSRange)markedRange { return NSMakeRange(self.before.length,self.marked.length); }
 - (NSString *)stringFromRange:(NSRange)r actualRange:(NSRangePointer)actual {
@@ -91,8 +94,10 @@
 @end
 
 @interface EEOfflineComposer : EEComposer
+@property BOOL secure;
 @end
 @implementation EEOfflineComposer
+- (BOOL)secureInput { return self.secure; }
 - (BOOL)foreground:(NSString *)app { return YES; }
 - (BOOL (^)(void))windowForApp:(NSString *)app { return ^BOOL{ return YES; }; }
 @end
@@ -189,6 +194,33 @@ static NSInteger writingTools(void) {
     [c finish:NO];
     return 0;
 }
+static NSInteger layers(void) {
+    EETestClient *field=[EETestClient new];
+    EETestModel *model=[EETestModel new];
+    EECandidates *panel=[EECandidates new];
+    EEComposer *c=[[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    VERIFY(typeKeys(c,@"<AB") && key(c,@"",kVK_LeftArrow,NSEventModifierFlagShift));
+    VERIFY(key(c,@"<") && !model.request && key(c,@"",kVK_Escape));
+    VERIFY(key(c,@"<") && key(c,@"",kVK_Return) && panel.child && !panel.canAttach);
+    VERIFY(typeKeys(c,@"X>") && [model.request containsString:@"待替换选区"] && [model.request containsString:@"B"]);
+    model.reply(@[@"乙",@"丙"],@"");
+    VERIFY(key(c,@"2") && !field.writes && !panel.child);
+    VERIFY(key(c,@">") && [model.request isEqual:@"A丙"]);
+    model.reply(@[@"已完成",@"另一项"],@"");
+    VERIFY(panel.canFollow && key(c,@"",kVK_Return,NSEventModifierFlagControl));
+    VERIFY(key(c,@"",kVK_Escape) && panel.canFollow);
+    panel.follow();
+    VERIFY(typeKeys(c,@"Z>") && [model.request containsString:@"已完成"] && ![model.request containsString:@"另一项"]);
+    model.reply(@[@"追问结果"],@"");
+    VERIFY(!field.writes && key(c,@"",kVK_Return) && [field.inserted isEqual:@"追问结果"]);
+    VERIFY(typeKeys(c,@"<A"));
+    for (int i=0;i<4;++i) VERIFY(typeKeys(c,@"<1B"));
+    VERIFY(key(c,@"<") && panel.child);
+    for (int i=0;i<4;++i) VERIFY(key(c,@"",kVK_Return,NSEventModifierFlagControl));
+    VERIFY(key(c,@">") && [model.request isEqual:@"ABBBB"] && field.writes==1);
+    [c finish:NO];
+    return 0;
+}
 static NSInteger commandMaterials(void) {
     EETestClient *field=[EETestClient new];
     EETestModel *model=[EETestModel new];
@@ -213,6 +245,19 @@ static NSInteger commandMaterials(void) {
         field.blocked=NO;
         model.request=nil;
         VERIFY(typeKeys(c,@"<给我刚才网页的链接>") && !model.request && !panel.documents.count);
+        [c finish:NO];
+        VERIFY(typeKeys(c,@"<Y>") && [model.request isEqual:@"Y"]);
+        ((EEOfflineComposer *)c).secure=YES;
+        model.reply(@[@"迟到的结果"],@"");
+        VERIFY(!key(c,@"<") && !key(c,@" ",kVK_Space) && field.writes==1);
+        ((EEOfflineComposer *)c).secure=NO;
+        model.request=nil;
+        field.browser=YES;
+        NSUInteger writes=field.writes, reads=field.reads;
+        VERIFY(typeKeys(c,@"<X") && !panel.canAttach && key(c,@"",kVK_Return,NSEventModifierFlagCommand));
+        VERIFY(key(c,@"",kVK_Escape));
+        VERIFY(typeKeys(c,@"<查项目 词条>") && key(c,@"",kVK_Escape));
+        VERIFY(typeKeys(c,@"<X>") && !model.request && field.reads==reads && field.writes==writes);
         [c finish:NO];
     } @finally { [board releaseGlobally]; }
     return 0;
@@ -344,11 +389,13 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestAddress());
     VERIFY(EETestRecentPages());
     VERIFY(EETestAttachments());
+    VERIFY(EETestDraftFrame() && EETestProfiles());
+    VERIFY(EETestTextEdit());
     puts("Address field routing and offline website candidate verification passed.");
     puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
     puts("Task summaries and memory permissions passed.");
-    VERIFY(EETestTerminal());
+    VERIFY(EETestTerminal() && EETestTerminalEditor());
     VERIFY(EETestLogin());
     puts("Simulated login, approval, revocation and duplicate prevention passed.");
     VERIFY(EETestEffects());
@@ -363,6 +410,7 @@ NSInteger EESelfTest(void) {
     VERIFY(visionButtons()==0);
     VERIFY(writingTools()==0);
     VERIFY(commandMaterials()==0);
+    VERIFY(layers()==0);
     puts("Website documents, locked initials and repeated insertion passed.");
     puts("Control center navigation, input pad and native page layout passed.");
     EETestClient *field = [EETestClient new];

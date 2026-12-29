@@ -113,13 +113,15 @@ BOOL ordinaryWindow(id window) {
     }
     Field field = classify(role,subrole,web ? @"" : stringAttr(_field,@"AXIdentifier"),
         toolbar ? stringAttr(_field,@"AXDescription") : @"",web,toolbar,reached);
-    if (field==Field::Page) { _page = YES; return; }
+    if (field==Field::Page) { _page = YES; _ordinary=ordinaryWindow(_window); return; }
     if (field!=Field::Address || [attribute(_field,@"AXEnabled") isEqual:@NO]) return;
     _ordinary = ordinaryWindow(_window);
     _reason = nil;
 }
-- (BOOL)valid {
-    if (_reason || _page || EEVaultOffline() || IsSecureEventInputEnabled() || !AXIsProcessTrusted()) return NO;
+- (BOOL)valid { return !_reason && !_page && [self sameField]; }
+- (BOOL)validPage { return _page && [self sameField]; }
+- (BOOL)sameField {
+    if (EEVaultOffline() || IsSecureEventInputEnabled() || !AXIsProcessTrusted()) return NO;
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (app.processIdentifier!=_pid || ![app.bundleIdentifier isEqual:_bundle] ||
         !equalElement(_window,attribute(_application,@"AXFocusedWindow")) ||
