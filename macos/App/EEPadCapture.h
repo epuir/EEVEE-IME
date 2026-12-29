@@ -6,7 +6,7 @@
 // capture until the model has finished. No screenshot is retained for reuse.
 @interface EEPadCapture : NSObject
 @property(readonly) BOOL active;
-- (void)begin:(EEPadTarget *)target prompt:(NSString *)prompt valid:(BOOL (^)(void))valid
+- (void)begin:(EEPadTarget *)target prompt:(NSString *)prompt mayReview:(BOOL)mayReview valid:(BOOL (^)(void))valid
         ready:(void (^)(NSArray<NSData *> *images))ready failed:(void (^)(NSString *message))failed;
 - (BOOL)current;
 - (void)close;

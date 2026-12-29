@@ -25,6 +25,8 @@ flags=(-arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -O2 -Wall -Wextra
 # Compile each language separately so C++ flags never reach Objective-C.
 xcrun --sdk macosx clang "${flags[@]}" -fobjc-arc -fblocks -c \
     macos/Model/EEModel.m -o "$work/EEModel.o"
+xcrun --sdk macosx clang "${flags[@]}" -fobjc-arc -fblocks -c \
+    macos/Model/EEProvider.m -o "$work/EEProvider.o"
 xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -c \
     portable/pinyin/Engine.cpp -o "$work/Engine.o"
 for cpu in arm64 x86_64; do
@@ -36,7 +38,7 @@ swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 bash macos/compile.sh "$work/app-objects" "${flags[@]}" -- macos/App/*.mm
 xcrun --sdk macosx clang++ -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
     -lxml2 -lcurl -lz -framework ServiceManagement -framework JavaScriptCore \
-    "$work/app-objects"/*.o "$work/EEModel.o" "$work/Engine.o" "$work/EESealer.o" \
+    "$work/app-objects"/*.o "$work/EEModel.o" "$work/EEProvider.o" "$work/Engine.o" "$work/EESealer.o" \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" -framework CryptoKit \
     -framework AppKit -framework Foundation -framework InputMethodKit -framework WebKit -framework CoreText \
     -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \

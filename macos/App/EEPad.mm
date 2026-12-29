@@ -10,6 +10,7 @@
 #import "EECandidates.h"
 #import "EELexicon.h"
 #import "EEModel.h"
+#import "EEModelRouting.h"
 #import "EEWork.h"
 #import "EEShortcuts.h"
 #import "EECompanion.h"
@@ -36,6 +37,7 @@
 @property(copy) void (^reply)(NSArray<NSString *> *, NSString *);
 @property(copy) NSString *spelling, *context;
 @property(copy) NSString *prompt;
+@property(copy) NSString *purpose, *question;
 @property(copy) NSNumber *usedEffort;
 @property(copy) NSArray<NSString *> *words;
 @end
@@ -355,7 +357,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _output.editable = !_returning;
     _commandLabel.stringValue = _history.count ?
         [NSString stringWithFormat:@"追问含 %lu 轮已选内容 → %@",(unsigned long)_history.count,EEProviderLabel()] :
-        [NSString stringWithFormat:@"仅发送指令正文 → %@",EEProviderLabel()];
+        [NSString stringWithFormat:@"指令正文 → %@",EERouting::destination(NO,YES)];
     _commandLabel.toolTip = _commandLabel.stringValue;
     _effort.enabled = !_asking && _effort.numberOfItems>1;
     _commandStatus.toolTip = _commandStatus.stringValue;
@@ -425,14 +427,15 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 }
 - (void)settings:(NSNotification *)note {
     NSString *recipient=EERecipient();
-    if (![_effortIdentity isEqual:recipient]) {
+    if (![_effortIdentity isEqual:recipient] || [note.name isEqual:EEModelProfileChanged]) {
+        NSString *previous=[_effortIdentity isEqual:recipient] && _effort.indexOfSelectedItem>0 ?
+            _effort.titleOfSelectedItem : nil;
         _effortIdentity=recipient.copy;
         [_effort removeAllItems];
         [_effort addItemWithTitle:@"推理随设置"];
-        if (!EEModel.usesAPI) [_effort addItemsWithTitles:@[@"本次自动",@"本次低",@"本次中",@"本次高",@"本次 Ultra"]];
-        else if (EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"])
-            [_effort addItemsWithTitles:@[@"本次关闭",@"本次轻量",@"本次深度",@"本次 Max"]];
-        [_effort selectItemAtIndex:0];
+        for (NSString *level in EERouting::levels()) [_effort addItemWithTitle:[@"本次 " stringByAppendingString:level]];
+        NSInteger index=previous ? [_effort indexOfItemWithTitle:previous] : 0;
+        [_effort selectItemAtIndex:MAX(index,0)];
     }
     if (_confirmed.count && _profile!=EECompanionRevision()) _confirmed = nil;
     _automatic.state = EEAutoEnabled(YES) ? NSControlStateValueOn : NSControlStateValueOff;
@@ -732,9 +735,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         return NO;
     }
     alert.messageText=[NSString stringWithFormat:@"切回「%@」并截取原窗口一次？",target.name];
-    NSString *service=EEModel.deepSeekWriting ?
-        [NSString stringWithFormat:@"DeepSeek Flash 和 Pro。Flash 收到图片和指令，Pro 收到识别笔记和指令，分两次计费。"
-            @"改选「仅发文字」时只发送给 %@",EEProviderLabel()] : EEProviderLabel();
+    BOOL mayReview=!_history.count && EERouting::shareable(request);
+    NSString *service=[NSString stringWithFormat:@"%@。若选「仅发文字」，接收方为 %@",
+        EERouting::destination(YES,mayReview),EERouting::destination(NO,mayReview)];
     alert.informativeText=[NSString stringWithFormat:@"仅截唤起面板的一个窗口，可能含标题、侧栏和对话等敏感信息。"
         @"先在本机预览，可裁剪或取消。再次确认才会发送下方文字与选中的图片。\n\n"
         @"接收方为 %@。生成期间请保持原窗口和输入位置不变。",service];
@@ -774,6 +777,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         return;
     }
     NSString *recipient=EERecipient();
+    NSString *routing=EEModel.collaborationIdentity;
     if (_history.count && ![_history.lastObject.recipient isEqual:recipient]) {
         _commandStatus.stringValue=@"模型已切换，旧内容不会转发。请切回原模型或点「新指令」。";
         [self render];
@@ -789,7 +793,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         if (![self confirmShot:request target:target] || _target!=target || !target.canCapture) return;
     } else if (_history.count && ![self confirmFollow:request]) return;
     if (![self ready] || !_command || ![_prompt.string isEqual:raw] || ![recipient isEqual:EERecipient()] ||
-        ![request isEqual:EEPadFollowPrompt(_history,text,recipient)]) return;
+        ![request isEqual:EEPadFollowPrompt(_history,text,recipient)] || ![routing isEqual:EEModel.collaborationIdentity]) return;
     if (picture) {
         [self cancelRequests];
         _shot=[EEPadCapture new];
@@ -805,7 +809,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         return pad && pad->_command && pad->_asking && pad->_generation==ticket &&
             (!picture || (session && pad->_shot==session && pad->_target==target && pad.window.isVisible &&
                 !pad.isHiddenOrHasHiddenAncestor && !pad.window.isMiniaturized)) &&
-            [pad->_prompt.string isEqual:raw] && [recipient isEqual:EERecipient()];
+            [pad->_prompt.string isEqual:raw] && [recipient isEqual:EERecipient()] &&
+            [routing isEqual:EEModel.collaborationIdentity];
     };
     BOOL (^valid)(void)=^BOOL{ return attached() && (picture ? [session current] : [weak ready]); };
     NSInteger level=_effort.indexOfSelectedItem;
@@ -840,11 +845,15 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         if (!pad || !valid()) return;
         [pad->_effort selectItemAtIndex:0];
         pad->_model.instructionThinkingOverride = level>0 && [pad->_effortIdentity isEqual:recipient] ? @(level-1) : nil;
+        // This image came from the explicit capture button. A failure must
+        // not silently turn an image request into an ordinary text question.
+        EERouting::prepare(pad->_model,text,pad->_history.count>0,images.count>0,NO);
         if (images.count) [pad->_model answer:request application:@"" images:images valid:valid completion:result];
         else [pad->_model answer:request application:@"" jpeg:nil valid:valid completion:result];
     };
     if (!picture) { submit(@[]); return; }
-    [_shot begin:target prompt:request valid:attached ready:submit failed:^(NSString *message) {
+    [_shot begin:target prompt:request mayReview:(!_history.count && EERouting::shareable(request))
+        valid:attached ready:submit failed:^(NSString *message) {
         EEPad *pad=weak;
         if (!pad || pad->_generation!=ticket || pad->_shot!=session) return;
         [pad cancelRequests];
@@ -1253,6 +1262,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [self ask:nil];
     PAD_CHECK(_asking && probe.valid() && [probe.prompt isEqual:@"列出两个名称"]);
     PAD_CHECK([probe.usedEffort isEqual:@2] && !_effort.indexOfSelectedItem);
+    PAD_CHECK([probe.purpose isEqual:@"ordinary"] && [probe.question isEqual:@"列出两个名称"]);
+    PAD_CHECK(!EERouting::purpose(@"我的验证码",NO,NO,NO));
+    PAD_CHECK([EERouting::purpose(@"查看附图",NO,YES,NO) isEqual:@"attachment"]);
+    PAD_CHECK([EERouting::purpose(@"查看窗口",NO,YES,YES) isEqual:@"screenshot"]);
+    PAD_CHECK([EERouting::purpose(@"查看附图",YES,YES,NO) isEqual:@"attachmentOnly"]);
+    PAD_CHECK([EERouting::purpose(@"查看窗口",YES,YES,YES) isEqual:@"screenshotOnly"]);
     [self leaveCommand:nil];
     PAD_CHECK(!probe.valid());
     probe.reply(@[@"已取消"],@"");
@@ -1272,6 +1287,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _prompt.string=@"改得更短";
     PAD_CHECK(!EEPadFollowPrompt(_history,_prompt.string,@"other-profile"));
     [self ask:nil];
+    PAD_CHECK(!probe.purpose && !probe.question);
     PAD_CHECK(probe.valid() && [probe.prompt containsString:@"候选乙"] && ![probe.prompt containsString:@"候选甲"] &&
         [probe.prompt containsString:@"改得更短"] && [probe.prompt containsString:@"列出两个名称"]);
     probe.reply(@[@"一",@"二",@"三",@"四",@"五",@"六",@"七"],@"");
@@ -1318,6 +1334,10 @@ NSView *EEPadPage(NSRect frame) { return [[EEPad alloc] initWithFrame:frame mode
          valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *,NSString *))completion {
     self.usedEffort=self.instructionThinkingOverride;
     self.instructionThinkingOverride=nil;
+    self.purpose=self.requestPurpose;
+    self.requestPurpose=nil;
+    self.question=self.reviewQuestion;
+    self.reviewQuestion=nil;
     self.prompt=application.length || jpeg ? nil : prompt;
     self.valid=valid;
     self.reply=completion;

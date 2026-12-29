@@ -161,7 +161,7 @@ NSStatusItem *status;
     _excluded = nil;
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification {
-    if (_page && (_index==ChatsPage || _index==HomePage || _index==InputPage || _index==GeneralPage)) [self show:_index];
+    if (_page && (_index==ChatsPage || _index==HomePage || _index==InputPage || _index==GeneralPage || _index==AI)) [self show:_index];
 }
 - (void)show:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)titles().count) index = HomePage;
@@ -288,8 +288,8 @@ NSStatusItem *status;
     tile(_page,0,83);
     text(_page,[@"当前服务   " stringByAppendingString:EEProviderLabel()],16,10,w-28,14);
     button(_page,self,@selector(codex:),@"使用 Codex",10,40,108).enabled = EEModel.usesAPI;
-    button(_page,self,@selector(profiles:),@"模型与思考…",119,40,124);
-    button(_page,self,@selector(api:),@"配置 API…",244,40,105);
+    button(_page,self,@selector(profiles:),@"模型管理器…",119,40,124);
+    button(_page,self,@selector(api:),@"新增连接…",244,40,105);
     button(_page,self,@selector(codexLinks:),@"联通对话…",350,40,110);
     if (EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"]) {
         [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]

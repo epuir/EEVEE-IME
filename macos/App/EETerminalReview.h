@@ -15,7 +15,7 @@ BOOL test(void);
 // the group, can cancel all work, and receives only a complete reviewed draft.
 @interface EETerminalTeam : NSObject
 - (void)start:(NSString *)prompt valid:(BOOL (^)(void))valid
-      approve:(BOOL (^)(NSString *stage,NSString *rules,NSString *payload,NSUInteger calls))approve
+      approve:(BOOL (^)(NSString *stage,NSString *destination,NSString *rules,NSString *payload,NSUInteger calls))approve
      progress:(void (^)(NSString *status))progress
        finish:(void (^)(NSString *script,NSString *message))finish;
 - (void)cancel;

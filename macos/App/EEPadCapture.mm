@@ -3,6 +3,7 @@
 #import "EECapture.h"
 #import "EECrop.h"
 #import "EEModel.h"
+#import "EEModelRouting.h"
 #import "EEWork.h"
 #import "EEVault.h"
 #include <initializer_list>
@@ -39,6 +40,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
     void (^_failed)(NSString *);
     void (^_ready)(NSArray<NSData *> *);
     NSString *_prompt;
+    BOOL _mayReview;
     EECrop *_crop;
     EEPadProgress *_progress;
     NSTimer *_timer;
@@ -124,8 +126,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
         owner->_stage=Stage::Reviewing;
         owner->_deadline=NSProcessInfo.processInfo.systemUptime+180;
         owner->_crop=[EECrop new];
-        NSString *destination=EEModel.deepSeekWriting ?
-            [NSString stringWithFormat:@"DeepSeek Flash 识图，Pro 处理笔记。仅文字发给 %@",EEProviderLabel()] : EEProviderLabel();
+        NSString *destination=EERouting::destination(YES,owner->_mayReview);
         [owner->_crop preview:image details:owner->_prompt recipient:destination headerOnly:NO singleImage:NO valid:valid
             reply:^(NSArray<NSData *> *images) {
                 EEPadCapture *session=weak;
@@ -156,7 +157,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
         _timer.fireDate=[NSDate dateWithTimeIntervalSinceNow:.4];
     }
 }
-- (void)begin:(EEPadTarget *)target prompt:(NSString *)prompt valid:(BOOL (^)(void))valid
+- (void)begin:(EEPadTarget *)target prompt:(NSString *)prompt mayReview:(BOOL)mayReview valid:(BOOL (^)(void))valid
         ready:(void (^)(NSArray<NSData *> *))ready failed:(void (^)(NSString *))failed {
     if (!NSThread.isMainThread || EEVaultOffline() || !target.canCapture || !prompt.length ||
         !valid || !ready || !failed || !valid() || [self active]) {
@@ -165,6 +166,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
     }
     _target=target;
     _prompt=prompt.copy;
+    _mayReview=mayReview;
     _valid=[valid copy];
     _ready=[ready copy];
     _failed=[failed copy];

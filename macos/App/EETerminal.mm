@@ -477,9 +477,10 @@ static NSMutableArray<EETerminalEditor *> *editors;
     };
     if (team) {
         _team = [EETerminalTeam new];
-        [_team start:prompt valid:valid approve:^BOOL(NSString *stage,NSString *rulesText,NSString *payload,NSUInteger calls) {
+        [_team start:prompt valid:valid approve:^BOOL(NSString *stage,NSString *destination,NSString *rulesText,NSString *payload,NSUInteger calls) {
             if (!valid()) return NO;
-            NSString *info = [NSString stringWithFormat:@"%@\n本阶段会向同一服务发起 %lu 次独立请求。协作仅生成草稿。",details,(unsigned long)calls];
+            NSString *info = [NSString stringWithFormat:@"本阶段将向 %@ 发起 %lu 次独立请求，可能产生费用。"
+                @"请检查下方需求、脚本和对接资料。协作仅生成草稿。",destination,(unsigned long)calls];
             return approve(stage,info,@"确认本阶段",@"本阶段共同规则",rulesText,@"全部待发送内容",payload) && valid();
         } progress:^(NSString *message) { [weak notice:message]; } finish:finish];
     } else {

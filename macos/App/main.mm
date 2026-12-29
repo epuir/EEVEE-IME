@@ -10,6 +10,7 @@
 #import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
+#import "EEModelManager.h"
 #import "EEProfiles.h"
 #import "EESheets.h"
 #import "EEActivation.h"
@@ -55,39 +56,7 @@ void editingCommands() {
 }
 }
 void EEConfigureAPI(void) {
-    [NSApp activateIgnoringOtherApps:YES];
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = @"AI 指令 · 兼容 API";
-    alert.informativeText = @"指令、聊天、手动补全及主动附加的图片会发送到下方服务。自动补全、参考前文、截图和查单需另行开启。密钥存入本机钥匙串，地址不变时可留空沿用。";
-    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0,0,390,112)];
-    NSTextField *url = [NSTextField textFieldWithString:[EEModel apiEndpoint] ?: @""];
-    url.placeholderString = @"https://…/v1/chat/completions";
-    NSTextField *model = [NSTextField textFieldWithString:[EEModel apiModel] ?: @""];
-    model.placeholderString = @"服务商提供的模型名称";
-    NSSecureTextField *secret = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
-    secret.placeholderString = @"API Key";
-    NSArray *labels = @[@"完整地址", @"模型", @"密钥"];
-    NSArray<NSTextField *> *fields = @[url, model, secret];
-    for (NSUInteger i=0; i<fields.count; ++i) {
-        CGFloat y = 80 - i * 36;
-        NSTextField *label = [NSTextField labelWithString:labels[i]];
-        label.frame = NSMakeRect(0,y+3,69,20);
-        [form addSubview:label];
-        fields[i].frame = NSMakeRect(72,y,315,26);
-        [form addSubview:fields[i]];
-    }
-    alert.accessoryView = form;
-    [alert addButtonWithTitle:@"保存并启用"];
-    [alert addButtonWithTitle:@"取消"];
-    alert.window.initialFirstResponder = url;
-    while ([alert runModal] == NSAlertFirstButtonReturn) {
-        NSError *error = nil;
-        if ([EEModel configureAPIEndpoint:url.stringValue model:model.stringValue
-                                      key:secret.stringValue error:&error]) break;
-        alert.informativeText = error.localizedDescription;
-    }
-    secret.stringValue = @"";
-    EEPreferencesChanged();
+    EEOpenModelManager(YES);
 }
 
 @implementation EEInputController {
@@ -194,9 +163,9 @@ void EEConfigureAPI(void) {
     option(menu, @"外部连接…", @selector(workSettings:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"使用 Codex", @selector(codex:), ![EEModel usesAPI]);
-    option(menu, @"模型配置与思考强度…", @selector(profiles:));
+    option(menu, @"模型管理器…", @selector(profiles:));
     option(menu, @"联通 Codex 对话…", @selector(codexLinks:));
-    option(menu, @"设置兼容 API…", @selector(apiSettings:), [EEModel usesAPI]);
+    option(menu, @"新增 API 连接…", @selector(apiSettings:));
     if ([EEModel apiEndpoint].length) option(menu, @"移除 API 配置…", @selector(forget:));
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"输入帮助…", @selector(help:));

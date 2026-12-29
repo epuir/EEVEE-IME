@@ -38,9 +38,14 @@ xcrun --sdk macosx clang++ -std=c++17 -mmacosx-version-min=13.0 -O2 \
     -Imacos/App -Iportable/pinyin portable/pinyin/Engine.cpp macos/Tests/Quick.cpp -o "$work/Quick"
 "$work/Quick" "$resources/pinyin"
 
+xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
+    macos/Model/EEProvider.m -o "$work/EEProvider.o"
+xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -framework Foundation \
+    "$work/EEProvider.o" macos/Model/ProviderTests.m -o "$work/ProviderTests"
+"$work/ProviderTests"
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     -framework Foundation -framework Security -DEE_MODEL_TESTS \
-    macos/Model/EEModel.m macos/Model/ModelTests.m -o "$work/ModelTests"
+    macos/Model/EEModel.m "$work/EEProvider.o" macos/Model/ModelTests.m -o "$work/ModelTests"
 "$work/ModelTests"
 test_flags=(-std=c++17 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -Imacos/App -framework Foundation)
 failed=0
@@ -63,7 +68,7 @@ bash macos/compile.sh "$work/chat-objects" -mmacosx-version-min=13.0 -Imacos/App
     macos/App/{EEContext,EECompletion,EEProjects,EEPageCapture,EEWeb,EEMemory,EEVault}.mm \
     macos/App/{EEProjectAssets,EEProjectDocuments,EEProjectPeople,EEProjectGit,EEProjectResearch}.mm
 xcrun --sdk macosx clang++ -mmacosx-version-min=13.0 -framework Foundation \
-    "$work/chat-objects"/*.o "$work/EEModel.o" "$work/EESealer.o" -lxml2 -lcurl -lz \
+    "$work/chat-objects"/*.o "$work/EEModel.o" "$work/EEProvider.o" "$work/EESealer.o" -lxml2 -lcurl -lz \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" \
     -framework CryptoKit -framework UniformTypeIdentifiers -framework InputMethodKit -framework Carbon -framework WebKit -framework ApplicationServices \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"

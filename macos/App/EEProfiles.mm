@@ -1,6 +1,7 @@
 #import "EEProfiles.h"
 #import "EEMemory.h"
 #import "EEModel.h"
+#import "EEModelManager.h"
 #import "EEVault.h"
 #import <AppKit/AppKit.h>
 
@@ -65,49 +66,6 @@ void preview(NSView *v,NSString *value,CGFloat height) {
     text.autoresizingMask=NSViewWidthSizable;
     scroll.documentView=text;
     [v addSubview:scroll];
-}
-
-BOOL editProfile(NSDictionary *old) {
-    NSAlert *a=dialog(old ? @"编辑 API 配置" : @"新建 API 配置",
-        @"使用完整的 HTTPS Chat Completions 地址。密钥单独保存在本机钥匙串。变更地址或模型、重填密钥后，敏感上下文需要重新授权。\n"
-         "思考档位用于官方 DeepSeek Pro 及明确选用 Pro 的图片问答，其他接口沿用服务默认设置。高档位可能增加时间与费用。",
-        @[@"保存并启用",@"取消"]);
-    NSView *v=form(a,7);
-    NSTextField *name=input(v,0,@"显示名称",old[@"name"]);
-    NSTextField *endpoint=input(v,1,@"接口地址",old[@"endpoint"]);
-    endpoint.placeholderString=@"https://…/v1/chat/completions";
-    NSTextField *model=input(v,2,@"模型",old[@"model"]);
-    NSTextField *key=input(v,3,@"API 密钥",@"",YES);
-    key.placeholderString=old ? @"地址未变时可留空保留原密钥" : @"必填，仅用于本配置";
-    NSArray *levels=@[@"关闭思考",@"轻量",@"深度",@"最高（Max）"];
-    NSPopUpButton *instruction=menu(v,4,@"输入法指令",levels,[old[@"instruction"] integerValue]);
-    NSPopUpButton *chat=menu(v,5,@"独立聊天",levels,[old[@"chat"] integerValue]);
-    NSPopUpButton *manual=menu(v,6,@"手动文字补全",levels,[old[@"manual"] integerValue]);
-    a.window.initialFirstResponder=name;
-    while ([a runModal]==NSAlertFirstButtonReturn) {
-        NSError *error=nil;
-        BOOL saved=[EEModel saveProfile:old[@"id"] name:name.stringValue endpoint:endpoint.stringValue
-            model:model.stringValue key:key.stringValue instruction:instruction.indexOfSelectedItem
-            chat:chat.indexOfSelectedItem manual:manual.indexOfSelectedItem error:&error];
-        key.stringValue=@"";
-        if (saved) return YES;
-        note(error.localizedDescription ?: @"未能保存配置。");
-    }
-    key.stringValue=@"";
-    return NO;
-}
-BOOL editCodex() {
-    NSAlert *a=dialog(@"Codex 推理强度",
-        @"自动档根据任务长度、类型和图片选择低、中或高。补全保持低强度。最高档需要 CLI 和模型支持，等待时间和用量可能增加。",
-        @[@"保存并启用",@"取消"]);
-    NSView *v=form(a,2);
-    NSArray *levels=@[@"自动",@"低",@"中",@"高",@"最高（Ultra）"];
-    NSPopUpButton *instruction=menu(v,0,@"输入法指令",levels,[EEModel codexThinkingForChat:NO]);
-    NSPopUpButton *chat=menu(v,1,@"独立聊天",levels,[EEModel codexThinkingForChat:YES]);
-    if ([a runModal]!=NSAlertFirstButtonReturn) return NO;
-    [EEModel setCodexInstruction:instruction.indexOfSelectedItem chat:chat.indexOfSelectedItem];
-    [EEModel useCodex];
-    return YES;
 }
 
 // Save only the local binding. Neither the excerpt nor any question or answer is persisted.
@@ -325,32 +283,7 @@ void readLink(NSDictionary *row,NSString *source,NSString *request) {
 @end
 
 void EEOpenProfiles(void) {
-    [NSApp activateIgnoringOtherApps:YES];
-    NSArray *rows=EEModel.apiProfiles;
-    NSMutableArray *names=[NSMutableArray arrayWithObject:@"Codex · 当前 CLI 登录"];
-    NSInteger selected=0;
-    for (NSDictionary *row in rows) {
-        if ([row[@"id"] isEqual:EEModel.selectedProfile]) selected=names.count;
-        [names addObject:[NSString stringWithFormat:@"%lu. %@ · %@ · %@",(unsigned long)names.count,
-            row[@"name"],row[@"model"],[NSURL URLWithString:row[@"endpoint"]].host]];
-    }
-    NSAlert *a=dialog(@"模型配置",[NSString stringWithFormat:
-        @"当前使用 %@。切换会停止进行中的请求。可分别设置指令与聊天的思考强度。",EEModel.profileName],
-        @[@"启用所选",@"编辑",@"新建 API",@"删除",@"关闭"]);
-    NSPopUpButton *pick=menu(form(a,1),0,@"配置",names,selected);
-    NSInteger action=[a runModal]-NSAlertFirstButtonReturn;
-    NSInteger index=pick.indexOfSelectedItem;
-    NSDictionary *row=index>0 ? rows[index-1] : nil;
-    if (action==0 && ![EEModel selectProfile:row[@"id"] ?: @"codex"]) note(@"配置不可用，请重新选择。");
-    if (action==1) { if (row) editProfile(row); else editCodex(); }
-    if (action==2) editProfile(nil);
-    if (action==3) {
-        if (!row) { note(@"内置 Codex 配置无法删除。"); return; }
-        NSAlert *remove=dialog(@"删除 API 配置",[NSString stringWithFormat:
-            @"移除「%@」及它在本机钥匙串中的密钥。删除当前配置后会切换到 Codex。",row[@"name"]],@[@"取消",@"删除"]);
-        if ([remove runModal]!=NSAlertSecondButtonReturn) return;
-        if (![EEModel removeProfile:row[@"id"]]) note(@"未能移除配置，请检查钥匙串。");
-    }
+    EEOpenModelManager(NO);
 }
 
 void EEOpenCodexTask(NSString *prompt,NSString *source) {
@@ -415,5 +348,5 @@ BOOL EETestProfiles(void) {
         !replaceLink(off,on) || !authorized(on) || !replaceLink(on,nil) || authorized(on)) return NO;
     NSDictionary *standalone=binding(row,nil,NO);
     if (!replaceLink(nil,standalone) || taskRows(@"task").count || !replaceLink(standalone,nil)) return NO;
-    return bindings()!=nil && !bindings().count;
+    return bindings()!=nil && !bindings().count && EETestModelManager();
 }

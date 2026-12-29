@@ -1,4 +1,5 @@
 #import "EEModel.h"
+#import "EEProvider.h"
 #ifdef EE_CHAT_TESTS
 // Keep keys and model settings entirely in memory, and reject any path that
 // would unexpectedly start the API or CLI instead of the chat fixture.
@@ -37,6 +38,7 @@ static NSString *const EEChanged = @"模型设置或授权已变化，请重新�
 NSString *const EEModelTruncated = @"达到输出上限，回答不完整";
 #ifdef EE_MODEL_TESTS
 static NSData *(^EETestAPI)(NSURLRequest *);
+static NSInteger EETestStatus=200;
 #endif
 
 static NSString *stringValue(id value) {
@@ -291,6 +293,8 @@ static BOOL deleteKey(NSString *identifier) {
     return result==errSecSuccess || result==errSecItemNotFound;
 #endif
 }
+#include "EEConnections.inc"
+
 static NSString *codexEffort(NSString *text, BOOL chat, BOOL images, BOOL spelling, NSNumber *windowLevel) {
     if (spelling) return @"low";
     NSInteger choice=[EEModel codexThinkingForChat:chat];
@@ -417,6 +421,9 @@ static NSString *threadExcerpt(NSArray *turns) {
 @interface EECodexSession : NSObject
 @property(copy) NSString *rules;
 @property(copy) NSString *threadID, *cursor, *effort;
+@property(copy) NSString *modelID;
+@property BOOL listModels;
+@property(copy) NSArray *models;
 @property BOOL browsing;
 @property(copy) NSDictionary *page;
 @property(copy) NSArray<NSData *> *images;
@@ -629,6 +636,25 @@ static NSString *threadExcerpt(NSArray *turns) {
     *message = @"Codex 未确认工具隔离，请更新 CLI 或检查配置";
     NSDictionary *config = [self rpc:@"config/read" sequence:@3 params:@{}];
     if (![dictionary(config[@"config"])[@"web_search"] isEqual:@"disabled"]) return nil;
+    if (self.listModels) {
+        *message=@"Codex 未返回完整模型目录，请检查 CLI 版本。";
+        NSMutableArray *rows=[NSMutableArray array];
+        NSMutableSet *seen=[NSMutableSet set];
+        NSString *cursor=@"";
+        for (NSInteger i=0; i<64; ++i) {
+            NSDictionary *reply=[self rpc:@"model/list" sequence:@(4+i) params:@{@"cursor":cursor.length?cursor:NSNull.null,
+                @"limit":@100,@"modelProvider":@"openai",@"includeHidden":@NO}];
+            if (!reply) return nil;
+            NSDictionary *page=[EEProvider catalogPage:encode(reply) excludingKey:nil];
+            if (!page || rows.count+[page[@"rows"] count]>4096) return nil;
+            [rows addObjectsFromArray:page[@"rows"]];
+            cursor=page[@"cursor"];
+            if (!cursor.length) { self.models=rows.copy; return @"ok"; }
+            if ([seen containsObject:cursor]) return nil;
+            [seen addObject:cursor];
+        }
+        return nil;
+    }
     if (self.browsing) {
         *message=@"无法只读访问当前账号的对话，请检查授权、对话状态与 CLI 版本。";
         return [self browse];
@@ -637,15 +663,19 @@ static NSString *threadExcerpt(NSArray *turns) {
         *message=@"原对话已不属于当前可读列表，未提交摘录。";
         return nil;
     }
-    NSDictionary *ready = [self rpc:@"thread/start" sequence:@4 params:threadOptions(cwd, self.rules)];
+    NSMutableDictionary *options=threadOptions(cwd,self.rules).mutableCopy;
+    if (self.modelID.length) options[@"model"]=self.modelID;
+    NSDictionary *ready = [self rpc:@"thread/start" sequence:@4 params:options];
     if (!isIsolated(ready)) return nil;
     NSString *threadID = ready[@"thread"][@"id"];
     NSDictionary *body = @{@"type":@"text", @"text":text, @"text_elements":@[]};
     NSMutableArray *parts = [NSMutableArray arrayWithObject:body];
     for (NSData *image in self.images) [parts addObject:@{@"type":@"image", @"url":imageURL(image)}];
     *message = @"Codex 请求未完成，请检查网络或额度";
-    NSDictionary *reply = [self rpc:@"turn/start" sequence:@5
-                               params:@{@"threadId":threadID, @"input":parts, @"effort":self.effort ?: @"low"}];
+    NSMutableDictionary *turn=[@{@"threadId":threadID,@"input":parts} mutableCopy];
+    if (self.effort.length) turn[@"effort"]=self.effort;
+    if (self.modelID.length) turn[@"model"]=self.modelID;
+    NSDictionary *reply = [self rpc:@"turn/start" sequence:@5 params:turn];
     NSString *turnID = stringValue(dictionary(reply[@"turn"])[@"id"]);
     if (!turnID.length) return nil;
     NSString *final = nil;
@@ -788,6 +818,23 @@ static NSString *threadExcerpt(NSArray *turns) {
 @property(strong) NSMutableData *data;
 @property BOOL retried, chat, plain;
 @property EEWritingMode writingMode;
+@property(copy) NSString *owner, *purpose, *question, *probeKey, *directory, *pollID;
+@property(copy) NSDictionary *probe;
+@property(strong) NSMutableArray *rows;
+@property(strong) NSMutableSet *cursors;
+@property(strong) EEModelRequest *helper;
+@property BOOL reviewed, optionalImage, business, leg;
+@property NSUInteger polls;
+@property(copy) NSArray *fallback;
+- (void)cancel;
+- (void)finish:(NSArray *)choices message:(NSString *)message;
+- (void)request;
+- (BOOL)allowed;
+- (void)apiResponse:(NSData *)body;
+- (void)sendAPI:(NSString *)text key:(NSString *)key;
+- (void)handleResponse:(NSData *)data status:(NSInteger)code error:(NSError *)error;
+- (void)perform:(NSMutableURLRequest *)request key:(NSString *)key;
+- (void)fetchPage:(NSString *)cursor;
 @end
 
 @implementation EEModelRequest
@@ -807,9 +854,17 @@ static NSString *threadExcerpt(NSArray *turns) {
     self.images = nil;
     self.rules = nil;
     self.valid = nil;
+    self.probeKey = nil;
+    self.question = nil;
+    self.fallback = nil;
+    [self.helper cancel];
+    self.helper = nil;
 }
 
 - (void)finish:(NSArray *)choices message:(NSString *)message {
+    // A failed optional revision must not replace the checked first draft.
+    if (self.fallback && !choices.count && ![message isEqual:EEChanged] && self.version==EEConfigurationVersion &&
+        self.valid && self.valid()) { choices=self.fallback; message=@""; }
     EECompletion callback = self.completion;
     [self cancel];
     if (callback) callback(choices, message);
@@ -818,15 +873,13 @@ static NSString *threadExcerpt(NSArray *turns) {
 - (BOOL)allowed {
     if (!self.completion) return NO;
     BOOL current = self.valid && self.valid() && self.version == EEConfigurationVersion;
-#ifndef EE_MODEL_TESTS
-    current = current && ((self.endpoint && EEModel.usesAPI &&
-        [self.profile isEqual:profile(lastProfile())] &&
-        [self.endpoint isEqual:EEModel.apiEndpoint] && [self.model isEqual:EEModel.apiModel]) ||
-        (!self.endpoint && !EEModel.usesAPI));
-#endif
+    current = current && [self.owner isEqual:EEModel.profileIdentity] &&
+        (self.probe || [self.profile isEqual:connection(self.profile[@"id"])]);
     if (!current) [self finish:@[] message:EEChanged];
     return current && self.completion != nil;
 }
+
+#include "EECollaboration.inc"
 
 - (void)received:(NSString *)reply error:(NSString *)message {
     if (![self allowed]) return;
@@ -835,6 +888,7 @@ static NSString *threadExcerpt(NSArray *turns) {
         [self finish:@[] message:@"回答过长，请缩短要求"]; return;
     }
     if ([message isEqual:EEModelTruncated]) {
+        if (self.fallback) { [self finish:self.fallback message:@""]; return; }
         if (self.plain && displayOnly(self.text,reply)) [self finish:@[trim(reply)] message:EEModelTruncated];
         else [self finish:@[] message:@"回答不完整，请缩小要求后重试。"];
         return;
@@ -861,7 +915,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     if (self.chat) {
         NSString *answer = trim(reply);
-        if (answer.length) [self finish:@[answer] message:@""];
+        if (answer.length) [self review:@[answer]];
         else [self finish:@[] message:@"没有收到文字回答，请重试"];
         return;
     }
@@ -872,7 +926,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     NSArray *choices = parseChoices(reply);
     if (choices.count) {
-        [self finish:choices message:@""];
+        [self review:choices];
     } else if (!self.retried) {
         self.retried = YES;
         [self request];
@@ -886,13 +940,14 @@ static NSString *threadExcerpt(NSArray *turns) {
     NSString *text = self.text;
     if (self.retried) text = [@"请严格按 choices 字符串数组 JSON 格式重新回答以下要求。\n" stringByAppendingString:text];
     NSString *endpoint = self.endpoint;
-#ifndef EE_MODEL_TESTS
-    NSDictionary *row = self.profile;
-#endif
+    NSDictionary *row=self.profile;
+    NSString *provided=self.probeKey;
     EECodexSession *server = endpoint ? nil : [EECodexSession new];
     self.codex = server;
     if (server) {
         server.rules = self.rules;
+        server.modelID=self.model;
+        server.listModels=self.directory!=nil;
         server.effort = self.effort;
         server.threadID=self.sourceThread;
         server.images = self.images;
@@ -907,15 +962,22 @@ static NSString *threadExcerpt(NSArray *turns) {
         if (server) {
             NSString *error = nil;
             NSString *result = [server run:text error:&error];
-            dispatch_async(dispatch_get_main_queue(), ^{ [self received:result error:error]; });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (![self allowed]) return;
+                if (server.listModels) [self finish:server.models ?: @[] message:result ? @"" : error];
+                else [self received:result error:error];
+            });
         } else {
 #ifdef EE_MODEL_TESTS
-            NSString *key = @"offline-key";
+            NSString *key = provided ?: @"offline-key";
 #else
-            NSString *key = readKey(row);
+            NSString *key = provided ?: readKey(row);
 #endif
             dispatch_async(dispatch_get_main_queue(), ^{
-                if ([self allowed]) [self sendAPI:text key:key];
+                if (![self allowed]) return;
+                if (self.directory || [row[@"provider"] isEqual:@"aioa"]) self.probeKey=key;
+                if (self.directory) [self fetchPage:@""];
+                else [self sendAPI:text key:key];
             });
         }
     });
@@ -929,7 +991,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.HTTPMethod = @"POST";
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [request setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
+
     NSString *target = self.model, *rules = self.rules;
     BOOL flash = self.images.count && self.writingMode >= EEWritingFlash;
     if (flash) target = @"deepseek-flash";
@@ -948,9 +1010,15 @@ static NSString *threadExcerpt(NSArray *turns) {
             [parts addObject:@{@"type":@"image_url", @"image_url":@{@"url":imageURL(image), @"detail":@"high"}}];
         content = parts;
     }
-    NSMutableDictionary *body = [@{@"model":target, @"messages":@[
-        @{@"role":@"system", @"content":rules}, @{@"role":@"user", @"content":content}]} mutableCopy];
-    if (self.writingMode != EEWritingSelected || (self.reading && EEModel.deepSeekWriting)) {
+    NSArray *messages=@[@{@"role":@"system",@"content":rules},@{@"role":@"user",@"content":content}];
+    NSMutableDictionary *scope=[@{@"provider":providerID(self.profile)} mutableCopy];
+    if (self.business) {
+        scope[@"connectors"]=self.profile[@"connectors"];
+        scope[@"expert"]=self.profile[@"expert"];
+    }
+    NSMutableDictionary *body=[EEProvider body:scope model:target messages:messages effort:self.effort].mutableCopy;
+    if (!body) { [self finish:@[] message:@"模型或请求参数无效，请检查连接。"]; return; }
+    if (self.writingMode != EEWritingSelected || (self.reading && EEModel.deepSeekWriting && !self.leg)) {
         BOOL think = !flash && self.writingMode >= EEWritingLight;
         body[@"thinking"] = @{@"type":think ? @"enabled" : @"disabled"};
         if (think) {
@@ -961,19 +1029,99 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     request.HTTPBody = encode(body);
     if (!request.HTTPBody) { [self finish:@[] message:@"无法编码请求内容"]; return; }
+    [self perform:request key:key];
+}
+
+- (void)perform:(NSMutableURLRequest *)request key:(NSString *)key {
+    if (![self allowed]) return;
+    NSDictionary *wire=self.profile;
 #ifdef EE_MODEL_TESTS
-    // Test builds never read a saved key or create a network session.
-    [self apiResponse:EETestAPI ? EETestAPI(request) : nil];
+    if ([wire[@"provider"] isEqual:@"codex"]) wire=@{@"provider":@"compatible"};
+#endif
+    [EEProvider authorize:request key:key connection:wire];
+    if (![request valueForHTTPHeaderField:@"Authorization"].length) {
+        [self finish:@[] message:@"密钥不可用，请检查钥匙串和接口地址。"]; return;
+    }
+#ifdef EE_MODEL_TESTS
+    NSData *body=EETestAPI ? EETestAPI(request) : nil;
+    if (![self allowed]) return;
+    NSInteger code=EETestStatus;
+    EETestStatus=200;
+    [self handleResponse:body status:code error:nil];
 #else
-    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    config.HTTPCookieStorage = nil;
-    config.URLCache = nil;
-    config.URLCredentialStorage = nil;
-    self.session = [NSURLSession sessionWithConfiguration:config delegate:self
-                                          delegateQueue:NSOperationQueue.mainQueue];
-    self.data = [NSMutableData data];
+    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.HTTPCookieStorage=nil;
+    config.URLCache=nil;
+    config.URLCredentialStorage=nil;
+    config.requestCachePolicy=NSURLRequestReloadIgnoringLocalCacheData;
+    self.session=[NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
+    self.data=[NSMutableData data];
     [[self.session dataTaskWithRequest:request] resume];
 #endif
+}
+
+- (void)fetchPage:(NSString *)cursor {
+    NSURL *url=[EEProvider catalogURL:self.profile kind:self.directory];
+    if (!url || self.cursors.count>=64 || [self.cursors containsObject:cursor]) {
+        [self finish:@[] message:@"目录地址或分页异常，可改用手动填写。"]; return;
+    }
+    [self.cursors addObject:cursor];
+    NSURLComponents *parts=[NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (cursor.length) {
+        NSCharacterSet *unreserved=[NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+        parts.percentEncodedQuery=[@"after=" stringByAppendingString:
+            [cursor stringByAddingPercentEncodingWithAllowedCharacters:unreserved]];
+    }
+    NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:parts.URL];
+    request.timeoutInterval=25;
+    [self perform:request key:self.probeKey];
+}
+
+- (void)poll:(NSString *)receipt {
+    if (++self.polls>90 || (self.pollID && ![self.pollID isEqual:receipt])) {
+        [self finish:@[] message:@"服务未能按时返回同一任务的结果。"]; return;
+    }
+    self.pollID=receipt;
+    __weak EEModelRequest *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        EEModelRequest *active=weak;
+        if (![active allowed]) return;
+        NSURL *url=[apiURL(active.endpoint) URLByAppendingPathComponent:receipt];
+        [active perform:[NSMutableURLRequest requestWithURL:url] key:active.probeKey];
+    });
+}
+
+- (void)handleResponse:(NSData *)data status:(NSInteger)code error:(NSError *)error {
+    if (![self allowed]) return;
+    if (error || code<200 || code>=300) {
+        BOOL rejected=!error && self.images.count && (code==400 || code==413 || code==415 || code==422);
+        if (rejected && self.optionalImage && !self.pollID && !self.business) {
+            [self dropOptionalImage]; return;
+        }
+        [self finish:@[] message:error ? @"API 网络请求失败" : rejected ?
+            @"图片请求未被接受，请确认当前模型支持图片" :
+            [NSString stringWithFormat:@"API 请求失败（HTTP %ld）",(long)code]];
+        return;
+    }
+    if (self.directory) {
+        NSDictionary *page=[EEProvider catalogPage:data excludingKey:self.probeKey];
+        if (!page || self.rows.count+[page[@"rows"] count]>4096) {
+            [self finish:@[] message:@"模型或工具目录无效，保留原选择。"]; return;
+        }
+        [self.rows addObjectsFromArray:page[@"rows"]];
+        if ([page[@"cursor"] length]) { [self fetchPage:page[@"cursor"]]; return; }
+        [self finish:self.rows.copy message:@""]; return;
+    }
+    NSString *pending=[EEProvider pendingID:data connection:self.profile];
+    if (pending) { [self poll:pending]; return; }
+    id finalID=self.pollID ? dictionary(decode(data))[@"id"] : nil;
+    if (finalID && ![self.pollID isEqual:finalID]) {
+        [self finish:@[] message:@"服务返回的任务编号不匹配。"]; return;
+    }
+    self.pollID=nil;
+    self.polls=0;
+    [self apiResponse:data];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -995,20 +1143,14 @@ static NSString *threadExcerpt(NSArray *turns) {
     [session finishTasksAndInvalidate];
     self.session = nil;
     NSInteger code = [(NSHTTPURLResponse *)task.response statusCode];
-    if (error || code < 200 || code >= 300) {
-        [self finish:@[] message:error ? @"API 网络请求失败" : self.images.count && (code == 400 || code == 422) ?
-            @"图片请求未被接受，请确认当前模型支持图片" :
-            [NSString stringWithFormat:@"API 请求失败（HTTP %ld）", (long)code]];
-        return;
-    }
-    NSData *body = self.data;
-    self.data = nil;
-    [self apiResponse:body];
+    NSData *body=self.data;
+    self.data=nil;
+    [self handleResponse:body status:code error:error];
 }
 
 - (void)apiResponse:(NSData *)body {
     if (![self allowed]) return;
-    id choices = dictionary(decode(body))[@"choices"];
+    id choices=[EEProvider response:body connection:self.profile][@"choices"];
     NSDictionary *first = [choices isKindOfClass:NSArray.class] ? dictionary([choices firstObject]) : nil;
     BOOL limit=[first[@"finish_reason"] isEqual:@"length"] || [first[@"finish_reason"] isEqual:@"max_tokens"];
     if (!first || (!limit && first[@"finish_reason"] && ![first[@"finish_reason"] isEqual:@"stop"])) {
@@ -1050,9 +1192,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 + (BOOL)usesAPI { return [setting(EEEnabled) boolValue]; }
 + (NSString *)selectedProfile { return self.usesAPI ? lastProfile() : @"codex"; }
 + (NSString *)profileIdentity {
-    if (!self.usesAPI) return @"codex";
-    NSDictionary *row=profile(lastProfile());
-    return row ? [NSString stringWithFormat:@"%@:%@",row[@"id"],row[@"identity"]] : @"unavailable";
+    return profileToken(connection(self.selectedProfile));
 }
 + (NSString *)profileName {
     if (!self.usesAPI) return @"Codex";
@@ -1098,6 +1238,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     changed();
 }
 #ifdef EE_MODEL_TESTS
++ (void)testStatus:(NSInteger)status { EETestStatus=status; }
 + (void)testAPI:(NSData *(^)(NSURLRequest *))responder {
     EEConfigurationVersion++;
     EETestAPI=[responder copy];
@@ -1106,6 +1247,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 + (BOOL)removeProfile:(NSString *)identifier {
     NSDictionary *row=profile(identifier);
     if (!row || !deleteKey(identifier)) return NO;
+    forgetOwner(profileToken(row));
     NSMutableArray *rows=self.apiProfiles.mutableCopy;
     [rows removeObject:row];
     BOOL selected=[lastProfile() isEqual:identifier];
@@ -1129,6 +1271,12 @@ static NSString *threadExcerpt(NSArray *turns) {
 + (BOOL)saveProfile:(NSString *)identifier name:(NSString *)name endpoint:(NSString *)endpoint
              model:(NSString *)model key:(NSString *)key instruction:(NSInteger)instruction
               chat:(NSInteger)chat manual:(NSInteger)manual error:(NSError **)error {
+    return [self storeConnection:identifier name:name endpoint:endpoint model:model key:key instruction:instruction
+        chat:chat manual:manual metadata:nil error:error];
+}
++ (BOOL)storeConnection:(NSString *)identifier name:(NSString *)name endpoint:(NSString *)endpoint
+             model:(NSString *)model key:(NSString *)key instruction:(NSInteger)instruction
+              chat:(NSInteger)chat manual:(NSInteger)manual metadata:(NSDictionary *)options error:(NSError **)error {
     endpoint=trim(endpoint); model=trim(model); key=trim(key); name=trim(name);
     NSString *problem=nil;
     NSDictionary *old=identifier ? profile(identifier) : nil;
@@ -1142,16 +1290,22 @@ static NSString *threadExcerpt(NSArray *turns) {
     else if (key.length>4096 || [key rangeOfString:@"[^!-~]" options:NSRegularExpressionSearch].location!=NSNotFound)
         problem=@"密钥需为可打印 ASCII 字符，无空格，最长 4096 字节。";
     BOOL newIdentity=key.length || ![endpoint isEqual:old[@"endpoint"]] || ![model isEqual:old[@"model"]];
+    BOOL changedService=options && ![options[@"provider"] isEqual:providerID(old)];
+    newIdentity |= changedService;
     if (!problem && !key.length) {
-        if ([endpoint isEqual:old[@"endpoint"]]) key=readKey(old);
+        if (!changedService && [endpoint isEqual:old[@"endpoint"]]) key=readKey(old);
         if (!key.length) problem=@"新建配置或更换接口需要重新填写密钥。";
     }
     if (!problem) {
         NSString *uid=identifier ?: NSUUID.UUID.UUIDString;
         NSDictionary *row=@{@"id":uid,@"identity":newIdentity ? NSUUID.UUID.UUIDString : old[@"identity"],
             @"name":name,@"endpoint":endpoint,@"model":model,@"instruction":@(instruction),@"chat":@(chat),@"manual":@(manual)};
+        NSMutableDictionary *merged=row.mutableCopy;
+        [merged addEntriesFromDictionary:options ?: (newIdentity ? @{} : publicOptions(old,nil))];
+        row=merged.copy;
         if (!writeKey(row,key)) problem=@"没有保存密钥，请检查登录钥匙串。";
         else {
+            if (old && newIdentity) forgetOwner(profileToken(old));
             if (old) rows[[rows indexOfObject:old]]=row;
             else [rows addObject:row];
             put(EEProfilesKey,rows.copy);
@@ -1162,6 +1316,162 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     if (error) *error=[NSError errorWithDomain:@"EEModel" code:1 userInfo:@{NSLocalizedDescriptionKey:problem}];
     return NO;
+}
+
+
+
++ (id)probe:(NSDictionary *)fields key:(NSString *)key directory:(NSString *)directory
+      done:(EECompletion)done {
+    NSString *provider=providerID(fields), *uid=stringValue(fields[@"id"]);
+    NSString *endpoint=trim(stringValue(fields[@"endpoint"])), *model=trim(stringValue(fields[@"model"]));
+    BOOL codex=[provider isEqual:@"codex"];
+    if ([provider isEqual:@"aioa"] && !model.length) model=@"AIOA";
+    NSDictionary *old=connection(uid);
+    NSString *supplied=trim(key);
+    BOOL useOld=!codex && !supplied.length;
+    BOOL match=[old[@"provider"] isEqual:provider] && [old[@"endpoint"] isEqual:endpoint] &&
+        (!fields[@"identity"] || [fields[@"identity"] isEqual:old[@"identity"]]);
+    BOOL invalid=!validService(provider,endpoint) || (codex && supplied.length) ||
+        (useOld && !match) || supplied.length>4096 ||
+        [supplied rangeOfString:@"[^!-~]" options:NSRegularExpressionSearch].location!=NSNotFound ||
+        (!directory && (!codex || model.length) && !plainID(model,512)) ||
+        (directory && ![directory isEqual:@"models"] && ![provider isEqual:@"aioa"]);
+    EEModelRequest *probe=[EEModelRequest new];
+    probe.owner=self.profileIdentity;
+    probe.version=EEConfigurationVersion;
+    probe.valid=^BOOL { return YES; };
+    probe.completion=done;
+    probe.probe=@{@"endpoint":endpoint,@"provider":provider,@"model":model};
+    probe.profile=useOld ? old : probe.probe;
+    probe.probeKey=supplied.length ? supplied : nil;
+    probe.model=model;
+    probe.endpoint=codex ? nil : endpoint;
+    probe.directory=directory;
+    probe.cursors=[NSMutableSet set];
+    probe.rows=[NSMutableArray array];
+    probe.chat=YES;
+    probe.leg=YES;
+    probe.rules=@"只返回 OK，不使用工具。";
+    probe.text=directory ? @"" : @"连接测试";
+    [NSNotificationCenter.defaultCenter addObserver:probe selector:@selector(profileChanged:)
+        name:EEModelProfileChanged object:nil];
+    dispatch_async(dispatch_get_main_queue(),^{
+        if (invalid) [probe finish:@[] message:@"请核对服务、模型和密钥。变更接口后请重新填写密钥。"];
+        else [probe request];
+    });
+    __weak EEModelRequest *pending=probe;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        [pending finish:@[] message:@"连接或目录请求超时。"];
+    });
+    return probe;
+}
++ (id)fetchCatalog:(NSDictionary *)fields key:(NSString *)key
+        completion:(void (^)(NSArray<NSDictionary *> *,NSString *))done {
+    return [self probe:fields key:key directory:fields[@"directory"] ?: @"models" done:^(NSArray *rows,NSString *message){
+        NSMutableDictionary *entries=[NSMutableDictionary dictionary];
+        for (NSDictionary *entry in rows) {
+            if (!entries[entry[@"id"]]) entries[entry[@"id"]]=entry;
+        }
+        NSArray *ids=[entries.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+        done([entries objectsForKeys:ids notFoundMarker:NSNull.null],message ?: @"");
+    }];
+}
++ (id)testConnection:(NSDictionary *)fields key:(NSString *)key completion:(void (^)(BOOL,NSString *))done {
+    return [self probe:fields key:key directory:nil done:^(NSArray *parts,NSString *message) {
+        done(parts.count>0 && !message.length,message ?: @"");
+    }];
+}
+
++ (NSArray<NSDictionary *> *)connections {
+    NSMutableArray *list=[NSMutableArray arrayWithObject:codexProfile()];
+    for (NSDictionary *row in self.apiProfiles) [list addObject:connection(row[@"id"])];
+    return list.copy;
+}
++ (NSArray<NSString *> *)currentEfforts {
+    NSDictionary *row=connection(self.selectedProfile);
+    return effortsFor(row,row[@"model"]);
+}
++ (NSString *)collaborationIdentity {
+    return [NSString stringWithFormat:@"%@-%lu",self.profileIdentity,(unsigned long)EEConfigurationVersion];
+}
++ (BOOL)businessEnabled {
+    NSDictionary *row=connection(self.selectedProfile);
+    return [row[@"provider"] isEqual:@"aioa"] && [row[@"businessConsent"] isEqual:@YES] &&
+        ([row[@"connectors"] count] || [row[@"expert"] length]);
+}
++ (NSDictionary *)roleSettings {
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    [activeRoles() enumerateKeysAndObjectsUsingBlock:^(NSString *key,NSDictionary *role,BOOL *stop) {
+        NSMutableDictionary *visible=dictionary(role).mutableCopy;
+        if (!authorizedConnection(visible)) { visible[@"consent"]=@NO; visible[@"stale"]=@YES; }
+        result[key]=visible.copy;
+    }];
+    return result.copy;
+}
++ (NSString *)roleLabel:(NSString *)role {
+    NSDictionary *grant=activeRoles()[role];
+    if (!grant) return @"";
+    NSDictionary *row=authorizedConnection(grant);
+    if (!row) return @"原连接已失效，请重新授权";
+    NSString *model=boundModel(row,grant);
+    return model.length ? [NSString stringWithFormat:@"%@ · %@",row[@"name"],model] : row[@"name"];
+}
++ (BOOL)saveRoles:(NSDictionary *)roles error:(NSError **)error {
+    if (!connection(self.selectedProfile)) return optionError(error,@"请先选择可用的主模型。");
+    NSMutableDictionary *verified=[NSMutableDictionary dictionary];
+    for (NSString *key in roles) {
+        NSDictionary *item=dictionary(roles[key]);
+        NSDictionary *row=connection(stringValue(item[@"id"]));
+        if (![@[@"vision",@"review",@"team"] containsObject:key] || !row || ![item[@"consent"] isEqual:@YES] ||
+            (item[@"identity"] && ![item[@"identity"] isEqual:row[@"identity"]]))
+            return optionError(error,@"连接或授权已变化，请重新选择并确认共享范围。");
+        NSString *model=boundModel(row,item), *effort=stringValue(item[@"effort"]);
+        if ((!plainID(model,512) && !([row[@"id"] isEqual:@"codex"] && !model.length)) ||
+            ([key isEqual:@"vision"] && textOnly(row,model)))
+            return optionError(error,@"模型名称无效或所选识图模型仅支持文字。");
+        NSArray *levels=effortsFor(row,model);
+        if (effort.length && (![EEProvider validatedEfforts:@[effort]] || (levels && ![levels containsObject:effort])))
+            return optionError(error,@"请为协作模型重新选择思考档位。");
+        verified[key]=@{@"id":row[@"id"],@"identity":row[@"identity"],@"model":model,
+                        @"effort":effort,@"consent":@YES,
+                        @"includeImageDraft":@([key isEqual:@"review"] && [item[@"includeImageDraft"] isEqual:@YES])};
+    }
+    NSMutableDictionary *all=dictionary(setting(EERolesKey)).mutableCopy;
+    all[self.profileIdentity]=verified.count ? verified.copy : nil;
+    put(EERolesKey,all.copy);
+    changed();
+    return YES;
+}
++ (BOOL)saveConnection:(NSDictionary *)fields key:(NSString *)key error:(NSError **)error {
+    NSString *uid=stringValue(fields[@"id"]), *provider=providerID(fields);
+    NSString *endpoint=trim(stringValue(fields[@"endpoint"])), *model=trim(stringValue(fields[@"model"]));
+    NSDictionary *old=uid.length ? connection(uid) : nil;
+    if (!validService(provider,endpoint)) return optionError(error,@"请核对服务类型和完整的 HTTPS 接口地址。");
+    if (uid.length && !old) return optionError(error,@"连接已删除，请重新选择。");
+    if (fields[@"identity"] && ![fields[@"identity"] isEqual:old[@"identity"]])
+        return optionError(error,@"正在编辑的连接已变化，请重新打开。");
+    NSDictionary *metadata=publicOptions(fields,error);
+    if (!metadata) return optionError(error,@"模型能力、目录或档位不符合要求。");
+    if ([provider isEqual:@"codex"]) {
+        if (![uid isEqual:@"codex"] || (model.length && !plainID(model,256)) || key.length)
+            return optionError(error,@"请检查 Codex 模型 ID，无需填写密钥。");
+        NSMutableDictionary *saved=metadata.mutableCopy;
+        saved[@"id"]=@"codex"; saved[@"name"]=@"Codex"; saved[@"endpoint"]=@"";
+        saved[@"model"]=model;
+        BOOL different=![old[@"model"] isEqual:model];
+        saved[@"identity"]=different ? NSUUID.UUID.UUIDString : old[@"identity"];
+        if (different) forgetOwner(profileToken(old));
+        put(EECodexKey,saved.copy);
+        put(@"EEModel.CodexInstruction",@(level(fields[@"instruction"],4,0)));
+        put(@"EEModel.CodexChat",@(level(fields[@"chat"],4,0)));
+        [self useCodex];
+        return YES;
+    }
+    if ([uid isEqual:@"codex"]) return optionError(error,@"请新增 API 连接。");
+    if ([provider isEqual:@"aioa"] && !model.length) model=@"AIOA";
+    return [self storeConnection:uid.length ? uid : nil name:stringValue(fields[@"name"]) endpoint:endpoint
+        model:model key:key instruction:level(fields[@"instruction"],3,0) chat:level(fields[@"chat"],3,0)
+        manual:level(fields[@"manual"],3,0) metadata:metadata error:error];
 }
 
 - (void)start:(NSString *)text instructions:(NSString *)rules jpeg:(NSData *)jpeg chat:(BOOL)chat reading:(NSDictionary *)reading
@@ -1186,6 +1496,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 #endif
     NSNumber *windowLevel=chat ? self.chatThinkingOverride :
         (!reading && [rules isEqual:EERules] ? self.instructionThinkingOverride : nil);
+    NSString *purpose=self.requestPurpose, *question=self.reviewQuestion;
     [self cancel];
     if (sourceThread && (EEModel.usesAPI || !threadIdentifier(sourceThread))) { completion(@[],EEChanged); return; }
     if (!trim(text).length) { completion(@[], @"请输入要求"); return; }
@@ -1206,9 +1517,25 @@ static NSString *threadExcerpt(NSArray *turns) {
     request.reading = reading;
     [NSNotificationCenter.defaultCenter addObserver:request selector:@selector(profileChanged:)
         name:EEModelProfileChanged object:nil];
-    request.profile=EEModel.usesAPI ? profile(lastProfile()) : nil;
-    if (!request.profile) request.effort=codexEffort(text,chat,frozen.count>0,reading!=nil,windowLevel);
-    if (!reading && EEModel.deepSeekWriting &&
+    request.owner=EEModel.profileIdentity;
+    request.profile=connection(EEModel.selectedProfile);
+    if (!request.profile) { [request finish:@[] message:EEChanged]; return; }
+    request.purpose=sourceThread || reading ? nil : purpose;
+    if (!chat && !question && [rules isEqual:EERules])
+        question=stringValue(dictionary(decode([text dataUsingEncoding:NSUTF8StringEncoding]))[@"request"]);
+    request.question=question;
+    request.model=request.profile[@"model"];
+    request.endpoint=EEModel.usesAPI ? EEModel.apiEndpoint : nil;
+    NSArray *dynamic=effortsFor(request.profile,request.model);
+    if (dynamic) {
+        NSString *effort=request.profile[chat ? @"chatEffort" : @"instructionEffort"];
+        if (windowLevel) {
+            NSInteger index=windowLevel.integerValue;
+            effort=index>0 && index<=(NSInteger)dynamic.count ? dynamic[index-1] : nil;
+        }
+        if (effort.length && [dynamic containsObject:effort]) request.effort=effort;
+    } else if (!request.endpoint) request.effort=codexEffort(text,chat,frozen.count>0,reading!=nil,windowLevel);
+    if (!dynamic && !reading && EEModel.deepSeekWriting &&
         (mode>=EEWritingPro || (!frozen.count && [EEModel.apiModel isEqual:@"deepseek-v4-pro"]))) {
         NSInteger choice=level(request.profile[chat ? @"chat" : @"instruction"],3,0);
         choice=level(windowLevel,3,choice);
@@ -1221,14 +1548,10 @@ static NSString *threadExcerpt(NSArray *turns) {
     request.plain=plain && chat && !reading && !frozen.count;
     request.sourceThread=sourceThread;
 #ifdef EE_MODEL_TESTS
-    if (EETestAPI) {
+    if (EETestAPI && !request.endpoint) {
         request.endpoint = @"https://offline.example.invalid/chat/completions";
         request.model = @"offline-model";
-    }
-#else
-    if (EEModel.usesAPI) {
-        request.endpoint = EEModel.apiEndpoint;
-        request.model = EEModel.apiModel;
+        request.effort=nil;
     }
 #endif
     __weak EEModelRequest *pending = request;
@@ -1237,7 +1560,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [pending finish:@[] message:@"请求超时，请重试"];
     });
-    [request request];
+    [request beginTurn];
 }
 
 - (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
@@ -1337,6 +1660,8 @@ static NSString *threadExcerpt(NSArray *turns) {
 }
 
 - (void)cancel {
+    _requestPurpose=nil;
+    _reviewQuestion=nil;
     _instructionThinkingOverride=nil;
     _extendedPrefixOnce=NO;
     [_current cancel];

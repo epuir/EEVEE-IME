@@ -1,39 +1,58 @@
 #import "EEWork.h"
 #import "EEModel.h"
+#import "EEModelRouting.h"
 #import "EETasks.h"
 #import "EECapture.h"
 #import "EEVault.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 
-NSString *EERecipient(void) {
-    if (![EEModel usesAPI]) return @"codex";
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@[[EEModel apiEndpoint],[EEModel apiModel],
-        [EEModel profileIdentity] ?: @""] options:0 error:NULL];
+static NSString *recipientDigest(NSArray *parts) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:parts options:0 error:NULL];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
     return [[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
 }
+NSString *EERecipient(void) {
+    if (![EEModel usesAPI]) return EEModel.profileIdentity;
+    return recipientDigest(@[[EEModel apiEndpoint],[EEModel apiModel],[EEModel profileIdentity] ?: @""]);
+}
 NSString *EEProviderLabel(void) {
-    if (![EEModel usesAPI]) return @"Codex";
+    if (![EEModel usesAPI]) {
+        NSString *model=EEModel.connections.firstObject[@"model"];
+        return model.length ? [@"Codex · " stringByAppendingString:model] : @"Codex";
+    }
     return [NSString stringWithFormat:@"%@ · %@ · %@",[EEModel profileName] ?: @"API",
         [EEModel apiModel], [NSURL URLWithString:[EEModel apiEndpoint]].host ?: @"API"];
 }
 static NSString *const captureKey = @"EEWindowRecipient";
+// Keep old single-recipient grants valid only while no assistant is used.
+// Tasks, private data and memory still belong solely to EERecipient().
+static NSString *captureRecipient(void) {
+    NSDictionary *vision=EEModel.roleSettings[@"vision"];
+    if (!vision) return EERecipient();
+    if (![vision[@"consent"] boolValue] || [vision[@"stale"] boolValue]) return nil;
+    return recipientDigest(@[@"window-v2",EERecipient(),vision[@"id"],vision[@"identity"],vision[@"model"] ?: @""]);
+}
 BOOL EEAttachWindow(void) {
-    return [[NSUserDefaults.standardUserDefaults stringForKey:captureKey] isEqual:EERecipient()];
+    return [[NSUserDefaults.standardUserDefaults stringForKey:captureKey] isEqual:captureRecipient()];
 }
 void EEToggleWindow(void) {
     if (EEAttachWindow()) { [NSUserDefaults.standardUserDefaults removeObjectForKey:captureKey]; return; }
     [NSApp activateIgnoringOtherApps:YES];
-    NSString *recipient = EERecipient();
+    NSString *recipient = captureRecipient();
     NSAlert *alert = [NSAlert new];
+    if (!recipient.length) {
+        alert.messageText=@"识图助手已失效，请先在模型管理器重新授权或移除。";
+        [alert runModal]; return;
+    }
     alert.messageText = @"提交 AI 指令时附上当前应用窗口？";
     alert.informativeText = [NSString stringWithFormat:
-        @"接收服务为 %@。画面可能包含消息、账号和内部资料。查本人或指定姓名不附图，识别单聊对象仅发送窗口顶部。普通拼音不会截图。请只在允许分享的窗口中使用。", EEProviderLabel()];
+        @"普通指令涉及的模型为 %@。画面可能包含消息、账号和内部资料。查本人或指定姓名不附图，识别单聊对象只把窗口顶部发送给主模型 %@。普通拼音不会截图。请只在允许分享的窗口中使用。",
+        EERouting::destination(YES,YES), EEProviderLabel()];
     [alert addButtonWithTitle:@"取消"];
     [alert addButtonWithTitle:@"允许并检查录屏权限"];
-    if ([alert runModal] != NSAlertSecondButtonReturn || ![recipient isEqual:EERecipient()]) return;
+    if ([alert runModal] != NSAlertSecondButtonReturn || ![recipient isEqual:captureRecipient()]) return;
     [NSUserDefaults.standardUserDefaults setObject:recipient forKey:captureKey];
     if (![EECapture authorized]) [EECapture requestAccess];
 }

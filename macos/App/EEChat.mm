@@ -3,6 +3,7 @@
 #import "EEAttachments.h"
 #import "EEAddressRecent.h"
 #import "EEModel.h"
+#import "EEModelRouting.h"
 #import "EEProfiles.h"
 #import "EETasks.h"
 #import "EEWork.h"
@@ -74,18 +75,7 @@ NSRange pageRange(NSString *text, NSUInteger start) {
     return NSMakeRange(start,end-start);
 }
 
-BOOL safeHistory(NSString *s) {
-    if (!s.length || s.length>longText) return NO;
-    NSString *normalized=s.precomposedStringWithCompatibilityMapping;
-    normalized=[normalized stringByReplacingOccurrencesOfString:@"[\\p{Cf}\\p{Cc}]" withString:@""
-        options:NSRegularExpressionSearch range:NSMakeRange(0,normalized.length)];
-    return [normalized rangeOfString:
-        @"密码|验证码|动态码|口令|私钥|密钥|令牌|助记词|身份证|银行卡|password|passwd|authorization|cookie|"
-         "secret|token|bearer|credential|(?:api|private)[ _-]?key|(?:sk-|ghp_|akia)[a-z0-9_-]{8,}|[a-z0-9_+/=-]{32,}|"
-         "\\b(?:otp|pwd|pin|cvv|mfa)\\b|\\d{9,}|[●•]{2,}|/Users/|[a-z]:\\\\|[\\w.+-]+@\\S+"
-         "|(?:https?://[^\\s/]+@)|(?:https?://\\S+[?&](?:key|auth|sig|session|code)=)|-----BEGIN(?:\\s+[A-Z0-9]+)*\\s+PRIVATE\\s+KEY"
-        options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location==NSNotFound;
-}
+BOOL safeHistory(NSString *s) { return EERouting::shareable(s); }
 
 NSString *strip(NSString *s,NSString *pattern,NSString *replacement=@"") {
     return [s stringByReplacingOccurrencesOfString:pattern withString:replacement
@@ -250,25 +240,22 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(textDidChange:) name:NSTextDidChangeNotification object:_draft];
     [_draft setAccessibilityLabel:@"消息正文，支持粘贴或拖入附件"];
     _status = [NSTextField labelWithString:@""];
-    BOOL codex=!EEModel.usesAPI, effort=codex || EEModel.deepSeekWriting;
-    _status.frame = NSMakeRect(17,151,effort ? 482 : 640,20);
+    _status.frame = NSMakeRect(17,151,640,20);
     _status.font = [NSFont systemFontOfSize:12];
     _status.textColor = NSColor.secondaryLabelColor;
     _status.lineBreakMode = NSLineBreakByTruncatingTail;
     _status.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [base addSubview:_status];
-    if (effort) {
-        _thinking=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(505,148,155,27) pullsDown:NO];
-        [_thinking addItemsWithTitles:codex ?
-            @[@"推理 · 跟随配置",@"推理 · 自动",@"推理 · 低",@"推理 · 中",@"推理 · 高",@"推理 · Ultra"] :
-            @[@"Pro · 跟随配置",@"Pro · 关闭",@"Pro · 轻量",@"Pro · 深度",@"Pro · Max"]];
-        [_thinking setAccessibilityLabel:@"仅此窗口的推理强度"];
-        _thinking.toolTip=@"仅作用于本窗口后续的 Codex 或 DeepSeek Pro 请求。高强度可能增加用时与费用。";
-        _thinking.target=self;
-        _thinking.action=@selector(chooseEffort:);
-        _thinking.autoresizingMask=NSViewMinXMargin|NSViewMaxYMargin;
-        [base addSubview:_thinking];
-    }
+    _thinking=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(505,148,155,27) pullsDown:NO];
+    [_thinking setAccessibilityLabel:@"仅此窗口的推理强度"];
+    _thinking.toolTip=@"仅作用于本窗口的主模型。高强度可能增加用时与费用。";
+    _thinking.target=self;
+    _thinking.action=@selector(chooseEffort:);
+    _thinking.autoresizingMask=NSViewMinXMargin|NSViewMaxYMargin;
+    [base addSubview:_thinking];
+    [self refreshEfforts];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modelChanged:)
+        name:EEModelProfileChanged object:nil];
     _strip=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,176,646,78)];
     _strip.autoresizingMask=NSViewWidthSizable|NSViewMaxYMargin;
     _strip.hasHorizontalScroller=YES;
@@ -346,6 +333,30 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     [_history addObject:[NSString stringWithFormat:@"用户：%@\n回答：%@",question,body]];
     [self idle];
     _status.stringValue=@"已带入原问答，未重新发送。此窗口不读取或写入跨应用记忆。";
+}
+- (void)refreshEfforts {
+    NSString *previous=_thinking.indexOfSelectedItem>0 ? _thinking.titleOfSelectedItem : nil;
+    NSArray<NSString *> *levels=EERouting::levels();
+    if (!levels.count && EEModel.deepSeekWriting) levels=@[@"不思考",@"轻量",@"深度",@"Max"];
+    [_thinking removeAllItems];
+    [_thinking addItemWithTitle:@"推理 · 跟随配置"];
+    for (NSString *level in levels) [_thinking addItemWithTitle:[@"推理 · " stringByAppendingString:level]];
+    NSInteger index=previous ? [_thinking indexOfItemWithTitle:previous] : 0;
+    [_thinking selectItemAtIndex:MAX(index,0)];
+    _model.chatThinkingOverride=index>0 ? @(index-1) : nil;
+    _thinking.hidden=!levels.count;
+    NSRect frame=_status.frame;
+    frame.size.width=NSWidth(self.window.contentView.bounds)-(levels.count ? 192 : 34);
+    _status.frame=frame;
+}
+- (void)modelChanged:(NSNotification *)note {
+    if ([_recipient isEqual:EERecipient()]) {
+        [self refreshEfforts];
+        if (_send.enabled) [self refreshMaterials];
+    } else {
+        _status.stringValue=@"模型已更换，请从菜单新建独立聊天。";
+    }
+    [self updateActions];
 }
 - (void)chooseEffort:(NSPopUpButton *)sender {
     if (!_send.enabled || sender!=_thinking || ![_recipient isEqual:EERecipient()]) return;
@@ -607,11 +618,16 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     } else [bar setFrameSize:NSMakeSize(x,60)];
     _strip.documentView=bar;
     if (_send.enabled) {
-        if (count && EEModel.deepSeekWriting)
-            _status.stringValue=@"DeepSeek 先由 Flash 识图，再由 Pro 根据摘要和本轮文字回答，可能调用两次。";
+        if (count)
+            _status.stringValue=EERouting::destination(YES,!_materials.texts.count);
         else if (!_materials.empty)
             _status.stringValue=@"附件仅用于本轮普通聊天。发送后不会自动附到追问中。";
+        else if (!_history.count && !_fromPartial && EEModel.businessEnabled)
+            _status.stringValue=@"独立文字提问可使用已授权的 AIOA 连接器和专家。追问不带入工具。";
+        else if (!_history.count && !_fromPartial && [EEModel roleLabel:@"review"].length)
+            _status.stringValue=EERouting::destination(NO,YES);
         else _status.stringValue=@"回车发送 · ⇧↩ 换行 · 追问不截图 · 普通文字无有效回答时可能重试一次";
+        _status.toolTip=_status.stringValue;
     }
 }
 - (void)preview:(NSButton *)sender {
@@ -827,6 +843,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         return;
     }
     [self stop:nil];
+    _model.requestPurpose=nil;
+    _model.reviewQuestion=nil;
     _pending=turn;
     _retryTurn=nil;
     _suggestions=nil;
@@ -844,10 +862,12 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     [self append:label text:prompt.length ? prompt : @"（仅发送本轮附件）"];
     if (![_recipient isEqual:EERecipient()]) { [self notice:changed]; return; }
     NSUInteger ticket=_serial;
+    NSString *routing=EEModel.collaborationIdentity;
     __weak EEChat *weak=self;
     BOOL (^valid)(void)=^BOOL {
         EEChat *room=weak;
         return room && ticket==room->_serial && [room->_recipient isEqual:EERecipient()] &&
+            [routing isEqual:EEModel.collaborationIdentity] &&
             (recent || ((!query || work.allowed) && (!captured || EEAttachWindow())));
     };
     if (recent) {
@@ -960,25 +980,37 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
             room->_status.stringValue=[NSString stringWithFormat:@"本轮 %lu 字 · 已调阅 %lu / 48 次，合计 %lu / 216000 字",
                 (unsigned long)total,(unsigned long)reads,(unsigned long)characters];
         };
+        if (materials.images.count)
+            EERouting::prepare(_model,prompt,materials.texts.count || turn.continuation,YES,NO);
         [materials chat:prompt instructions:rules model:_model valid:canAnswer completion:done];
+        // Invalid attachments can fail locally before the model consumes the flag.
+        _model.requestPurpose=nil;
+        _model.reviewQuestion=nil;
         return;
     }
     NSString *input=prompt;
     if (!standalone && !memory.length && _history.count) input=[NSString stringWithFormat:@"%@\n用户：%@",[_history componentsJoinedByString:@"\n"],prompt];
     NSString *payload=EEWithMemory(input,memory);
     if ((standalone && !turn.continuation) || memory.length) {
+        if (jpeg && !memory.length)
+            EERouting::prepare(_model,prompt,NO,YES,captured);
         [_model chat:payload instructions:rules jpeg:jpeg valid:canAnswer completion:done];
         return;
     }
     // A second try is only for malformed or empty plain-text presentation.
     // Reuse the original snapshot. Never re-enter routing or read a source again.
+    BOOL independent=!turn.continuation && !_continued && !_history.count && [payload isEqual:prompt] && safeHistory(prompt);
+    BOOL business=independent && turn && [source isEqual:@"eevee.chat"] && EEModel.businessEnabled;
+    if (business) _model.requestPurpose=@"business";
+    else if (independent) EERouting::prepare(_model,prompt,NO,NO,NO);
+    if (business) _status.stringValue=@"正在使用已授权的 AIOA 连接器或专家…";
     [_model plainChat:payload instructions:rules valid:canAnswer completion:^(NSString *reply,NSString *message) {
         EEChat *room=weak;
         if (!room || room->_serial!=ticket) return;
         if (!canAnswer()) { [room notice:changed]; return; }
         BOOL retryable=NO;
         BOOL emptyResponse=!message.length || [message isEqual:@"没有收到文字回答，请重试"];
-        if (!turn.continuation && emptyResponse && !cleanReply(reply,prompt,&retryable).length && retryable &&
+        if (!business && !turn.continuation && emptyResponse && !cleanReply(reply,prompt,&retryable).length && retryable &&
             access==EEAccessRevision() && canAnswer()) {
             room->_status.stringValue=@"没有收到有效正文，正在重试一次…";
             NSString *repair=[rules stringByAppendingString:

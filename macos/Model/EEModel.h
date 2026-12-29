@@ -9,6 +9,22 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// One active request per input controller. Call on the main thread only.
 /// A new request supersedes the old one. Cancelled requests never call back.
 @interface EEModel : NSObject
+/// The caller explicitly marks an eligible turn. A missing purpose keeps
+/// tools, private material and model-to-model calls on the original connection.
+@property(nullable,copy) NSString *requestPurpose;
+@property(nullable,copy) NSString *reviewQuestion;
++ (NSArray<NSDictionary *> *)connections;
++ (BOOL)saveConnection:(NSDictionary *)fields key:(NSString *)key error:(NSError **)error;
++ (id)fetchCatalog:(NSDictionary *)fields key:(NSString *)key
+        completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *message))done;
++ (id)testConnection:(NSDictionary *)fields key:(NSString *)key
+          completion:(void (^)(BOOL ok, NSString *message))done;
++ (NSDictionary *)roleSettings;
++ (BOOL)saveRoles:(NSDictionary *)roles error:(NSError **)error;
++ (nullable NSArray<NSString *> *)currentEfforts;
++ (NSString *)roleLabel:(NSString *)role;
++ (NSString *)collaborationIdentity;
++ (BOOL)businessEnabled;
 /// Window-local override for chats only. nil follows the profile. Codex
 /// supports 0…4, DeepSeek Pro 0…3. Other providers keep their native settings.
 @property(nullable,copy) NSNumber *chatThinkingOverride;
@@ -88,6 +104,7 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 + (void)useCodex;       // Preserve the API configuration.
 + (BOOL)forgetAPIKey;   // Remove the API configuration and switch to Codex.
 #ifdef EE_MODEL_TESTS
++ (void)testStatus:(NSInteger)status;
 + (void)testAPI:(NSData * (^ _Nullable)(NSURLRequest *request))responder;
 #endif
 @end

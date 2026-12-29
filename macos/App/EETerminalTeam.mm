@@ -18,6 +18,13 @@ NSString *const reviewRules = @"审查全部模块的衔接、错误处理和目
     @"{\"approved\":true}，否则返回 {\"fixes\":[{\"id\":1,\"reason\":\"具体最小修正\"}]}。每个出错模块只报一次。";
 enum class Phase { Plan, Sync, Build, Review };
 
+// The main model owns the plan. Both the initial handoff and any repairs
+// use the same developer, and a team review is never an optional text review.
+NSString *purpose(Phase phase) {
+    if (phase==Phase::Plan) return nil;
+    return phase==Phase::Review ? @"teamReview" : @"team";
+}
+
 BOOL plain(id value, NSUInteger max) {
     return [value isKindOfClass:NSString.class] && [value length] && [value length]<=max &&
         [value rangeOfString:@"[\\p{C}]|\x60\x60\x60|~~~" options:NSRegularExpressionSearch].location==NSNotFound &&
@@ -86,13 +93,13 @@ NSString *stage(Phase phase) {
 }
 
 @implementation EETerminalTeam {
-    NSString *_request, *_service;
+    NSString *_request, *_service, *_routing;
     NSArray *_steps;
     NSMutableDictionary *_notes, *_sources;
     NSDictionary *_corrections;
     NSMutableArray<EEModel *> *_agents;
     BOOL (^_valid)(void);
-    BOOL (^_approve)(NSString *,NSString *,NSString *,NSUInteger);
+    BOOL (^_approve)(NSString *,NSString *,NSString *,NSString *,NSUInteger);
     void (^_progress)(NSString *);
     void (^_finish)(NSString *,NSString *);
     BOOL _reworked;
@@ -102,7 +109,7 @@ NSString *stage(Phase phase) {
 }
 - (BOOL)current {
     if (EEVaultOffline()) return _fixture && _valid && _valid();
-    return _valid && _valid() && [_service isEqual:EERecipient()] &&
+    return _valid && _valid() && [_service isEqual:EERecipient()] && [_routing isEqual:EEModel.collaborationIdentity] &&
         (![EEModel usesAPI] || EEContextEnabled());
 }
 - (void)cancel {
@@ -117,6 +124,7 @@ NSString *stage(Phase phase) {
     _notes = nil;
     _sources = nil;
     _request = nil;
+    _routing = nil;
     _corrections = nil;
 }
 - (void)complete:(NSString *)script status:(NSString *)message {
@@ -126,11 +134,12 @@ NSString *stage(Phase phase) {
     if (finish) finish(script,message);
 }
 - (void)start:(NSString *)prompt valid:(BOOL (^)(void))valid
-      approve:(BOOL (^)(NSString *,NSString *,NSString *,NSUInteger))approve
+      approve:(BOOL (^)(NSString *,NSString *,NSString *,NSString *,NSUInteger))approve
      progress:(void (^)(NSString *))progress finish:(void (^)(NSString *,NSString *))finish {
     [self cancel];
     _valid = [valid copy]; _approve = [approve copy]; _progress = [progress copy]; _finish = [finish copy];
     _service = EEVaultOffline() ? @"offline" : EERecipient();
+    _routing = EEVaultOffline() ? nil : EEModel.collaborationIdentity.copy;
     _request = [prompt copy];
     _start = NSProcessInfo.processInfo.systemUptime;
     _notes = [NSMutableDictionary dictionary];
@@ -165,7 +174,16 @@ NSString *stage(Phase phase) {
         if (!prompt.length || prompt.length>90000) { [self complete:nil status:@"协作内容过长。请缩短脚本或需求。"]; return; }
         [payloads addObject:prompt];
     }
-    if (!_approve(label,rules,[payloads componentsJoinedByString:@"\n\n──────── 下一次请求 ────────\n\n"],slots.count) ||
+    NSString *role=phase==Phase::Plan ? nil : (phase==Phase::Review ? @"review" : @"team");
+    NSString *destination=EEVaultOffline() ? @"offline" : EEProviderLabel();
+    NSDictionary *grant=(!EEVaultOffline() && role) ? EEModel.roleSettings[role] : nil;
+    if (grant) {
+        destination=[EEModel roleLabel:role];
+        if (![grant[@"consent"] isEqual:@YES] || [grant[@"stale"] boolValue] || !destination.length) {
+            [self complete:nil status:@"协作角色已失效，请在模型管理器中重新授权。"]; return;
+        }
+    }
+    if (!_approve(label,destination,rules,[payloads componentsJoinedByString:@"\n\n──────── 下一次请求 ────────\n\n"],slots.count) ||
         ![self current]) { [self complete:nil status:@"本阶段未发送，未保留未完成的脚本。"]; return; }
     _agents = [NSMutableArray array];
     NSUInteger ticket = ++_serial;
@@ -178,10 +196,10 @@ NSString *stage(Phase phase) {
         if (![self current]) { [self complete:nil status:@"授权或窗口发生变化，已停止。"]; return; }
         NSNumber *slot = slots[i];
         void (^received)(NSString *,NSString *) = ^(NSString *answer, NSString *error) {
-            (void)error;
             EETerminalTeam *owner = weak;
             if (!owner || owner->_serial!=ticket) return;
             if (![owner current]) { [owner complete:nil status:@"授权或服务变化，已停止协作。"]; return; }
+            if (error.length) { [owner complete:nil status:error]; return; }
             ++completed;
             owner->_progress([NSString stringWithFormat:@"%@ · %lu / %lu · %.0f 秒",stage(phase),(unsigned long)completed,
                 (unsigned long)slots.count,NSProcessInfo.processInfo.systemUptime-owner->_start]);
@@ -228,6 +246,7 @@ NSString *stage(Phase phase) {
         } else {
             EEModel *agent = [EEModel new];
             [_agents addObject:agent];
+            agent.requestPurpose=purpose(phase);
             [agent chat:payloads[i] instructions:rules jpeg:nil valid:^BOOL{
                 EETerminalTeam *owner = weak;
                 return owner && owner->_serial==ticket && [owner current];
@@ -237,6 +256,8 @@ NSString *stage(Phase phase) {
 }
 + (BOOL)test {
     if (!EEVaultOffline()) return NO;
+    if (purpose(Phase::Plan) || ![purpose(Phase::Sync) isEqual:@"team"] ||
+        ![purpose(Phase::Build) isEqual:@"team"] || ![purpose(Phase::Review) isEqual:@"teamReview"]) return NO;
     NSArray *plan = @[@{@"task":@"准备",@"contract":@"无输入"},@{@"task":@"展示",@"contract":@"无参数"}];
     NSString *script = merge(@[@"printf '准备' ",@"printf '完成'"]);
     EETerminalTeam *team = [EETerminalTeam new];
@@ -251,14 +272,14 @@ NSString *stage(Phase phase) {
         if (slot.integerValue==1) return ++first==1 ? @"# 空模块" : @"printf '第一步'";
         return ++second==1 ? @"printf '初版'" : @"printf '修订完成'";
     };
-    [team start:@"测试" valid:^BOOL{ return YES; } approve:^BOOL(NSString *stageName,NSString *rules,NSString *payload,NSUInteger n){
+    [team start:@"测试" valid:^BOOL{ return YES; } approve:^BOOL(NSString *stageName,NSString *recipient,NSString *rules,NSString *payload,NSUInteger n){
         ++approvals;
-        return stageName.length && rules.length && payload.length && n>=1 && n<=2;
+        return [recipient isEqual:@"offline"] && stageName.length && rules.length && payload.length && n>=1 && n<=2;
     } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
     if (!result || ![result containsString:@"修订完成"] || [result containsString:@"初版"] ||
         first!=2 || second!=2 || reviews!=2 || calls!=9 || approvals!=7) return NO;
-    [team start:@"不授权" valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *rules,NSString *body,NSUInteger count){
-            (void)label; (void)rules; (void)body; (void)count; return NO;
+    [team start:@"不授权" valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *recipient,NSString *rules,NSString *body,NSUInteger count){
+            (void)label; (void)recipient; (void)rules; (void)body; (void)count; return NO;
         } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
     return calls==9 && !result && [steps(json(@{@"steps":plan})) isEqual:plan] && !steps(json(@{@"steps":@[plan[0]]})) &&
         [ordered(@{@2:@"乙",@1:@"甲"},2) isEqual:@[@"甲",@"乙"]] && !ordered(@{@1:@"缺失"},2) &&
