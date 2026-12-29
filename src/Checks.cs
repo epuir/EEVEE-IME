@@ -253,6 +253,8 @@ namespace EeveeIme{
       Assert(text==expected,input+" = "+text+" (expected "+expected+")");
     }
     public static int Run(Application app){
+      // On UTF-8 consoles .NET Framework can prefix redirected Git input with a BOM.
+      if(Console.InputEncoding.CodePage==65001)Console.InputEncoding=new System.Text.UTF8Encoding(false);
       Console.OutputEncoding=new System.Text.UTF8Encoding(false);
       app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
       if(Environment.GetEnvironmentVariable("EEVEE_UI")=="chat-recovery-live"&&
