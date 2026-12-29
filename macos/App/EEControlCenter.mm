@@ -167,7 +167,7 @@ NSStatusItem *status;
     _index = index;
     for (NSButton *b in _navigation) b.state = b.tag==index ? NSControlStateValueOn : NSControlStateValueOff;
     _heading.stringValue = titles()[index];
-    _subtitle.stringValue = @[@"输入与服务概览", @"在面板中选词，确认后复制到其他应用",
+    _subtitle.stringValue = @[@"输入与服务概览", @"可复制输出，快捷键打开时可确认回填到原输入框",
         @"仅显示仍然打开的会话，关闭窗口后丢弃内容", @"只读查询 · 手动查询仅在本机显示",
         @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"⌃G 文字补全 · ⌃⇧G 预览窗口，确认后再发送",
         @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",

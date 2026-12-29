@@ -9,3 +9,10 @@
 - (BOOL)valid;
 + (BOOL)test;
 @end
+
+// Used only after requesting a one-time capture from the input menu.
+@interface EEAddressDocument : NSObject
++ (instancetype)front:(pid_t)pid;
+- (BOOL)valid;
+- (NSDictionary *)read:(BOOL (^)(NSString *url))allow;
+@end

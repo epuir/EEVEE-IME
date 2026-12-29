@@ -11,5 +11,7 @@ NSString *html(NSDictionary *item);
 // individual pages where fetching or extraction failed.
 NSData *pdf(NSDictionary *item, NSArray<NSString *> *excerpts);
 BOOL openContent(NSDictionary *item);
+NSArray<NSString *> *importSources(void);
+BOOL testImport(void);
 BOOL testDocument(void);
 }

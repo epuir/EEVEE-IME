@@ -51,10 +51,17 @@ NSInteger EESkinIndex(void) {
     return value >= 0 && value < (NSInteger)EESkins().count ? value : 0;
 }
 
-@interface EECard : NSView
+@interface EECard : NSView <NSDraggingDestination>
+@property (copy) BOOL (^drop)(NSPasteboard *);
 @end
 @implementation EECard
 - (BOOL)isFlipped { return YES; }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return self.drop && (sender.draggingSourceOperationMask & NSDragOperationCopy) ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    return self.drop && self.drop(sender.draggingPasteboard);
+}
 @end
 
 @interface EEQuietPanel : NSPanel
@@ -103,10 +110,24 @@ NSInteger EESkinIndex(void) {
     NSPanel *_panel;
 }
 
-- (void)hide { [_panel orderOut:nil]; }
+- (void)hide {
+    [_panel orderOut:nil];
+    _panel.contentView = nil;
+    self.images = nil;
+    self.documents = nil;
+    self.canAttach = NO;
+}
 - (void)dealloc { [_panel orderOut:nil]; }
 - (void)clicked:(NSButton *)sender {
-    if (sender.tag == -4) self.togglePin();
+    if (sender.window!=_panel || !_panel.visible) return;
+    if (sender.tag == -5) {
+        if (self.canAttach && self.attach) self.attach(NSPasteboard.generalPasteboard);
+    }
+    else if (sender.tag <= -100) {
+        if (self.canAttach && self.removeAttachment)
+            self.removeAttachment(sender.tag > -200,(NSUInteger)((sender.tag > -200 ? -100 : -200)-sender.tag));
+    }
+    else if (sender.tag == -4) self.togglePin();
     else if (sender.tag <= -6) self.chooseSuggestion((NSUInteger)(-6-sender.tag));
     else if (sender.tag == -3) self.dismiss();
     else if (sender.tag < 0) self.page(sender.tag == -1 ? -1 : 1);
@@ -149,10 +170,12 @@ NSInteger EESkinIndex(void) {
     NSUInteger count = MIN(EEPageSize, items.count - start);
     NSUInteger pages = (items.count + EEPageSize - 1) / EEPageSize;
     NSUInteger extra = self.suggestions.count;
-    CGFloat width = (preview || extra) ? 424 : 356;
+    BOOL attachments = self.canAttach && (self.images.count || self.documents.count);
+    CGFloat width = (preview || extra || self.canAttach) ? 424 : 356;
     BOOL expanded = preview && items.count && (items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
-    CGFloat height = 50 + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
+    CGFloat top = 50 + (attachments ? 51 : 0);
+    CGFloat height = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
     EECard *root = [[EECard alloc] initWithFrame:NSMakeRect(0,0,width,height)];
     tint(root, p.paper, 13);
@@ -163,9 +186,42 @@ NSInteger EESkinIndex(void) {
     portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
     [root addSubview:portrait];
     BOOL pin = preview && self.togglePin && items.count;
-    CGFloat titleWidth = width - (pin ? 151 : 90);
+    CGFloat titleWidth = width - ((pin || self.canAttach) ? 151 : 90);
     label(root, NSMakeRect(53,5,titleWidth,16), title, p.accent, 11, NSFontWeightSemibold);
     NSTextField *line = label(root, NSMakeRect(53,21,titleWidth,24), draft, p.ink, 15, NSFontWeightMedium);
+    if (self.canAttach) {
+        root.drop = self.attach;
+        [root registerForDraggedTypes:@[NSPasteboardTypeFileURL,NSPasteboardTypePNG,NSPasteboardTypeTIFF,@"public.jpeg"]];
+        label(root,NSMakeRect(width-103,14,68,22),@"粘附件",p.accent,12,NSFontWeightSemibold).alignment = NSTextAlignmentCenter;
+        [self addButton:root frame:NSMakeRect(width-103,6,68,34) tag:-5 label:@"将剪贴板图片、文件或文字用作附件"];
+        CGFloat x=12;
+        for (NSUInteger i=0;i<self.images.count;++i) {
+            NSImageView *image=[[NSImageView alloc] initWithFrame:NSMakeRect(x,50,45,42)];
+            image.image=[[NSImage alloc] initWithData:self.images[i]];
+            image.imageScaling=NSImageScaleProportionallyUpOrDown;
+            [root addSubview:image];
+            label(root,NSMakeRect(x+46,59,16,20),@"×",p.accent,14);
+            [self addButton:root frame:NSMakeRect(x+42,50,22,42) tag:-100-(NSInteger)i
+                label:[NSString stringWithFormat:@"移除第 %lu 张图片",(unsigned long)i+1]];
+            x+=65;
+        }
+        if (self.documents.count) {
+            NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(x,49,width-x-12,45)];
+            scroll.hasVerticalScroller=YES;
+            scroll.drawsBackground=NO;
+            CGFloat w=NSWidth(scroll.bounds)-14;
+            EECard *list=[[EECard alloc] initWithFrame:NSMakeRect(0,0,w,self.documents.count*23)];
+            for (NSUInteger i=0;i<self.documents.count;++i) {
+                NSString *name=self.documents[i];
+                label(list,NSMakeRect(0,23*i+2,w-24,19),name,p.ink,11).toolTip=name;
+                label(list,NSMakeRect(w-19,23*i,18,21),@"×",p.accent,14);
+                [self addButton:list frame:NSMakeRect(w-24,23*i,23,23) tag:-200-(NSInteger)i
+                    label:[@"移除 " stringByAppendingString:name]];
+            }
+            scroll.documentView=list;
+            [root addSubview:scroll];
+        }
+    }
     if (pin) {
         NSString *name = self.pinned ? @"取消固定" : @"固定";
         label(root, NSMakeRect(width-98,14,62,22),name,p.accent,12,NSFontWeightSemibold).alignment = NSTextAlignmentCenter;
@@ -175,7 +231,7 @@ NSInteger EESkinIndex(void) {
     label(root, NSMakeRect(width-28,12,22,24), @"×", p.accent, 18);
     [self addButton:root frame:NSMakeRect(width-36,6,30,34) tag:-3 label:@"取消"];
     for (NSUInteger i=0; i<count; i++) {
-        CGFloat y = 50 + i * 32;
+        CGFloat y = top + i * 32;
         BOOL current = start + i == selected;
         NSRect row = NSMakeRect(8,y,width-16,30);
         NSView *bg = [[NSView alloc] initWithFrame:row];
@@ -211,7 +267,7 @@ NSInteger EESkinIndex(void) {
         }
     }
     for (NSUInteger i=0; i<extra; ++i) {
-        CGFloat y = 50 + (count+i) * 32;
+        CGFloat y = top + (count+i) * 32;
         NSRect row = NSMakeRect(8,y,width-16,30);
         NSString *key = i ? @"7" : @"6";
         label(root, NSMakeRect(17,y+6,19,20), key, p.accent, 13, NSFontWeightSemibold);

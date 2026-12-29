@@ -5,6 +5,8 @@
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
 #import "EEAddress.h"
+#import "EEAddressRecent.h"
+#import "EEAttachments.h"
 #import "EEShortcuts.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
@@ -65,6 +67,13 @@
 @property(nonatomic, copy) BOOL (^valid)(void);
 @end
 @implementation EETestModel
+- (void)answer:(NSString *)prompt application:(NSString *)app images:(NSArray<NSData *> *)images
+          valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
+    self.request = prompt;
+    self.local = images;
+    self.valid = valid;
+    self.reply = completion;
+}
 - (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
                    valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
     self.completions++;
@@ -178,6 +187,34 @@ static NSInteger writingTools(void) {
     panel.choose(1);
     VERIFY(!panel.pinned && field.writes==4);
     [c finish:NO];
+    return 0;
+}
+static NSInteger commandMaterials(void) {
+    EETestClient *field=[EETestClient new];
+    EETestModel *model=[EETestModel new];
+    EECandidates *panel=[EECandidates new];
+    EEComposer *c=[[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    NSPasteboard *board=[NSPasteboard pasteboardWithUniqueName];
+    @try {
+        VERIFY([board setString:@"离线附件内容" forType:NSPasteboardTypeString]);
+        VERIFY(typeKeys(c,@"<X") && panel.canAttach);
+        VERIFY(panel.attach(board) && panel.documents.count==1 && !model.request);
+        panel.removeAttachment(NO,0);
+        VERIFY(!panel.documents.count && panel.attach(board) && key(c,@">"));
+        VERIFY([model.request containsString:@"离线附件内容"] && !model.local.count && model.valid() && !field.reads);
+        VERIFY(key(c,@"",kVK_Escape) && !model.valid() && panel.documents.count==1);
+        model.reply(@[@"过期结果"],@"");
+        VERIFY(key(c,@">") && model.valid() && !field.writes);
+        model.reply(@[@"新结果"],@"");
+        VERIFY(!field.writes && key(c,@" ",kVK_Space) && [field.inserted isEqual:@"新结果"]);
+        field.blocked=YES;
+        VERIFY(typeKeys(c,@"<") && !panel.canAttach && !panel.attach(board));
+        [c finish:NO];
+        field.blocked=NO;
+        model.request=nil;
+        VERIFY(typeKeys(c,@"<给我刚才网页的链接>") && !model.request && !panel.documents.count);
+        [c finish:NO];
+    } @finally { [board releaseGlobally]; }
     return 0;
 }
 static NSInteger predictions(void) {
@@ -305,6 +342,8 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestProjects());
     VERIFY(EETestSites());
     VERIFY(EETestAddress());
+    VERIFY(EETestRecentPages());
+    VERIFY(EETestAttachments());
     puts("Address field routing and offline website candidate verification passed.");
     puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
@@ -323,6 +362,7 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestCenter());
     VERIFY(visionButtons()==0);
     VERIFY(writingTools()==0);
+    VERIFY(commandMaterials()==0);
     puts("Website documents, locked initials and repeated insertion passed.");
     puts("Control center navigation, input pad and native page layout passed.");
     EETestClient *field = [EETestClient new];

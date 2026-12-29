@@ -1,4 +1,5 @@
 #import "../App/EEChat.h"
+#import "../App/EEAttachments.h"
 #import "../Model/EEModel.h"
 #import "../App/EEWork.h"
 #import "../App/EETasks.h"
@@ -8,6 +9,7 @@
 #import "../App/EEEffects.h"
 #import <stdio.h>
 #import <stdlib.h>
+#import <string.h>
 
 #define CHECK(...) do { if (!(__VA_ARGS__)) { \
     fprintf(stderr, "Chat check failed at line %d\n", __LINE__); exit(1); \
@@ -21,6 +23,10 @@
 - (void)clear:(id)sender;
 - (void)stop:(id)sender;
 - (void)send:(id)sender;
+- (void)reuse:(id)sender;
+- (void)retry:(id)sender;
+- (void)pin:(id)sender;
+- (BOOL)importPasteboard:(NSPasteboard *)board;
 @end
 // These tests never launch the control center or a command.
 void EEOpenTerminal(NSString *request) { CHECK(false); }
@@ -34,6 +40,7 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 @property NSUInteger calls, stopped;
 @property(copy) NSString *prompt, *rules;
 @property(copy) NSData *image;
+@property(copy) NSArray<NSData *> *images;
 @property(copy) BOOL (^valid)(void);
 @property(copy) void (^pending)(NSString *, NSString *);
 - (void)reply:(NSString *)answer;
@@ -47,8 +54,14 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
     self.prompt = prompt;
     self.rules = instructions;
     self.image = jpeg;
+    self.images = jpeg ? @[jpeg] : @[];
     self.valid = valid;
     self.pending = completion;
+}
+- (void)chat:(NSString *)prompt instructions:(NSString *)instructions images:(NSArray<NSData *> *)images
+       valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
+    [self chat:prompt instructions:instructions jpeg:images.firstObject valid:valid completion:completion];
+    self.images=images;
 }
 - (void)reply:(NSString *)answer {
     CHECK(_pending && _valid());
@@ -215,6 +228,105 @@ static void excludes(EEChatModelFixture *model, NSArray<NSString *> *values) {
         CHECK(![model.prompt containsString:value] && ![model.rules containsString:value]);
 }
 
+// This fixture never reads the general pasteboard or files on disk.
+@interface EEChatBoard : NSObject
+@property(copy) NSString *text;
+@end
+@implementation EEChatBoard
+- (NSString *)availableTypeFromArray:(NSArray *)types { return NSPasteboardTypeString; }
+- (NSString *)stringForType:(NSString *)type { return self.text; }
+@end
+
+static void checkChatMaterials() {
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEChat *room=[[EEChat alloc] initWithModel:model];
+    NSTextView *draft=[room valueForKey:@"draft"], *log=[room valueForKey:@"logView"];
+    NSButton *pin=[room valueForKey:@"pin"], *reuse=[room valueForKey:@"reuse"], *retry=[room valueForKey:@"retry"];
+    auto files=^EEAttachments *{ return [room valueForKey:@"materials"]; };
+    pin.state=NSControlStateValueOn; [room pin:pin];
+    CHECK(room.window.level==NSFloatingWindowLevel);
+    pin.state=NSControlStateValueOff; [room pin:pin];
+    CHECK(room.window.level==NSNormalWindowLevel);
+    draft.string=@"first-question";
+    [room send:nil];
+    [model reply:@"first-answer"];
+
+    EEChatBoard *board=[EEChatBoard new];
+    board.text=[@"code-start" stringByPaddingToLength:12100 withString:@"a" startingAtIndex:0];
+    CHECK([room importPasteboard:(NSPasteboard *)board] && !draft.string.length && files().length==12100);
+    CHECK(![files() replaceText:0 text:@"code-only-here"]);
+    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:8 pixelsHigh:8
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:32 bitsPerPixel:32];
+    CHECK(rep);
+    memset(rep.bitmapData,0xff,256);
+    NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    CHECK(![files() addJPEG:png] && ![files() addJPEG:png]);
+    for (NSString *restricted in @[@"查一下我的需求",@"查项目 样例",@"终端任务 统计",@"我想要屏幕下雪",@"总结刚才的网页"]) {
+        draft.string=restricted;
+        [room send:nil];
+        CHECK(!model.pending && [draft.string isEqual:restricted] && files().images.count==2);
+    }
+    draft.string=@"分析本轮材料";
+    [room send:nil];
+    CHECK(model.images.count==2 && [model.prompt containsString:@"code-only-here"] && files().empty);
+    excludes(model,@[@"first-answer",@"first-question"]);
+    auto late=model.pending;
+    [room stop:nil];
+    CHECK(retry.enabled && [draft.string isEqual:@"分析本轮材料"] && files().images.count==2 && files().texts.count==1);
+    [room retry:nil];
+    late(@"obsolete-reply",@"");
+    CHECK(![log.string containsString:@"obsolete-reply"] && model.images.count==2 && model.pending);
+    [model reply:@""];
+    CHECK(retry.enabled && files().images.count==2 && [draft.string isEqual:@"分析本轮材料"]);
+    [room retry:nil];
+    [model reply:@"manual-image-result"];
+    CHECK(reuse.enabled && files().empty && !retry.enabled);
+    [room reuse:nil];
+    CHECK(files().images.count==2 && files().texts.count==0 && !model.pending);
+    [room send:nil]; // Picture-only message.
+    CHECK(model.pending && model.images.count==2 && model.prompt.length);
+    [model reply:@"pictures-only-result"];
+    draft.string=@"plain-follow-up";
+    [room send:nil];
+    CHECK(!model.images.count && [model.prompt containsString:@"first-answer"]);
+    excludes(model,@[@"code-only-here",@"manual-image-result",@"pictures-only-result",@"分析本轮材料"]);
+    [model reply:@"token=synthetic-do-not-replay"];
+    draft.string=@"总结刚才的网页";
+    [room send:nil];
+    CHECK(!model.pending);
+    draft.string=@"next-turn";
+    [room send:nil];
+    excludes(model,@[@"synthetic-do-not-replay",@"总结刚才的网页"]);
+    draft.string=@"unsent-next-draft";
+    [room stop:nil];
+    CHECK([draft.string isEqual:@"unsent-next-draft"] && retry.enabled);
+    [room clear:nil];
+    CHECK(!retry.enabled && !reuse.enabled && files().empty && !log.string.length);
+
+    NSMutableString *longFile=[[@"" stringByPaddingToLength:52000 withString:@"x" startingAtIndex:0] mutableCopy];
+    [longFile insertString:@"middle-marker" atIndex:27500];
+    CHECK(![files() addText:longFile name:@"sample.txt"]);
+    draft.string=@"核对中间内容";
+    [room send:nil];
+    CHECK([model.prompt containsString:@"sample.txt"] && ![model.prompt containsString:@"middle-marker"]);
+    [model reply:@"{\"read\":2,\"start\":27000}"];
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:3];
+    while (!model.pending && end.timeIntervalSinceNow>0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
+    NSTextField *status=[room valueForKey:@"status"];
+    CHECK([status.stringValue containsString:@"已调阅 1"] && model.pending && [model.prompt containsString:@"middle-marker"]);
+    NSString *prefix=[@"" stringByPaddingToLength:11999 withString:@"文" startingAtIndex:0];
+    [model reply:[prefix stringByAppendingString:@"🙂last-page"]];
+    NSButton *pages=[room valueForKey:@"pages"];
+    CHECK(pages.enabled && ![log.string containsString:@"last-page"]);
+    draft.string=@"next-question";
+    [room send:nil];
+    excludes(model,@[@"sample.txt",@"核对中间内容",@"middle-marker",@"last-page"]);
+    [model reply:@"new-answer"];
+    [room clear:nil];
+    puts("Chat attachment boundaries, paste, retry, image reuse and stale callbacks passed.");
+}
+
 int main() {
     @autoreleasepool {
         // NSArgumentDomain is volatile and local to this test process.
@@ -226,6 +338,7 @@ int main() {
         EEStartOfflineVault();
         CHECK(EETestVault());
         checkManualWorkspace();
+        checkChatMaterials();
         CHECK(!EEAttachWindow());
         EEChatModelFixture *model = [EEChatModelFixture new];
         EEChatTasksFixture *tasks = [EEChatTasksFixture new];

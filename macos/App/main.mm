@@ -1,8 +1,10 @@
 #import "EEComposer.h"
 #import "EEAddress.h"
+#import "EEAddressRecent.h"
 #import "EEShortcuts.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
+#import "EEPad.h"
 #import "EEInputController.h"
 #import "EECandidates.h"
 #import "EEModel.h"
@@ -99,13 +101,17 @@ void EEConfigureAPI(void) {
     if ((pad || projects || terminal || sites || memory || EEShortcutMatches(EEShortcutCenter,event)) &&
         ![settings() boolForKey:@"EEDisableCenterKeys"]) {
         if (!event.isARepeat) {
+            NSRunningApplication *origin = pad ? NSWorkspace.sharedWorkspace.frontmostApplication : nil;
             [self endSession];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (projects) EEOpenProjects();
                 else if (terminal) EEOpenTerminal(nil);
                 else if (sites) EEOpenSites();
                 else if (memory) EEOpenMemory();
-                else EEOpenCenter(pad);
+                else {
+                    if (pad) EEPadBindFocusedTarget(origin);
+                    EEOpenCenter(pad);
+                }
             });
         }
         return YES;
@@ -147,6 +153,8 @@ void EEConfigureAPI(void) {
     option(menu, @"项目资料库…", @selector(projects:));
     option(menu, @"网站管理器…", @selector(sites:));
     option(menu, @"官网记忆…", @selector(officialSites:));
+    option(menu, @"记住当前网页…", @selector(rememberPage:));
+    option(menu, @"网页短期记忆…", @selector(recentPages:));
     option(menu, @"主人记忆与偏好…", @selector(companion:));
     option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
@@ -184,6 +192,8 @@ void EEConfigureAPI(void) {
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
 - (void)sites:(id)sender { [self endSession]; EEOpenSites(); }
 - (void)officialSites:(id)sender { [self endSession]; EEManageAddressMemory(); }
+- (void)rememberPage:(id)sender { [self endSession]; EERememberCurrentPage(); }
+- (void)recentPages:(id)sender { [self endSession]; EEManageRecentPages(); }
 - (void)companion:(id)sender { [self endSession]; EEManageCompanion(); }
 - (void)shortcuts:(id)sender { [self endSession]; EEOpenShortcuts(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }

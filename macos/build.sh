@@ -51,6 +51,7 @@ zip="EEVEE-$version-macOS-universal.zip"
 cp macos/install.sh macos/verify.sh "$work/dist/"
 chmod 755 "$work/dist/install.sh" "$work/dist/verify.sh"
 cp macos/README.md "$work/dist/README.md"
+cp macos/PARITY.md LICENSE.md "$work/dist/"
 ditto -c -k --norsrc "$work/dist" "$work/$zip"
 # Publish only the completed build. Do not merge old resources into a new app.
 if [[ -e "$out/EEVEE.app" || -L "$out/EEVEE.app" ]]; then

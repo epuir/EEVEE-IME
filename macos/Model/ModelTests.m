@@ -347,6 +347,48 @@ static void checkVision(EEModel *model) {
         waitFor(^BOOL{ return complete; });
         CHECK(calls == (scenario>=1 && scenario<=4 ? 2 : 1));
     }
+    for (int scenario=0; scenario<4; ++scenario) {
+        __block int calls = 0;
+        __block BOOL done = NO;
+        NSMutableArray *photos = [NSMutableArray array];
+        for (int i=0; i<(scenario==2 ? 5 : 4); ++i) [photos addObject:fixtureJPEG()];
+        [EEModel testAPI:^NSData *(NSURLRequest *request) {
+            ++calls;
+            NSDictionary *body = [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
+            id content = body[@"messages"][1][@"content"];
+            NSString *reply = @"核对结果";
+            if (calls==1) {
+                CHECK([body[@"model"] isEqual:@"deepseek-flash"] && [content count]==5);
+                CHECK(![content[0][@"text"] containsString:@"附件文本"]);
+                CHECK(![body[@"messages"][0][@"content"] containsString:@"仅给文字模型"]);
+                for (int i=1;i<=4;++i) checkImage(content[i][@"image_url"][@"url"]);
+                reply = scenario==1 ? @"无可用语境" : @"四张样例图";
+            } else {
+                CHECK([body[@"model"] isEqual:@"deepseek-v4-pro"] && [content isKindOfClass:NSString.class]);
+                CHECK([content containsString:@"附件文本"] && [content containsString:@"四张样例图"]);
+                CHECK(![content containsString:@"base64"]);
+                if (scenario==3) reply=@"{\"choices\":[\"核对结果\"]}";
+            }
+            return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":reply}}]} options:0 error:nil];
+        }];
+        if (scenario==3) {
+            [model answer:@"附件文本" application:@"离线" images:photos valid:^BOOL{ return YES; }
+                completion:^(NSArray *choices,NSString *message) {
+                    CHECK([choices.firstObject isEqual:@"核对结果"] && !message.length);
+                    done=YES;
+                }];
+        } else {
+            [model chat:@"附件文本" instructions:@"仅给文字模型" images:photos valid:^BOOL{ return YES; }
+                completion:^(NSString *reply, NSString *message) {
+                    if (scenario==0) CHECK([reply isEqual:@"核对结果"] && !message.length);
+                    else CHECK(!reply.length && message.length);
+                    done=YES;
+                }];
+        }
+        [photos removeAllObjects];
+        waitFor(^BOOL{ return done; });
+        CHECK(calls==(scenario==2 ? 0 : scenario==1 ? 1 : 2));
+    }
     [EEModel testAPI:nil];
     [prefs removeVolatileDomainForName:NSArgumentDomain];
     [prefs setVolatileDomain:saved forName:NSArgumentDomain];

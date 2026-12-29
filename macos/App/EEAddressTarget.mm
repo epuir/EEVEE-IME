@@ -146,3 +146,80 @@ BOOL EEAddressProtectsDraft(NSString *bundle) {
     // Browser commands remain local until the explicit submit and focus check.
     return [EEAddressTarget browser:bundle];
 }
+
+// The separate, opt-in recent-page feature reads only a focused, top-level
+// document. Do not traverse a tab strip, URL field, history, form or subframe.
+@implementation EEAddressDocument {
+    pid_t _pid;
+    id _app, _window, _document;
+    NSString *_url;
+}
++ (instancetype)front:(pid_t)pid {
+    if (EEVaultOffline() || pid<=0 || !AXIsProcessTrusted() || IsSecureEventInputEnabled()) return nil;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front.processIdentifier!=pid || ![EEAddressTarget browser:front.bundleIdentifier]) return nil;
+    EEAddressDocument *source = [self new];
+    source->_pid = pid;
+    source->_app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    if (!source->_app) return nil;
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)source->_app,0.1f);
+    source->_window = attribute(source->_app,@"AXFocusedWindow");
+    if (!source->_window || !ordinaryWindow(source->_window)) return nil;
+    source->_document = [source focusedDocument];
+    return source->_document ? source : nil;
+}
+- (id)focusedDocument {
+    id cursor = attribute(_app,@"AXFocusedUIElement"), found = nil;
+    for (NSUInteger i=0; cursor && i<28; i++) {
+        if (equalElement(cursor,_window)) return found;
+        NSString *role = stringAttr(cursor,@"AXRole");
+        if (!role.length || matches(role,@"TextField|TextArea|ComboBox|Toolbar|Password|SearchField") ||
+            matches(stringAttr(cursor,@"AXSubrole"),@"secure|password|protected") ||
+            [attribute(cursor,@"AXEditable") isEqual:@YES]) return nil;
+        if ([role isEqual:@"AXWebArea"]) {
+            if (found || [attribute(cursor,@"AXLoaded") isEqual:@NO] ||
+                [attribute(cursor,@"AXBusy") isEqual:@YES]) return nil;
+            found = cursor;
+        }
+        cursor = attribute(cursor,@"AXParent");
+    }
+    return nil;
+}
+- (NSString *)documentURL {
+    id url = attribute(_document,@"AXURL");
+    if ([url isKindOfClass:NSURL.class]) return [url absoluteString];
+    return [url isKindOfClass:NSString.class] ? url : nil;
+}
+- (BOOL)valid {
+    if (EEVaultOffline() || !AXIsProcessTrusted() || IsSecureEventInputEnabled() ||
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=_pid ||
+        !equalElement(_window,attribute(_app,@"AXFocusedWindow")) || !ordinaryWindow(_window) ||
+        !equalElement(_document,[self focusedDocument])) return NO;
+    return !_url || [_url isEqual:[self documentURL]];
+}
+- (NSDictionary *)read:(BOOL (^)(NSString *))allow {
+    if (![self valid]) return nil;
+    _url = [[self documentURL] copy];
+    if (!_url.length || !allow(_url)) return nil;
+    NSString *title = stringAttr(_document,@"AXTitle");
+    if (!title.length || title.length>200) return nil;
+    // A title-only snapshot is preferable to falling back to unrestricted
+    // AXChildren, which may include hidden content or editable values.
+    NSMutableString *excerpt = [NSMutableString string];
+    NSArray *visible = attribute(_document,@"AXVisibleChildren");
+    if ([visible isKindOfClass:NSArray.class]) {
+        for (NSUInteger i=0; i<MIN(visible.count,16u) && excerpt.length<480; i++) {
+            id node = visible[i];
+            if (![stringAttr(node,@"AXRole") isEqual:@"AXStaticText"] ||
+                [attribute(node,@"AXEditable") isEqual:@YES] ||
+                matches(stringAttr(node,@"AXSubrole"),@"secure|password|protected")) continue;
+            NSString *text = stringAttr(node,@"AXValue");
+            if (!text.length || text.length>480-excerpt.length) continue;
+            if (excerpt.length) [excerpt appendString:@" "];
+            [excerpt appendString:text];
+        }
+    }
+    if (![self valid]) return nil;
+    return @{@"url":_url,@"title":title,@"excerpt":excerpt.copy};
+}
+@end

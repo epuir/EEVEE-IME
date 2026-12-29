@@ -1,5 +1,6 @@
 #import "EESites.h"
 #import "EESitesDocument.h"
+#import "EEAddressRecent.h"
 #import "EEControlCenter.h"
 #import "EEModel.h"
 #import "EEVault.h"
@@ -176,6 +177,7 @@ static __weak EESitesView *currentSites;
     NSSearchField *_query;
     NSTextField *_status, *_empty;
     NSButton *_open, *_star, *_rename, *_remove, *_share, *_sources, *_split, *_generate, *_add, *_cancel, *_history;
+    NSButton *_recent, *_import;
     EESitesJob *_job;
     EEModel *_model;
 }
@@ -240,8 +242,11 @@ static __weak EESitesView *currentSites;
     [self button:@"PDF 文件夹" action:@selector(files:) x:362 y:76 width:110];
     _cancel = [self button:@"取消" action:@selector(cancel:) x:w-78 y:76 width:78];
     _cancel.autoresizingMask = NSViewMinXMargin;
-    NSTextField *hint = [NSTextField labelWithString:@"按住 ⌘ 多选 · 拼接需要 2–5 个来源 · 分栏独立浏览 · 加密保存在本机"];
-    hint.frame = NSMakeRect(5,48,w-10,20);
+    _recent = [self button:@"最近两页…" action:@selector(recentSources:) x:w-221 y:43 width:105];
+    _import = [self button:@"导入 HTML…" action:@selector(importHTML:) x:w-116 y:43 width:116];
+    _recent.autoresizingMask = _import.autoresizingMask = NSViewMinXMargin;
+    NSTextField *hint = [NSTextField labelWithString:@"⌘ 多选 · 2–5 个来源可拼接 · 本机加密保存"];
+    hint.frame = NSMakeRect(5,48,w-230,20);
     hint.textColor = NSColor.secondaryLabelColor;
     hint.font = [NSFont systemFontOfSize:12];
     [self addSubview:hint];
@@ -310,7 +315,7 @@ static __weak EESitesView *currentSites;
     _generate.enabled = !_job && count>0 && count<=5;
     _split.enabled = _generate.enabled && count>=2;
     _cancel.hidden = !_job;
-    _add.enabled = !_job && _items!=nil;
+    _recent.enabled = _import.enabled = _add.enabled = !_job && _items!=nil;
     _history.enabled = !_job && _copies.count;
     _scope.enabled = _query.enabled = _table.enabled = !_job;
     if (_job || !_items) return;
@@ -365,6 +370,38 @@ static __weak EESitesView *currentSites;
 - (void)addSite:(id)sender {
     NSString *value = ask(@"收藏网址",@"输入公开域名或无参数的 HTTPS 直达链接。仅保存网址，不访问网站。",@"",@"收藏");
     if (value) [self addAddress:value];
+}
+- (void)recentSources:(id)sender {
+    NSArray *pages = EERecentPages();
+    if (!pages.count) { [self note:@"暂无网页。请先在输入法菜单开启网页短期记忆，再手动记住公开网页。"]; return; }
+    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,475,29) pullsDown:NO];
+    for (NSDictionary *page in pages)
+        [menu addItemWithTitle:[NSString stringWithFormat:@"%@ · %@ · %@",
+            menu.numberOfItems ? @"上一页" : @"最近",page[@"title"],page[@"url"]]];
+    if (!confirm(@"选择近期网页",@"只填入网址。确认收藏后才会写入本机加密资料。",menu,@"填入")) return;
+    NSDictionary *page = pages[menu.indexOfSelectedItem];
+    if (!EERecentPageCurrent(page)) { [self note:@"网页已过期或权限已变更。"]; return; }
+    NSString *value = ask(@"收藏网址",@"请核对网址。只保存网址，不访问网站，也不保存网页摘录。",page[@"url"],@"确认收藏");
+    if (!value) return;
+    if (!EERecentPageCurrent(page)) { [self note:@"网页已过期或权限已变更，未收藏。"]; return; }
+    [self addAddress:value];
+}
+- (void)importHTML:(id)sender {
+    NSArray *urls = importSources();
+    if (!urls) return;
+    if (!urls.count) { [self note:@"未识别公开直达网址。请选择不超过 2 MiB 的本机 EEVEE 拼接页或资料页。"]; return; }
+    NSArray *items = _items;
+    for (NSString *url in urls.reverseObjectEnumerator) {
+        NSMutableDictionary *site = [entry(@"site",clip([NSURL URLWithString:url].host,160),@[url]) mutableCopy];
+        site[@"favorite"] = @NO;
+        if (site && !matching(items,site)) items = upsert(items,site,YES);
+    }
+    NSUInteger added = items.count-_items.count;
+    if (!added) { [self note:@"选中的网址已在管理器中。"]; return; }
+    _scope.selectedSegment = 0;
+    _query.stringValue = @"";
+    if ([self save:items copies:_copies focus:nil]) [self note:[NSString stringWithFormat:
+        @"已导入 %lu 个网址，重复项已跳过。按住 ⌘ 选择后可重新拼接。",(unsigned long)added]];
 }
 - (void)favorite:(id)sender {
     NSMutableDictionary *item = [[self selected] mutableCopy];
@@ -559,7 +596,7 @@ void EESitesFromAddress(NSArray<NSDictionary *> *sources, NSString *question, BO
 }
 
 BOOL EETestSites(void) {
-    if (!EEVaultOffline() || !testDocument()) return NO;
+    if (!EEVaultOffline() || !testDocument() || !testImport()) return NO;
     NSDictionary *old = EEVaultRead(store);
     NSArray *urls = @[@"https://example.org/a",@"https://example.net/b"];
     NSDictionary *first = entry(@"site",@"一",@[urls[0]]), *pair = entry(@"split",@"二",urls);

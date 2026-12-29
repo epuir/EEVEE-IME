@@ -34,6 +34,14 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions jpeg:(nullable NSData *)jpeg
        valid:(BOOL (^)(void))valid
   completion:(void (^)(NSString *reply, NSString *message))completion;
+/// Explicit attachment flow only. Up to four normalized in-memory JPEGs.
+/// With DeepSeek the user must confirm Flash for pictures and Pro for text.
+- (void)chat:(NSString *)prompt instructions:(NSString *)instructions images:(NSArray<NSData *> *)images
+       valid:(BOOL (^)(void))valid
+  completion:(void (^)(NSString *reply, NSString *message))completion;
+- (void)answer:(NSString *)prompt application:(NSString *)application images:(NSArray<NSData *> *)images
+         valid:(BOOL (^)(void))valid
+    completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
 - (void)cancel;
 
 /// API mode uses the complete HTTPS Chat Completions URL. Leave key empty to
