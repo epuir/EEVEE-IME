@@ -106,6 +106,9 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     [lookups removeObject:self];
 }
 - (void)controlTextDidChange:(NSNotification *)note {
+    [self queryEdited];
+}
+- (void)queryEdited {
     [self stop:nil];
     _term=_summary=nil;
     _rows=nil;
@@ -251,7 +254,7 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     _copy=[self button:@"复制全文" x:407 width:112 selector:@selector(copyAll:)];
     _ask=[self button:@"AI 整理…" x:524 width:123 selector:@selector(ask:)];
     _copy.autoresizingMask=_ask.autoresizingMask=NSViewMinXMargin;
-    [self controlTextDidChange:nil];
+    [self queryEdited];
     if (!EEVaultOffline()) {
         [p center];
         [NSApp activateIgnoringOtherApps:YES];
@@ -289,7 +292,7 @@ BOOL EETestPublicLookup(void) {
     NSButton *search=[w valueForKey:@"search"], *ask=[w valueForKey:@"ask"];
     BOOL ok=search.enabled && !ask.enabled;
     [(NSTextField *)[w valueForKey:@"query"] setStringValue:@"请查内网"];
-    [w controlTextDidChange:nil];
+    [w queryEdited];
     ok=ok && !search.enabled && !ask.enabled;
     [w close];
     return ok;

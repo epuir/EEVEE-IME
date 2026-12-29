@@ -145,7 +145,7 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     if (!EEVaultOffline() && NSThread.isMainThread && !_windowGuard && ordinaryCaptureApp(_bundle) &&
         EEAllowedApp(_bundle) && eligible(_pid,_origin) && sameWindowBounds(_window,_pid)) {
         BOOL (^guard)(void)=[EECapture windowGuard:_bundle];
-        if (guard && guard()) _windowGuard=guard.copy;
+        if (guard && guard()) _windowGuard=[guard copy];
     }
 }
 - (BOOL)focusOK {

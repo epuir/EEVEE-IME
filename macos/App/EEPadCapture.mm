@@ -165,9 +165,9 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
     }
     _target=target;
     _prompt=prompt.copy;
-    _valid=valid.copy;
-    _ready=ready.copy;
-    _failed=failed.copy;
+    _valid=[valid copy];
+    _ready=[ready copy];
+    _failed=[failed copy];
     _stage=Stage::Switching;
     _deadline=NSProcessInfo.processInfo.systemUptime+1.6;
     for (NSNotificationName name in @[NSWorkspaceDidActivateApplicationNotification,
@@ -202,6 +202,6 @@ BOOL EETestPadCapture(void) {
     EEPadCapture *session=[EEPadCapture new];
     __block BOOL sent=NO, stopped=NO;
     [session begin:[EEPadTarget fromShortcut:nil] prompt:@"离线检查" valid:^BOOL { return YES; }
-        ready:^(NSArray *images){ sent=YES; } failed:^(NSString *reason){ stopped=reason.length>0; }];
+        ready:^(NSArray *images){ (void)images; sent=YES; } failed:^(NSString *reason){ stopped=reason.length>0; }];
     return !sent && stopped && !session.active && ![session current];
 }

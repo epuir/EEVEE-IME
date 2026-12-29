@@ -280,7 +280,7 @@ void sweep() {
         else deadline=MIN(deadline,[history.rows.firstObject[@"expires"] doubleValue]);
     }
     if (drafts.count) {
-        expiry=[NSTimer timerWithTimeInterval:MAX(0.05,deadline-instant) repeats:NO block:^(NSTimer *timer){ sweep(); }];
+        expiry=[NSTimer timerWithTimeInterval:MAX(0.05,deadline-instant) repeats:NO block:^(NSTimer *timer){ (void)timer; sweep(); }];
         [NSRunLoop.mainRunLoop addTimer:expiry forMode:NSRunLoopCommonModes];
     }
 }
@@ -289,6 +289,7 @@ void observe() {
     dispatch_once(&once,^{
         drafts=[NSMutableDictionary dictionary];
         void (^erase)(NSNotification *)=^(NSNotification *note) {
+            (void)note;
             ++generation;
             [drafts removeAllObjects];
             sweep();
