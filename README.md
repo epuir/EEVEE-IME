@@ -1,6 +1,8 @@
-<h1 align="center">EEVEE · AI 时代的输入法</h1>
+<h1 align="center">EEVEE 输入法 · Windows 开发分支</h1>
 
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
+
+**Windows**　[使用手册](docs/guide.md) · [从源码构建](docs/guide.md#从源码构建) · [控制中心与 AI 服务](src/) · [系统输入组件与安装程序](native/)
 
 ## 选择系统
 
