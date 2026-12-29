@@ -1,151 +1,73 @@
-<h1 align="center">EEVEE · AI 时代的输入法</h1>
-
-<p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
-
-> **非商业用途可免费使用、学习和修改。商用必须事先取得作者 [epuir](https://github.com/epuir) 的书面同意。**
->
-> 个人用 EEVEE 办公、编程或创作并获得收入，无需另行授权。销售、商业集成和企业统一部署须先获授权。欢迎分享官方下载链接，公开分发安装包或独立发布修改版也须事先取得书面同意。[查看完整授权协议](LICENSE.md)
-
-<p align="center">
-  <strong><a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe">下载 Windows 安装包 · 2.95.2</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2">更新说明与校验值</a>
-  &nbsp; · &nbsp; <a href="docs/guide.md">使用手册</a>
-  &nbsp; · &nbsp; <a href="macos/README.md">macOS 预览版</a>
-  &nbsp; · &nbsp; <a href="android/README.md">Android 预览版</a>
-</p>
-
-**Mac 用户**　[查看安装步骤与功能范围](macos/README.md)。预览版支持 Apple 芯片和 Intel Mac，可离线混拼、翻页选词，也能用 `<…>` 获取 AI 候选。下方演示及功能说明针对 Windows 正式版。
-
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/field-still.webp">
-    <img src="docs/field-demo.webp" width="100%" alt="EEVEE AI 输入法。输入「我想要屏幕下雨」，PowerShell 里得到桌面雨幕命令，浏览器地址栏里得到雨景网站。">
+    <source media="(max-width: 720px)" srcset="docs/home/eevee-mobile.png">
+    <img src="docs/home/eevee.png" width="100%" alt="EEVEE AI 输入法。在输入框里说出想法，像选词一样选答案。输入「给周末徒步群起个名字」，点选「山野漫游社」就能填入。">
   </picture>
 </p>
 
-同一句 `<我想要屏幕下雨>`，在 **PowerShell** 里可以得到桌面雨幕命令，在**浏览器地址栏**里可以得到[雨景网站](https://www.killyourtime.com/tools/rain-on-glass-effect/)的网址。EEVEE 会参考当前应用、输入框用途和你允许使用的资料。先看候选，再决定填哪一个。
+<p align="center">
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.10 安装包 · x64"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md#安装"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="macOS 预览版安装指南"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="Android 从源码构建 APK"></picture></a>
+</p>
 
-**2.95.2 更新**　小游戏或内嵌网页里只打出字母？点「兼容输入」或按 `Ctrl + Alt + J`，在面板里用拼音或 AI 指令选词，确认后填回原框。AI 指令的聊天回复格式异常时，EEVEE 会先在本机修复，仍无法显示时再请 Codex 重答一次。
+<p align="center">
+  <a href="android/README.md#从伊布小屋开始">Android 预览版</a> · <a href="android/README.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
+</p>
 
-[第一次使用](#第一次使用) · [不同输入框](#换个输入框试试) · [工作空间](#工作空间) · [终端任务中心](#终端任务中心) · [九套皮肤](#日常输入与伊布小屋) · [从源码构建](#从源码构建)
+<p align="center">
+  非商业使用免费，<strong>商用须经作者书面同意。</strong>
+</p>
+
+## 在 Android 上试试 EEVEE
+
+支持 **Android 8.0 及以上** 的 ARM64 和 x86_64 设备。拼音键盘、伊布小屋和终端任务中心都在同一个 APK 里。普通拼音和内置特效可以离线使用。
+
+<p align="center">
+  <a href="android/home.png"><img src="android/home.png" width="30%" alt="伊布小屋的键盘与任务入口"></a>
+  <a href="android/keyboard.png"><img src="android/keyboard.png" width="30%" alt="输入 nihaosj 时的拼音候选"></a>
+  <a href="android/rain.png"><img src="android/rain.png" width="30%" alt="在终端任务中心拖动木槽接雨"></a>
+</p>
 
 ## 第一次使用
 
-1. **切换输入法。** 在 Windows 10 / 11 x64 上运行安装包，确认管理员提示。安装包暂未签名。按 <kbd>Win</kbd> + <kbd>空格</kbd> 选择「EEVEE输入法」。
-2. **先试拼音。** 全拼、简拼可以混着打。输入 `woxiangquly`，用空格选「我想去旅游」。本地候选无需登录。按 <kbd>Ctrl</kbd> + <kbd>空格</kbd> 切换中英文。
-3. **再试 AI 指令。** 在 Windows 版 Codex 登录 ChatGPT，点进一个空白文本框。按 <kbd>Shift</kbd> + <kbd>逗号</kbd> 输入 `<`，写下「给周末徒步群起个名字」，再按 <kbd>Shift</kbd> + <kbd>句号</kbd> 输入 `>`。用方向键看简介，按回车填入选中的名字。
+1. **构建并安装。** 按[构建指南](android/README.md#从源码构建)生成预览版 APK，安装后打开「伊布输入法」。若要覆盖已有版本，两份 APK 的签名需要一致。
+2. **启用键盘。** 在小屋点「输入设置」，进入系统设置启用「伊布输入法」。回到小屋，点「选用伊布键盘」，选择伊布。
+3. **试打拼音。** 在试打框输入 `nihaosj`，轻点「你好世界」或按空格。左右滑动查看更多候选，点「中」切换英文。
 
-<p align="center">
-  <a href="docs/mixed.png"><img src="docs/mixed.png" width="48%" alt="全拼和简拼混打，woxiangquly 的首选是我想去旅游"></a>
-  <a href="docs/choices.png"><img src="docs/choices.png" width="48%" alt="给徒步群起名，选中山野漫游社时显示推荐理由"></a>
-</p>
+想先看看效果，可以跳过键盘设置，直接在小屋打开「终端任务中心」，选择「窗沿接雨」，确认「应用内运行」后拖动木槽接雨。
 
-> [!IMPORTANT]
-> 全新安装默认启用 Codex 停顿补全和指令附图，会消耗账号额度。打字停顿时，输入和相关前文可能发给 OpenAI。提交指令时还可能附上当前应用的整窗截图。可在「AI 能力 → 系统补全与指令」分别关闭这两项。终端文本读取需单独设为「不读取」。[查看发送范围](docs/guide.md#指令截图)
+## 用键盘写一句话
 
-## 换个输入框试试
+在小屋的「AI 能力」配置 OpenAI、DeepSeek 或兼容 API。打开键盘上的「AI 指令」，写下「给周末徒步群起三个名字」，点「生成」。核对后点「插入结果」，由你决定何时发送。
 
-试着把同一个问题放进两个地方。实际候选会随输入框、上下文和模型变化。
-
-| 光标放在哪 | 你输入 | 候选示例 |
-| --- | --- | --- |
-| 浏览器地址栏 | `<想找本好看的太空科幻小说>` | 豆瓣读书的网址 |
-| 豆瓣读书搜索框 | `<想找本好看的太空科幻小说>` | 书名「海伯利安」 |
-| Steam 商店搜索框 | `<搜个能和朋友一起开餐厅的游戏>` | 游戏名 `PlateUp!` |
-| Unity 颜色框 | `<想要夏天晚霞那种温柔的橘粉色>` | 色值 `#FFAB91` |
-| Unity 层级搜索框 | `<我想找场景里的相机>` | 搜索条件 `t:Camera` |
-
-**想看第 6 个方案？** AI 指令、终端脚本和 Cocos Console 的候选每页最多 5 项。用滚轮或 <kbd>PgDn</kbd> 翻到下一页，按 `1` 选择第 6 项。翻页不会重新请求模型，也不会执行命令。
-
-**想把网址放在一起？** 勾选 2 到 5 个网址，点「拼接原网页」并排浏览。要把资料整理成一篇带引用的文章，点「AI 生成网页」。[查看两种网页工具的区别](docs/guide.md#地址栏与官网记忆)
+AI 请求可能产生 API 费用。预览版需要配置 API 密钥，暂不支持 ChatGPT 订阅登录。[模型配置和数据发送范围](android/README.md#ai-能力)
 
 <details>
-<summary>看图示例 · 在 Excel 里画，在 Blender 里建模</summary>
+<summary>看看九种主题、终端任务和主屏特效</summary>
 
 <p align="center">
-  <a href="docs/excel.webp"><img src="docs/excel.webp" width="48%" alt="Excel 像素画预览，用 31 行 30 列彩色方块画出睡着的伊布"></a>
-  <a href="docs/blender.webp"><img src="docs/blender.webp" width="48%" alt="在 Blender 里运行生成的 Python 脚本后，立体的伊布坐在圆形底座上"></a>
+  <a href="android/appearance.png"><img src="android/appearance.png" width="30%" alt="伊布小屋的九种主题"></a>
+  <a href="android/terminal.png"><img src="android/terminal.png" width="30%" alt="终端任务中心的内置示例"></a>
+  <a href="android/effect-home.png"><img src="android/effect-home.png" width="30%" alt="主屏上的窗沿接雨特效"></a>
 </p>
 
-- **[Excel / WPS 表格](docs/guide.md#在-excel-和-wps-表格中生成填充与修改)** 选中空白区域的起始单元格，输入 `<帮我生成一个伊布的像素画>`。挑好方案，核对范围后点「写入表格」。也可以生成公式或填充选区。
-- **[Blender 文本编辑器](docs/guide.md#ai-判断输入类型与-blender-脚本)** 输入 `<我想要生成一只可爱的伊布>`，预览 Python 建模脚本。检查后点「上屏到 Blender」，再由你在 Blender 里运行。
+- **换个主题。** 点小屋右上角的「外观」，小屋、键盘和对话会一起换色。
+- **调节特效。** 在任务中心选择「窗沿接雨」或「指尖扫雪」，调整速度、密度和风力，收藏时会保留参数。
+- **试试脚本。** 从「名单计数」或「数字统计」开始。Shell 和 Python 都可以离线运行，请先检查完整脚本。
+
+[终端任务中心](android/README.md#终端任务中心) · [主屏跟手与跨应用反馈](android/README.md#主屏跟手与跨应用反馈) · [脚本运行环境](android/README.md#脚本与运行环境)
 
 </details>
 
-## 工作空间
+## 开发与测试
 
-假设你接手了「夏日庆典」的商店入口。配置已经改了，客户端还缺哪一步？谁参与过上一次改动？
+[Android 源码](android/) · [构建 APK](android/README.md#从源码构建) · [回归测试](android/README.md#回归测试)
 
-1. **把资料放到同一个子任务下。** 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>M</kbd> 打开项目资料库，添加代码目录和配置表。在项目下新建或关联子任务，绑定任务单网址。
-2. **把长讨论整理成任务概览。** 打开绑定页，点「读取正文和图片」，删去无关文字，勾选需要的图片后保存。选择总结后，可以看到需求、进展、相关人员、待确认事项和建议行动。
-3. **回到正在用的软件。** 在资源搜索框输入 `<夏日庆典>`，Codex 可以优先找与商店跳转有关的组件。在联系人搜索框输入 `<之前谁改过夏日庆典的商店入口>`，可以从任务单和同项目的 Git 历史中找人，用简介核对提交日期和记录。
+[项目首页](https://github.com/epuir/EEVEE-IME) · [Windows 分支](https://github.com/epuir/EEVEE-IME/tree/windows) · [macOS 分支](https://github.com/epuir/EEVEE-IME/tree/macos) · [Android 分支](https://github.com/epuir/EEVEE-IME/tree/android)
 
-<p align="center">
-  <a href="docs/workspace.png"><img src="docs/workspace.png" width="48%" alt="子任务下分别绑定网页快照、文件和文件夹"></a>
-  <a href="docs/task-brief.png"><img src="docs/task-brief.png" width="48%" alt="夏日庆典商店入口的任务概览，列出进展、相关人员和建议行动"></a>
-</p>
+## 授权协议
 
-**资料由你授权。** 快照可以只加密保存在本机。选择总结会把正文和勾选的图片发给 OpenAI。开启项目查询后，在允许的软件中使用 AI 指令时，项目名和子任务名可能发给 OpenAI 用于匹配。首次自动读取子任务资料时会请你确认。历史提交只说明参与过，当前负责人仍需核实。
+**非商业用途可免费使用、学习和修改。商用必须事先取得作者 [epuir](https://github.com/epuir) 的书面同意。**
 
-**想接着上次的对话做？** 在「工作空间」开启默认关闭的[跨软件任务记忆](docs/guide.md#跨软件对话任务)，选择允许的软件。也可以在「AI 能力 → [Codex 联通](docs/guide.md#codex-联通)」手动关联本机 Codex 对话，默认不关联。回传任务摘要前可编辑并确认，内容会进入该对话的后续上下文。
-
-[绑定资料](docs/guide.md#绑定项目文件) · [管理权限](docs/guide.md#项目查询范围与权限) · [保存图文快照](docs/guide.md#保存图文快照) · [查找资源和相关人员](docs/guide.md#查找资源和相关人员)
-
-## 终端任务中心
-
-按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> 进入控制中心的任务列表。可以从六个内置示例开始，也可以用自己的话生成任务。
-
-| 你想做什么 | 怎么做 |
-| --- | --- |
-| 离线试试 | 在「当前」选「窗沿接雨」，预览脚本并确认运行。调高风力，观察雨滴的方向。已有任务时点「使用示例」 |
-| 接着改效果 | 在 PowerShell 里输入 `<我想要屏幕下雪>`，核对候选，填入后在终端按回车执行。再输入 `<让刚才的雪在屏幕底部堆起来>`，核对并执行新命令 |
-| 留下原版 | 从「当前」「最近」或「收藏」选择任务，点「讨论」提出修改要求。预览满意后点「另存到最近」，再自行运行或收藏新版 |
-| 停止效果 | 在「当前」点「关闭任务」或「关闭全部任务」。关闭控制中心后，任务仍在独立后台运行 |
-
-<p align="center">
-  <a href="docs/terminal-inline.png"><img src="docs/terminal-inline.png" width="48%" alt="在控制中心实时调整星光的速度、密度和风力"></a>
-  <a href="docs/terminal-discussion-inline.png"><img src="docs/terminal-discussion-inline.png" width="48%" alt="在同一个控制中心讨论如何让星星更亮，保持原有速度"></a>
-</p>
-
-离开讨论后，点「继续讨论」可以找回草稿。发送讨论消息会把选中任务的完整脚本或配置和本轮讨论发给 Codex。请先检查脚本里是否有密钥、路径等敏感内容。
-
-从 2.91.0 起，重启输入法时，独立后台会继续托管任务。升级时，任务后台会等现有任务结束再切换版本。
-
-[六个桌面示例](docs/guide.md#桌面特效示例) · [讨论和另存](docs/guide.md#讨论和另存新版) · [命令检查与修复](docs/guide.md#在-cmd-和-powershell-生成命令) · [多智能体协作](docs/guide.md#终端多智能体协作) · [收藏与开机自启](docs/guide.md#让终端任务开机自启)
-
-## 日常输入与伊布小屋
-
-单击托盘伊布打开控制中心。到「伊布记忆」查看近期任务和个人偏好，在「输入设置」里调整快捷键，或在「外观」里给九套皮肤切换日间和黑夜配色。换肤会保留当前的明暗模式。
-
-<p align="center">
-  <a href="docs/skins.png"><img src="docs/skins.png" width="48%" alt="九套皮肤的日间配色"></a>
-  <a href="docs/skins-dark.png"><img src="docs/skins-dark.png" width="48%" alt="同一组皮肤切换到黑夜模式"></a>
-</p>
-
-<details>
-<summary>常用快捷键与模型选择</summary>
-
-| 默认按键 | 用途 |
-| --- | --- |
-| `Win + 空格` | 在 Windows 中选择输入法 |
-| `Ctrl + 空格` | 切换 EEVEE 中文和英文输入 |
-| `Shift + 逗号` / `Shift + 句号` | 输入 `<` 开始指令，输入 `>` 提交 |
-| `Ctrl + ,` | 候选框显示时打开「AI 能力」 |
-| `Ctrl + G` | 手动补全 |
-| `Ctrl + Alt + J` | 打开独立输入面板 |
-| `Ctrl + Alt + M` | 打开工作空间 |
-| `Ctrl + Alt + T` | 打开终端任务中心 |
-
-本地拼音快选随安装包提供。Codex 支持补全、指令和聊天。OpenAI API、DeepSeek 和兼容服务可用于文字补全。尖括号指令也可使用[另行安装的本机千问](docs/guide.md#可选的本机大模型)。
-
-[系统输入法快捷键](docs/guide.md#系统输入法快捷键) · [模型与数据](docs/guide.md#模型与数据) · [伊布记忆](docs/memory.png)
-
-</details>
-
-## 从源码构建
-
-在 Windows x64 上准备 Visual Studio 2022 的 .NET 和 C++ 桌面开发组件、.NET Framework 4.8 和 Python 3.11 x64。首次构建会下载拼音模型和依赖。
-
-[构建与测试步骤](docs/guide.md#从源码构建) · [相关组件](docs/guide.md#相关组件) · [全部发行版](https://github.com/epuir/EEVEE-IME/releases)
-
-**[下一个输入框，你来选](https://github.com/epuir/EEVEE-IME/issues/new?template=field.yml)**　告诉我们你用的软件、光标所在的位置，以及你想说的那句话。反馈会公开，请用虚构数据。
+个人使用 EEVEE 办公、编程或创作并获得收入，无需另行授权。销售、商业集成和企业统一部署须先获授权。欢迎分享官方下载链接。公开分发安装包或独立发布修改版也须事先取得书面同意。[查看完整授权协议](LICENSE.md)
