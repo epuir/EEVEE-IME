@@ -65,9 +65,38 @@ NSInteger EESkinIndex(void) {
 @end
 
 @interface EEHitButton : NSButton
+@property (copy) void (^selectRange)(NSRange);
+@property NSUInteger letters;
+@property CGFloat advance;
 @end
 @implementation EEHitButton
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (NSInteger)position:(NSEvent *)event {
+    CGFloat x = [self convertPoint:event.locationInWindow fromView:nil].x - 32;
+    if (x < 0 || x >= NSWidth(self.bounds)-30 || !self.advance) return -1;
+    NSInteger i = (NSInteger)(x / self.advance);
+    return i < (NSInteger)self.letters ? i : -1;
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    NSInteger i = [self position:event];
+    if (self.selectRange && i >= 0) self.selectRange(NSMakeRange(i,1));
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSInteger start = [self position:event];
+    if (!self.selectRange || start < 0) { [super mouseDown:event]; return; }
+    NSWindow *window = self.window;
+    while (window.visible) {
+        NSEvent *e = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
+        if (!e || !self.window || !window.visible) return;
+        if (e.type != NSEventTypeLeftMouseUp) continue;
+        NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+        if (!NSPointInRect(p,self.bounds)) return;
+        NSInteger end = [self position:e];
+        if (end >= 0 && start != end) self.selectRange(NSMakeRange(MIN(start,end),labs(end-start)+1));
+        else if (start == end) [self sendAction:self.action to:self.target];
+        return;
+    }
+}
 @end
 
 @implementation EECandidates {
@@ -77,12 +106,13 @@ NSInteger EESkinIndex(void) {
 - (void)hide { [_panel orderOut:nil]; }
 - (void)dealloc { [_panel orderOut:nil]; }
 - (void)clicked:(NSButton *)sender {
-    if (sender.tag <= -6) self.chooseSuggestion((NSUInteger)(-6-sender.tag));
+    if (sender.tag == -4) self.togglePin();
+    else if (sender.tag <= -6) self.chooseSuggestion((NSUInteger)(-6-sender.tag));
     else if (sender.tag == -3) self.dismiss();
     else if (sender.tag < 0) self.page(sender.tag == -1 ? -1 : 1);
     else self.choose((NSUInteger)sender.tag);
 }
-- (void)addButton:(NSView *)root frame:(NSRect)frame tag:(NSInteger)tag label:(NSString *)name {
+- (EEHitButton *)addButton:(NSView *)root frame:(NSRect)frame tag:(NSInteger)tag label:(NSString *)name {
     EEHitButton *b = [[EEHitButton alloc] initWithFrame:frame];
     b.title = @"";
     b.bordered = NO;
@@ -93,6 +123,7 @@ NSInteger EESkinIndex(void) {
     b.accessibilityLabel = name;
     if (tag <= -6) b.toolTip = name;
     [root addSubview:b];
+    return b;
 }
 - (void)presentAt:(NSRect)cursor title:(NSString *)title draft:(NSString *)draft
            items:(NSArray<NSString *> *)items selected:(NSUInteger)selected
@@ -131,8 +162,15 @@ NSInteger EESkinIndex(void) {
     portrait.image = [NSImage imageNamed:[NSString stringWithFormat:@"Skin%ld", (long)skin]];
     portrait.imageScaling = NSImageScaleProportionallyUpOrDown;
     [root addSubview:portrait];
-    label(root, NSMakeRect(53,5,width-90,16), title, p.accent, 11, NSFontWeightSemibold);
-    NSTextField *line = label(root, NSMakeRect(53,21,width-90,24), draft, p.ink, 15, NSFontWeightMedium);
+    BOOL pin = preview && self.togglePin && items.count;
+    CGFloat titleWidth = width - (pin ? 151 : 90);
+    label(root, NSMakeRect(53,5,titleWidth,16), title, p.accent, 11, NSFontWeightSemibold);
+    NSTextField *line = label(root, NSMakeRect(53,21,titleWidth,24), draft, p.ink, 15, NSFontWeightMedium);
+    if (pin) {
+        NSString *name = self.pinned ? @"取消固定" : @"固定";
+        label(root, NSMakeRect(width-98,14,62,22),name,p.accent,12,NSFontWeightSemibold).alignment = NSTextAlignmentCenter;
+        [self addButton:root frame:NSMakeRect(width-98,6,62,34) tag:-4 label:name];
+    }
     line.lineBreakMode = NSLineBreakByTruncatingHead;
     label(root, NSMakeRect(width-28,12,22,24), @"×", p.accent, 18);
     [self addButton:root frame:NSMakeRect(width-36,6,30,34) tag:-3 label:@"取消"];
@@ -148,10 +186,29 @@ NSInteger EESkinIndex(void) {
         NSString *item = items[start+i];
         NSString *oneLine = [[item componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
                               componentsJoinedByString:@" "];
-        label(root, NSMakeRect(40,y+4,width-60,22), oneLine, p.ink, 15,
+        NSTextField *word = label(root, NSMakeRect(40,y+4,width-60,22), oneLine, p.ink, 15,
               current ? NSFontWeightSemibold : NSFontWeightRegular);
-        [self addButton:root frame:row tag:(NSInteger)(start+i)
+        EEHitButton *hit = [self addButton:root frame:row tag:(NSInteger)(start+i)
                   label:[NSString stringWithFormat:@"%@　%@", number, item]];
+        if (self.initialCount && item.length == self.initialCount && self.lockRange &&
+            [item rangeOfString:@"\\A[\\u3400-\\u9fff]+\\z" options:NSRegularExpressionSearch].location != NSNotFound) {
+            NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:item
+                attributes:@{NSFontAttributeName:word.font, NSForegroundColorAttributeName:word.textColor}];
+            for (NSUInteger j=0; j<MIN(self.locks.length,item.length); ++j) {
+                if ([self.locks characterAtIndex:j] != '.') [s addAttributes:@{
+                    NSUnderlineStyleAttributeName:@(NSUnderlineStyleThick),
+                    NSUnderlineColorAttributeName:NSColor.systemGreenColor} range:NSMakeRange(j,1)];
+            }
+            if (current && self.focusRange.length && NSMaxRange(self.focusRange)<=item.length) {
+                [s addAttribute:NSBackgroundColorAttributeName value:color(p.highlight) range:self.focusRange];
+                [s addAttribute:NSForegroundColorAttributeName value:color(p.paper) range:self.focusRange];
+            }
+            word.attributedStringValue = s;
+            hit.letters = item.length;
+            hit.advance = [@"字" sizeWithAttributes:@{NSFontAttributeName:word.font}].width;
+            void (^lock)(NSUInteger, NSRange) = self.lockRange;
+            hit.selectRange = ^(NSRange selection){ lock(start+i,selection); };
+        }
     }
     for (NSUInteger i=0; i<extra; ++i) {
         CGFloat y = 50 + (count+i) * 32;

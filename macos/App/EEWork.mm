@@ -48,6 +48,59 @@ void info(NSString *text) {
     a.messageText = text;
     [a runModal];
 }
+NSDictionary *manualSettings(NSArray *names, NSDictionary *previous, NSString *token) {
+    NSAlert *dialog=[NSAlert new];
+    dialog.messageText=@"手动设置 · 仅本机查单";
+    dialog.informativeText=@"从已识别的只读工具中选一组。参数使用 JSON 对象，留空传入 {}。列表可用 {query}、{userId}，详情使用 {id}。整数编号可写成 {userId:int} 或 {id:int}。不要填写令牌。";
+    NSView *form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,530,205)];
+    NSArray *keys=@[@"user",@"list",@"detail"], *titles=@[@"当前用户",@"任务列表",@"任务详情"];
+    NSArray *examples=@[@"{}",@"{\"query\":\"{query}\"}",@"{\"id\":\"{id}\"}"];
+    NSMutableArray<NSPopUpButton *> *tools=[NSMutableArray array];
+    NSMutableArray<NSTextField *> *args=[NSMutableArray array];
+    for (NSUInteger i=0;i<3;i++) {
+        CGFloat y=169-i*36;
+        NSTextField *label=[NSTextField labelWithString:titles[i]];
+        label.frame=NSMakeRect(0,y,72,22);
+        NSPopUpButton *picker=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(72,y,194,26) pullsDown:NO];
+        [picker addItemWithTitle:i==1 ? @"选择列表工具" : @"不启用"];
+        [picker addItemsWithTitles:names];
+        NSString *key=keys[i], *choice=previous[key];
+        if (!previous) choice=i==0 ? [EETasks toolFor:@"当前用户" inNames:names] : i==1 ? @"list_tasks" : nil;
+        if ([names containsObject:choice ?: @""]) [picker selectItemWithTitle:choice];
+        NSTextField *field=[NSTextField textFieldWithString:previous[[key stringByAppendingString:@"Args"]] ?: @""];
+        field.frame=NSMakeRect(272,y,258,25);
+        field.placeholderString=examples[i];
+        [field setAccessibilityLabel:[titles[i] stringByAppendingString:@" JSON 参数"]];
+        [tools addObject:picker]; [args addObject:field];
+        for (NSView *v in @[label,picker,field]) [form addSubview:v];
+    }
+    NSTextField *label=[NSTextField labelWithString:@"字段映射（可选） · 路径用点分隔，数组下标从 0 开始"];
+    label.frame=NSMakeRect(0,64,530,22);
+    NSTextField *paths=[NSTextField textFieldWithString:previous[@"fields"] ?: @""];
+    paths.frame=NSMakeRect(0,34,530,25);
+    paths.placeholderString=@"{\"items\":\"data.rows\",\"title\":\"summary\",\"assignee\":\"owner.name\"}";
+    NSTextField *keysHint=[NSTextField labelWithString:@"items, id, title, assignee, assigneeId, status, priority, start, due, body"];
+    keysHint.frame=NSMakeRect(0,4,530,21);
+    keysHint.textColor=NSColor.secondaryLabelColor;
+    for (NSView *v in @[label,paths,keysHint]) [form addSubview:v];
+    dialog.accessoryView=form;
+    dialog.window.sharingType=NSWindowSharingNone;
+    [dialog addButtonWithTitle:@"保存手动连接"];
+    [dialog addButtonWithTitle:@"取消"];
+    while ([dialog runModal]==NSAlertFirstButtonReturn) {
+        NSMutableDictionary *mapping=[@{@"fields":paths.stringValue} mutableCopy];
+        for (NSUInteger i=0;i<3;i++) {
+            NSString *key=keys[i];
+            if (tools[i].indexOfSelectedItem<=0) continue;
+            mapping[key]=tools[i].titleOfSelectedItem;
+            mapping[[key stringByAppendingString:@"Args"]]=args[i].stringValue;
+        }
+        NSString *error=[EETasks validateMapping:mapping names:names token:token];
+        if (!error.length) return mapping;
+        info(error);
+    }
+    return nil;
+}
 BOOL save(NSDictionary *value) {
     NSDictionary *key = itemKey();
     if (!value) {
@@ -86,20 +139,30 @@ BOOL save(NSDictionary *value) {
     if (![snapshot isKindOfClass:NSDictionary.class] || ![snapshot[@"lists"] isKindOfClass:NSArray.class]) return nil;
     for (NSString *k in @[@"url",@"token",@"revision",@"recipient"])
         if (![snapshot[k] isKindOfClass:NSString.class]) return nil;
+    for (id name in snapshot[@"lists"]) if (![name isKindOfClass:NSString.class]) return nil;
+    if (snapshot[@"mapping"] && ![snapshot[@"mapping"] isKindOfClass:NSDictionary.class]) return nil;
     work->_snapshot = snapshot;
     return work;
 }
 - (NSString *)revision { return _snapshot[@"revision"]; }
 - (BOOL)connected { return _version == generation && self.revision.length > 0; }
-- (BOOL)allowed { return self.connected && [_snapshot[@"recipient"] isEqual:EERecipient()]; }
+- (BOOL)allowed { return self.connected && !_snapshot[@"mapping"] && [_snapshot[@"recipient"] isEqual:EERecipient()]; }
 - (BOOL)requirements { return [_snapshot[@"lists"] containsObject:@"requirement_list"]; }
 - (BOOL)bugs { return [_snapshot[@"lists"] containsObject:@"defect_list"]; }
+- (NSArray<NSString *> *)localKinds {
+    if (_snapshot[@"mapping"]) return @[@"任务"];
+    NSMutableArray *kinds=[NSMutableArray array];
+    for (NSString *kind in @[@"需求",@"Bug",@"迭代"])
+        if ([EETasks toolFor:kind inNames:_snapshot[@"lists"]]) [kinds addObject:kind];
+    return kinds;
+}
 - (EETasks *)client {
     return self.allowed ? [self localClient] : nil;
 }
 - (EETasks *)localClient {
     if (!self.connected) return nil;
-    return [[EETasks alloc] initWithEndpoint:_snapshot[@"url"] token:_snapshot[@"token"]];
+    return [[EETasks alloc] initWithEndpoint:_snapshot[@"url"] token:_snapshot[@"token"]
+                                      tools:_snapshot[@"lists"] mapping:_snapshot[@"mapping"]];
 }
 - (BOOL)maySend:(NSString *)json {
     return self.allowed && json.length && ![json containsString:_snapshot[@"token"]] && ![json containsString:_snapshot[@"url"]];
@@ -113,7 +176,7 @@ BOOL save(NSDictionary *value) {
     NSDictionary *saved = current->_snapshot;
     NSAlert *a = [NSAlert new];
     a.messageText = @"外部连接 · 只读查单";
-    a.informativeText = @"地址和只读令牌仅存入本机登录钥匙串。测试只读取工具列表。启用后，仅在明确提问时查询；匹配的编号、标题、状态、优先级和日期会发给下方服务生成摘要。";
+    a.informativeText = @"地址、只读令牌和工具设置仅存入本机登录钥匙串。测试只读取工具列表。启用 AI 后，仅在提问时查询需求和 Bug，匹配的编号、标题、状态、优先级和日期将发给下方服务生成摘要。";
     NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0,0,445,206)];
     NSTextField *url = [NSTextField textFieldWithString:saved[@"url"] ?: @""];
     NSSecureTextField *token = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
@@ -143,13 +206,18 @@ BOOL save(NSDictionary *value) {
     hint.frame = NSMakeRect(0,0,440,44);
     [form addSubview:hint];
     a.accessoryView = form;
-    [a addButtonWithTitle:@"测试并保存"];
+    [a addButtonWithTitle:@"测试连接"];
     [a addButtonWithTitle:@"取消"];
     if (saved) [a addButtonWithTitle:@"断开并移除"];
     a.window.sharingType = NSWindowSharingNone;
     for (;;) {
         NSModalResponse response = [a runModal];
         if (response == NSAlertThirdButtonReturn) {
+            NSAlert *confirm=[NSAlert new];
+            confirm.messageText=@"从本机钥匙串移除连接并停用 AI 查单？";
+            [confirm addButtonWithTitle:@"取消"];
+            [confirm addButtonWithTitle:@"移除"];
+            if ([confirm runModal]!=NSAlertSecondButtonReturn) return;
             if (save(nil)) { ++generation; info(@"已移除本机连接。如需撤销令牌，请到任务服务中操作。"); }
             else info(@"钥匙串未能移除连接。");
             return;
@@ -161,7 +229,7 @@ BOOL save(NSDictionary *value) {
         BOOL same = [address isEqual:saved[@"url"]];
         if (same && !secret.length) secret = saved[@"token"];
         BOOL allow = grant.state == NSControlStateValueOn;
-        if (!allow && same && [secret isEqual:saved[@"token"]]) {
+        if (!allow && current.allowed && same && [secret isEqual:saved[@"token"]] && read.state!=NSControlStateValueOn) {
             NSMutableDictionary *off = saved.mutableCopy;
             off[@"revision"] = NSUUID.UUID.UUIDString; off[@"recipient"] = @"";
             if (save(off)) { ++generation; info(@"已停用 AI 查单，连接仍保留在钥匙串中。"); }
@@ -180,14 +248,41 @@ BOOL save(NSDictionary *value) {
             if (ticket != generation) return;
             testing = nil;
             if (![EERecipient() isEqual:recipient]) { info(@"模型已变化，未保存。"); return; }
-            BOOL req = [names containsObject:@"requirement_list"], bug = [names containsObject:@"defect_list"];
-            if (error.length || (!req && !bug)) { info(error.length ? error : @"未找到只读需求或 Bug 列表，未保存。"); return; }
-            NSDictionary *value = @{@"url":address,@"token":secret,@"lists":names,@"revision":NSUUID.UUID.UUIDString,
-                                    @"recipient":allow ? recipient : @""};
+            if (error.length || !names.count) { info(error.length ? error : @"未找到可用的只读查询工具。"); return; }
+            NSMutableArray *kinds=[NSMutableArray array], *selected=[NSMutableArray array];
+            for (NSString *kind in @[@"当前用户",@"需求",@"需求详情",@"Bug",@"Bug详情",@"迭代"]) {
+                NSString *tool=[EETasks toolFor:kind inNames:names];
+                if (!tool) continue;
+                [selected addObject:tool];
+                if ([@[@"需求",@"Bug",@"迭代"] containsObject:kind]) [kinds addObject:kind];
+            }
+            BOOL ai=allow && ([selected containsObject:@"requirement_list"] || [selected containsObject:@"defect_list"]);
+            NSAlert *confirm=[NSAlert new];
+            confirm.messageText=[NSString stringWithFormat:@"已识别 %lu 个只读工具",(unsigned long)names.count];
+            confirm.informativeText=kinds.count ? [NSString stringWithFormat:
+                @"自动识别到%@。%@\n手动设置只供本机查询，会停用 AI 查单。", [kinds componentsJoinedByString:@"、"],
+                ai ? [@"保存后允许提问时查单，接收服务为 " stringByAppendingString:EEProviderLabel()] : @"未启用 AI 查单。"] :
+                @"未匹配到需求、Bug 或迭代列表。可使用手动设置，仅供本机查询。";
+            if (kinds.count) [confirm addButtonWithTitle:@"保存自动连接"];
+            [confirm addButtonWithTitle:@"手动设置…"];
+            [confirm addButtonWithTitle:@"取消"];
+            confirm.window.sharingType=NSWindowSharingNone;
+            NSModalResponse result=[confirm runModal];
+            NSDictionary *mapping=nil;
+            if (result==(kinds.count ? NSAlertSecondButtonReturn : NSAlertFirstButtonReturn)) {
+                mapping=manualSettings(names,same ? saved[@"mapping"] : nil,secret);
+                if (!mapping) return;
+                [selected removeAllObjects];
+                for (NSString *role in @[@"user",@"list",@"detail"]) if (mapping[role]) [selected addObject:mapping[role]];
+                ai=NO;
+            } else if (!kinds.count || result!=NSAlertFirstButtonReturn) return;
+            if (ticket!=generation || ![recipient isEqual:EERecipient()]) { info(@"连接或模型已变化，未保存。"); return; }
+            NSMutableDictionary *value=[@{@"url":address,@"token":secret,@"lists":selected,@"revision":NSUUID.UUID.UUIDString,
+                                          @"recipient":ai ? recipient : @""} mutableCopy];
+            if (mapping) value[@"mapping"]=mapping;
             if (!save(value)) { info(@"未能保存到登录钥匙串。"); return; }
             ++generation;
-            info([NSString stringWithFormat:@"已连接%@%@。%@",req?@"需求":@"",bug?(req?@"和 Bug":@"Bug"):@"",
-                allow ? @"现在可以在 AI 指令或独立聊天中查单。" : @"AI 查单尚未开启。"]);
+            info(ai ? @"连接已保存，可在 AI 指令或独立聊天中查单。" : @"连接已保存，可在工作空间手动查单。");
         }];
         return;
     }

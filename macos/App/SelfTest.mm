@@ -1,5 +1,6 @@
 #import "EECandidates.h"
 #import "EEComposer.h"
+#import "EESites.h"
 #import "EEModel.h"
 #import "EECompletion.h"
 #import "EEControlCenter.h"
@@ -77,6 +78,7 @@
 @end
 @implementation EEOfflineComposer
 - (BOOL)foreground:(NSString *)app { return YES; }
+- (BOOL (^)(void))windowForApp:(NSString *)app { return ^BOOL{ return YES; }; }
 @end
 
 // IMKTextInput uses selectionRange:, while the NSTextInputClient protocol
@@ -106,6 +108,37 @@ static BOOL typeKeys(EEComposer *c, NSString *keys) {
 }
 #define VERIFY(condition) do { if (!(condition)) { fprintf(stderr,"Failed: %s at line %d\n", #condition, __LINE__); return 1; } } while (0)
 
+static NSInteger writingTools(void) {
+    EETestClient *field = [EETestClient new];
+    EETestModel *model = [EETestModel new];
+    EECandidates *panel = [EECandidates new];
+    EEComposer *c = [[EEOfflineComposer alloc] initWithClient:field model:model panel:panel];
+    VERIFY(typeKeys(c,@"nh") && key(c,@"",kVK_F2) && panel.focusRange.length == 1);
+    VERIFY(key(c,@"",kVK_RightArrow,NSEventModifierFlagShift) && panel.focusRange.length == 2);
+    VERIFY(key(c,@" ",kVK_Space) && panel.locks.length == 2 && !field.writes);
+    NSString *locked = panel.locks;
+    VERIFY(key(c,@"",kVK_Delete) && [panel.locks isEqual:[locked substringToIndex:1]]);
+    VERIFY(typeKeys(c,@"h") && [panel.locks hasSuffix:@"."]);
+    panel.page(1);
+    VERIFY([panel.locks hasPrefix:[locked substringToIndex:1]]);
+    VERIFY(key(c,@"",kVK_F3) && !panel.locks.length);
+    panel.lockRange(0,NSMakeRange(0,1));
+    VERIFY(panel.locks.length == 2 && key(c,@" ",kVK_Space) && field.writes==1);
+    VERIFY(typeKeys(c,@"<AB>"));
+    model.reply(@[@"甲",@"乙",@"丙",@"丁",@"戊",@"己"],@"");
+    panel.togglePin();
+    VERIFY(panel.pinned && key(c,@"2") && [field.inserted isEqual:@"乙"]);
+    VERIFY(!key(c,@"1") && !key(c,@"",kVK_LeftArrow) && !key(c,@"",kVK_Return));
+    VERIFY(typeKeys(c,@"nihao") && key(c,@" ",kVK_Space) && [field.inserted isEqual:@"你好"]);
+    panel.page(1);
+    panel.choose(5);
+    VERIFY([field.inserted isEqual:@"己"] && panel.pinned);
+    field.blocked = YES;
+    panel.choose(1);
+    VERIFY(!panel.pinned && field.writes==4);
+    [c finish:NO];
+    return 0;
+}
 static NSInteger predictions(void) {
     EETestClient *field = [EETestClient new];
     field.before = @"我想去";
@@ -225,6 +258,7 @@ NSInteger EESelfTest(void) {
     VERIFY([EEWithMemory(@"问题",@"") isEqual:@"问题"]);
     puts("Isolated workspace storage, separate access grants and instruction routing passed.");
     VERIFY(EETestProjects());
+    VERIFY(EETestSites());
     puts("Project web snapshots, consent and offline parsing passed.");
     VERIFY(EETestMemory());
     puts("Task summaries and memory permissions passed.");
@@ -237,6 +271,8 @@ NSInteger EESelfTest(void) {
     VERIFY(predictions() == 0);
     VERIFY(EETestPad());
     VERIFY(EETestCenter());
+    VERIFY(writingTools()==0);
+    puts("Website documents, locked initials and repeated insertion passed.");
     puts("Control center navigation, input pad and native page layout passed.");
     EETestClient *field = [EETestClient new];
     EETestModel *model = [EETestModel new];

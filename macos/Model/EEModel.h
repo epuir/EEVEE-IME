@@ -2,9 +2,20 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, EEWritingMode) {
+    EEWritingSelected, EEWritingFlash, EEWritingPro, EEWritingLight, EEWritingDeep, EEWritingMax
+};
+
 /// One active request per input controller. Call on the main thread only.
 /// A new request supersedes the old one. Cancelled requests never call back.
 @interface EEModel : NSObject
++ (BOOL)deepSeekWriting;
+/// Locked positions use one Han glyph per initial, with dots for free positions.
+/// A JPEG must already have been previewed and confirmed for this mode.
+- (void)completeSpelling:(NSString *)spelling context:(NSString *)context candidates:(NSArray<NSString *> *)candidates
+                   locks:(NSString *)locks jpeg:(nullable NSData *)jpeg mode:(EEWritingMode)mode
+                   valid:(BOOL (^)(void))valid
+              completion:(void (^)(NSArray<NSString *> *choices, NSString *message))completion;
 /// One text-only request for a full, abbreviated or mixed pinyin spelling.
 /// Context may be empty. Send only the preceding text the user has allowed.
 /// Returns up to two distinct Han candidates, including possible local hits.

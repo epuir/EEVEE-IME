@@ -117,12 +117,41 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 @interface EEWorkspaceView : NSView
 - (void)query:(id)sender;
 - (void)change:(id)sender;
+- (void)detail:(id)sender;
+@end
+@interface EEManualTasks : EEChatTasksFixture
+@property EETaskDate date;
+@property(copy) NSString *keyword;
+@end
+@implementation EEManualTasks
+- (void)queryPerson:(NSString *)name requirements:(BOOL)requirements bugs:(BOOL)bugs
+              valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion { CHECK(false); }
+- (void)browse:(NSArray *)kinds person:(NSString *)person keyword:(NSString *)keyword date:(EETaskDate)date
+        valid:(BOOL (^)(void))valid completion:(void (^)(NSArray *, NSString *))completion {
+    CHECK(NSThread.isMainThread && !self.pending && valid && valid());
+    self.calls++;
+    self.person=person;
+    self.keyword=keyword;
+    self.date=date;
+    self.requirements=[kinds containsObject:@"需求"];
+    self.bugs=[kinds containsObject:@"Bug"];
+    self.valid=valid;
+    self.pending=^(NSString *local, NSString *body) {
+        completion(@[@{@"title":local,@"summary":local,@"body":body,@"identifier":@"sample-id"}],@"");
+    };
+}
+- (void)detail:(NSDictionary *)row valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
+    CHECK(valid() && [row[@"identifier"] isEqual:@"sample-id"]);
+    self.valid=valid;
+    self.pending=completion;
+}
 @end
 @interface EEManualWork : EEChatWorkFixture
 @property BOOL removed;
 @end
 @implementation EEManualWork
 - (BOOL)connected { return !_removed; }
+- (NSArray *)localKinds { return @[@"需求",@"Bug",@"迭代"]; }
 - (EETasks *)localClient { CHECK(!self.allowed); return self.tasks; }
 - (BOOL)maySend:(NSString *)json { CHECK(false); return NO; }
 @end
@@ -137,17 +166,23 @@ void EEOpenEffects(NSString *request) { effectRequest = [request copy]; }
 static void checkManualWorkspace() {
     EEManualPage *page = [[EEManualPage alloc] initWithFrame:NSMakeRect(0,0,580,435)];
     page.fixture = [EEManualWork new];
-    EEChatTasksFixture *tasks = [EEChatTasksFixture new];
+    EEManualTasks *tasks = [EEManualTasks new];
     page.fixture.tasks = tasks;
     NSTextView *output = [page valueForKey:@"output"];
     NSSegmentedControl *scope = [page valueForKey:@"scope"];
     NSSegmentedControl *kind = [page valueForKey:@"kind"];
     NSTextField *person = [page valueForKey:@"person"];
+    NSTextField *keyword = [page valueForKey:@"keyword"];
     CHECK(!page.fixture.allowed && !tasks.calls);
+    keyword.stringValue=@"我今天有哪些任务";
     [page query:nil];
-    CHECK(tasks.calls==1 && !tasks.person.length && tasks.requirements && tasks.bugs);
+    CHECK(tasks.calls==1 && [tasks.person isEqual:@""] && tasks.requirements && tasks.bugs);
+    CHECK(tasks.date==EETaskToday && !tasks.keyword.length);
     [tasks deliver:@"local result" payload:@"private-data"];
-    CHECK([output.string isEqual:@"local result"]);
+    CHECK([output.string containsString:@"local result"] && [output.string containsString:@"private-data"]);
+    [page detail:nil];
+    [tasks deliver:@"local detail" payload:@""];
+    CHECK([output.string isEqual:@"local detail"]);
     scope.selectedSegment = 1;
     [page change:scope];
     [page query:nil];
@@ -166,6 +201,12 @@ static void checkManualWorkspace() {
     CHECK(!tasks.valid());
     [page change:nil];
     CHECK(!tasks.pending && !output.string.length);
+    page.fixture.removed=NO;
+    kind.selectedSegment=3;
+    [page change:kind];
+    [page query:nil];
+    CHECK(!tasks.person && !tasks.requirements && !tasks.bugs && !scope.enabled);
+    [page change:nil];
     puts("Manual workspace query, cancellation and local-only display passed.");
 }
 

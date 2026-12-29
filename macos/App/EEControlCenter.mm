@@ -8,6 +8,7 @@
 #import "EEWork.h"
 #import "EEWorkspace.h"
 #import "EEProjects.h"
+#import "EESites.h"
 #import "EEMemory.h"
 #import "EETerminal.h"
 #import "EEEffects.h"
@@ -16,14 +17,14 @@
 namespace {
 // Stored start-page indices must remain stable across upgrades.
 enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage, InputPage, AI, StylePage, GeneralPage,
-                        ProjectsPage, MemoryPage, TerminalPage };
+                        ProjectsPage, MemoryPage, TerminalPage, SitesPage };
 NSArray<NSString *> *titles() {
     return @[@"伊布小屋", @"输入面板", @"AI 对话", @"工作空间", @"伊布记忆",
-             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心"];
+             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心", @"网站管理器"];
 }
 NSArray<NSString *> *symbols() {
     return @[@"house", @"keyboard", @"bubble.left.and.bubble.right", @"briefcase", @"books.vertical",
-             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape", @"folder", @"rectangle.connected.to.line.below", @"terminal"];
+             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape", @"folder", @"rectangle.connected.to.line.below", @"terminal", @"globe"];
 }
 NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 NSString *version() { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]; }
@@ -109,10 +110,10 @@ NSStatusItem *status;
     text(sidebar,@"EEVEE",70,18,106,18);
     text(sidebar,[@"Mac · " stringByAppendingString:version()],70,41,108,11,YES);
     _navigation = [NSMutableArray array];
-    const NSInteger slots[] = {0,1,2,3,7,8,9,10,11,4,5,6};
+    const NSInteger slots[] = {0,1,2,3,8,9,10,11,12,4,6,7,5};
     for (NSInteger i=0; i<(NSInteger)titles().count; ++i) {
         NSInteger slot = slots[i];
-        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,72+32*slot+(slot>=8 ? 11:0),164,i);
+        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,72+30*slot+(slot>=9 ? 11:0),164,i);
         b.bezelStyle = NSBezelStyleRecessed;
         [b setButtonType:NSButtonTypePushOnPushOff];
         b.alignment = NSTextAlignmentLeft;
@@ -165,10 +166,10 @@ NSStatusItem *status;
     _heading.stringValue = titles()[index];
     _subtitle.stringValue = @[@"输入与服务概览", @"在面板中选词，确认后复制到其他应用",
         @"仅显示仍然打开的会话，关闭窗口后丢弃内容", @"只读查询 · 手动查询仅在本机显示",
-        @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"按服务分别授权，补全始终使用纯文字",
+        @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"⌃G 文字补全 · ⌃⇧G 预览窗口，确认后再发送",
         @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",
         @"绑定资料后可本机检索，发送命中片段前会请你确认", @"只在授权的应用间使用同一任务的摘要和近期记录",
-        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行"][index];
+        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行", @"收藏、拼接网页或生成文档，导出前请核对内容"][index];
     _portrait.image = skin(EESkinIndex());
     [_page removeFromSuperview];
     _excluded = nil;
@@ -182,6 +183,7 @@ NSStatusItem *status;
     else if (index==LexiconPage) _page = EELexiconPage(frame);
     else if (index==WorkspacePage) _page = EEWorkspacePage(frame);
     else if (index==ProjectsPage) _page = EEProjectsPage(frame);
+    else if (index==SitesPage) _page = EESitesPage(frame);
     else if (index==MemoryPage) _page = EEMemoryPage(frame);
     else if (index==TerminalPage) _page = EETerminalPage(frame);
     else _page = [[NSView alloc] initWithFrame:frame];
@@ -271,6 +273,7 @@ NSStatusItem *status;
     NSInteger i = sender.indexOfSelectedItem;
     if (i<0) return;
     if (sender.tag == AI) [prefs() setInteger:[@[@300,@600,@900,@1200,@1500,@2000][i] integerValue] forKey:@"EEPauseMillis"];
+    if (sender.tag == -1) [prefs() setInteger:i forKey:@"EEManualThinking"];
     if (sender.tag == GeneralPage) [prefs() setInteger:i forKey:@"EEStartPage"];
     if (sender.tag == StylePage) { [prefs() setInteger:i forKey:@"EEAppearance"]; appearance(); }
     EEPreferencesChanged();
@@ -282,6 +285,10 @@ NSStatusItem *status;
     button(_page,self,@selector(codex:),@"使用 Codex",10,40,121).enabled = EEModel.usesAPI;
     button(_page,self,@selector(api:),@"配置兼容 API…",132,40,148);
     if (EEModel.apiEndpoint.length) button(_page,self,@selector(forget:),@"移除 API 配置…",282,40,150);
+    if (EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"]) {
+        [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]
+            selected:[prefs() integerForKey:@"EEManualThinking"] tag:-1];
+    }
     [self setting:93 title:@"系统拼音自动补全" detail:@"普通拼音和指令草稿停顿后，发送拼音与标准候选" key:@"system" on:EEAutoEnabled(NO)];
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
     [self setting:231 title:@"允许补全参考前文" detail:@"手动和自动补全最多附上光标前 512 个字符" key:@"context" on:EEContextEnabled()];
@@ -455,6 +462,7 @@ static void showCenter(NSInteger page) {
 }
 void EEOpenCenter(BOOL inputPad) { showCenter(inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]); }
 void EEOpenProjects(void) { showCenter(ProjectsPage); }
+void EEOpenSites(void) { showCenter(SitesPage); }
 void EEOpenMemory(void) { showCenter(MemoryPage); }
 void EEOpenTerminal(NSString *request) {
     showCenter(TerminalPage);

@@ -12,6 +12,7 @@ void EEToggleWindow(void);
 + (instancetype)loadConnection;
 - (BOOL)maySend:(NSString *)json;
 @property(readonly) BOOL connected, allowed, requirements, bugs;
+@property(readonly) NSArray<NSString *> *localKinds;
 @property(readonly) NSString *revision;
 - (EETasks *)client;
 - (EETasks *)localClient;

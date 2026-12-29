@@ -3,6 +3,7 @@
 
 @interface EECapture : NSObject
 + (BOOL)authorized;
++ (BOOL (^)(void))windowGuard:(NSString *)bundleID;
 // Call only from an explicit user action. A capture never requests access.
 + (void)requestAccess;
 // Only in response to the explicit paste-image action.

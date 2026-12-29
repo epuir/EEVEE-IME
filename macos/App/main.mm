@@ -138,6 +138,7 @@ void EEConfigureAPI(void) {
     option(menu, @"控制中心…", @selector(center:));
     option(menu, @"输入面板…", @selector(pad:));
     option(menu, @"项目资料库…", @selector(projects:));
+    option(menu, @"网站管理器…", @selector(sites:));
     option(menu, @"跨应用记忆…", @selector(memory:));
     option(menu, @"终端任务中心…", @selector(terminal:));
     option(menu, @"桌面特效…", @selector(effects:));
@@ -171,6 +172,7 @@ void EEConfigureAPI(void) {
 - (void)center:(id)sender { [self endSession]; EEOpenCenter(NO); }
 - (void)pad:(id)sender { [self endSession]; EEOpenCenter(YES); }
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
+- (void)sites:(id)sender { [self endSession]; EEOpenSites(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
 - (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
 - (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }

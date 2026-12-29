@@ -10,7 +10,7 @@
 // Only the injected protocol sees requests. Never consult Keychain or the network.
 static NSString *const endpoint = @"https://tasks.example.invalid/mcp";
 static NSString *const testToken = @"example-only-key";
-enum Scenario { standardReply, named, ambiguous, incomplete, forbidden, expired, revoked, failed };
+enum Scenario { standardReply, named, ambiguous, incomplete, forbidden, expired, revoked, failed, manual, mapped, changed };
 static Scenario scenario;
 static int initializes, calls;
 static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:value options:0 error:nullptr]; }
@@ -62,8 +62,19 @@ static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:v
                     @{@"name":@"task_delete",@"inputSchema":schema,@"annotations":@{@"readOnlyHint":@YES}}],@"nextCursor":@"tools"};
             } else {
                 CHECK([params[@"cursor"] isEqual:@"tools"]);
-                result = @{@"tools":@[@{@"name":@"requirement_list",@"inputSchema":schema},
-                   @{@"name":@"defect_list",@"inputSchema":schema,@"annotations":@{@"destructiveHint":@(scenario==forbidden)}}]};
+                NSDictionary *blocked=@{@"type":@"object",@"properties":@{@"where":@{@"properties":@{@"operationMode":@{}}}}};
+                NSMutableArray *tools=[@[
+                    @{@"name":@"requirement_list",@"inputSchema":schema},
+                    @{@"name":@"defect_list",@"inputSchema":schema,@"annotations":@{@"destructiveHint":@(scenario==forbidden)}},
+                    @{@"name":@"search_tasks",@"inputSchema":blocked},
+                    @{@"name":@"get_task",@"inputSchema":schema,@"annotations":@{@"readOnlyHint":@NO}},
+                    @{@"name":@"iteration_list",@"inputSchema":schema},
+                    @{@"name":@"requirement_get",@"inputSchema":@{@"type":@"object",@"properties":@{@"requirementId":@{@"type":@"string"}}}},
+                    @{@"name":@"defect_get",@"inputSchema":scenario==changed ? blocked :
+                        @{@"type":@"object",@"properties":@{@"displayId":@{@"type":@"integer"}}}}
+                ] mutableCopy];
+                if (scenario==mapped) [tools addObject:@{@"name":@"list_tasks",@"inputSchema":schema}];
+                result = @{@"tools":tools};
                 sse = YES;
             }
         } else {
@@ -75,7 +86,33 @@ static NSData *json(id value) { return [NSJSONSerialization dataWithJSONObject:v
             NSDictionary *other = @{@"displayName":@"张三",@"id":@"u-other"};
             if ([name isEqual:@"current_user"]) {
                 CHECK(!args.count && scenario!=named && scenario!=ambiguous);
-                result = @{@"structuredContent":@{@"data":@{@"user":person}}};
+                result = @{@"structuredContent":@{@"data":@{@"user":scenario==mapped ? @{@"id":@71} : person}}};
+            } else if (scenario==manual || scenario==mapped) {
+                if ([name isEqual:@"iteration_list"]) {
+                    CHECK(!args.count);
+                    result=@{@"structuredContent":@{@"iterations":@[@{@"name":@"第一轮",@"startAt":@"2030-01-02",
+                        @"endAt":@"2030-01-18",@"goal":@"完成测试"}]}};
+                } else if ([name isEqual:@"requirement_list"]) {
+                    CHECK(!args.count);
+                    result=@{@"structuredContent":@{@"requirements":@[
+                        @{@"id":@"item-r",@"owner":person,@"title":@"界面",@"dueDate":@"2001-01-01"},
+                        @{@"id":@"other",@"owner":other,@"title":@"界面",@"dueDate":@"2001-01-01"},
+                        @{@"id":@"future",@"owner":person,@"title":@"界面",@"dueDate":@"2099-01-01"},
+                        @{@"id":@"stable",@"owner":person,@"title":@"性能",@"dueDate":@"2001-01-01"}]}};
+                } else if ([name isEqual:@"defect_list"]) {
+                    CHECK(!args.count);
+                    result=@{@"structuredContent":@{@"data":@{@"items":@[@{@"displayId":@21,@"id":@"item-b",
+                        @"assignee":other,@"title":@"图标"}]}}};
+                } else if ([name isEqual:@"defect_get"]) {
+                    CHECK([args isEqual:@{@"displayId":@21}]);
+                    result=@{@"structuredContent":@{@"defect":@{@"title":@"图标",@"description":@"复现步骤"}}};
+                } else if ([name isEqual:@"requirement_get"]) {
+                    CHECK([args isEqual:@{@"requirementId":@"item-r"}]);
+                    result=@{@"structuredContent":@{@"requirement":@{@"title":@"界面",@"noteHtml":@"<p>本地正文</p>"}}};
+                } else {
+                    CHECK([name isEqual:@"list_tasks"] && [args isEqual:@{@"assigneeId":@71,@"query":@"{userId}\""}]);
+                    result=@{@"structuredContent":@{@"data":@{@"entries":@[@{@"brief":@"映射标题",@"team":@[@{@"uid":@71}]}]}}};
+                }
             } else if ([name isEqual:@"requirement_list"]) {
                 CHECK([args[@"mine"] isEqual:@"owned"] && [args[@"view"] isEqual:@"all"] && [args[@"scope"] isEqual:@"open"]);
                 if (!args[@"cursor"]) result = @{@"structuredContent":@{@"items":@[@{@"owner":other,@"title":@"同名其他人"}],@"nextCursor":@"next"}};
@@ -128,7 +165,9 @@ int main() {
         [client discover:^(NSArray *names, NSString *error) { CHECK(false); }];
         [client cancel];
         [client discover:^(NSArray *names, NSString *error) {
-            CHECK(NSThread.isMainThread && !error.length && names.count==3 && ![names containsObject:@"task_delete"]);
+            CHECK(NSThread.isMainThread && !error.length && names.count==6 && ![names containsObject:@"task_delete"]);
+            CHECK(![names containsObject:@"search_tasks"] && ![names containsObject:@"get_task"]);
+            CHECK([[EETasks toolFor:@"迭代" inNames:names] isEqual:@"iteration_list"] && calls==0);
             done = YES;
         }];
         waitUntil(^BOOL { return done; });
@@ -157,6 +196,66 @@ int main() {
             }];
             waitUntil(^BOOL { return done; });
         }
+        scenario=manual;
+        auto allowed=^BOOL { return YES; };
+        __block NSDictionary *bug=nil;
+        for (NSString *kind in @[@"需求",@"Bug",@"迭代"]) {
+            done=NO;
+            calls=0;
+            BOOL req=[kind isEqual:@"需求"], iteration=[kind isEqual:@"迭代"];
+            [client browse:@[kind] person:req ? @"" : iteration ? nil : @"张三" keyword:req ? @"界面" : @""
+                    date:req ? EETaskOverdue : EETaskAny valid:allowed completion:^(NSArray *rows, NSString *error) {
+                CHECK(!error.length && rows.count==1 && calls==(req ? 2 : 1));
+                NSDictionary *row=rows.firstObject;
+                if (iteration) {
+                    CHECK(![row[@"identifier"] length] && [row[@"body"] isEqual:@"完成测试"]);
+                    CHECK([row[@"summary"] containsString:@"2030-01-02"] && [row[@"summary"] containsString:@"2030-01-18"]);
+                    done=YES;
+                    return;
+                }
+                if (!req) bug=row;
+                CHECK([row[@"identifier"] isEqual:req ? @"item-r" : @"21"]);
+                [client detail:row valid:allowed completion:^(NSString *text, NSString *issue) {
+                    CHECK(!issue.length && [text containsString:req ? @"本地正文" : @"复现步骤"] && ![text containsString:@"<p>"]);
+                    done=YES;
+                }];
+            }];
+            waitUntil(^BOOL { return done; });
+        }
+        scenario=changed;
+        calls=0;
+        done=NO;
+        [client detail:bug valid:allowed completion:^(NSString *text, NSString *error) {
+            CHECK(error.length && !text.length && !calls);
+            done=YES;
+        }];
+        waitUntil(^BOOL { return done; });
+
+        scenario=mapped;
+        NSArray *tools=@[@"list_tasks",@"current_user"];
+        NSDictionary *mapping=@{@"user":@"current_user",@"list":@"list_tasks",
+            @"listArgs":@"{\"assigneeId\":\"{userId:int}\",\"query\":\"{query}\"}",
+            @"fields":@"{\"items\":\"data.entries\",\"title\":\"brief\",\"assigneeId\":\"team.0.uid\"}"};
+        CHECK(![EETasks validateMapping:mapping names:tools token:testToken].length);
+        for (NSString *bad in @[@"{\"data\":[{\"action\":\"read\"}]}",@"{\"id\":\"{id}\"}",
+                                @"{\"query\":\"{query:int}\"}",@"{\"q\":\"example-only-key\"}"]) {
+            NSMutableDictionary *unsafe=mapping.mutableCopy;
+            unsafe[@"listArgs"]=bad;
+            CHECK([EETasks validateMapping:unsafe names:tools token:testToken].length);
+        }
+        EETasks *custom=[[EETasks alloc] initWithEndpoint:endpoint token:testToken tools:tools mapping:mapping];
+        done=NO;
+        [custom browse:@[@"任务"] person:@"" keyword:@"{userId}\"" date:EETaskAny valid:allowed completion:^(NSArray *rows, NSString *error) {
+            CHECK(!error.length && rows.count==1 && [rows.firstObject[@"summary"] containsString:@"映射标题"] && calls==2);
+            done=YES;
+        }];
+        waitUntil(^BOOL { return done; });
+        done=NO;
+        [custom queryPerson:@"" requirements:YES bugs:NO valid:allowed completion:^(NSString *local, NSString *text) {
+            CHECK(!text.length && calls==2);
+            done=YES;
+        }];
+        waitUntil(^BOOL { return done; });
         puts("EEVEE offline task checks passed");
     }
 }

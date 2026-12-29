@@ -55,10 +55,10 @@ xcrun --sdk macosx swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.
 swiftlibs="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 xcrun --sdk macosx clang++ "${test_flags[@]}" -Imacos/Model \
     macos/App/{EEChat,EEInquiry,EEWork,EETasks,EECapture,EEWorkspace}.mm macos/Tests/Chat.mm "$work/EEModel.o" \
-    macos/App/{EEContext,EECompletion,EEProjects,EEWeb,EEMemory,EEVault}.mm "$work/EESealer.o" \
+    macos/App/{EEContext,EECompletion,EEProjects,EEPageCapture,EEWeb,EEMemory,EEVault}.mm "$work/EESealer.o" \
     -isystem "$(xcrun --sdk macosx --show-sdk-path)/usr/include/libxml2" -lxml2 -lcurl \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" \
-    -framework CryptoKit -framework UniformTypeIdentifiers -framework InputMethodKit -framework Carbon \
+    -framework CryptoKit -framework UniformTypeIdentifiers -framework InputMethodKit -framework Carbon -framework WebKit \
     -framework AppKit -framework Security -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -o "$work/Chat"
 "$work/Chat" || failed=1
 "$exe" --self-test

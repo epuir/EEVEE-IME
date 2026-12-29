@@ -227,6 +227,10 @@ BOOL EETestCaptureTarget(NSArray *before, NSArray *after, pid_t pid) {
     return frame ? jpeg(frame, CGSizeMake(CGImageGetWidth(frame),CGImageGetHeight(frame)), NO) : nil;
 }
 + (BOOL)authorized { return CGPreflightScreenCaptureAccess(); }
++ (BOOL (^)(void))windowGuard:(NSString *)bundleID {
+    Target target = front(bundleID);
+    return ^BOOL { return target.window && same(target,front(bundleID)); };
+}
 + (void)requestAccess {
     if (NSThread.isMainThread && ![self authorized]) CGRequestScreenCaptureAccess();
 }

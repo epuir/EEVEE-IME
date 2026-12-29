@@ -301,6 +301,57 @@ static void checkSpelling(EEModel *model) {
     [EEModel testAPI:nil];
 }
 
+static void checkVision(EEModel *model) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *saved = [prefs volatileDomainForName:NSArgumentDomain];
+    [prefs removeVolatileDomainForName:NSArgumentDomain];
+    [prefs setVolatileDomain:@{@"EEModel.UseAPI":@YES, @"EEModel.APIEndpoint":@"https://api.deepseek.com/chat/completions",
+        @"EEModel.APIModel":@"deepseek-v4-pro"} forName:NSArgumentDomain];
+    CHECK(EEModel.deepSeekWriting);
+    for (int scenario=0; scenario<8; ++scenario) {
+        __block int calls = 0;
+        __block BOOL complete = NO, valid = YES;
+        BOOL direct = scenario==0, textOnly = scenario==7;
+        EEWritingMode mode = direct ? EEWritingFlash : scenario==1 ? EEWritingPro :
+            scenario==2 ? EEWritingLight : scenario==3 ? EEWritingDeep : EEWritingMax;
+        [EEModel testAPI:^NSData *(NSURLRequest *request) {
+            ++calls;
+            NSDictionary *body = [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
+            id content = body[@"messages"][1][@"content"];
+            NSString *answer = @"{\"choices\":[\"拟好\",\"你好\"]}";
+            if (calls == 1 && !textOnly) {
+                CHECK([body[@"model"] isEqual:@"deepseek-flash"] && [body[@"thinking"][@"type"] isEqual:@"disabled"]);
+                CHECK(!body[@"reasoning_effort"] && [content count]==2);
+                checkImage(content[1][@"image_url"][@"url"]);
+                CHECK([content[0][@"text"] containsString:@"前文样本"] == direct);
+                if (!direct) answer = scenario==5 ? @"无可用语境" : @"互相问候";
+                if (scenario==6) valid = NO;
+            } else {
+                CHECK([body[@"model"] isEqual:@"deepseek-v4-pro"] && [content isKindOfClass:NSString.class]);
+                CHECK([content containsString:@"互相问候"] == !textOnly && [content containsString:@"前文样本"]);
+                CHECK([content containsString:@"你."] && ![content containsString:@"base64"]);
+                if (mode==EEWritingPro) CHECK(!body[@"reasoning_effort"]);
+                else {
+                    NSString *effort = mode==EEWritingLight ? @"low" : mode==EEWritingDeep ? @"high" : @"max";
+                    CHECK([body[@"reasoning_effort"] isEqual:effort]);
+                }
+            }
+            return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":answer}}]} options:0 error:nil];
+        }];
+        [model completeSpelling:@"nh" context:@"前文样本" candidates:@[] locks:@"你." jpeg:textOnly ? nil : fixtureJPEG()
+            mode:mode valid:^BOOL{ return valid; } completion:^(NSArray *choices, NSString *message) {
+                if (scenario==5 || scenario==6) CHECK(!choices.count && message.length);
+                else CHECK([choices isEqual:@[@"你好"]]);
+                complete = YES;
+            }];
+        waitFor(^BOOL{ return complete; });
+        CHECK(calls == (scenario>=1 && scenario<=4 ? 2 : 1));
+    }
+    [EEModel testAPI:nil];
+    [prefs removeVolatileDomainForName:NSArgumentDomain];
+    [prefs setVolatileDomain:saved forName:NSArgumentDomain];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && strcmp(argv[1], "app-server") == 0) return fakeServer();
@@ -327,6 +378,7 @@ int main(int argc, char **argv) {
         checkGuards(model);
         checkAPI(model);
         checkSpelling(model);
+        checkVision(model);
         puts("EEModel offline tests passed");
     }
     return 0;

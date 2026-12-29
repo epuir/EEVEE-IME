@@ -7,6 +7,7 @@ void EEShowHelp(void);
 void EEPrepareCenter(void);
 void EEOpenCenter(BOOL inputPad);
 void EEOpenProjects(void);
+void EEOpenSites(void);
 void EEOpenMemory(void);
 void EEOpenTerminal(NSString *request);
 BOOL EETestCenter(void);

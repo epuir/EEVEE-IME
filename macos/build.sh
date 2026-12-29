@@ -36,7 +36,7 @@ xcrun --sdk macosx clang++ "${flags[@]}" -std=c++17 -fobjc-arc -fblocks \
     -isystem "$(xcrun --sdk macosx --show-sdk-path)/usr/include/libxml2" -lxml2 -lcurl -framework ServiceManagement \
     macos/App/*.mm "$work/EEModel.o" "$work/Engine.o" "$work/EESealer.o" \
     -L"$swiftlibs" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" -framework CryptoKit \
-    -framework AppKit -framework Foundation -framework InputMethodKit \
+    -framework AppKit -framework Foundation -framework InputMethodKit -framework WebKit -framework CoreText \
     -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
     -framework Carbon -framework Security -framework QuartzCore -o "$app/Contents/MacOS/EEVEE"
 

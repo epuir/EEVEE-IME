@@ -1,4 +1,5 @@
 #import "EEProjects.h"
+#import "EEPageCapture.h"
 #import "EEWeb.h"
 #import "EEVault.h"
 #import "EEMemory.h"
@@ -86,7 +87,7 @@ BOOL sourceOK(NSDictionary *s) {
     NSString *body = s[@"body"];
     if (s[@"path"] || !titleOK(s[@"name"]) || ![body isKindOfClass:NSString.class] || body.length>maxNote) return NO;
     if (![kind isEqual:@"link"]) return [kind isEqual:@"note"] && trim(body).length;
-    if (!linkOK(s[@"url"])) return NO;
+    if (!linkOK(s[@"url"]) || !EEPageCaptureValid(s)) return NO;
     for (NSString *key in @[@"automatic",@"updated",@"checked",@"failed"])
         if (s[key] && ![s[key] isKindOfClass:NSNumber.class]) return NO;
     NSString *snapshot = s[@"snapshot"];
@@ -101,9 +102,15 @@ NSArray *library() {
     if (!book.count) return book ? @[] : nil;
     NSArray *items = book[@"library"];
     if (![items isKindOfClass:NSArray.class] || items.count>projectLimit) return nil;
+    NSMutableSet *sessions = [NSMutableSet set];
     for (NSDictionary *item in items) {
         if (![item isKindOfClass:NSDictionary.class] || !titleOK(item[@"name"]) ||
             ![item[@"enabled"] isKindOfClass:NSNumber.class]) return nil;
+        if (item[@"webID"]) {
+            if (![item[@"webID"] isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:item[@"webID"]] ||
+                [sessions containsObject:item[@"webID"]]) return nil;
+            [sessions addObject:item[@"webID"]];
+        }
         NSArray *groups = item[@"groups"];
         if (![groups isKindOfClass:NSArray.class] || !groups.count || groups.count>taskLimit+1) return nil;
         for (NSDictionary *g in groups) {
@@ -119,6 +126,8 @@ NSArray *library() {
     return items;
 }
 BOOL store(NSArray *items) {
+    NSArray *before = library();
+    if (!before) return NO;
     NSUInteger automatic = 0;
     for (NSDictionary *p in items) for (NSDictionary *g in p[@"groups"]) for (NSDictionary *s in g[@"sources"])
         if ([s[@"kind"] isEqual:@"link"] && [s[@"automatic"] isEqual:@YES]) ++automatic;
@@ -128,6 +137,7 @@ BOOL store(NSArray *items) {
     if (!EEVaultOffline()) [NSUserDefaults.standardUserDefaults setBool:automatic!=0 forKey:autoFlag];
     cancelWeb();
     ++revision;
+    EEPageCapturePrune(before,items);
     return YES;
 }
 NSArray *prioritize(NSArray *eligible, NSString *topic) {
@@ -318,6 +328,8 @@ NSString *scan(NSArray *items, NSString *query, Check valid) {
             NSString *label = [NSString stringWithFormat:@"%@/%@%@",p[@"name"],task.length?[task stringByAppendingString:@"/"]:@"",name];
             if (!path) {
                 s.consider(label,src[@"body"]);
+                if ([src[@"kind"] isEqual:@"link"] && [src[@"summary"] length])
+                    s.consider([label stringByAppendingString:@" · 任务概览"],src[@"summary"]);
                 if ([src[@"kind"] isEqual:@"link"] && [src[@"snapshot"] length])
                     s.consider([label stringByAppendingString:@" · 网页正文"],src[@"snapshot"]);
                 continue;
@@ -428,15 +440,15 @@ NSString *askName(NSString *action, NSString *old, NSArray *siblings) {
 NSDictionary *editLink(NSDictionary *base, NSDictionary *previous, BOOL automatic) {
     NSMutableDictionary *item = [base mutableCopy];
     if ([base[@"url"] isEqual:previous[@"url"]]) {
-        for (NSString *key in @[@"snapshot",@"updated",@"checked",@"failed"])
+        for (NSString *key in @[@"snapshot",@"updated",@"checked",@"failed",@"manual",@"pictures",@"summary"])
             if (previous[key]) item[key] = previous[key];
     }
-    if (automatic) item[@"automatic"] = @YES;
+    if (automatic && !item[@"manual"]) item[@"automatic"] = @YES;
     return item.copy;
 }
 NSDictionary *clearLink(NSDictionary *previous) {
     NSMutableDictionary *item = [previous mutableCopy];
-    [item removeObjectsForKeys:@[@"automatic",@"snapshot",@"updated",@"checked",@"failed"]];
+    [item removeObjectsForKeys:@[@"automatic",@"snapshot",@"updated",@"checked",@"failed",@"manual",@"pictures",@"summary"]];
     return item.copy;
 }
 BOOL authorize(NSString *url, BOOL automatic) {
@@ -449,7 +461,7 @@ BOOL authorize(NSString *url, BOOL automatic) {
 }
 NSDictionary *askText(BOOL link, NSDictionary *previous) {
     NSAlert *a = dialog(link ? @"网页链接" : @"手动笔记",link ?
-        @"默认只保存链接与摘录。自动读取仅支持公开 HTTPS。登录页、内网页请手动粘贴。改网址会清除旧快照。" :
+        @"保存后，可从「快照」打开 HTTPS 网页并登录。自动读取仅支持公开 HTTPS。改网址会清除旧快照。" :
         @"正文最多 20,000 字。请勿填写密码、密钥等敏感信息。");
     NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0,0,398,link?296:232)];
     NSTextField *name = [NSTextField textFieldWithString:previous[@"name"] ?: @""];
@@ -484,6 +496,10 @@ NSDictionary *askText(BOOL link, NSDictionary *previous) {
         if (sourceOK(item) && ![item[@"name"] containsString:@"/"] && !sensitive(item[@"name"])) {
             if (!link) return item.copy;
             BOOL want = automatic.state==NSControlStateValueOn;
+            if (want && previous[@"manual"] && [previous[@"url"] isEqual:item[@"url"]]) {
+                a.informativeText = @"此网址有手动图文快照。启用公开自动更新前，请先清除快照。";
+                continue;
+            }
             if (want && !EEWebCanFetch(item[@"url"])) {
                 a.informativeText = @"自动读取需要不含登录信息、参数或片段的公开 HTTPS 地址。其他地址请取消勾选，手动填写摘录。";
                 continue;
@@ -523,7 +539,7 @@ NSArray *withSource(NSArray *items, WebSlot at, NSDictionary *expected, NSDictio
     return replacing(items,at.project,p.copy);
 }
 BOOL due(NSDictionary *item, NSTimeInterval now) {
-    if (![item[@"kind"] isEqual:@"link"] || ![item[@"automatic"] isEqual:@YES]) return NO;
+    if (![item[@"kind"] isEqual:@"link"] || item[@"manual"] || ![item[@"automatic"] isEqual:@YES]) return NO;
     return now-MAX([item[@"checked"] doubleValue],[item[@"updated"] doubleValue])>=refreshPeriod &&
            EEWebCanFetch(item[@"url"]);
 }
@@ -532,6 +548,7 @@ void changed(WebSlot at, NSString *message, BOOL error) {
         userInfo:@{@"project":@(at.project),@"group":@(at.group),@"row":@(at.row),@"message":message,@"error":@(error)}];
 }
 NSDictionary *finished(NSDictionary *expected, NSString *text, NSTimeInterval now) {
+    if (expected[@"manual"]) return expected;
     NSMutableDictionary *s = [expected mutableCopy];
     if (text.length && text.length<=maxNote) {
         s[@"snapshot"] = text;
@@ -551,8 +568,10 @@ void finishWeb(NSUInteger ticket, WebSlot at, NSDictionary *expected, NSString *
         return;
     }
     fetching = NO;
+    NSArray *current = library();
+    if (at.project>=current.count || EEPageCaptureEditing(current[at.project][@"webID"],expected)) return;
     NSDictionary *updated = finished(expected,text,NSDate.date.timeIntervalSince1970);
-    NSArray *items = withSource(library(),at,expected,updated);
+    NSArray *items = withSource(current,at,expected,updated);
     if (!items || ticket!=job.load()) return;
     if (!store(items)) {
         changed(at,@"快照未保存。请检查资料总量和钥匙串，原资料未改动。",YES);
@@ -561,7 +580,7 @@ void finishWeb(NSUInteger ticket, WebSlot at, NSDictionary *expected, NSString *
     changed(at,error.length ? error : @"已更新本机网页快照。手动摘录未改动。",error.length>0);
 }
 void beginWeb(WebSlot at, NSDictionary *binding, BOOL automatic) {
-    if (EEVaultOffline() || ![binding[@"kind"] isEqual:@"link"] || !EEWebCanFetch(binding[@"url"])) return;
+    if (EEVaultOffline() || binding[@"manual"] || ![binding[@"kind"] isEqual:@"link"] || !EEWebCanFetch(binding[@"url"])) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     if (automatic && (!due(binding,now) || fetching || !webTimer)) return;
     // Persist the attempt before network I/O, so relaunching, sleeping or a
@@ -569,7 +588,12 @@ void beginWeb(WebSlot at, NSDictionary *binding, BOOL automatic) {
     NSMutableDictionary *stamp = [binding mutableCopy];
     stamp[@"checked"] = @(now);
     NSDictionary *expected = stamp.copy;
-    NSArray *items = withSource(library(),at,binding,expected);
+    NSArray *current = library();
+    if (at.project<current.count && EEPageCaptureEditing(current[at.project][@"webID"],binding)) {
+        changed(at,@"正在编辑图文快照，请先关闭快照窗口。",YES);
+        return;
+    }
+    NSArray *items = withSource(current,at,binding,expected);
     if (!items || !store(items)) {
         changed(at,@"无法确认当前绑定或保存更新时间，未访问网页。",YES);
         return;
@@ -592,7 +616,7 @@ void refreshDue() {
             NSArray *sources = groups[g][@"sources"];
             for (NSUInteger i=0; i<sources.count; ++i) {
                 NSDictionary *s = sources[i];
-                if (due(s,now)) { beginWeb({p,g,i},s,YES); return; }
+                if (due(s,now) && !EEPageCaptureEditing(items[p][@"webID"],s)) { beginWeb({p,g,i},s,YES); return; }
                 if ([s[@"automatic"] isEqual:@YES])
                     next = MIN(next,MAX([s[@"checked"] doubleValue],[s[@"updated"] doubleValue])+refreshPeriod);
             }
@@ -608,6 +632,7 @@ void EEStartProjectWeb(void) {
     webTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:15];
 }
 void EEStopProjectWeb(void) {
+    EEStopPageCapture();
     [webTimer invalidate];
     webTimer = nil;
     cancelWeb();
@@ -947,31 +972,57 @@ void EEStopProjectWeb(void) {
     if (p==[info[@"project"] integerValue] && g==[info[@"group"] integerValue] && row==[info[@"row"] integerValue])
         [self message:info[@"message"] error:[info[@"error"] boolValue]];
 }
+- (void)openCapture:(NSDictionary *)s at:(WebSlot)slot {
+    NSDictionary *p = [self current];
+    if (!p || _version!=revision.load()) return;
+    NSString *projectID = p[@"webID"];
+    if (!projectID) {
+        projectID = NSUUID.UUID.UUIDString;
+        [self update:@"webID" value:projectID group:slot.group];
+        if (![[self current][@"webID"] isEqual:projectID]) return;
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:slot.row] byExtendingSelection:NO];
+    }
+    NSString *group = p[@"groups"][slot.group][@"name"];
+    auto current = ^BOOL(NSDictionary *expected) {
+        NSArray *items = library();
+        return [sourceAt(items,slot) isEqual:expected] &&
+            [items[slot.project][@"webID"] isEqual:projectID] && [items[slot.project][@"groups"][slot.group][@"name"] isEqual:group];
+    };
+    EEOpenPageCapture(projectID,s,current,^BOOL(NSDictionary *expected, NSDictionary *updated) {
+        NSArray *next = withSource(library(),slot,expected,updated);
+        if (!next || !store(next)) return NO;
+        changed(slot,@"图文快照已更新。",NO);
+        return YES;
+    });
+}
 - (void)snapshot:(id)sender {
     NSDictionary *s = [self selected];
     if (![s[@"kind"] isEqual:@"link"]) return;
     NSUInteger version = _version, row = _table.selectedRow;
     NSString *url = s[@"url"], *text = s[@"snapshot"];
-    NSString *date = text.length ? [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[s[@"updated"] doubleValue]]
+    NSString *date = text ? [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[s[@"updated"] doubleValue]]
         dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle] : @"尚无正文快照";
-    BOOL allowed = EEWebCanFetch(url);
+    BOOL allowed = !s[@"manual"] && EEWebCanFetch(url);
     NSAlert *a = dialog(s[@"name"],[NSString stringWithFormat:@"%@\n%@ · %@\n%@",url,date,
         [s[@"automatic"] boolValue]?@"自动更新已开启":@"仅手动更新",
-        allowed ? @"仅显示本机正文。手动摘录和更新开关在「编辑」中。" : @"此地址只能手动摘录。"]);
+        s[@"manual"] ? [NSString stringWithFormat:@"已保存 %lu 张图片。打开「图文快照」可查看图片和摘要。",
+            (unsigned long)[s[@"pictures"] count]] : @"「图文快照」可打开 HTTPS 网页并登录、框选图片。刷新仅用于公开网址。"]);
     NSScrollView *pane = textPane(NO);
     pane.frame = NSMakeRect(0,0,432,240);
-    ((NSTextView *)pane.documentView).string = text ?: @"未保存网页正文。";
+    ((NSTextView *)pane.documentView).string = text.length ? text : @"未保存网页正文。";
     a.accessoryView = pane;
     [a addButtonWithTitle:@"完成"];
+    [a addButtonWithTitle:@"图文快照…"];
     [a addButtonWithTitle:@"刷新…"].enabled = allowed;
-    [a addButtonWithTitle:@"清除…"].enabled = text.length || [s[@"automatic"] boolValue] || s[@"checked"];
+    [a addButtonWithTitle:@"清除…"].enabled = text || [s[@"automatic"] boolValue] || s[@"checked"];
     NSInteger choice = [a runModal];
     if (_version!=version || ![[self selected] isEqual:s]) return;
-    if (choice==NSAlertThirdButtonReturn && confirm(@"清除快照并停止自动更新？",@"仅删除当前绑定的本机网页快照，保留网址和手动摘录。")) {
+    WebSlot slot{(NSUInteger)_projects.indexOfSelectedItem,(NSUInteger)_groups.indexOfSelectedItem,row};
+    if (choice==NSAlertFirstButtonReturn+3 && confirm(@"清除快照并停止自动更新？",@"删除此快照的正文、图片和摘要，保留网址、手动摘录及本次登录。")) {
         [self saveSources:replacing(_sources,row,clearLink(s))];
-    } else if (choice==NSAlertSecondButtonReturn && allowed && authorize(url,NO)) {
-        beginWeb({(NSUInteger)_projects.indexOfSelectedItem,(NSUInteger)_groups.indexOfSelectedItem,row},s,NO);
-    }
+    } else if (choice==NSAlertThirdButtonReturn && allowed && authorize(url,NO)) {
+        beginWeb(slot,s,NO);
+    } else if (choice==NSAlertSecondButtonReturn) [self openCapture:s at:slot];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _sources.count; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)i {
@@ -1062,7 +1113,7 @@ BOOL EETestProjects(void) {
     };
 #define PROJECT_CHECK(...) do { if (!(__VA_ARGS__)) { std::fprintf(stderr,"Project check failed at line %d\n",__LINE__); return NO; } } while (0)
     @try {
-        PROJECT_CHECK(EETestWeb());
+        PROJECT_CHECK(EETestWeb() && EETestPageCapture());
         EEStartProjectWeb();
         PROJECT_CHECK(!webTimer && !fetching);
         PROJECT_CHECK([fm createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nullptr]);
@@ -1110,6 +1161,19 @@ BOOL EETestProjects(void) {
         PROJECT_CHECK([snapshot containsString:@"航线规划已经完成"] && [snapshot containsString:@"网页正文"] &&
             ![snapshot containsString:@"example.org"] && [run(@"海风计划",YES,NO) containsString:@"摘录"]);
         PROJECT_CHECK(store(@[p]) && stamp!=job.load() && [run(@"航线规划",YES,NO) isEqual:@""]);
+        NSMutableDictionary *manual = [web mutableCopy];
+        [manual addEntriesFromDictionary:@{@"snapshot":@"行程安排已确定",@"updated":@(now),@"manual":@YES,
+            @"pictures":@[],@"summary":@"远洋方案需要复核"}];
+        PROJECT_CHECK(sourceOK(manual) && !due(manual,now+refreshPeriod) &&
+            [finished(manual,@"自动更新",now) isEqual:manual] && [editLink(web,manual,YES) isEqual:manual]);
+        PROJECT_CHECK([clearLink(manual) isEqual:web] && !editLink(newAddress,manual,NO)[@"summary"]);
+        PROJECT_CHECK(store(withSource(@[p],{0,1,1},web,manual)) && [run(@"行程安排",YES,NO) containsString:@"网页正文"] &&
+            [run(@"远洋方案",YES,NO) containsString:@"任务概览"]);
+        manual[@"pictures"] = @[@"projects"];
+        PROJECT_CHECK(!sourceOK(manual));
+        manual[@"pictures"] = @[];
+        manual[@"automatic"] = @YES;
+        PROJECT_CHECK(!sourceOK(manual) && !due(manual,now+refreshPeriod));
         NSString *topic = NSUUID.UUID.UUIDString;
         NSDictionary *linked = @{@"name":@"联动",@"groups":@[makeGroup(@""),@{@"name":@"目标",@"sources":@[note],@"topic":topic}]};
         NSArray *order = prioritize(@[p,linked],topic);
