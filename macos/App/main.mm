@@ -17,6 +17,7 @@
 #import "EEChat.h"
 #import "EEWork.h"
 #import "EEControlCenter.h"
+#import "EETerminal.h"
 #import "EEEffects.h"
 #import "EELogin.h"
 #import "EEProjects.h"
@@ -142,6 +143,7 @@ void EEConfigureAPI(void) {
     option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
     option(menu, @"终端任务中心…", @selector(terminal:));
+    option(menu, @"桌面 AI 指令…", @selector(desktopCommand:));
     option(menu, @"桌面特效…", @selector(effects:));
     option(menu, @"系统拼音自动补全", @selector(toggleAuto:), EEAutoEnabled(NO));
     [menu addItem:NSMenuItem.separatorItem];
@@ -197,6 +199,7 @@ void EEConfigureAPI(void) {
 - (void)shortcuts:(id)sender { [self endSession]; EEOpenShortcuts(); }
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
 - (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
+- (void)desktopCommand:(id)sender { [self endSession]; EEOpenDesktopCommand(); }
 - (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }
 - (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }

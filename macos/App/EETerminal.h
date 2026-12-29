@@ -5,6 +5,7 @@
 NSView *EETerminalPage(NSRect frame);
 NSUInteger EETerminalRunning(void);
 void EETerminalDraft(NSString *request);
+void EEOpenDesktopCommand(void);
 void EETerminalShutdown(void);
 BOOL EETestTerminal(void);
 BOOL EETestTerminalEditor(void);

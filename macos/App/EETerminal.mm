@@ -6,10 +6,19 @@
 #import "EELogin.h"
 #import "EEEffects.h"
 #import "EEModel.h"
+#import "EESharing.h"
 #import "EEWork.h"
 
 namespace {
 NSString *const showEntry = @"EEVEE.Terminal.ShowEntry";
+NSString *generationSource(BOOL team) {
+    NSString *primary=EEVaultOffline() ? @"offline" : EEProviderLabel();
+    if (!team) return primary;
+    NSString *developer=EEVaultOffline() ? nil : [EEModel roleLabel:@"team"];
+    NSString *reviewer=EEVaultOffline() ? nil : [EEModel roleLabel:@"review"];
+    return [NSString stringWithFormat:@"规划 %@ · 开发 %@ · 复核 %@",primary,
+            developer.length ? developer : primary,reviewer.length ? reviewer : primary];
+}
 NSString *const scriptRules =
     @"生成完整、可独立审阅的非交互式 macOS zsh 脚本，默认一个方案，用户需要时最多十个。只返回 JSON "
     @"{\"options\":[{\"name\":\"简明名称\",\"script\":\"完整脚本\"}]}。信息不足、涉及删除或提权时只返回 "
@@ -127,6 +136,8 @@ BOOL record(NSString *source, NSString *path, NSString *title, BOOL run) {
 
 @interface EETerminalEditor : NSWindowController <NSWindowDelegate>
 + (void)open:(NSDictionary *)entry request:(NSString *)request;
++ (void)open:(NSDictionary *)entry request:(NSString *)request desktop:(BOOL)desktop;
+- (void)prepareDesktop:(BOOL)team;
 + (void)resume;
 - (BOOL)checkEditor;
 @end
@@ -144,7 +155,8 @@ static NSMutableArray<EETerminalEditor *> *editors;
     EETerminalTeam *_team;
     NSDictionary *_origin;
     NSMutableArray *_versions, *_turns;
-    NSString *_service, *_answer;
+    NSString *_service, *_answer, *_source;
+    BOOL _desktop;
     NSUInteger _serial;
 }
 - (void)present {
@@ -153,6 +165,9 @@ static NSMutableArray<EETerminalEditor *> *editors;
     [self.window makeKeyAndOrderFront:nil];
 }
 + (void)open:(NSDictionary *)entry request:(NSString *)request {
+    [self open:entry request:request desktop:NO];
+}
++ (void)open:(NSDictionary *)entry request:(NSString *)request desktop:(BOOL)desktop {
     if (!editors) editors = [NSMutableArray array];
     for (EETerminalEditor *room in editors) {
         if (entry[@"id"] && [room->_origin[@"id"] isEqual:entry[@"id"]]) {
@@ -161,6 +176,7 @@ static NSMutableArray<EETerminalEditor *> *editors;
     }
     if (editors.count>=8) { issue(@"已有 8 个讨论，请先继续并结束一项。"); return; }
     EETerminalEditor *room = [[self alloc] initWithEntry:entry request:request];
+    if (desktop) [room prepareDesktop:EEModel.roleSettings[@"team"] || EEModel.roleSettings[@"review"]];
     [editors addObject:room];
     [room.window center];
     [room present];
@@ -299,6 +315,8 @@ static NSMutableArray<EETerminalEditor *> *editors;
 }
 - (void)pick:(id)sender {
     NSDictionary *row = [self preview];
+    _picker.toolTip=row[@"source"];
+    _repair.toolTip=row ? [NSString stringWithFormat:@"原方案由 %@ 生成。修复前会显示接收方。",row[@"source"]] : nil;
     _response.string = row ? row[@"script"] : _answer;
     [_response scrollRangeToVisible:NSMakeRange(0,0)];
     _useVersion.state = row ? NSControlStateValueOn : NSControlStateValueOff;
@@ -320,6 +338,15 @@ static NSMutableArray<EETerminalEditor *> *editors;
     [self busy:NO];
     [self notice:_mode.selectedSegment==2 ? @"分工、对接、并行编写、合并审阅分阶段确认。只使用当前需求和脚本。" :
         _useVersion.state ? @"本轮基于预览版。取消勾选可使用编辑区内容。" : @"本轮基于上方编辑区。只发送预览中确认的内容。"];
+}
+- (void)prepareDesktop:(BOOL)team {
+    _desktop=YES;
+    self.window.title=@"EEVEE  ·  桌面 AI 指令";
+    self.window.initialFirstResponder=_request;
+    _mode.selectedSegment=team ? 2 : 0;
+    [self busy:NO];
+    [self notice:team ? @"在需求区描述桌面任务。分工、开发和复核会逐步确认，完成后可预览脚本。" :
+        @"在需求区描述桌面任务，可切换到「协作生成」。预览脚本后再决定是否运行。"];
 }
 - (void)inspect:(id)sender {
     NSString *issueText = EETerminalReview::problem(_command.string);
@@ -385,10 +412,12 @@ static NSMutableArray<EETerminalEditor *> *editors;
         if (_versions.count>=64) break;
         NSUInteger i = [_versions indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger index, BOOL *stop) {
             (void)index; (void)stop;
-            return [row[@"script"] isEqual:option[@"script"]];
+            return [row[@"script"] isEqual:option[@"script"]] && [row[@"source"] isEqual:self->_source];
         }];
         if (i==NSNotFound) {
-            [_versions addObject:option];
+            NSMutableDictionary *version=option.mutableCopy;
+            version[@"source"]=_source ?: generationSource(NO);
+            [_versions addObject:version.copy];
             i = _versions.count-1;
             [_picker addItemWithTitle:[NSString stringWithFormat:@"V%lu · %@%@",(unsigned long)i+1,option[@"title"],
                 [option[@"issue"] length] ? @" · 待修复" : @""]];
@@ -432,7 +461,12 @@ static NSMutableArray<EETerminalEditor *> *editors;
     if (permission && [EEModel usesAPI] && !EEContextEnabled()) {
         [self notice:@"协作或附加输出需先允许当前 API 使用应用上下文。"]; return;
     }
+    if (team && (EEModel.roleSettings[@"team"] || EEModel.roleSettings[@"review"]) &&
+        (!EEAllowsSharing(question,8192) || (command.length && !EEAllowsSharing(command,90000)))) {
+        [self notice:@"需求或脚本可能含有敏感内容，未发送。请先移除敏感字段，或改用单模型生成。"]; return;
+    }
     NSMutableString *body = [NSMutableString stringWithFormat:@"本轮需求或问题\n%@\n\n当前脚本\n%@",question,command];
+    if (_desktop) [body insertString:@"为 macOS 桌面任务生成或解释可审阅的 zsh 方案。不要执行，不要改动系统权限。\n" atIndex:0];
     if (history) {
         NSUInteger n = MIN(4u,_turns.count);
         [body appendFormat:@"\n\n最近讨论，仅作参考\n%@",[[_turns subarrayWithRange:NSMakeRange(_turns.count-n,n)] componentsJoinedByString:@"\n\n"]];
@@ -447,11 +481,13 @@ static NSMutableArray<EETerminalEditor *> *editors;
     NSString *rules = explain ? explainRules : scriptRules;
     NSString *details = [NSString stringWithFormat:@"接收服务为 %@。仅发送下列内容，可能产生费用。"
         @"不附图或目录字段，脚本和输出可能包含未遮盖的敏感信息。",EEProviderLabel()];
+    if (repair) details=[details stringByAppendingFormat:@"\n原方案由 %@ 生成。",[self preview][@"source"]];
     if (!team && !approve(@"确认将这些文字发送给模型？",details,@"确认发送",@"处理要求",rules,@"本次完整内容",prompt)) return;
     if (![recipient isEqual:EERecipient()] || (permission && [EEModel usesAPI] && !EEContextEnabled())) {
         [self notice:@"服务或授权已更换，请重新预览。"]; return;
     }
     _service = recipient;
+    _source=generationSource(team);
     _includeOutput.state = NSControlStateValueOff;
     [self busy:YES];
     [self notice:@"正在等待模型回复…"];
@@ -491,9 +527,16 @@ static NSMutableArray<EETerminalEditor *> *editors;
 - (BOOL)checkEditor {
     if (!EEVaultOffline()) return NO;
     NSString *script = _command.string.copy;
+    [self prepareDesktop:YES];
+    if (_mode.selectedSegment!=2 || _includeHistory.enabled || _includeOutput.enabled ||
+        self.window.initialFirstResponder!=_request || ![_command.string isEqual:script]) return NO;
+    _source=generationSource(YES);
     [self receive:@"{\"options\":[{\"script\":\"echo ok &&\"},{\"script\":\"pwd\"}]}" question:@"列出方案" explain:NO];
     if (_versions.count!=2 || _picker.indexOfSelectedItem!=2 || !_adopt.enabled || !_saveVersion.enabled ||
-        ![_response.string isEqual:@"pwd"] || ![_command.string isEqual:script]) return NO;
+        ![_response.string isEqual:@"pwd"] || ![_command.string isEqual:script] ||
+        ![_picker.toolTip containsString:@"开发 offline"] || ![_repair.toolTip containsString:@"复核 offline"]) return NO;
+    [self prepareDesktop:NO];
+    if (_mode.selectedSegment!=0) return NO;
     [_picker selectItemAtIndex:1];
     [self pick:nil];
     if (_adopt.enabled || _saveVersion.enabled || !_repair.enabled) return NO;
@@ -508,6 +551,7 @@ static NSMutableArray<EETerminalEditor *> *editors;
 @end
 
 void EETerminalDraft(NSString *request) { [EETerminalEditor open:nil request:request]; }
+void EEOpenDesktopCommand(void) { [EETerminalEditor open:nil request:@"" desktop:YES]; }
 void EETerminalShutdown(void) {
     for (EETerminalEditor *room in editors.copy) [room close];
     [EETerminalDesk shutdownShared];
