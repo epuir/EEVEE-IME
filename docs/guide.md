@@ -1,8 +1,8 @@
 # EEVEE 输入法使用手册
 
-[返回项目首页](../README.md) · [下载 Windows 安装包 2.99.9](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.9/EEVEE-Setup-2.99.9.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.9) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
+[返回项目首页](../README.md) · [下载 Windows 安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
 
-本手册适用于 **EEVEE 输入法 Windows 版 2.99.9**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
+本手册适用于 **EEVEE 输入法 Windows 版 2.99.10**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
 
 截图使用演示任务和示例设置。下文的构建、打包和测试命令均从仓库根目录运行。
 
@@ -40,7 +40,7 @@
 
 ### 安装与切换
 
-1. 在 Windows 10 或 11 x64 上运行下载或自行构建的 EEVEE 安装包，确认管理员弹窗。安装程序会把 32 位和 64 位文本服务注册到系统，为当前用户添加简体中文输入法，保留现有输入法。
+1. 在 Windows 10 或 11 x64 上运行下载或自行构建的 EEVEE 安装包。阅读[授权协议](../LICENSE.md)，勾选「我已阅读并同意」后点击「继续安装」，再确认管理员弹窗。首次安装、升级和重装均需勾选，取消不会更改已有安装。安装后可在安装目录中查看 `LICENSE.md`。安装程序会把 32 位和 64 位文本服务注册到系统，为当前用户添加简体中文输入法，保留现有输入法。
 2. 在支持 Windows 文本服务框架（TSF）的文本框里按 `Win + 空格`，切到「EEVEE输入法」。输入 `nihao` 后按空格，直接写入“你好”。候选条靠近插入点，确认文字时不使用剪贴板。
 3. 候选框显示时点击右上角「设置」或按 `Ctrl + ,`，直接进入「AI 能力」。未上屏的拼音会取消。也可以从开始菜单打开「EEVEE输入法」。在「输入设置」里管理前文、个人词库和快捷键，在「AI 能力」里选择模型并设置自动补全和指令附图。
 
@@ -784,7 +784,7 @@ Windows 注册的入口本身保持稳定。只有未来更换入口或接口不
 ```powershell
 python .\src\prepare.py
 .\native\package.ps1
-.\outputs\EEVEE-Setup-2.99.9.exe
+.\outputs\EEVEE-Setup-2.99.10.exe
 ```
 
 安装程序在两个架构的组件全部就绪后，以同目录原子替换发布 `EeveeLive.v1`。运行中的入口仅加载同目录、名称匹配版本标识的组件。若新文件缺失或接口不符，当前输入框保留工作中的版本。验证版本切换时，先保留一份包含旧版清单和组件的构建目录，再生成有输入逻辑改动的新包，运行 `.\native\Test-Refresh.ps1 -Previous <旧构建目录>`。测试使用临时目录，不修改已安装的版本。
