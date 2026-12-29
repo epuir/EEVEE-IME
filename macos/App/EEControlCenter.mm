@@ -287,10 +287,11 @@ NSStatusItem *status;
     CGFloat w = NSWidth(_page.bounds);
     tile(_page,0,83);
     text(_page,[@"当前服务   " stringByAppendingString:EEProviderLabel()],16,10,w-28,14);
-    button(_page,self,@selector(codex:),@"使用 Codex",10,40,108).enabled = EEModel.usesAPI;
-    button(_page,self,@selector(profiles:),@"模型管理器…",119,40,124);
-    button(_page,self,@selector(api:),@"新增连接…",244,40,105);
-    button(_page,self,@selector(codexLinks:),@"联通对话…",350,40,110);
+    // At minimum size the DeepSeek menu starts at x=423.
+    button(_page,self,@selector(codex:),@"使用 Codex",10,40,102).enabled = EEModel.usesAPI;
+    button(_page,self,@selector(profiles:),@"模型管理器…",113,40,110);
+    button(_page,self,@selector(api:),@"新增连接…",224,40,98);
+    button(_page,self,@selector(codexLinks:),@"联通对话…",323,40,98);
     if (EEModel.deepSeekWriting && [EEModel.apiModel isEqual:@"deepseek-v4-pro"]) {
         [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]
             selected:[EEModel manualThinking] tag:-1];

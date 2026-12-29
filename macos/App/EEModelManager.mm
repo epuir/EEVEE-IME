@@ -105,6 +105,12 @@ NSArray *legacyLevels(NSString *provider,NSString *model) {
     if ([provider isEqual:@"deepseek"] && [model isEqual:@"deepseek-v4-pro"]) return @[@"low",@"high",@"max"];
     return @[];
 }
+BOOL needsCodexLogin(NSString *primary,NSDictionary *roles) {
+    if (!roles.count) return NO;
+    if ([primary isEqual:@"codex"]) return YES;
+    for (NSString *role in roles) if ([roles[role][@"id"] isEqual:@"codex"]) return YES;
+    return NO;
+}
 NSArray *levelsFor(NSDictionary *connection,NSString *model) {
     NSString *uid=model.length ? model : modelID(connection);
     if ([uid isEqual:modelID(connection)] && connection[@"efforts"]) return connection[@"efforts"];
@@ -141,6 +147,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
 // The role editor holds only public connection descriptors. A changed target or
 // information scope always requires a fresh confirmation before it can be saved.
 @interface EEManagerRole : NSObject <NSTextFieldDelegate>
+@property(nonatomic,copy) void (^onChange)(void);
 - (instancetype)initWithPage:(NSView *)page role:(NSString *)role title:(NSString *)title
                       detail:(NSString *)detail fallback:(NSString *)fallback top:(CGFloat)y;
 - (void)load:(NSDictionary *)choice connections:(NSArray *)rows;
@@ -174,11 +181,15 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
         _includeImages=button(page,@"允许复核带图指令的文字草稿，草稿可能包含图中信息。原图不会转发。",self,
                               @selector(requireConsent:),28,y+112,612,YES);
     }
-    _consent=button(page,@"",self,nullptr,28,y+(review ? 145 : 115),612,YES);
+    _consent=button(page,@"",self,@selector(didChange:),28,y+(review ? 145 : 115),612,YES);
     return self;
 }
 - (NSDictionary *)connection { return lookup(_connections,selected(_connection)); }
-- (void)requireConsent:(id)sender { _consent.state=NSControlStateValueOff; }
+- (void)didChange:(id)sender { if (_onChange) _onChange(); }
+- (void)requireConsent:(id)sender {
+    _consent.state=NSControlStateValueOff;
+    [self didChange:sender];
+}
 - (void)updateEffort:(NSString *)value {
     NSDictionary *row=self.connection;
     NSString *uid=clean(_model.stringValue);
@@ -355,7 +366,7 @@ NSString *preset(NSString *provider) {
     _status.frame=NSMakeRect(18,6,MAX(0,size.width-290),54);
     _save.frame=NSMakeRect(size.width-140,16,126,32);
     _test.frame=NSMakeRect(size.width-244,16,100,32);
-    _cancel.frame=NSMakeRect(size.width-230,16,84,32);
+    _cancel.frame=_tabs.selectedSegment==1 ? _save.frame : NSMakeRect(size.width-230,16,84,32);
     _revoke.frame=NSMakeRect(size.width-270,16,128,32);
 }
 - (void)buildConnections {
@@ -383,7 +394,7 @@ NSString *preset(NSString *provider) {
     _manualModel=button(_main,@"手动填写 ID",self,@selector(toggleManual:),28,321,132,YES);
     _model=edit(_main,@"模型 ID",self,160,320,482);
     label(_main,@"图片输入",28,361,72);
-    _images=popup(_main,@"当前模型的图片输入",self,nullptr,98,356,211);
+    _images=popup(_main,@"当前模型的图片输入",self,@selector(changeImage:),98,356,211);
     option(_images,@"自动判断",@"auto");
     option(_images,@"仅文字",@"no");
     option(_images,@"支持图片",@"yes");
@@ -427,6 +438,13 @@ NSString *preset(NSString *provider) {
         [[EEManagerRole alloc] initWithPage:_roles role:@"team" title:@"团队开发"
             detail:@"接收开发计划、接口和模块代码。主模型负责规划。" fallback:@"跟随主模型" top:428]
     ];
+    __weak EEManagerWindow *weak=self;
+    for (EEManagerRole *editor in _editors) editor.onChange=^{
+        EEManagerWindow *owner=weak;
+        if (!owner || owner->_cancel.hidden || owner->_tabs.selectedSegment!=1) return;
+        [owner stop];
+        [owner report:@"协作设置已更改，已停止核对。请重新保存。" error:NO];
+    };
 }
 - (void)report:(NSString *)message error:(BOOL)error {
     _status.stringValue=message ?: @"";
@@ -440,10 +458,11 @@ NSString *preset(NSString *provider) {
     _cancel.hidden=YES;
     _test.hidden=_tabs.selectedSegment!=0;
     _save.enabled=YES;
+    _save.hidden=NO;
 }
 - (void)cancel:(id)sender {
     [self stop];
-    [self report:@"请求已停止。已有模型和目录保持不变。" error:NO];
+    [self report:_tabs.selectedSegment==1 ? @"已停止核对，协作更改未保存。" : @"请求已停止。已有模型和目录保持不变。" error:NO];
 }
 - (void)changePage:(id)sender {
     [self.window makeFirstResponder:nil];
@@ -477,6 +496,7 @@ NSString *preset(NSString *provider) {
     if (checked(_manualLevels)) return parseLevels(_levels.stringValue);
     return lookup(_entries,clean(_model.stringValue))[@"efforts"];
 }
+- (void)changeImage:(id)sender { [self showLevels:NO]; }
 - (void)showLevels:(BOOL)restore {
     NSString *kind=selected(_provider), *uid=clean(_model.stringValue);
     NSArray *legacy=legacyLevels(kind,uid);
@@ -485,7 +505,11 @@ NSString *preset(NSString *provider) {
     _levels.enabled=checked(_manualLevels);
     NSArray *levels=dynamic ?: legacy;
     BOOL codex=[kind isEqual:@"codex"];
-    NSString *fallback=dynamic ? @"模型默认" : codex ? @"自动" : legacy.count ? @"关闭思考" : @"服务默认";
+    BOOL pair=[kind isEqual:@"deepseek"] && [uid isEqual:@"deepseek-v4-pro"] && !dynamic &&
+        !checked(_manualLevels) && [selected(_images) isEqual:@"auto"] && !lookup(_entries,uid)[@"images"] &&
+        [@[@"https://api.deepseek.com/chat/completions",@"https://api.deepseek.com/v1/chat/completions"]
+            containsObject:clean(_endpoint.stringValue)];
+    NSString *fallback=dynamic ? @"模型默认" : codex ? @"自动" : pair ? @"关闭思考" : @"服务默认";
     for (NSString *scene in @[@"instruction",@"chat"]) {
         NSPopUpButton *menu=[scene isEqual:@"chat"] ? _chat : _instruction;
         NSString *prior=selected(menu);
@@ -498,7 +522,7 @@ NSString *preset(NSString *provider) {
         }
         effortOptions(menu,levels,prior,fallback);
     }
-    _manual.enabled=!codex && legacy.count>0 && !dynamic;
+    _manual.enabled=pair;
 }
 - (void)showCapabilities:(BOOL)reset {
     NSString *uid=clean(_model.stringValue);
@@ -723,7 +747,26 @@ NSString *preset(NSString *provider) {
     [self loadRoles];
     [self report:roles.count ? @"已保存当前主连接的协作设置。" : @"已撤销当前主连接的全部协作授权。" error:NO];
 }
-- (void)revoke:(id)sender { [self commitRoles:@{}]; }
+- (void)revoke:(id)sender {
+    [self stop];
+    [self commitRoles:@{}];
+}
+- (void)confirmRoles:(NSDictionary *)roles {
+    if (!needsCodexLogin(_activeID,roles)) { [self commitRoles:roles]; return; }
+    NSUInteger token=[self begin:@"正在核对本机 Codex 登录…"];
+    __weak EEManagerWindow *weak=self;
+    id operation=[EEModel verifyCodexLogin:^(BOOL ok,NSString *message) {
+        EEManagerWindow *owner=weak;
+        if (!owner || owner->_generation!=token) return;
+        [owner stop];
+        if (!ok) {
+            [owner report:message.length ? message : @"未能核对 Codex 登录，协作更改未保存。" error:YES];
+            return;
+        }
+        [owner commitRoles:roles];
+    }];
+    if (token==_generation) _operation=operation;
+}
 - (void)save:(id)sender {
     [self.window makeFirstResponder:nil];
     [self stop];
@@ -733,7 +776,7 @@ NSString *preset(NSString *provider) {
         for (EEManagerRole *editor in _editors) {
             if (![editor collect:roles problem:&problem]) { [self report:problem error:YES]; return; }
         }
-        [self commitRoles:roles];
+        [self confirmRoles:roles.copy];
         return;
     }
     NSDictionary *fields=self.fields;
@@ -775,6 +818,8 @@ NSString *preset(NSString *provider) {
     [self stop];
     _test.hidden=YES;
     _save.enabled=NO;
+    _save.hidden=_tabs.selectedSegment==1;
+    [self layoutWindow];
     _cancel.hidden=NO;
     [self report:status error:NO];
     return _generation;
@@ -898,10 +943,38 @@ NSString *preset(NSString *provider) {
     if (!_business.enabled || checked(_business) || self.fields[@"connectors"]) return NO;
     _business.state=NSControlStateValueOn;
     if (![self.fields[@"connectors"] isEqual:@[@"test"]]) return NO;
+    for (NSView *v in _businessControls) if (v.hidden || !NSContainsRect(_main.bounds,v.frame)) return NO;
+    selectValue(_provider,@"deepseek");
+    [self changeProvider:nil];
+    _model.stringValue=@"deepseek-v4-pro";
+    [self showCapabilities:YES];
+    if (!_manual.enabled) return NO;
+    selectValue(_images,@"yes");
+    [self changeImage:nil];
+    if (_manual.enabled) return NO;
+    selectValue(_images,@"auto");
+    _entries=@[@{@"id":_model.stringValue,@"images":@NO}];
+    [self showCapabilities:YES];
+    if (_manual.enabled) return NO;
+    _entries=@[@{@"id":_model.stringValue,@"efforts":@[@"custom"]}];
+    [self showCapabilities:YES];
+    if (_manual.enabled || !selectValue(_chat,@"custom")) return NO;
+    _entries=@[];
+    _endpoint.stringValue=@"https://offline.example.invalid/v1/chat/completions";
+    [self showCapabilities:YES];
+    if (_manual.enabled) return NO;
+
+    NSDictionary *apiRoles=@{@"vision":@{@"id":@"sample"}};
+    if (needsCodexLogin(@"codex",@{}) || needsCodexLogin(@"sample",apiRoles) ||
+        !needsCodexLogin(@"codex",apiRoles) || !needsCodexLogin(@"sample",@{@"review":@{@"id":@"codex"}})) return NO;
+    _tabs.selectedSegment=1;
+    [self changePage:nil];
     for (EEManagerRole *editor in _editors) {
         [editor load:@{@"id":@"sample",@"model":@"visible",@"effort":@"light",@"consent":@YES,@"includeImageDraft":@YES}
             connections:_rows];
-        if (![editor check]) return NO;
+        NSUInteger pending=[self begin:@"模拟核对"];
+        if (_revoke.hidden || !_save.hidden || _cancel.hidden || ![editor check]) return NO;
+        if (pending==_generation || !_cancel.hidden || _save.hidden) return NO;
     }
     for (NSView *page in @[_main,_roles]) {
         for (NSView *v in page.subviews) if (!v.hidden && !NSContainsRect(page.bounds,v.frame)) return NO;

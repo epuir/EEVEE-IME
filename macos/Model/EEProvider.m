@@ -35,6 +35,12 @@ static BOOL matches(NSString *text, NSString *pattern) {
 static BOOL aioa(NSDictionary *connection) {
     return [connection[@"provider"] isEqual:@"aioa"];
 }
+static BOOL validBusinessID(NSString *value, NSString *kind) {
+    if (!validID(value, 128, nil)) return NO;
+    if ([kind isEqual:@"experts"]) return matches(value, @"\\Aexpert_[0-9a-f]{32}\\z");
+    return [kind isEqual:@"connectors"] &&
+        matches(value, @"\\A(?:[a-z][a-z0-9-]*|team-mcp:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\\z");
+}
 
 static void readCapabilities(NSDictionary *source, NSMutableDictionary *row, NSString *key) {
     NSDictionary *cap = object(source[@"capabilities"]);
@@ -111,9 +117,11 @@ static NSString *title(NSString *name, NSString *key) {
     return [levels copy];
 }
 
-+ (NSDictionary *)catalogPage:(NSData *)data excludingKey:(NSString *)key {
-    NSDictionary *root = decode(data);
-    if (root[@"result"]) root = object(root[@"result"]); // Codex JSON-RPC envelope.
+static NSDictionary *readPage(NSDictionary *root, NSString *key, NSString *kind) {
+    BOOL codex = [kind isEqual:@"codex"];
+    BOOL business = [kind isEqual:@"connectors"] || [kind isEqual:@"experts"];
+    if (!codex && !business && ![kind isEqual:@"models"]) return nil;
+    if (codex && root[@"result"]) root = object(root[@"result"]); // Codex JSON-RPC envelope.
     NSArray *items = list(root[@"data"]);
     if (!items || items.count > 4096 || present(root[@"error"])) return nil;
     NSString *cursor = @"";
@@ -133,9 +141,16 @@ static NSString *title(NSString *name, NSString *key) {
     NSMutableSet *seen = [NSMutableSet set];
     for (id record in items) {
         NSDictionary *item = object(record);
-        if (!item || [item[@"hidden"] isEqual:@YES]) continue;
-        NSString *identifier = string(item[@"model"]) ?: string(item[@"id"]);
-        if (!validID(identifier, 128, key) || [seen containsObject:identifier]) continue;
+        if ([item[@"hidden"] isEqual:@YES]) continue;
+        // An expert can name its backing model. Only the expert's own id
+        // identifies the tool the user has authorized.
+        NSString *identifier = string(item[@"id"]);
+        if (codex) identifier = string(item[@"model"]) ?: identifier;
+        else if (business) {
+            if (!validBusinessID(identifier, kind) || echoesKey(identifier, key) ||
+                [seen containsObject:identifier] || (item[@"enabled"] && !boolean(item[@"enabled"]))) return nil;
+        } else if (!item[@"id"]) identifier = string(item[@"model"]);
+        if (!business && (!validID(identifier, 128, key) || [seen containsObject:identifier])) continue;
         [seen addObject:identifier];
         NSString *name = title(string(item[@"displayName"] ?: item[@"name"]), key);
         NSString *subtitle = title(string(item[@"title"]), key);
@@ -143,13 +158,20 @@ static NSString *title(NSString *name, NSString *key) {
             name = name ? title([NSString stringWithFormat:@"%@ · %@", name, subtitle], key) : subtitle;
         NSMutableDictionary *row = [@{@"id":identifier, @"name":name ?: identifier} mutableCopy];
         if (boolean(item[@"enabled"])) row[@"enabled"] = item[@"enabled"];
-        readCapabilities(item, row, key);
+        if (!business) readCapabilities(item, row, key);
         [rows addObject:row.copy];
     }
     if (!rows.count && items.count && !cursor.length) return nil;
     return @{@"rows":rows.copy, @"cursor":cursor};
 }
 
++ (NSDictionary *)catalogPage:(NSData *)data excludingKey:(NSString *)key kind:(NSString *)kind {
+    return readPage(decode(data), key, kind);
+}
++ (NSDictionary *)catalogPage:(NSData *)data excludingKey:(NSString *)key {
+    NSDictionary *root = decode(data);
+    return readPage(root, key, (root[@"result"] || root[@"nextCursor"]) ? @"codex" : @"models");
+}
 + (NSArray<NSDictionary *> *)parseCatalog:(NSData *)data excludingKey:(NSString *)key {
     NSDictionary *page = [self catalogPage:data excludingKey:key];
     return [page[@"cursor"] length] ? nil : page[@"rows"];
@@ -209,18 +231,14 @@ static id responsesInput(NSArray *messages) {
         NSArray *connectors = connection[@"connectors"] ?: @[];
         if (!list(connectors) || connectors.count > 4096 ||
             [NSSet setWithArray:connectors].count != connectors.count) return nil;
-        for (id name in connectors) {
-            if (!validID(string(name), 128, nil) ||
-                !matches(name, @"\\A(?:[a-z][a-z0-9-]*|team-mcp:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\\z"))
-                return nil;
-        }
+        for (id name in connectors) if (!validBusinessID(string(name), @"connectors")) return nil;
         // An absent connectors field may activate service defaults.
         NSMutableDictionary *body = [@{@"input":input, @"stream":@NO, @"connectors":connectors.copy} mutableCopy];
         if (model.length && ![model isEqual:@"AIOA"]) body[@"model"] = model;
         if (effort.length) body[@"reasoning"] = @{@"effort":effort};
         if (connection[@"expert"] && ![connection[@"expert"] isEqual:@""]) {
             NSString *expert = string(connection[@"expert"]);
-            if (!matches(expert, @"\\Aexpert_[0-9a-f]{32}\\z")) return nil;
+            if (!validBusinessID(expert, @"experts")) return nil;
             body[@"expert"] = expert;
         }
         return body.copy;

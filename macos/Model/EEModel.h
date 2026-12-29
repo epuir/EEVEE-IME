@@ -19,6 +19,7 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
         completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *message))done;
 + (id)testConnection:(NSDictionary *)fields key:(NSString *)key
           completion:(void (^)(BOOL ok, NSString *message))done;
++ (id)verifyCodexLogin:(void (^)(BOOL ok, NSString *message))done;
 + (NSDictionary *)roleSettings;
 + (BOOL)saveRoles:(NSDictionary *)roles error:(NSError **)error;
 + (nullable NSArray<NSString *> *)currentEfforts;

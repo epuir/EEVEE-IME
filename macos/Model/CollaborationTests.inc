@@ -75,6 +75,46 @@ static void checkCollaboration(EEModel *model) {
     CHECK([ask(model,@"ordinary",NO) isEqual:@"draft"] && n==2);
     // No per-turn opt-in: no reviewer and no forwarding to another provider.
     CHECK([ask(model,nil,NO) isEqual:@"draft"] && n==3);
+    [EEModel testAPI:^NSData *(NSURLRequest *r) {
+        ++n;
+        CHECK([r.URL.host isEqual:@"writer.invalid"]);
+        return answerPacket(@"{\"choices\":[\"Cookie: sample\"]}");
+    }];
+    CHECK([ask(model,@"ordinary",NO) isEqual:@"Cookie: sample"] && n==4);
+    // An independent reader must never silently select Pro for a Flash owner.
+    NSMutableDictionary *flash=[@{@"name":@"Flash",@"provider":@"deepseek",
+        @"endpoint":@"https://api.deepseek.com/chat/completions",@"model":@"deepseek-v4-flash"} mutableCopy];
+    CHECK([EEModel saveConnection:flash key:@"offline-flash" error:nil]);
+    flash[@"id"]=EEModel.selectedProfile;
+    CHECK(EEModel.deepSeekWriting && [EEModel saveRoles:@{@"vision":reader} error:nil]);
+    n=0;
+    [EEModel testAPI:^NSData *(NSURLRequest *r) {
+        NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+        if (++n==1) {
+            CHECK([body[@"model"] isEqual:@"eyes"]);
+            return answerPacket(@"a visible button");
+        }
+        CHECK(n==2 && [body[@"model"] isEqual:@"deepseek-v4-flash"]);
+        CHECK([body.description containsString:@"visible button"] && ![body.description containsString:@"base64"]);
+        return answerPacket(@"{\"choices\":[\"ok\"]}");
+    }];
+    __block BOOL answered=NO;
+    model.requestPurpose=@"attachment";
+    [model answer:@"描述图中内容" application:@"" images:@[fixtureJPEG()] valid:^BOOL{ return YES; }
+       completion:^(NSArray *rows,NSString *message) { CHECK([rows.firstObject isEqual:@"ok"]); answered=YES; }];
+    waitFor(^BOOL{ return answered; });
+    CHECK(n==2 && [EEModel saveRoles:@{} error:nil]);
+    flash[@"images"]=@"no";
+    CHECK([EEModel saveConnection:flash key:@"" error:nil] && !EEModel.deepSeekWriting);
+    CHECK(!ask(model,@"attachment",YES) && n==2);
+    CHECK([EEModel removeProfile:flash[@"id"]] && [EEModel selectProfile:primary]);
+    // A directory can narrow the helper's capabilities without changing credentials.
+    NSMutableDictionary *restricted=fixtureConnection(@"helper").mutableCopy;
+    restricted[@"id"]=aux;
+    restricted[@"catalog"]=@[@{@"id":@"eyes",@"images":@NO}];
+    CHECK([EEModel saveConnection:restricted key:@"" error:nil] && [EEModel selectProfile:primary]);
+    CHECK([EEModel.roleSettings[@"vision"][@"stale"] boolValue]);
+    CHECK(!ask(model,@"attachment",YES) && n==2);
     CHECK([EEModel saveRoles:@{@"team":developer} error:nil]);
     CHECK(![version isEqual:EEModel.collaborationIdentity]);
     n=0;

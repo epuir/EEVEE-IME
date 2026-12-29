@@ -476,7 +476,7 @@ static void checkCollaborators(NSUserDefaults *defaults) {
     apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":@{},
             @"EEModel.Roles.v1":@{@"codex":@{@"vision":vision}}});
     CHECK([EERecipient() isEqual:@"codex"] && !EEAttachWindow());
-    NSDictionary *codex=@{@"id":@"codex",@"provider":@"codex",@"model":@"custom",
+    NSDictionary *codex=@{@"id":@"codex",@"provider":@"codex",@"model":@"custom",@"endpoint":@"",
         @"name":@"Codex",@"identity":NSUUID.UUID.UUIDString};
     apply(@{@"EEModel.UseAPI":@NO,@"EEWindowRecipient":@"codex",@"EEModel.CodexProfile.v1":codex});
     CHECK(![EERecipient() isEqual:@"codex"] && !EEAttachWindow() && [EEProviderLabel() containsString:@"custom"]);

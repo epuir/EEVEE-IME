@@ -1,22 +1,12 @@
 #pragma once
 #import "EEModel.h"
 #import "EEWork.h"
+#import "EESharing.h"
 
 // Call sites decide whether they hold an independent message or a composite
 // payload. No inference from the generated prompt should grant cross-service access.
 namespace EERouting {
-inline BOOL shareable(NSString *s) {
-    if (!s.length || s.length>12000) return NO;
-    NSString *normalized=s.precomposedStringWithCompatibilityMapping;
-    normalized=[normalized stringByReplacingOccurrencesOfString:@"[\\p{Cf}\\p{Cc}]" withString:@""
-        options:NSRegularExpressionSearch range:NSMakeRange(0,normalized.length)];
-    return [normalized rangeOfString:
-        @"密码|验证码|动态码|口令|私钥|密钥|令牌|助记词|身份证|银行卡|password|passwd|authorization|cookie|"
-         "secret|token|bearer|credential|(?:api|private)[ _-]?key|(?:sk-|ghp_|akia)[a-z0-9_-]{8,}|[a-z0-9_+/=-]{32,}|"
-         "\\b(?:otp|pwd|pin|cvv|mfa)\\b|\\d{9,}|[●•]{2,}|/Users/|[a-z]:\\\\|[\\w.+-]+@\\S+"
-         "|(?:https?://[^\\s/]+@)|(?:https?://\\S+[?&](?:key|auth|sig|session|code)=)|-----BEGIN(?:\\s+[A-Z0-9]+)*\\s+PRIVATE\\s+KEY"
-        options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location==NSNotFound;
-}
+inline BOOL shareable(NSString *s) { return EEAllowsSharing(s,12000); }
 
 inline NSString *purpose(NSString *prompt, BOOL privateContext, BOOL picture, BOOL optional) {
     BOOL reviewable=!privateContext && shareable(prompt);

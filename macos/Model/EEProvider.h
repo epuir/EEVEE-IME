@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSArray<NSString *> *)validatedEfforts:(nullable NSArray *)levels;
 /// A single page returns rows and an unescaped cursor. Only publish a directory
 /// after the last page, when cursor is the empty string.
++ (nullable NSDictionary *)catalogPage:(NSData *)data excludingKey:(nullable NSString *)key kind:(NSString *)kind;
 + (nullable NSDictionary *)catalogPage:(NSData *)data excludingKey:(nullable NSString *)key;
 + (nullable NSArray<NSDictionary *> *)parseCatalog:(NSData *)data excludingKey:(nullable NSString *)key;
 + (nullable NSArray<NSDictionary *> *)parseCatalog:(NSData *)data;

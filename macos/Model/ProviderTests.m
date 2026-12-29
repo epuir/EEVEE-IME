@@ -66,6 +66,22 @@ static void checkDirectory(void) {
     REQUIRE(codex.count == 1 && [codex.firstObject[@"id"] isEqual:@"current"] &&
             [codex.firstObject[@"name"] isEqual:@"名称"] && [codex.firstObject[@"images"] isEqual:@YES] &&
             [codex.firstObject[@"efforts"] isEqual:@[@"low", @"high"]]);
+    NSData *shared = json(@{@"data":data});
+    REQUIRE([[EEProvider catalogPage:shared excludingKey:nil kind:@"codex"][@"rows"] isEqual:codex]);
+    REQUIRE([[EEProvider catalogPage:shared excludingKey:key kind:@"models"][@"rows"][0][@"id"] isEqual:@"ignored"]);
+    REQUIRE(![EEProvider catalogPage:shared excludingKey:key kind:@"unknown"]);
+    NSDictionary *tools = @{@"experts":@"expert_0123456789abcdef0123456789abcdef",
+                            @"connectors":@"team-mcp:01234567-89ab-cdef-0123-456789abcdef"};
+    for (NSString *kind in tools) {
+        NSString *uid = tools[kind];
+        NSDictionary *tool = @{@"id":uid, @"model":@"backend", @"enabled":@NO};
+        NSDictionary *toolsPage = [EEProvider catalogPage:json(@{@"data":@[tool]}) excludingKey:key kind:kind];
+        REQUIRE([toolsPage[@"rows"][0][@"id"] isEqual:uid] && [toolsPage[@"rows"][0][@"enabled"] isEqual:@NO]);
+        for (NSArray *bad in @[@[tool,tool], @[tool,@{@"model":uid}], @[tool,@{@"id":@"bad_id"}],
+                               @[@{@"id":uid, @"enabled":@1}]])
+            REQUIRE(![EEProvider catalogPage:json(@{@"data":bad}) excludingKey:key kind:kind]);
+        REQUIRE(![EEProvider catalogPage:json(@{@"data":@[tool]}) excludingKey:uid kind:kind]);
+    }
     for (NSDictionary *invalid in @[@{}, @{@"data":@{}}, @{@"data":data,@"error":@"bad"},
              @{@"data":data, @"has_more":@1}, @{@"data":data, @"has_more":@YES},
              @{@"data":data, @"has_more":@YES, @"last_id":key}, @{@"data":data, @"nextCursor":@42}])

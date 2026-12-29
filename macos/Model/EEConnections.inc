@@ -45,9 +45,22 @@ static NSDictionary *catalogItem(NSDictionary *row, NSString *model) {
     return nil;
 }
 
+static BOOL legacyPair(NSDictionary *row) {
+    NSString *model=row[@"model"];
+    NSDictionary *entry=catalogItem(row,model);
+    return [providerID(row) isEqual:@"deepseek"] && [row[@"images"] isEqual:@"auto"] &&
+        !row[@"efforts"] && !entry[@"efforts"] && !entry[@"images"] &&
+        [@[@"https://api.deepseek.com/chat/completions",@"https://api.deepseek.com/v1/chat/completions"]
+            containsObject:row[@"endpoint"]] &&
+        [@[@"deepseek-flash",@"deepseek-v4-flash",@"deepseek-v4-pro"] containsObject:model];
+}
+
 static NSArray *effortsFor(NSDictionary *row, NSString *model) {
     id manual=[model isEqual:row[@"model"]] ? row[@"efforts"] : nil;
-    return [EEProvider validatedEfforts:manual ?: catalogItem(row,model)[@"efforts"]];
+    NSArray *levels=[EEProvider validatedEfforts:manual ?: catalogItem(row,model)[@"efforts"]];
+    if (!levels && [providerID(row) isEqual:@"deepseek"] && [model isEqual:@"deepseek-v4-pro"] &&
+        !legacyPair(row)) return @[@"low",@"high",@"max"];
+    return levels;
 }
 
 static BOOL textOnly(NSDictionary *row, NSString *model) {
@@ -126,10 +139,14 @@ static NSString *boundModel(NSDictionary *row,NSDictionary *role) {
     return stringValue(role[@"model"]).length ? role[@"model"] : row[@"model"];
 }
 
-static NSDictionary *authorizedConnection(NSDictionary *role) {
+static NSDictionary *authorizedConnection(NSDictionary *role, BOOL vision) {
     if (![role[@"consent"] isEqual:@YES]) return nil;
     NSDictionary *row=connection(role[@"id"]);
     if (!row || ![role[@"identity"] isEqual:row[@"identity"]]) return nil;
+    NSString *model=boundModel(row,role);
+    if (vision && textOnly(row,model)) return nil;
+    NSArray *levels=effortsFor(row,model);
+    if ([role[@"effort"] length] && levels && ![levels containsObject:role[@"effort"]]) return nil;
     return row;
 }
 
@@ -147,13 +164,14 @@ static NSString *profileToken(NSDictionary *row) {
 
 // The CLI can change accounts while the input method is running. Persist only
 // a comparison token, never the user's email, auth token or account response.
-static BOOL checkCodexLogin(NSDictionary *response) {
+static BOOL checkCodexLogin(NSDictionary *response, BOOL *identified) {
     NSDictionary *account=dictionary(response[@"account"]);
     NSString *name=stringValue(account[@"accountId"]);
     if (!name.length) name=stringValue(account[@"email"]);
     if (!name.length) name=stringValue(account[@"id"]);
     NSString *user=stringValue(response[@"userId"]);
-    if (!name.length && !user.length) return YES; // Older CLIs expose only the login kind.
+    *identified=name.length || user.length;
+    if (!*identified) return YES; // Older CLIs can still be used without sharing.
     NSData *data=encode(@[name,user,stringValue(dictionary(response[@"workspaceRouting"])[@"chatgptAccountId"])]);
     unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes,(CC_LONG)data.length,bytes);
@@ -174,11 +192,4 @@ static BOOL checkCodexLogin(NSDictionary *response) {
         changed();
     });
     return ok;
-}
-
-static BOOL shareable(NSString *text, NSUInteger limit) {
-    if (!trim(text).length || text.length>limit) return NO;
-    NSString *pattern=@"(?i)密码|口令|验证码|密钥|私钥|身份证|银行卡|password|api[_ -]?key|access[_ -]?token|"
-                      "bearer\\s|data:image/|-----BEGIN|\\x00|\\[\\[EEVEE_|sk-[a-z0-9_-]{12,}";
-    return [text rangeOfString:pattern options:NSRegularExpressionSearch].location==NSNotFound;
 }

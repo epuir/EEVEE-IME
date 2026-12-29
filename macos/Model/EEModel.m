@@ -1,5 +1,6 @@
 #import "EEModel.h"
 #import "EEProvider.h"
+#import "EESharing.h"
 #ifdef EE_CHAT_TESTS
 // Keep keys and model settings entirely in memory, and reject any path that
 // would unexpectedly start the API or CLI instead of the chat fixture.
@@ -424,6 +425,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 @property(copy) NSString *threadID, *cursor, *effort;
 @property(copy) NSString *modelID;
 @property BOOL listModels;
+@property BOOL loginOnly, requireIdentity, identified;
 @property(copy) NSArray *models;
 @property BOOL browsing;
 @property(copy) NSDictionary *page;
@@ -633,7 +635,14 @@ static NSString *threadExcerpt(NSArray *turns) {
     if (![dictionary(account[@"account"])[@"type"] isEqual:@"chatgpt"]) {
         *message = @"请先在 Codex CLI 用 ChatGPT 登录"; return nil;
     }
-    if (!checkCodexLogin(account)) { *message=EEChanged; return nil; }
+    BOOL identified=NO;
+    if (!checkCodexLogin(account,&identified)) { *message=EEChanged; return nil; }
+    self.identified=identified;
+    if ((self.loginOnly || self.requireIdentity) && !identified) {
+        *message=@"无法核对 Codex 账号，协作已停止。请更新 CLI 并重新登录。";
+        return nil;
+    }
+    if (self.loginOnly) return @"OK";
     // Fail closed before the user's text is sent if the CLI lacks isolation.
     *message = @"Codex 未确认工具隔离，请更新 CLI 或检查配置";
     NSDictionary *config = [self rpc:@"config/read" sequence:@3 params:@{}];
@@ -647,7 +656,7 @@ static NSString *threadExcerpt(NSArray *turns) {
             NSDictionary *reply=[self rpc:@"model/list" sequence:@(4+i) params:@{@"cursor":cursor.length?cursor:NSNull.null,
                 @"limit":@100,@"modelProvider":@"openai",@"includeHidden":@NO}];
             if (!reply) return nil;
-            NSDictionary *page=[EEProvider catalogPage:encode(reply) excludingKey:nil];
+            NSDictionary *page=[EEProvider catalogPage:encode(reply) excludingKey:nil kind:@"codex"];
             if (!page || rows.count+[page[@"rows"] count]>4096) return nil;
             [rows addObjectsFromArray:page[@"rows"]];
             cursor=page[@"cursor"];
@@ -825,7 +834,9 @@ static NSString *threadExcerpt(NSArray *turns) {
 @property(strong) NSMutableArray *rows;
 @property(strong) NSMutableSet *cursors;
 @property(strong) EEModelRequest *helper;
-@property BOOL reviewed, optionalImage, business, leg;
+@property(strong) EEModelRequest *loginProbe;
+@property BOOL loginVerified;
+@property BOOL reviewed, optionalImage, business, leg, temporaryFailure;
 @property NSUInteger polls;
 @property(copy) NSArray *fallback;
 - (void)cancel;
@@ -861,6 +872,8 @@ static NSString *threadExcerpt(NSArray *turns) {
     self.fallback = nil;
     [self.helper cancel];
     self.helper = nil;
+    [self.loginProbe cancel];
+    self.loginProbe = nil;
 }
 
 - (void)finish:(NSArray *)choices message:(NSString *)message {
@@ -897,11 +910,14 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     if (self.images.count && self.writingMode >= EEWritingPro) {
         NSString *scene = trim(reply);
-        if (!scene.length || scene.length > (self.reading ? 360u : 3200u) || [scene containsString:@"无可用语境"]) {
+        if (!scene.length || scene.length > (self.reading ? 360u : 3200u) || [scene containsString:@"无可用语境"] ||
+            (!self.reading && !EEAllowsSharing(scene,3200))) {
+            if (self.optionalImage) { [self dropOptionalImage]; return; }
             [self finish:@[] message:@"Flash 未读到有效语境，未调用 Pro"]; return;
         }
         // Retain the original request, cancellation token and recipient check.
         self.images = nil;
+        self.optionalImage=NO;
         if (self.reading) {
             NSMutableDictionary *input = self.reading.mutableCopy;
             input[@"scene"] = scene;
@@ -918,7 +934,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     if (self.chat) {
         NSString *answer = trim(reply);
         if (answer.length) [self review:@[answer]];
-        else [self finish:@[] message:@"没有收到文字回答，请重试"];
+        else { self.temporaryFailure=YES; [self finish:@[] message:@"没有收到文字回答，请重试"]; }
         return;
     }
     if (self.reading) {
@@ -949,7 +965,9 @@ static NSString *threadExcerpt(NSArray *turns) {
     if (server) {
         server.rules = self.rules;
         server.modelID=self.model;
-        server.listModels=self.directory!=nil;
+        server.loginOnly=[self.directory isEqual:@"login"];
+        server.requireIdentity=self.leg && !self.probe;
+        server.listModels=[self.directory isEqual:@"models"];
         server.effort = self.effort;
         server.threadID=self.sourceThread;
         server.images = self.images;
@@ -1098,7 +1116,9 @@ static NSString *threadExcerpt(NSArray *turns) {
     if (![self allowed]) return;
     if (error || code<200 || code>=300) {
         BOOL rejected=!error && self.images.count && (code==400 || code==413 || code==415 || code==422);
-        if (rejected && self.optionalImage && !self.pollID && !self.business) {
+        self.temporaryFailure=error ? error.code!=NSURLErrorCancelled : rejected || code==429 || code>=500;
+        BOOL paired=self.images.count && self.writingMode>=EEWritingPro;
+        if ((rejected || (paired && self.temporaryFailure)) && self.optionalImage && !self.pollID && !self.business) {
             [self dropOptionalImage]; return;
         }
         [self finish:@[] message:error ? @"API 网络请求失败" : rejected ?
@@ -1107,7 +1127,7 @@ static NSString *threadExcerpt(NSArray *turns) {
         return;
     }
     if (self.directory) {
-        NSDictionary *page=[EEProvider catalogPage:data excludingKey:self.probeKey];
+        NSDictionary *page=[EEProvider catalogPage:data excludingKey:self.probeKey kind:self.directory];
         if (!page || self.rows.count+[page[@"rows"] count]>4096) {
             [self finish:@[] message:@"模型或工具目录无效，保留原选择。"]; return;
         }
@@ -1156,6 +1176,10 @@ static NSString *threadExcerpt(NSArray *turns) {
     NSDictionary *first = [choices isKindOfClass:NSArray.class] ? dictionary([choices firstObject]) : nil;
     BOOL limit=[first[@"finish_reason"] isEqual:@"length"] || [first[@"finish_reason"] isEqual:@"max_tokens"];
     if (!first || (!limit && first[@"finish_reason"] && ![first[@"finish_reason"] isEqual:@"stop"])) {
+        self.temporaryFailure=YES;
+        if (self.images.count && self.writingMode>=EEWritingPro && self.optionalImage) {
+            [self dropOptionalImage]; return;
+        }
         [self finish:@[] message:@"API 未返回完整回答，请检查模型"]; return;
     }
     NSDictionary *answer = dictionary(first[@"message"]);
@@ -1201,9 +1225,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     return profile(lastProfile())[@"name"] ?: @"不可用的 API 配置";
 }
 + (BOOL)deepSeekWriting {
-    return self.usesAPI && [@[@"https://api.deepseek.com/chat/completions",
-        @"https://api.deepseek.com/v1/chat/completions"] containsObject:self.apiEndpoint] &&
-        [@[@"deepseek-flash",@"deepseek-v4-flash",@"deepseek-v4-pro"] containsObject:self.apiModel];
+    return self.usesAPI && legacyPair(connection(self.selectedProfile));
 }
 + (NSString *)apiEndpoint { return profile(lastProfile())[@"endpoint"] ?: @""; }
 + (NSString *)apiModel { return profile(lastProfile())[@"model"] ?: @""; }
@@ -1337,7 +1359,8 @@ static NSString *threadExcerpt(NSArray *turns) {
         (useOld && !match) || supplied.length>4096 ||
         [supplied rangeOfString:@"[^!-~]" options:NSRegularExpressionSearch].location!=NSNotFound ||
         (!directory && (!codex || model.length) && !plainID(model,512)) ||
-        (directory && ![directory isEqual:@"models"] && ![provider isEqual:@"aioa"]);
+        (directory && ![directory isEqual:@"models"] && ![provider isEqual:@"aioa"] &&
+         !(codex && [directory isEqual:@"login"]));
     EEModelRequest *probe=[EEModelRequest new];
     probe.owner=self.profileIdentity;
     probe.version=EEConfigurationVersion;
@@ -1383,6 +1406,11 @@ static NSString *threadExcerpt(NSArray *turns) {
         done(parts.count>0 && !message.length,message ?: @"");
     }];
 }
++ (id)verifyCodexLogin:(void (^)(BOOL,NSString *))done {
+    return [self probe:codexProfile() key:@"" directory:@"login" done:^(NSArray *parts,NSString *message) {
+        done(parts.count>0 && !message.length,message ?: @"");
+    }];
+}
 
 + (NSArray<NSDictionary *> *)connections {
     NSMutableArray *list=[NSMutableArray arrayWithObject:codexProfile()];
@@ -1406,7 +1434,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     [activeRoles() enumerateKeysAndObjectsUsingBlock:^(NSString *key,NSDictionary *role,BOOL *stop) {
         (void)stop;
         NSMutableDictionary *visible=dictionary(role).mutableCopy;
-        if (!authorizedConnection(visible)) { visible[@"consent"]=@NO; visible[@"stale"]=@YES; }
+        if (!authorizedConnection(visible,[key isEqual:@"vision"])) { visible[@"consent"]=@NO; visible[@"stale"]=@YES; }
         result[key]=visible.copy;
     }];
     return result.copy;
@@ -1414,7 +1442,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 + (NSString *)roleLabel:(NSString *)role {
     NSDictionary *grant=activeRoles()[role];
     if (!grant) return @"";
-    NSDictionary *row=authorizedConnection(grant);
+    NSDictionary *row=authorizedConnection(grant,[role isEqual:@"vision"]);
     if (!row) return @"原连接已失效，请重新授权";
     NSString *model=boundModel(row,grant);
     return model.length ? [NSString stringWithFormat:@"%@ · %@",row[@"name"],model] : row[@"name"];
