@@ -1,0 +1,78 @@
+name: EEVEE Windows installer
+
+on:
+  push:
+    branches: [windows]
+    paths:
+      - 'native/**'
+      - 'src/**'
+      - 'LICENSE.md'
+      - '.github/workflows/windows-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+    env:
+      PYTHONUTF8: '1'
+      EEVEE_REAL: '0'
+    steps:
+      - name: Require the Windows source branch
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/windows') { throw 'Select the windows branch.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Prepare runtime and dictionary
+        run: |
+          python .\src\prepare.py
+          if ($LASTEXITCODE) { throw 'Resource preparation failed.' }
+      - name: Build and check x64 and x86 input modules, branding and installer contents
+        id: package
+        run: |
+          # package.ps1 invokes --verify only. It does not install or register the input method.
+          .\native\package.ps1
+          $files = @(Get-ChildItem -LiteralPath outputs -File -Filter 'EEVEE-Setup-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected a single installer.' }
+          $installer = $files[0]
+          $app = (Get-Item -LiteralPath '.\outputs\EEVEE-IME\EEVEE-IME.exe').FullName
+          $version = [Reflection.AssemblyName]::GetAssemblyName($installer.FullName).Version
+          if ($version.Revision -ne 0 -or $version -ne [Reflection.AssemblyName]::GetAssemblyName($app).Version) {
+            throw 'Application and installer versions must agree and end in .0.'
+          }
+          $name = 'EEVEE-Setup-' + $version.ToString(3) + '.exe'
+          if ($installer.Name -cne $name) { throw 'Installer name does not match assembly version.' }
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "SHA-256 $((Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash) $name" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - name: Verify the bundled license and consent dialog without installing
+        env:
+          INSTALLER: ${{ steps.package.outputs.name }}
+        run: |
+          powershell.exe -NoProfile -STA -File .\native\Test-SetupLicense.ps1 -Installer ".\outputs\$env:INSTALLER"
+          if ($LASTEXITCODE) { throw 'License checks failed.' }
+      - name: Run offline input, panel and simulated provider tests
+        run: |
+          .\src\build.ps1 -Check
+          $env:EEVEE_CHECK_DIR = (Resolve-Path .\tmp\eevee-build).Path
+          $env:EEVEE_UI = $null
+          & .\tmp\eevee-build\test\EeveeImeCheck.exe
+          if ($LASTEXITCODE) { throw 'Offline Windows checks failed.' }
+      - name: Save the tested installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: outputs/${{ steps.package.outputs.name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
