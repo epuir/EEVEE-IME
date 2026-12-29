@@ -122,6 +122,7 @@ namespace EeveeIme {
       RefreshTerminal();
     }
     void ShowEffectError(string message){
+      desktopNotice=false;
       if(tray!=null)tray.ShowBalloonTip(3500,"EEVEE · 终端任务中心",message,System.Windows.Forms.ToolTipIcon.Warning);
     }
     internal static string TaskLauncher(string terminal,string text){

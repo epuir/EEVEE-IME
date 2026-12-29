@@ -3,6 +3,8 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace EeveeIme {
   internal partial class PanelApp {
@@ -29,23 +31,28 @@ namespace EeveeIme {
   }
 
   internal static partial class Checks {
+    enum MissingFrame { Disabled, DisplayAffinity, Empty, Revoked }
     static async Task CheckBackgroundWriting(){
-      foreach(int id in new[]{1,0,2,ModelProfile.CodexId}){
+      foreach(int id in ModelProfile.Providers){
         var p=ModelProfile.Preset(id);
         if(!p.Codex())p.Secret="offline-only";
         if(id==1)p.Model="deepseek-v4-pro";
         if(id==2){p.Model="my-model";p.Base="https://test.example.org/v1";}
-        if(id==0||id==2)p.WritingScreenshot=true;
+        if(p.UsesApiScreenshot)p.WritingScreenshot=true;
+        if(p.Aioa)p.AioaModelId="offline-background";
         var api=new SimulatedAPI();
         using(var client=new ModelService(api))
         using(var book=new TaskBook(Path.Combine(folder,"background"+id),p)){
           await panel.WithWritingModel(p,client,book,async ()=>{
-            panel.TestDeepSeekShot=id==1;
-            if(p.Codex()){
-              var box=panel.Get<System.Windows.Controls.CheckBox>("WritingShot");
-              box.IsChecked=true;
-              box.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            void SetCapture(bool enabled){
+              if(p.Codex()){
+                var box=panel.Get<System.Windows.Controls.CheckBox>("ModelWritingShot");
+                box.IsChecked=enabled;
+                box.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+              }else if(id==1)panel.TestDeepSeekShot=enabled;
+              else p.WritingScreenshot=enabled;
             }
+            SetCapture(true);
             int stages=id==1?2:1;
             async Task Run(string host,int switchAt,bool reopen=false){
               int calls=0,frames=0;
@@ -61,7 +68,7 @@ namespace EeveeIme {
                 return id==1&&image?"可见原窗口，等待输入。":response;
               }
               api.onBody=body=>{
-                string expected=id==1&&calls==0?"deepseek-flash":p.Model;
+                string expected=id==1&&calls==0?"deepseek-flash":p.DisplayModel;
                 valid&=!p.Codex()&&api.url==p.Endpoint()&&body.Contains("\"model\":\""+expected+"\"");
                 api.forced=Respond(body.Contains("\"image_url\""));
               };
@@ -79,6 +86,53 @@ namespace EeveeIme {
             foreach(string host in new[]{"windowsterminal.exe","powershell.exe","CocosCreator.exe"})
               for(int phase=0;phase<=stages;phase++)await Run(host,phase);
             await Run("CocosCreator.exe",1,true);
+            const string prompt="想吃饭了",answer="可以吃碗热面。";
+            var photo=AttachedPicture.FromBitmap(BitmapSource.Create(40,30,96,96,PixelFormats.Bgr32,null,new byte[40*30*4],160));
+            async Task NoFrame(MissingFrame reason,bool manual=false){
+              SetCapture(reason!=MissingFrame.Disabled);
+              int attempts=0,calls=0;
+              bool valid=true;
+              var empty=WindowShot.ForTest("CocosCreator.exe",()=>true,()=>{attempts++;return reason==MissingFrame.Empty?null:SnapshotTestJpeg(88);});
+              empty.TestCaptureBlocked=reason==MissingFrame.DisplayAffinity;
+              if(reason==MissingFrame.Revoked)empty.TestAfterPixels=()=>panel.Window.Dispatcher.Invoke(()=>SetCapture(false));
+              var card=new Discussion{InteractiveApi=true,Force=true,Pictures=manual?new[]{photo}:null};
+              api.onBody=body=>{
+                bool photoStage=manual&&calls==0;
+                string selected=id==1&&photoStage?"deepseek-flash":p.DisplayModel;
+                calls++;
+                valid&=!p.Codex()&&api.url==p.Endpoint()&&body.Contains("\"model\":\""+selected+"\"")&&
+                  body.Contains("\"image_url\"")==photoStage&&body.Contains(Convert.ToBase64String(photo.Jpeg))==photoStage&&
+                  body.Contains(prompt);
+                api.forced=id==1&&photoStage?"图片里是一碗面。":answer;
+              };
+              client.TestCodex=(rules,text,image,token,progress)=>{
+                calls++;valid&=p.Codex()&&image==null&&text.Contains(prompt)&&!rules.Contains(Writing.VisualInstruction)&&
+                  (manual?client.TestPictures?.Length==1&&client.TestPictures[0]==photo:client.TestPictures==null);
+                return Task.FromResult(answer);
+              };
+              var result=await panel.TestCard(card,prompt,shot:empty);
+              int expectedCaptures=reason==MissingFrame.Empty||reason==MissingFrame.Revoked?1:0;
+              Assert(result==Discussion.Opened&&card.Answer==answer&&!card.Image&&valid&&
+                attempts==expectedCaptures&&calls==(manual?stages:1),
+                "Capture fallback "+p.Name()+" "+reason+
+                (manual?" keeps only user attachment":" sends text once"));
+            }
+            await NoFrame(MissingFrame.Disabled);
+            await NoFrame(MissingFrame.DisplayAffinity);
+            await NoFrame(MissingFrame.Empty);
+            await NoFrame(MissingFrame.Revoked);
+            await NoFrame(MissingFrame.Empty,manual:true);
+            int sent=api.calls;
+            bool unexpectedCodex=false;
+            client.TestCodex=(rules,text,image,token,progress)=>{unexpectedCodex=true;return Task.FromResult(answer);};
+            var closed=WindowShot.ForTest("code.exe",()=>true,()=>null,alive:()=>false);
+            bool focused=true;
+            var changed=WindowShot.ForTest("code.exe",()=>focused,()=>{focused=false;return null;});
+            var rebound=WindowShot.ForTest("code.exe",()=>true,()=>{panel.SwapTestProfile(ModelProfile.Preset(id));return null;});
+            Assert((await panel.TestWrite(prompt,closed)).StartsWith("!\t")&&
+              (await panel.TestWrite(prompt,changed)).StartsWith("!\t")&&
+              (await panel.TestWrite(prompt,rebound)).StartsWith("!\t")&&!unexpectedCodex&&sent==api.calls,
+              "No fallback after window closure, focus loss during capture, or a provider session change "+p.Name());
           });
         }
       }

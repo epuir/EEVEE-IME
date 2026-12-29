@@ -16,17 +16,7 @@ namespace EeveeIme {
     internal bool ModelCurrent(ModelProfile writer,long epoch){
       lock(sync)return epoch==modelEpoch&&writer==taskModel&&ContextAllowed;
     }
-    // Existing files, app grants and Codex links were created for Codex only.
-    // A compatible API is identified by its endpoint, never by its secret.
-    string Workspace(ModelProfile model){
-      if(model?.Codex()==true)return root;
-      string key="unconfigured";
-      if(model!=null&&model.Index()>=0){
-        string endpoint=model.Endpoint();
-        key=model.Provider+"-"+BitConverter.ToString(IndexVersion(Encoding.UTF8.GetBytes(endpoint)),0,16).Replace("-","");
-      }
-      return Path.Combine(root,"providers",key);
-    }
+    string Workspace(ModelProfile model)=>ModelScope.Workspace(root,model);
     internal void SetModel(ModelProfile profile){
       string directory=Workspace(profile);
       lock(sync){

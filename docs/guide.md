@@ -1,5 +1,7 @@
 # EEVEE 输入法使用手册
 
+使用 Windows 2.99.22 时，请参阅[本版使用说明](../src/guide.txt)、[模型管理器](windows-models.md)和[更新日志](../CHANGELOG.md)。下方手册保留了 2.99.10 的界面和默认设置。
+
 [返回项目首页](../README.md) · [下载 Windows 安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
 
 本手册适用于 **EEVEE 输入法 Windows 版 2.99.10**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。

@@ -96,11 +96,12 @@ namespace EeveeIme {
       }
     }
     async Task<string> WriteSheet(SheetCommand request,WindowShot origin,bool attach,AttachedPicture[] pictures,
-      string prompt,ModelProfile writer,int level,CancellationToken ct){
+      string prompt,ModelProfile writer,int level,CancellationToken ct,Thinking? thinking=null){
       var direct=pictures?.Length>0?null:request.Literal(prompt);
       bool capture=attach&&!request.Edit&&direct==null;
       if(!writer.ContextEnabled)return "!\t处理表格需先允许当前模型使用应用上下文";
-      bool Valid()=>!closing&&profile==writer&&writer.ContextEnabled&&(!capture||ShotEnabled(writer))&&origin.OriginAlive();
+      byte[] jpeg=null;
+      bool Valid()=>!closing&&profile==writer&&writer.ContextEnabled&&(jpeg==null||ShotEnabled(writer))&&origin.OriginAlive();
       bool Current()=>Valid()&&origin.Current();
       if(!Current())return "!\t原表格已切换，未发送";
       var placement=new SheetPlacement(origin);
@@ -122,13 +123,13 @@ namespace EeveeIme {
         string input=request.Content(prompt,row,column,rows,columns,selected?.Cells);
         if(request.Edit&&!await ShareCells(selected,writer,ct).ConfigureAwait(false))
           return "!\t已取消，未发送选区";
-        byte[] jpeg=null;
         if(capture){
-          jpeg=await origin.Capture(ct).ConfigureAwait(false);
+          if(ShotEnabled(writer))jpeg=await origin.Capture(ct).ConfigureAwait(false);
+          if(!ShotEnabled(writer))jpeg=null;
           if(!Current())return "!\t表格窗口已变化，未发送";
           if(jpeg==null){
-            if(!request.SampleOnly(prompt)||pictures?.Length>0)return "!\t无法获取表格截图，请确认窗口可见后重试";
-            input=(request.Art?"未获取到整窗截图，只根据文字要求绘制像素画。":"未获取到整窗截图，只生成虚构的示例数据。")+"\n"+input;
+            input="未获取到整窗截图。仅使用本轮文字和用户主动添加的材料。"+
+              (request.SampleOnly(prompt)&&!(pictures?.Length>0)?"仅生成示例内容。":"不要编造原表数据，缺少依据的单元格留空。")+"\n"+input;
           }
         }
         if(!Valid())return "!\t表格或模型已切换，未发送";
@@ -136,7 +137,8 @@ namespace EeveeIme {
         // replacement. Only the explicit request and its permitted evidence.
         string rules=request.Art?SheetCommand.Boundaries+SheetArt.Rules:SheetCommand.Rules;
         var answer=direct??await service.Chat(writer,rules,input,8192,ct,jpeg,canSend:Valid,
-          longCommand:true,codexEffort:level,pictures:pictures).ConfigureAwait(false);
+          longCommand:true,effort:thinking,reasoningLevel:level,pictures:pictures,
+          automaticScreenshot:jpeg!=null,visionPrompt:prompt).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if(!Valid())return "!\t原表格或设置已变化，未写入";
         int wanted=direct==null?request.Count(prompt):1;
@@ -161,7 +163,7 @@ namespace EeveeIme {
         placement.SetChoices(variants,literalWithoutAnchor?0:row,literalWithoutAnchor?0:column,request.Fill);
         Func<Task<SheetPreview.Destination>> picker=null;
         if(!request.Edit)picker=placement.Pick;
-        if(capture&&jpeg==null)reason=request.Art?"截图不可用，已按文字要求绘制。":"截图不可用，已按指令生成示例数据。";
+        if(capture&&jpeg==null)reason="本次未附窗口截图，请在写入前核对预览。";
         if(reason==null&&variants.Grids.Count<wanted)reason="本次有 "+variants.Grids.Count+" 个通过校验的不同方案。";
         return await Window.Dispatcher.InvokeAsync(()=>{
           ct.ThrowIfCancellationRequested();

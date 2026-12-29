@@ -296,9 +296,9 @@ namespace EeveeIme {
       ai.IsEnabled=eligible&&shownRecipient!=""&&!assigned;
       Show("AiRevoke",previous);
       var target=Get<TextBlock>("AiTarget");
-      target.Text=model?.Index()>=0?model.Name():"未选择模型";
+      target.Text=model?.Index()>=0?model.Name()+" · "+model.DisplayModel:"未选择模型";
       target.ToolTip=null;
-      if(shownRecipient!=""&&model.Provider==2){
+      if(shownRecipient!=""&&model.Has(ModelFeatures.CustomUrl)){
         string endpoint=model.Endpoint();
         target.Text+=" · "+new Uri(endpoint).Authority;
         target.ToolTip=endpoint;

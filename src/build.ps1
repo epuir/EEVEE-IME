@@ -1,7 +1,26 @@
-﻿param([switch]$Bench,[switch]$Check)
+﻿param([switch]$Bench,[switch]$Check,[string[]]$WithoutProvider=@(),[switch]$ProbeProvider)
 $ErrorActionPreference='Stop'
 if($Bench -and $Check){throw 'Use one test mode at a time.'}
 $dir = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\EEVEE-IME'
+$exclude=@()
+if($ProbeProvider -and !$Check){throw 'The synthetic provider is only available in test builds.'}
+if($WithoutProvider){
+ if($Check -or $Bench){throw 'Provider exclusion verifies production builds only.'}
+ foreach($provider in $WithoutProvider){
+  if($provider -notmatch '^[A-Za-z][A-Za-z0-9]*$' -or !(Test-Path -LiteralPath "$PSScriptRoot\Provider.$provider.cs")){throw "Unknown provider $provider"}
+  $exclude+="Provider.$provider.cs"
+  # Keep the optional source list next to each adapter's registration. A
+  # single-file provider needs no manifest. Only local C# filenames are valid.
+  $registration=Get-Content -LiteralPath "$PSScriptRoot\Provider.$provider.cs" -Encoding UTF8 -Raw
+  if($registration -match '(?m)^// Provider-Sources:\s*([^\r\n]+)'){
+    foreach($source in ($Matches[1].Trim() -split '\s+')){
+      if($source -notmatch '^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*\.cs$' -or
+        !(Test-Path -LiteralPath (Join-Path $PSScriptRoot $source) -PathType Leaf)){throw "Invalid provider source $source"}
+      $exclude+=$source
+    }
+  }
+ }
+}
 if($Check -or $Bench){
  $testDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'tmp\eevee-build\test'
  New-Item -Path $testDir -ItemType Directory -Force | Out-Null
@@ -51,9 +70,15 @@ if($Bench){
  if($Check){
   $exe="$dir\EeveeImeCheck.exe"
   $opts+='/define:CHECK'
+  if($ProbeProvider){$opts+='/define:PROVIDER_PROBE'}
   $opts+='/target:exe'
  }else{
   $exe="$dir\EEVEE-IME.exe"
+  if($WithoutProvider){
+    $testOutput=Join-Path (Split-Path $PSScriptRoot -Parent) 'tmp\eevee-build\isolation'
+    New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
+    $exe=Join-Path $testOutput ("Without-"+($WithoutProvider -join '-')+".exe")
+  }
   $opts+='/target:winexe'
  }
  & "$PSScriptRoot\theme\Pack.ps1"
@@ -68,11 +93,15 @@ if($Bench){
  $opts+="/win32manifest:$PSScriptRoot\app.manifest"
 }
 $opts+="/out:$exe"
-$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs','MixedPinyin.cs','PinyinSuggestions.cs')) } | ForEach-Object { $_.FullName })
-& $csc @opts
-if($LASTEXITCODE -ne 0){throw 'Compile error'}
+# Keep the compiler command below the Windows limit on nested build agents.
+$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -notin $exclude -and $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs','MixedPinyin.cs','PinyinSuggestions.cs')) } | ForEach-Object { $_.Name })
+Push-Location -LiteralPath $PSScriptRoot
+try {
+ & $csc @opts
+ if($LASTEXITCODE -ne 0){throw 'Compile error'}
+}finally{Pop-Location}
 Copy-Item -LiteralPath "$PSScriptRoot\App.config" -Destination "$exe.config" -Force
-if(!$Bench -and !$Check -and (Test-Path -LiteralPath "$PSScriptRoot\guide.txt")){
+if(!$Bench -and !$Check -and !$WithoutProvider -and (Test-Path -LiteralPath "$PSScriptRoot\guide.txt")){
  New-Item -ItemType Directory -Path "$dir\licenses" -Force | Out-Null
  Copy-Item -LiteralPath "$PSScriptRoot\jieba-LICENSE.txt" -Destination "$dir\licenses\jieba-LICENSE.txt" -Force
  Copy-Item -LiteralPath "$PSScriptRoot\guide.txt" -Destination "$dir\使用说明.txt" -Force

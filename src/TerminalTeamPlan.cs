@@ -9,11 +9,13 @@ namespace EeveeIme {
   // Its manifest is descriptive data, never a fragment of the final script.
   internal sealed class TerminalTeamPlan {
     internal const string Tag="[[EEVEE_TEAM]]";
-    internal const string Rules=
+    const string Plan=
       "\n终端协作选项（选择输出格式前先判断）。你是本次需求的负责人。简单命令、独立小脚本、内置任务、解释、追问和原文替换保持原协议，不要拆。" +
       "需要提供多个独立候选时，沿用候选协议，不要把不同方案当成协作模块。对于有多个相互配合的子系统或单人一次写完容易超时的单个自定义程序，应按职责拆成 2 或 3 份并行实现，由本地合为一个任务。用系统之间的依赖来判断，精简原型也可以协作。" +
-      "若能用 Windows PowerShell 5.1 或其内嵌 C# 5 完成，选择协作时只输出下列计划，替代 Shell、脚本、任务等标记和命令。续问判断标记若有仍放最前。" +
-      "第一行 "+Tag+"，下一行一个 JSON 对象，如 {\"kind\":\"cs\",\"goal\":\"完整目标和限制\",\"contract\":\"共享数据、所有权、精确类型、调用顺序和单位\","+
+      "若能用 Windows PowerShell 5.1 或其内嵌 C# 5 完成，选择协作时只输出下列计划，替代 Shell、脚本、任务等标记和命令。";
+    internal const string Planner=Plan+"续问判断标记若有仍放最前。先单独写一行 [[TERMINAL]]，下一行写 "+FormatRules;
+    internal const string Rules=Plan+"第一行 "+FormatRules;
+    const string FormatRules=Tag+"，下一行一个 JSON 对象，如 {\"kind\":\"cs\",\"goal\":\"完整目标和限制\",\"contract\":\"共享数据、所有权、精确类型、调用顺序和单位\","+
       "\"parts\":[{\"id\":\"MainHost\",\"job\":\"入口与调度\",\"api\":\"public static void Run()，说明会调用谁\"},{\"id\":\"ModuleB\",\"job\":\"另一部分\",\"api\":\"精确列出对外签名\"}]}。" +
       "名称自拟，每个 id 是不同的英文字母开头的标识符。给每个模块清晰边界，让入口直接或间接调用所有模块。" +
       "图形或实时程序选 cs，每份是一个同名 public class，第一类有 public static void Run()。纯 PowerShell 选 ps，每份一个同名函数，均只收 [hashtable]$State，共用同一个表。" +

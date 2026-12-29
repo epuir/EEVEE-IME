@@ -132,9 +132,9 @@ namespace EeveeIme {
         Assert(Mode(question)==null,"Web search excluded for "+question);
       Assert(Mode("杭州天气")!=null&&Mode("今天美元/人民币汇率")!=null&&Mode("比较 Python 和 Rust 的最新版本")!=null,"Search for terse or comparative public questions");
       Assert(Mode("请结合最新天气预报写一份周末出行通知")!=null,"Research may be requested as part of writing");
-      var free=Mode("想换换心情");
-      Assert(free.Accept("interactive digital art")&&!free.Accept("abc@corp.example")&&!free.Accept("127.0.0.1"),
-        "Public planner can expand a request but cannot search sensitive terms");
+      var free=Mode("想换换心情，数字艺术，interactive music，线上展览，更多");
+      Assert(!free.Accept("interactive digital art")&&!free.Accept("abc@corp.example")&&!free.Accept("127.0.0.1"),
+        "Only literal public terms can leave the user conversation, even without a screenshot");
       int passes=0;
       bool Try(string term)=>free.Call(new Dictionary<string,object>{{"query",term}},q=>{passes++;return "ok";}).Ok;
       Assert(Try("数字艺术")&&!Try("数字艺术")&&Try("interactive music")&&Try("线上展览")&&!Try("更多")&&passes==3,

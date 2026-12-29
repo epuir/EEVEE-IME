@@ -697,26 +697,94 @@
       <StackPanel>
        <DockPanel>
         <Button x:Name="SettingsBack" DockPanel.Dock="Right" Content="返回" Padding="8,2" FontSize="13" Foreground="{DynamicResource Accent}"/>
-        <TextBlock Text="模型连接" Style="{StaticResource HubCaption}"/>
+        <TextBlock Text="模型管理器" Style="{StaticResource HubCaption}"/>
        </DockPanel>
-       <Grid Margin="0,12,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="175"/><ColumnDefinition Width="14"/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <StackPanel><TextBlock Text="服务商" Style="{StaticResource label}" Margin="0,0,0,6"/><ComboBox x:Name="Provider" Height="39" Padding="9,6" AutomationProperties.Name="服务商" VerticalContentAlignment="Center"/></StackPanel>
-        <StackPanel Grid.Column="2"><TextBlock Text="模型名称" Style="{StaticResource label}" Margin="0,0,0,6"/><TextBox x:Name="ModelId" Style="{StaticResource field}" Padding="6,2" Height="39" AutomationProperties.Name="模型名称" MaxLength="128"/></StackPanel>
+       <Grid Margin="0,12,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="166"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <StackPanel><TextBlock Text="服务商" Style="{StaticResource label}" Margin="0,0,0,5"/><ComboBox x:Name="Provider" Height="37" AutomationProperties.Name="服务商"/></StackPanel>
+        <StackPanel Grid.Column="2">
+         <TextBlock Text="连接" Style="{StaticResource label}" Margin="0,0,0,5"/>
+         <DockPanel>
+          <Button x:Name="AddConnection" DockPanel.Dock="Right" Content="＋ 新增" Margin="6,0,0,0" Padding="9,4" Background="{DynamicResource Soft}"/>
+          <ComboBox x:Name="ConnectionList" Height="37" MaxDropDownHeight="240" AutomationProperties.Name="已保存的连接"/>
+         </DockPanel>
+        </StackPanel>
        </Grid>
+       <DockPanel x:Name="ConnectionOptions" Margin="0,1,0,9">
+        <TextBlock Text="连接名称" Style="{StaticResource label}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+        <TextBox x:Name="ConnectionName" MaxLength="48" Style="{StaticResource field}" Height="34" Padding="9,4" AutomationProperties.Name="连接名称"/>
+       </DockPanel>
        <StackPanel x:Name="ApiFields">
-        <TextBlock Text="接口地址" Style="{StaticResource label}" Margin="0,0,0,5"/>
+        <TextBlock x:Name="ApiBaseLabel" Text="接口地址" Style="{StaticResource label}" Margin="0,0,0,5"/>
         <TextBox x:Name="ApiBase" Style="{StaticResource field}" AutomationProperties.Name="API 地址" MaxLength="512"/>
         <TextBlock Text="API 密钥 · 由 Windows 当前账户加密保存" Style="{StaticResource label}" Margin="0,13,0,5"/>
         <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="10,8"><PasswordBox x:Name="ApiKey" MaxLength="2048" Background="Transparent" BorderThickness="0" AutomationProperties.Name="API 密钥"/></Border>
        </StackPanel>
+       <StackPanel x:Name="ModelDirectory">
+        <DockPanel Margin="0,12,0,6">
+         <CheckBox x:Name="ManualModel" DockPanel.Dock="Right" Content="手动填写 ID" VerticalAlignment="Center"/>
+         <TextBlock x:Name="ModelIdLabel" Text="模型" Style="{StaticResource label}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <DockPanel>
+         <Button x:Name="DirectoryRefresh" DockPanel.Dock="Right" Content="刷新列表" Margin="8,0,0,0" Padding="10,5" Background="{DynamicResource Soft}"/>
+         <Grid>
+          <TextBox x:Name="ModelId" Style="{StaticResource field}" Padding="8,4" Height="37" AutomationProperties.Name="模型 ID" MaxLength="128"/>
+          <ComboBox x:Name="DirectoryModels" Height="37" MaxDropDownHeight="290" Visibility="Collapsed" AutomationProperties.Name="可用模型"/>
+         </Grid>
+        </DockPanel>
+        <TextBlock x:Name="DirectoryStatus" Style="{StaticResource label}" TextWrapping="Wrap" Margin="0,5,0,4" AutomationProperties.LiveSetting="Polite"/>
+        <Border Background="{DynamicResource Wash}" CornerRadius="8" Padding="12,9" Margin="0,3,0,6">
+         <StackPanel>
+          <TextBlock x:Name="ModelFeaturesLabel" TextWrapping="Wrap" FontSize="13" LineHeight="20" Foreground="{DynamicResource Ink}"/>
+          <CheckBox x:Name="OverrideEffort" Content="手动设置思考档位" Margin="0,7,0,0"/>
+          <StackPanel x:Name="EffortEditor" Visibility="Collapsed">
+           <TextBox x:Name="EffortNames" Style="{StaticResource field}" Height="35" Padding="8,4" Margin="0,7,0,3" MaxLength="660" AutomationProperties.Name="思考档位列表"/>
+           <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Text="按从低到高输入接口支持的值，用逗号分隔，如 low, high, max。留空表示无档位。手填参数需由服务支持。"/>
+          </StackPanel>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+       <StackPanel x:Name="DirectoryExtras" Visibility="Collapsed">
+        <TextBlock Text="专家" Style="{StaticResource label}"/>
+        <ComboBox x:Name="DirectoryExpert" Height="36" Margin="0,5,0,11" MaxDropDownHeight="245" AutomationProperties.Name="专家"/>
+        <TextBlock x:Name="DirectoryConnectorLabel" Text="连接器 · 可多选" Style="{StaticResource label}"/>
+        <ScrollViewer MaxHeight="97" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
+         <WrapPanel x:Name="DirectoryConnectors"/>
+        </ScrollViewer>
+        <Border Style="{StaticResource HubLine}" Margin="0,9"/>
+        <WrapPanel Margin="0,0,0,6">
+         <CheckBox x:Name="DirectoryStream" Content="流式输出" Margin="0,0,26,0" VerticalContentAlignment="Center"/>
+         <CheckBox x:Name="DirectorySummary" Content="显示思考摘要" ToolTip="单独展示服务提供的摘要，不会随正文复制或填入。" VerticalContentAlignment="Center"/>
+        </WrapPanel>
+       </StackPanel>
        <TextBlock x:Name="LocalInfo" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}" Margin="0,0,0,3" Visibility="Collapsed"/>
+       <StackPanel x:Name="VisionSettings" Visibility="Collapsed">
+        <Border Style="{StaticResource HubLine}" Margin="0,12"/>
+        <TextBlock Text="图片处理" FontWeight="SemiBold"/>
+        <ComboBox x:Name="VisionRoute" Height="36" Margin="0,6,0,5" MaxDropDownHeight="230" AutomationProperties.Name="图片处理方式与辅助识图模型"/>
+        <TextBlock x:Name="VisionHint" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,0,0,5"/>
+        <TextBlock x:Name="VisionWarning" Foreground="{DynamicResource Accent}" TextWrapping="Wrap" LineHeight="20" FontSize="13" FontWeight="SemiBold"
+                   Margin="0,1,0,4" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+        <CheckBox x:Name="VisionConsent" Content="允许所选助手处理后续图片及本轮问题" Margin="0,3,0,8" VerticalContentAlignment="Center" Visibility="Collapsed"/>
+       </StackPanel>
+       <StackPanel x:Name="ModelRoles"/>
+       <StackPanel x:Name="ModelContextOptions" Visibility="Collapsed">
+        <CheckBox x:Name="ModelWritingShot" Content="提交 AI 指令时，自动附上原应用的完整窗口截图" Margin="0,6,0,4" VerticalContentAlignment="Center"
+          ToolTip="窗口截图可能包含账号、聊天记录等隐私。独立聊天只发送手动添加的图片，桌面指令不附图。"/>
+        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,0,0,4"
+          Text="提交时不再预览。截图可能包含聊天记录和账号，按上方「图片处理」设置发送。更换账号、模型或接口后需重新勾选。"/>
+        <CheckBox x:Name="ModelContext" Content="允许当前模型使用任务、项目及应用上下文" VerticalContentAlignment="Center" Margin="0,6,0,0"/>
+        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,6"
+          Text="按各功能设置发送语气偏好、任务记录、项目资料、选区、网页摘录或终端文本。各服务的工作空间分开保存。多轮查询和团队协作可能产生多次费用。"/>
+       </StackPanel>
        <TextBlock x:Name="DataUse" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,0,0,2"/>
+       <StackPanel x:Name="CompletionOptions">
        <Border Style="{StaticResource HubLine}" Margin="0,10"/>
        <TextBlock Text="独立输入面板" FontWeight="SemiBold"/>
        <WrapPanel>
         <CheckBox x:Name="Automatic" Content="停顿后自动补全" VerticalContentAlignment="Center" Margin="0,8,24,0"/>
         <CheckBox x:Name="Remember" Content="参考同一窗口近 10 分钟的上屏内容" VerticalContentAlignment="Center" Margin="0,8,0,0"/>
        </WrapPanel>
+       </StackPanel>
        <DockPanel Margin="0,14,0,0">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0">
          <Button x:Name="TestModel" Content="测试连接" Margin="0,0,8,0" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>
@@ -728,9 +796,9 @@
      </Border>
      <Border Style="{StaticResource HubCard}">
       <StackPanel>
-       <DockPanel><TextBlock Text="修改后自动保存" DockPanel.Dock="Right" Style="{StaticResource label}"/><TextBlock Text="系统补全与指令" Style="{StaticResource HubCaption}"/></DockPanel>
+       <DockPanel><TextBlock Text="部分选项随模型保存" DockPanel.Dock="Right" Style="{StaticResource label}"/><TextBlock Text="系统补全与指令" Style="{StaticResource HubCaption}"/></DockPanel>
        <DockPanel x:Name="CodexLinksOptions" Visibility="Collapsed" Margin="0,10,0,0">
-        <Button x:Name="OpenCodexLinks" DockPanel.Dock="Right" Width="118" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" Content="Codex 联通  ›" AutomationProperties.Name="Codex 联通"/>
+        <Button x:Name="OpenCodexLinks" DockPanel.Dock="Right" Width="118" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" Content="对话联通  ›" AutomationProperties.Name="对话联通"/>
         <TextBlock x:Name="CodexLinksHint" Style="{StaticResource label}" TextWrapping="Wrap"/>
        </DockPanel>
        <DockPanel x:Name="CodexEffortOptions" Margin="0,12,0,2" Visibility="Collapsed">
@@ -741,30 +809,18 @@
         </StackPanel>
        </DockPanel>
        <CheckBox x:Name="ImeAuto" Content="停顿后用所选模型自动补全，可能产生费用" VerticalContentAlignment="Center" Margin="0,12,0,0"/>
-       <WrapPanel x:Name="ThinkingOptions" Margin="0,9,0,2" ToolTip="仅对手动补全的 DeepSeek Pro 生效，选择后立即保存。截图补全在预览中单独选择，自动快选不变。">
-        <TextBlock x:Name="ThinkingShortcut" Text="DeepSeek Pro 纯文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
-        <ComboBox x:Name="ImeProThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 文字思考强度"/>
+       <WrapPanel x:Name="ThinkingOptions" Visibility="Collapsed" Margin="0,9,0,2" ToolTip="手动文字补全使用该档位。自动快选不变。">
+        <TextBlock x:Name="ThinkingShortcut" Text="手动文字补全" VerticalAlignment="Center" Margin="0,0,12,0"/>
+        <ComboBox x:Name="ImeProThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="文字补全思考强度"/>
        </WrapPanel>
-       <StackPanel x:Name="DeepSeekShotOptions" Visibility="Collapsed">
-        <WrapPanel Margin="0,6,0,0" ToolTip="仅在 Pro 回答指令或聊天时生效。点击「保存并启用」应用档位。最高思考可能增加用时和费用。">
-         <TextBlock Text="DeepSeek Pro 指令和聊天" VerticalAlignment="Center" Margin="0,0,12,0"/>
-         <ComboBox x:Name="ProCommandThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Pro 指令和聊天思考强度"/>
+       <StackPanel x:Name="TextThinkingOptions" Visibility="Collapsed">
+        <WrapPanel Margin="0,6,0,0" ToolTip="点击「保存并启用」应用默认档位。指令框和聊天窗口可临时调整。最高思考可能增加用时和费用。">
+         <TextBlock Text="AI 指令和聊天" VerticalAlignment="Center" Margin="0,0,12,0"/>
+         <ComboBox x:Name="ProCommandThinking" Width="148" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="指令和聊天思考强度"/>
         </WrapPanel>
-        <Border Style="{StaticResource HubLine}"/>
-        <CheckBox x:Name="DeepSeekWritingShot" Content="提交 AI 指令时，自动截取当前应用的完整窗口" VerticalContentAlignment="Center"/>
-        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,0"
-          Text="提交时不再预览。Flash 接收指令和截图，Pro 根据指令和识图文字回答，分别计费。截图可能包含聊天、账号等隐私信息。"/>
-       </StackPanel>
-       <StackPanel x:Name="ModelContextOptions" Visibility="Collapsed">
-        <Border Style="{StaticResource HubLine}"/>
-        <CheckBox x:Name="ModelWritingShot" Content="提交 AI 指令时，自动将完整窗口截图发给当前模型" Margin="0,0,0,10" VerticalContentAlignment="Center"/>
-        <CheckBox x:Name="ModelContext" Content="允许当前模型使用任务、项目及应用上下文" VerticalContentAlignment="Center"/>
-        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,0"
-          Text="保存并启用后生效。按各功能设置发送语气偏好、任务记录、项目资料、选区、网页摘录或终端文本。截图可能包含账号和聊天。各服务的工作空间分开保存。多轮查询和团队协作可能产生多次费用。"/>
        </StackPanel>
        <StackPanel x:Name="TerminalContextOptions" Visibility="Collapsed">
         <Border Style="{StaticResource HubLine}"/>
-        <CheckBox x:Name="WritingShot" Content="提交 AI 指令时，向 Codex 附上当前应用的完整窗口截图" VerticalContentAlignment="Center"/>
         <DockPanel Margin="0,12,0,0">
          <ComboBox x:Name="TerminalContext" DockPanel.Dock="Right" Width="118" Height="34" Margin="14,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="AI 指令读取终端文本"/>
          <StackPanel>
@@ -781,7 +837,7 @@
         <TextBlock Grid.Column="2" x:Name="CommandLengthHint" VerticalAlignment="Center" Style="{StaticResource label}" TextWrapping="Wrap" Margin="10,0,6,0" AutomationProperties.LiveSetting="Polite"/>
         <Button x:Name="ResetCommandLength" Grid.Column="3" Content="恢复默认" Padding="10,5" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Accent}" ToolTip="恢复为每条命令 200000 个字符"/>
        </Grid>
-       <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂终端任务自动分给 2～3 个使用当前模型的智能体" ToolTip="智能体会交换接口约定并复核合并结果。只生成一份脚本供你确认，不自动运行。"/>
+       <CheckBox x:Name="TerminalTeams" Margin="0,12,0,0" VerticalContentAlignment="Center" Content="复杂桌面和终端任务按协作设置拆成 2～3 个模块" ToolTip="需允许模型使用上下文。默认使用主模型，可在模型协作里单独指定开发与复核模型。只生成脚本供你核对，不自动运行。"/>
        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="默认由单个智能体生成。手动开启后，复杂任务可协作完成，会额外消耗额度。"/>
        <Border Style="{StaticResource HubLine}"/>
        <DockPanel>
@@ -796,7 +852,7 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,12" LastChildFill="False" Height="36">
      <Button x:Name="CodexLinksBack" Content="‹  返回 AI 能力" Foreground="{DynamicResource Accent}" FontSize="13" Padding="6,5"/>
-     <Button x:Name="AddCodexLink" DockPanel.Dock="Right" Style="{StaticResource primary}" Padding="15,6" Content="＋ 添加联通" ToolTip="列出本机 Codex 对话，选择要关联的工作任务"/>
+     <Button x:Name="AddCodexLink" DockPanel.Dock="Right" Style="{StaticResource primary}" Padding="15,6" Content="＋ 添加联通" ToolTip="列出当前账号的对话，选择要关联的工作任务"/>
     </DockPanel>
     <TextBlock Grid.Row="1" x:Name="CodexLinkStatus" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource Accent}" FontSize="13" Margin="4,0,0,10" TextWrapping="Wrap"/>
     <ScrollViewer x:Name="CodexLinksHome" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -805,9 +861,9 @@
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-        <TextBlock Text="Codex  →  EEVEE" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,2,16,0"/>
-        <TextBlock Grid.Column="1" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Text="开启任务记忆后，仅在获准的软件中为当前任务提交 AI 指令时，才会向 OpenAI 发送对话标题和按需读取的近期文字。项目任务还需允许该软件查询项目。"/>
-        <TextBlock Grid.Row="1" Text="EEVEE  →  Codex" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,10,16,0"/>
+        <TextBlock x:Name="LinkedSource" Text="对话  →  EEVEE" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,2,16,0"/>
+        <TextBlock Grid.Column="1" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" x:Name="LinkedPrivacy"/>
+        <TextBlock Grid.Row="1" x:Name="LinkedDestination" Text="EEVEE  →  对话" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="SemiBold" Margin="0,10,16,0"/>
         <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,0" Text="逐条预览并确认发送任务摘要，作为指定对话的上下文。"/>
        </Grid>
       </Border>
@@ -862,7 +918,7 @@
        <Border Style="{StaticResource HubLine}"/>
        <DockPanel Margin="0,0,0,7">
         <Button DockPanel.Dock="Right" x:Name="MoreCodexThreads" Content="加载更多" Style="{StaticResource LibraryAction}"/>
-        <TextBlock Text="本机 Codex 对话" VerticalAlignment="Center" FontWeight="SemiBold"/>
+        <TextBlock Text="当前账号的对话" VerticalAlignment="Center" FontWeight="SemiBold"/>
         <TextBlock x:Name="CodexThreadCount" Style="{StaticResource label}" Margin="12,0,0,0" AutomationProperties.LiveSetting="Polite"/>
        </DockPanel>
        <Grid Margin="0,0,0,6">
@@ -870,7 +926,7 @@
         <TextBlock x:Name="CodexFilterHint" Text="按标题、文件夹或 ID 筛选已加载的对话" Style="{StaticResource label}" Margin="12,0,0,0" IsHitTestVisible="False"/>
        </Grid>
       </StackPanel>
-      <ListBox Grid.Row="1" x:Name="CodexThreadList" AutomationProperties.Name="本机 Codex 对话" VirtualizingPanel.ScrollUnit="Pixel">
+      <ListBox Grid.Row="1" x:Name="CodexThreadList" AutomationProperties.Name="当前账号的对话" VirtualizingPanel.ScrollUnit="Pixel">
        <ListBox.ItemTemplate><DataTemplate>
         <StackPanel Margin="0,2">
          <DockPanel>
@@ -936,7 +992,7 @@
        <TextBlock Text="在本机识别，开始打字后收起。不截图，也不调用模型。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
        <Border Style="{StaticResource HubLine}"/>
        <CheckBox x:Name="ImeContext" Content="参考光标前的文字和近 2 分钟的上屏内容" ToolTip="提交 AI 指令时可附单行选区或光标前最多 512 个字符。删除和替换需单独点击确认。"/>
-       <TextBlock Text="补全时可随请求发送前文。提交 AI 指令时还可以附上选中的文字。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
+       <TextBlock Text="此开关独立控制系统输入法的短前文。开启后，拼音补全可发送最多 200 字前文。另行允许当前模型使用上下文时，手动补全最多参考 5,000 字，提交指令也可附上选区。关闭后补全不附前文或近期上屏内容。独立面板的上屏记忆另行设置。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
        <TextBlock x:Name="HubInputStatus" FontSize="12" Margin="0,10,0,0" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
      </Border>

@@ -28,8 +28,12 @@ namespace EeveeIme {
         ExternalProfiles.Recipient(api)=="","unconfigured or unapproved services cannot receive task data");
       api.ShareContext=true;
       string apiKey=ExternalProfiles.Recipient(api);
-      api.Secret="changed-api-key";api.Base+="/";
-      Check(apiKey!=""&&apiKey!=codexKey&&ExternalProfiles.Recipient(api)==apiKey,"scope follows service, not its secret");
+      api.Base+="/";
+      Check(apiKey!=""&&apiKey!=codexKey&&ExternalProfiles.Recipient(api)==apiKey,"canonical endpoints retain their scope");
+      var otherScope=api.Copy();otherScope.ConnectionId=Guid.NewGuid().ToString("N");
+      Check(ExternalProfiles.Recipient(otherScope)!=apiKey,"new account cannot use previous grants");
+      otherScope=api.Copy();otherScope.Model="otherScope";
+      Check(ExternalProfiles.Recipient(otherScope)!=apiKey,"new submodel cannot use previous grants");
       var profile=db.Save(new ExternalProfile{Name=Name,Endpoint=Endpoint,Secret=Secret,ListTool="requirement_list",
         AutoLists=new[]{"requirement_list","defect_list","iteration_list"},AiRecipient=codexKey});
       var next=db.Save(new ExternalProfile{Name="Another board",Endpoint=Endpoint,Secret=Secret,ListTool="defect_list",

@@ -64,6 +64,10 @@ namespace EeveeIme {
         };
         var response=await panel.TestAddress("深圳天气",shot);
         Assert(frames==0&&response.EndsWith("\t"+link)&&response.Contains("网址 · 已联网 · 仅本框"),"Field: single verified URL in preview");
+        ToggleShot(false);
+        Assert((await panel.TestAddress("深圳天气",shot)).EndsWith("\t"+link)&&frames==0,
+          "Field: a late address-bar classification uses Codex text even with an obsolete capture flag");
+        ToggleShot(true);
         // The Lenovo toolbar exposes a generic view ID and a localized accessible name.
         var lenovo=AppScope.FromFile(@"D:\SLBrowser\SLBrowser.exe");
         var toolbar=CommandField.Identify(lenovo,FieldKind.Search,"view_1012","","地址和搜索栏",false,false);

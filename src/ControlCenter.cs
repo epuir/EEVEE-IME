@@ -24,7 +24,7 @@ namespace EeveeIme {
     };
     static readonly Dictionary<string,string> children=new Dictionary<string,string>{
       {"WorkingPage","短期工作记忆"},{"DictionaryPage","个人词库"},{"ShortcutPage","快捷键"},
-      {"Compose","输入面板"},{"HelpPage","使用帮助"},{"CodexLinksPage","Codex 联通"}
+      {"Compose","输入面板"},{"HelpPage","使用帮助"},{"CodexLinksPage","对话联通"}
     };
     string settingsOrigin="HomePage",helperOrigin="HomePage",dictOrigin="InputPage",taskOrigin="HomePage",keysOrigin="InputPage";
     bool compactInput;

@@ -60,7 +60,7 @@ namespace EeveeIme {
       try{
         panel.taskBook=new TaskBook(System.IO.Path.Combine(folder,"diagnose"),null);
         client.TestCodex=(role,text,frame,token,progress)=>{
-          ++calls;rules=role;input=text;image=frame;return Task.FromResult(answer);
+          ++calls;rules=role;input=text;image=frame;return Task.FromResult(TerminalReply(role,answer));
         };
         var log=panel.taskBook.Dialogues;
         foreach(var pane in new[]{"A","B"})
@@ -151,7 +151,7 @@ namespace EeveeIme {
         source.TestTerminal=ct=>{reads++;return Task.FromResult("PS C:\\test> Get-ChlidItem\nCommandNotFoundException");};
         client.TestCodex=(role,text,frame,token,progress)=>{
           valid=false;calls++;input=text;image=frame;
-          return Task.FromResult("Write-Output 'background'");
+          return Task.FromResult(TerminalReply(role,"Write-Output 'background'"));
         };
         wire=await panel.ProbeDiagnostic(source,request,"H",new Discussion(),attach:true);
         Assert(!valid&&reads==initialReads+1&&calls==sent+1&&captures==1&&image==null&&

@@ -143,7 +143,7 @@ namespace EeveeIme {
     static void CheckLongReplies(){
       var large=new string('海',Writing.Limit);
       var wire="i~E3\t"+LongReply.Prefix+"i~n\tS"+large+"\ti3\t"+large+"\t\ts\t\td\t1\t2";
-      Assert(wire.Length<=LongReply.MaxPacket&&CodexEffort.Unwrap(ref wire,out var level)&&level==3&&
+      Assert(wire.Length<=LongReply.MaxPacket&&ReasoningPolicy.Unwrap(ref wire,out var level)&&level==3&&
         LongReply.Unwrap(ref wire,out var support)&&support&&NestedCommand.Unwrap(ref wire,out var layer)&&layer!=null,
         "Nested: selected text and prompt each get 200000 independent units under the effort envelope");
       foreach(var outside in new[]{"i~V\t","it\t","i~z\t",LongReply.Prefix,"settings"}){

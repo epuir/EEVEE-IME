@@ -18,9 +18,37 @@ namespace EeveeIme {
       bool allowed=true,protocol=true;
       int writes=0;
       var token=CancellationToken.None;
+      var profile=ModelProfile.Preset(ModelProfile.CodexId);
       var previous=CodexThreadApi.TestTransport;
       using(var cancel=new CancellationTokenSource())
       try{
+        int requests=0;
+        CodexThreadApi.TestTransport=(message,notify)=>{
+          var frame=(Json)json.DeserializeObject(message);
+          string method=(string)frame["method"];
+          if(method=="initialized")return;
+          object id=frame["id"];
+          void Reply(object result)=>notify(json.Serialize(new{id,result}));
+          if(method=="initialize"){Reply(new{});return;}
+          if(method=="account/read"){Reply(new{account=new{type="chatgpt"}});return;}
+          if(method!="model/list")throw new InvalidOperationException("Unexpected RPC during catalog discovery");
+          var args=(Json)frame["params"];
+          protocol&=Equals(args["modelProvider"],"openai")&&Equals(args["includeHidden"],false);
+          if(++requests==1){
+            Reply(new{data=new object[]{
+              new{id="alias",model="vision-model",displayName="视觉推理",inputModalities=new[]{"text","image"},
+                supportedReasoningEfforts=new[]{new{reasoningEffort="low"},new{reasoningEffort="medium"}},defaultReasoningEffort="medium"},
+              new{id="hidden",hidden=true}},nextCursor="older"});
+          }else{
+            protocol&=Equals(args["cursor"],"older");
+            Reply(new{data=new[]{new{id="text-only",inputModalities=new[]{"text"},supportedReasoningEfforts=Array.Empty<string>()}}});
+          }
+        };
+        var entries=await profile.Adapter.Catalog(null,profile,token);
+        Assert(protocol&&requests==2&&entries.Length==2&&entries[0].Id=="vision-model"&&entries[0].Name=="视觉推理"&&
+          entries[0].Pictures==true&&entries[0].EffortLevels.SequenceEqual(new[]{"low","medium"})&&entries[0].SuggestedEffort=="medium"&&
+          entries[1].Pictures==false&&entries[1].EffortLevels.Length==0,
+          "Account catalog: model identifiers, paging, image modes and arbitrary effort levels without threads");
         CodexThreadApi.TestTransport=(message,notify)=>{
           var frame=(Json)json.DeserializeObject(message);
           string method=(string)frame["method"];
@@ -89,26 +117,26 @@ namespace EeveeIme {
         };
         Assert(!CodexThreadApi.ValidId(null)&&!CodexThreadApi.ValidId(Guid.Empty.ToString())&&
           !CodexThreadApi.ValidId("../"+thread)&&CodexThreadApi.ValidId(thread),"Codex links accept only nonempty UUIDs");
-        var page=await CodexThreadApi.List("page-two",token);
+        var page=await CodexThreadApi.List(profile,"page-two",token);
         Assert(page.Next=="page-three"&&page.Items.Length==2&&page.Items[0].Title=="蓝图"&&
           page.Items[0].Folder=="Project"&&page.Items[0].Updated==1791234567&&!page.Items[1].Title.Contains("PRIVATE"),
           "Codex links page active titles and folder names only");
         mode="read";
-        string text=await CodexThreadApi.Read(thread,token);
+        string text=await CodexThreadApi.Read(profile,thread,token);
         Assert(protocol&&text.Length<=3200&&text.Contains("不可信")&&text.Contains("用户问题 一行")&&
           text.Contains("明确答案")&&!text.Contains("PRIVATE")&&!calls.Contains("thread/resume"),
           "Codex links limit history to completed user text and final replies without resume");
         foreach(string failure in new[]{"missing","running","busy","temporary","wrong","revoke-before","revoke-after","cancel"}){
           mode=failure;calls.Clear();allowed=true;
           bool blocked=false;
-          try{await CodexThreadApi.Send(thread,summary,mode=="cancel"?cancel.Token:token,()=>allowed);}
+          try{await CodexThreadApi.Send(profile,thread,summary,mode=="cancel"?cancel.Token:token,()=>allowed);}
           catch(InvalidOperationException)when(mode!="cancel"){blocked=true;}
           catch(OperationCanceledException)when(mode=="cancel"){blocked=true;}
           Assert(blocked&&writes==0&&protocol&&(mode!="revoke-before"||!calls.Contains("thread/resume")),
             "Codex link blocks "+mode+" before injection");
         }
         mode="send";calls.Clear();
-        await CodexThreadApi.Send(thread,summary,token);
+        await CodexThreadApi.Send(profile,thread,summary,token);
         Assert(protocol&&writes==1&&calls.SequenceEqual(new[]{"thread/list","thread/turns/list","thread/resume",
           "thread/inject_items","thread/unsubscribe"}),"Codex link sends exactly one approved user context item without a turn");
       }finally{CodexThreadApi.TestTransport=previous;}

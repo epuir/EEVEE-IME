@@ -206,7 +206,7 @@ namespace EeveeIme {
           ((IProgress<string>)progress).Report,ct),ct);
         ct.ThrowIfCancellationRequested();
         if(closed)return;
-        if(!client.Current)throw new InvalidOperationException(CodexText.Changed);
+        if(!client.Current)throw new InvalidOperationException(ModelFailure.Changed);
         history.Append("用户（基于").Append(basis.Label).Append("）\n").AppendLine(text);
         VersionEntry entry=null;
         if(answer.Proposal!=null){

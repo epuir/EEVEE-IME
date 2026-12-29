@@ -54,7 +54,7 @@ namespace EeveeIme {
     internal void Write(Func<bool> current,CancellationToken ct){
       void Check(){
         ct.ThrowIfCancellationRequested();
-        if(!current())throw new InvalidOperationException(CodexText.Changed);
+        if(!current())throw new InvalidOperationException(ModelFailure.Changed);
       }
       Check();
       var directory=Path.GetDirectoryName(FileName);
@@ -95,11 +95,52 @@ namespace EeveeIme {
     }
   }
 
+  internal sealed partial class ModelService {
+    internal async Task<ResearchDocument> BuildResearchPage(ModelProfile writer,string topic,PageCandidate[] selected,
+        Func<bool> current,CancellationToken ct){
+      // A failed lookup can retry once within the original three minutes.
+      // Never re-read a selection or re-submit a completed but invalid draft.
+      bool open=selected.Length==0;
+      using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct)){
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        for(int attempt=0;;attempt++){
+          deadline.Token.ThrowIfCancellationRequested();
+          if(!current())throw new InvalidOperationException(ModelFailure.Changed);
+          var search=PublicSearch.ForPage(topic,selected);
+          if(search==null)throw new InvalidOperationException("请先用公开的主题重新查询");
+          var summaries=new HashSet<string>(StringComparer.Ordinal);
+          using(var turn=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token)){
+            bool retry=open&&attempt==0;
+            if(retry)turn.CancelAfter(TimeSpan.FromMinutes(2));
+            string raw;
+            try{
+              raw=await SearchAttempt(writer,current,turn.Token,
+                ()=>Research(writer,search,topic,selected,current,turn.Token,summaries)).ConfigureAwait(false);
+            }catch(Exception ex)when(retry&&!deadline.IsCancellationRequested&&
+                (ModelFailure.SearchUnavailable(ex)||ex is OperationCanceledException&&turn.IsCancellationRequested)){
+              // Create fresh evidence on the next attempt. A citation from
+              // the aborted search must never authenticate a later answer.
+              continue;
+            }
+            var document=ResearchDocument.Parse(raw,search.PageSource,DateTime.Now,open?null:selected,summaries);
+            deadline.Token.ThrowIfCancellationRequested();
+            if(!current())throw new InvalidOperationException(ModelFailure.Changed);
+            if(document==null&&!open)
+              throw new InvalidOperationException("没有核对到所选网页的可用内容，未生成文件。请重新选择，或按原问题搜索。");
+            if(document==null||document.SourceCount==0)
+              throw new InvalidOperationException("没找到能核对来源的内容，未保存网页。可以缩小范围后再试。");
+            return document;
+          }
+        }
+      }
+    }
+  }
+
   internal partial class PanelApp {
     readonly Dictionary<string,ResearchWindow> pageWindows=new Dictionary<string,ResearchWindow>();
     static string PageWindowKey(string id,string selection)=>selection==null?id:id+"\t"+selection;
 #if CHECK
-    internal Action<string,Action<string>> PageTestTransport;
+    internal Action<string,Action<string>> PageTestTransport {get=>service.TestResearchTransport;set=>service.TestResearchTransport=value;}
     internal ResearchWindow TestPageWindow(string id,string selection=null)=>pageWindows.TryGetValue(PageWindowKey(id,selection),out var view)?view:null;
 #endif
     internal bool CanBuildPage(string id,string appName,string owner)=>
@@ -127,22 +168,7 @@ namespace EeveeIme {
           var current=Options();
           return current!=null&&selected.All(c=>options.Contains(c)&&current.Any(o=>o.Url==c.Url));
         }
-        if(!Current())throw new InvalidOperationException(CodexText.Changed);
-        var search=PublicSearch.ForPage(topic,selected);
-        if(search==null)throw new InvalidOperationException("请先用公开的主题重新查询");
-        string raw;
-        var summaries=new HashSet<string>(StringComparer.Ordinal);
-        if(writer.Codex()&&selected.Length==0)using(var codex=new CodexText()){
-#if CHECK
-          codex.TestTransport=PageTestTransport;
-#endif
-          raw=await codex.Generate("","",null,ct,canSend:Current,search:search).ConfigureAwait(false);
-        }else raw=await service.Research(writer,search,topic,selected,Current,ct,summaries).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        var document=ResearchDocument.Parse(raw,search.PageSource,DateTime.Now,selected.Length==0?null:selected,summaries);
-        if(document==null&&selected.Length>0)
-          throw new InvalidOperationException("没有核对到所选网页的可用内容，未生成文件。请重新选择，或按原问题搜索。");
-        if(document==null||document.SourceCount==0)throw new InvalidOperationException("没找到能核对来源的内容，未保存网页。可以缩小范围后再试。");
+        var document=await service.BuildResearchPage(writer,topic,selected,Current,ct).ConfigureAwait(false);
         return ResearchPage.Save(folder,document,Current,ct);
       }
       try{

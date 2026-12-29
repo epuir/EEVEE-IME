@@ -3,6 +3,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,7 +15,7 @@ namespace EeveeIme {
       WriteFromPrompt("i\t"+prompt+"\t\ts",CancellationToken.None,shot,appName:"CocosCreator.exe",owner:"123",
         field:field,fieldKey:"test",chat:card,nativeText:true,longText:true);
 
-    internal async Task<bool> TestChoiceResults(string prompt,string expected){
+    internal async Task<bool> TestChoiceResults(string prompt,string expected,string label=null){
       var prior=target;var prev=commandTarget;
       try{
         Page("Compose");
@@ -27,56 +29,114 @@ namespace EeveeIme {
         var point=item.TranslatePoint(new Point(item.ActualWidth/2,item.ActualHeight/2),choices);
         return BeginChoicePress(point,1,true)&&EndChoicePress(point,true)&&
           PanelInsertion(origin,choices.SelectedItem as Candidate)==expected&&
-          ((Candidate)choices.SelectedItem).Kind==profile.Name()&&Label("ModelTip").Text.Contains("单击填入");
+          ((Candidate)choices.SelectedItem).Kind==(label??profile.Name())&&Label("ModelTip").Text.Contains("单击填入");
       }finally{
         keys.Clear();target=prior;commandTarget=prev;
       }
     }
   }
   internal static partial class Checks {
+    static async Task CheckCommandReview(){
+      string root=Path.Combine(folder,"command-review");
+      var author=ModelProfile.Preset(0);
+      author.Secret="fixture-writer";author.ShareContext=true;
+      ProviderSettings.Save(root,author);
+      var helper=ModelProfile.Preset(2);
+      helper.Model="fixture-judge";helper.Secret="fixture-helper";
+      ProviderSettings.Save(root,helper);
+      var consent=ProviderSettings.Choices(author,ModelRole.Review).Single(c=>c.Id==helper.Provider);
+      ProviderSettings.SetRole(author,ModelRole.Review,ProviderSettings.Authorize(author,consent,ModelRole.Review,null),null);
+      ProviderSettings.Save(root,author);
+      author=ProviderSettings.Load(root,author.Provider);
+      var local=new PanelApp(root,false);
+      var api=new SimulatedAPI();
+      var bodies=new List<string>();
+      api.onBody=body=>{
+        bodies.Add(body);
+        api.forced=api.key==helper.Secret?"OK":"春风";
+      };
+      try{
+        local.OwnerForTest.Configure(true,false,"昵称甲",2,1);
+        using(var client=new ModelService(api))
+        using(var book=new TaskBook(root,author)){
+          await local.WithWritingModel(author,client,book,async ()=>{
+            const string prompt="帮忙想一个标题，只给一个";
+            var wire=await local.TestCard(new Discussion(),prompt);
+            Assert(wire.EndsWith("\t春风")&&bodies.Count==2&&bodies[0].Contains("参考以下表达偏好")&&
+              bodies[1].Contains(helper.Model)&&bodies[1].Contains(prompt)&&bodies[1].Contains("春风")&&
+              !bodies[1].Contains("表达偏好")&&!bodies[1].Contains("昵称甲")&&!bodies[1].Contains("来源应用")&&
+              !bodies[1].Contains(CommandField.Planner),"Review receives only the typed request and answer while style preferences are enabled");
+            bodies.Clear();
+            await local.TestCard(new Discussion(),"上一个标题换个说法");
+            Assert(bodies.Count==1&&!bodies[0].Contains(helper.Model),"Review never receives a conversation follow-up");
+          });
+        }
+      }finally{local.Window.Close();}
+    }
     static async Task CheckProviderChoices(){
+      await CheckCommandReview();
       const string request="把边框改成咖啡色",tag=CommandChoice.Tag+"\n",info=CommandChoice.InfoTag;
       const string colours=tag+"6F4E37"+info+"经典咖啡色\n8B5A2B"+info+"浅咖啡色\n5C4033"+info+"深咖啡色";
       const string prose="rightBorder 节点的 Sprite 颜色目前是 000000。要改成咖啡色，可以输入 #6F4E37、#8B5A2B 或 #5C4033，然后回车确认。";
       string[] values={"6F4E37","8B5A2B","5C4033"};
       var endpoint=new SimulatedAPI();
+      var responses=new AioaChoiceEndpoint();
       using(var client=new ModelService(endpoint))
+      using(var aioaClient=new ModelService(responses))
       using(var book=new TaskBook(Path.Combine(folder,"provider-choices"),ModelProfile.Preset(0))){
         int codex=0;
         string role="",answer=colours;
-        client.TestCodex=(rules,content,image,ct,stream)=>{role=rules;codex++;return Task.FromResult(answer);};
+        client.TestCodex=aioaClient.TestCodex=(rules,content,image,ct,stream)=>{role=rules;codex++;return Task.FromResult(answer);};
         Discussion Card(bool paged=true){
           string wire="i3\t"+request+"\t\ts\t\td\t1\t2";
           Discussion.Unwrap(ref wire,out var parsed);
           Writing.RequestChoices(parsed,paged,false,false,true);
           return parsed;
         }
-        await panel.WithWritingModel(ModelProfile.Preset(0),client,book,async ()=>{
-          panel.TestDeepSeekShot=false;
-          foreach(int provider in ModelProfile.Providers){
-            var selected=ModelProfile.Preset(provider);
-            if(!selected.Codex())selected.Secret="mock";
-            if(provider==2)selected.Model="example-model";
-            panel.SwapTestProfile(selected);
-            answer=endpoint.forced=colours;
+        foreach(int provider in ModelProfile.Providers){
+          var selected=provider==ModelProfile.AioaId?AioaChoiceProfile():ModelProfile.Preset(provider);
+          if(!selected.Codex()&&!selected.Aioa)selected.Secret="mock";
+          if(provider==2)selected.Model="example-model";
+          await panel.WithWritingModel(selected,selected.Aioa?aioaClient:client,book,async ()=>{
+            panel.TestDeepSeekShot=false;
+            answer=endpoint.forced=responses.forced=colours;
             var card=Card();
-            int calls=endpoint.calls,priorCodex=codex;
+            int calls=endpoint.calls+responses.calls,priorCodex=codex;
             string wire=await panel.TestCard(card,request);
             Assert(wire.StartsWith("~#\t")&&card.Options?.Select(x=>x.Value).SequenceEqual(values)==true&&
               card.Options[1].Intro=="浅咖啡色"&&!wire.Contains("[[")&&!card.Open,
               "Provider choices: separate insert values and descriptions for "+selected.Name()+" ("+wire.Substring(0,Math.Min(24,wire.Length))+")");
             if(!selected.Codex()){
-              Assert(endpoint.calls==calls+1&&codex==priorCodex&&wire.StartsWith("~#\t\t")&&
-                endpoint.body.Contains(CommandChoice.Tag)&&endpoint.body.Contains(info)&&endpoint.body.Contains(selected.Model)&&
-                !endpoint.body.Contains("CocosCreator.exe")&&card.Refill==null&&card.Explanation==null,
+              var body=selected.Aioa?responses.body:endpoint.body;
+              Assert(endpoint.calls+responses.calls==calls+1&&codex==priorCodex&&wire.StartsWith("~#\t\t")&&
+                body.Contains(CommandChoice.Tag)&&body.Contains(info)&&body.Contains(selected.DisplayModel)&&
+                !body.Contains("CocosCreator.exe")&&responses.valid&&card.Refill==null&&card.Explanation==null,
                 "Provider choices: one request, no chat, memory turn or provider switch for "+selected.Name());
-            }else Assert(codex==priorCodex+1&&endpoint.calls==calls&&role.Contains(CommandChoice.Tag),
+            }else Assert(codex==priorCodex+1&&endpoint.calls+responses.calls==calls&&role.Contains(CommandChoice.Tag),
               "Provider choices: Codex retains its own service and choice rules");
             if(Environment.GetEnvironmentVariable("EEVEE_UI")=="provider-choices")
               Assert(await panel.TestChoiceResults(request,values[1]),"Provider choices: click second rendered result inserts only 8B5A2B for "+selected.Name());
-          }
-          var pro=ModelProfile.Preset(1);pro.Model="deepseek-v4-pro";pro.Secret="mock";
-          panel.SwapTestProfile(pro);panel.TestDeepSeekShot=true;
+            answer=endpoint.forced=responses.forced=PlumColourTable;
+            var interactive=Card();interactive.PlainCard=false;interactive.InteractiveApi=true;
+            Assert(PlumPacket(await panel.TestCard(interactive,PlumRequest))&&!interactive.Open&&
+              interactive.Options?.Select(x=>x.Value).SequenceEqual(PlumValues)==true&&(!selected.Aioa||responses.HasRules(PlumRequest)),
+              "Provider choices: same five RGBA values from a Markdown table for "+selected.Name());
+            string rules=role;
+            if(!selected.Codex()){
+              var payload=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(selected.Aioa?responses.body:endpoint.body);
+              rules=selected.Aioa?(string)payload["input"]:(string)((Dictionary<string,object>)((System.Collections.IList)payload["messages"])[0])["content"];
+            }
+            Assert(new[]{CommandField.Planner,CommandField.Rules(FieldKind.Text,"CocosCreator.exe",false),
+              CommandChoice.Fill,CommandChoice.InfoRules,CommandChoice.ValueExample,CommandChoice.CountRules,
+              CommandChoice.DirectFirst}.All(part=>rules.Contains(part)),"Provider choices: common field, output and validation rules for "+selected.Name());
+            if(Environment.GetEnvironmentVariable("EEVEE_UI")=="provider-choices")
+              Assert(await panel.TestChoiceResults(PlumRequest,PlumValues[1],"胭脂梅"),
+                "Provider choices: click the second table row inserts D94F708B alone for "+selected.Name());
+          });
+        }
+        var pro=ModelProfile.Preset(1);pro.Model="deepseek-v4-pro";pro.Secret="mock";
+        await panel.WithWritingModel(pro,client,book,async ()=>{
+          panel.TestDeepSeekShot=true;
           var frame=SnapshotTestJpeg(89);
           int captures=0;
           var shot=WindowShot.ForTest("CocosCreator.exe",()=>true,()=>{captures++;return frame;});

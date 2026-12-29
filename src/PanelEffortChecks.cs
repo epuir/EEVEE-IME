@@ -10,7 +10,7 @@ namespace EeveeIme {
       var picker=panel.Get<ComboBox>("PanelEffort");
       var status=panel.Get<TextBlock>("PanelEffortStatus");
       var input=Box("Keys");
-      int saved=CodexEffort.Default;
+      int saved=ReasoningPolicy.Default;
       var originalBook=panel.taskBook;
       var isolated=new TaskBook(System.IO.Path.Combine(folder,"panel-effort"),null);
       var manual=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -24,7 +24,7 @@ namespace EeveeIme {
         Assert(defaults.IsVisible&&defaults.Items.Count==5&&defaults.SelectedIndex==saved,
           "Effort panel: Codex settings display all five options");
         defaults.SelectedIndex=3;
-        Assert(CodexEffort.Default==3&&picker.SelectedIndex==3&&panel.Get<TextBlock>("DefaultCodexEffortHint").Text.Contains("Low"),
+        Assert(ReasoningPolicy.Default==3&&picker.SelectedIndex==3&&panel.Get<TextBlock>("DefaultCodexEffortHint").Text.Contains("Low"),
           "Effort panel: saved choice applies to commands and ordinary typing stays Low");
         Click("SettingsBack");
         client.TestCodex=(r,t,img,ct,progress)=>manual.Task;
@@ -35,7 +35,7 @@ namespace EeveeIme {
         await WaitFor(()=>status.IsVisible&&status.Text.Contains("Ultra"));
         string sample=status.Text;
         await WaitFor(()=>status.Text!=sample);
-        Assert(!picker.IsVisible&&status.Text.Contains("秒")&&CodexEffort.Default==3,
+        Assert(!picker.IsVisible&&status.Text.Contains("秒")&&ReasoningPolicy.Default==3,
           "Effort panel: timed Ultra override does not change the default");
         Snap("command-effort");
         manual.TrySetResult("祝你今天一切顺利。");
@@ -47,7 +47,7 @@ namespace EeveeIme {
         input.AppendText(">");
         await WaitFor(()=>status.IsVisible&&status.Text.Contains("自动")&&status.Text.Contains("High"));
         input.Clear();
-        Assert(!status.IsVisible&&!picker.IsVisible&&CodexEffort.Default==3,
+        Assert(!status.IsVisible&&!picker.IsVisible&&ReasoningPolicy.Default==3,
           "Effort panel: automatic selection reports the resolved level and clears on cancellation");
       }finally{
         input.Clear();

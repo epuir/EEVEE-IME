@@ -15,10 +15,16 @@ namespace EeveeIme {
   internal sealed class TerminalJob : IDisposable {
     readonly SafeFileHandle job,process;
     readonly object gate=new object();
+    readonly TerminalJobOutput stdout,stderr;
+    internal string OutputText=>stdout?.Text??"";
+    internal string ErrorText=>stderr?.Text??"";
+    internal bool OutputComplete=>stdout==null||stdout.Complete&&stderr.Complete;
     internal int ProcessId{get;}
     internal ScriptPanel Panel{get;}
-    TerminalJob(SafeFileHandle job,ProcessInfo info,ScriptPanel panel){
+    TerminalJob(SafeFileHandle job,ProcessInfo info,ScriptPanel panel,TerminalJobOutput stdout,TerminalJobOutput stderr){
       this.job=job;
+      this.stdout=stdout;
+      this.stderr=stderr;
       Panel=panel;
       process=new SafeFileHandle(info.Process,true);
       ProcessId=info.Id;
@@ -85,17 +91,18 @@ namespace EeveeIme {
       }
       return text.Append('\\',slashes*2).Append('"').ToString();
     }
-    internal static TerminalJob Start(string shell,string command,string directory){
+    internal static TerminalJob Start(string shell,string command,string directory,bool capture=false){
       if(string.IsNullOrWhiteSpace(command)||command.IndexOf('\0')>=0||command.Length>TerminalCommand.Limit)
         throw new InvalidOperationException("任务命令为空、过长或含有无效字符");
       if(shell=="CMD"&&(command.Length>TerminalCommand.CmdLine||command.IndexOfAny(new[]{'\r','\n'})>=0))
         throw new InvalidOperationException("CMD 任务需要 8191 字符以内的单行命令");
-      string args=shell=="CMD"?" /D /S /C \""+command+"\"":" -NoProfile -Command "+Quote(command);
-      return StartHost(shell,args,directory,shell=="CMD"?null:command);
+      string args=shell=="CMD"?" /D /S /C \""+command+"\"":
+        (capture?" -NoProfile -NonInteractive -Command ":" -NoProfile -Command ")+Quote(command);
+      return StartHost(shell,args,directory,shell=="CMD"?null:command,capture:capture);
     }
     // The caller has checked the managed destination and reviewed contents.
     // Keep -File semantics and the machine's PowerShell execution policy.
-    internal static TerminalJob StartSaved(string fullPath,string directory,string verifiedBody=null){
+    internal static TerminalJob StartSaved(string fullPath,string directory,string verifiedBody=null,bool capture=false){
       if(string.IsNullOrEmpty(fullPath)||fullPath.Length<4||fullPath[1]!=':'||fullPath[2]!='\\'||
          fullPath.IndexOf(':',2)>=0||!File.Exists(fullPath)||
          !string.Equals(Path.GetFullPath(fullPath),fullPath,StringComparison.OrdinalIgnoreCase)||
@@ -104,9 +111,10 @@ namespace EeveeIme {
          !fullPath.EndsWith(".ps1",StringComparison.OrdinalIgnoreCase)||
          ((File.GetAttributes(fullPath)|File.GetAttributes(Path.GetDirectoryName(fullPath)))&FileAttributes.ReparsePoint)!=0)
         throw new InvalidOperationException("已保存的脚本路径不可用，请重新生成");
-      return StartHost("Windows PowerShell"," -NoProfile -File "+Quote(fullPath),directory,savedBody:verifiedBody);
+      var args=(capture?" -NoProfile -NonInteractive -File ":" -NoProfile -File ")+Quote(fullPath);
+      return StartHost("Windows PowerShell",args,directory,savedBody:verifiedBody,capture:capture);
     }
-    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null){
+    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null,bool capture=false){
       if(string.IsNullOrWhiteSpace(directory)||!Directory.Exists(directory))
         throw new InvalidOperationException("任务工作目录不可用，请检查原文件夹");
       string exe=Executable(shell);
@@ -114,44 +122,64 @@ namespace EeveeIme {
       bool pipe=line.Length>=32767;
       if(pipe&&!TerminalCommand.SingleLine(powerShellBody))
         throw new InvalidOperationException("超长任务需要完整的单行 PowerShell 命令，多行脚本请明确要求保存为 .ps1");
+      // Reuse the UTF-8 stdin launcher for captured single-line commands of
+      // any length. Keep multiline commands and -File semantics intact.
+      pipe|=capture&&TerminalCommand.SingleLine(powerShellBody);
       var panel=ScriptPanel.Parse(powerShellBody??savedBody);
       var owner=CreateJobObjectW(IntPtr.Zero,null);
+      TerminalJobOutput stdout=null,stderr=null;
       try{
         if(owner.IsInvalid)throw new Win32Exception();
         var limits=new Limits{LimitFlags=KillOnClose};
         if(!SetInformationJobObject(owner,ExtendedLimit,ref limits,Marshal.SizeOf<Limits>()))throw new Win32Exception();
         var map=panel?.Open();
-        var info=pipe?LaunchPiped(owner,shell,exe,powerShellBody,directory,map):Launch(owner,shell,exe,line,directory,map);
+        if(capture){
+          var encoding=pipe?Encoding.UTF8:Encoding.GetEncoding((int)GetOEMCP());
+          stdout=new TerminalJobOutput(encoding);
+          stderr=new TerminalJobOutput(encoding);
+        }
+        ProcessInfo info;
+        if(pipe)info=LaunchPiped(owner,shell,exe,powerShellBody,directory,map,stdout,stderr);
+        else if(capture){
+          using(var input=CreateFileW("NUL",GenericRead,ShareReadWrite,IntPtr.Zero,OpenExisting,0,IntPtr.Zero)){
+            if(input.IsInvalid)throw new Win32Exception();
+            info=Launch(owner,shell,exe,line,directory,map,input,stdout.Writer,stderr.Writer);
+          }
+        }else info=Launch(owner,shell,exe,line,directory,map);
         CloseHandle(info.Thread);
-        var result=new TerminalJob(owner,info,panel);
+        var result=new TerminalJob(owner,info,panel,stdout,stderr);
         owner=null;panel=null;
         return result;
       }catch(Win32Exception e){
         throw new InvalidOperationException("无法启动独立终端任务（Windows "+e.NativeErrorCode+"）",e);
-      }finally{owner?.Dispose();panel?.Dispose();}
+      }finally{
+        stdout?.CloseWriter();stderr?.CloseWriter();
+        owner?.Dispose();panel?.Dispose();
+      }
     }
-    static ProcessInfo LaunchPiped(SafeFileHandle owner,string shell,string exe,string command,string directory,string map){
+    static ProcessInfo LaunchPiped(SafeFileHandle owner,string shell,string exe,string command,string directory,string map,
+                                   TerminalJobOutput stdout,TerminalJobOutput stderr){
       // -Command - reads the console's code page at startup. Set it only on
       // the new console. CMD sees a fixed launcher and never the script text.
       string cmd=Executable("CMD"),cp=Path.Combine(Environment.SystemDirectory,"chcp.com");
       if(exe.IndexOf('%')>=0||cp.IndexOf('%')>=0)
         throw new InvalidOperationException("终端路径包含 CMD 环境变量标记，未启动");
       var line=new StringBuilder(Quote(cmd)+" /D /V:OFF /Q /S /C \""+Quote(cp)+" 65001 >NUL && "+
-        Quote(exe)+" -NoLogo -NoProfile -NonInteractive -Command - >CONOUT$ 2>&1\"");
+        Quote(exe)+" -NoLogo -NoProfile -NonInteractive -Command -"+(stdout==null?" >CONOUT$ 2>&1":"")+"\"");
       if(line.Length>TerminalCommand.CmdLine)throw new InvalidOperationException("终端安装路径过长，未启动");
       byte[] bytes;
       try{bytes=new UTF8Encoding(false,true).GetBytes(command+"\r\n");}
       catch(EncoderFallbackException){throw new InvalidOperationException("命令包含不完整的 Unicode 字符，未启动");}
       using(var pipe=new AnonymousPipeServerStream(PipeDirection.Out,HandleInheritability.None,bytes.Length))
-      using(var output=CreateFileW("NUL",GenericWrite,ShareReadWrite,IntPtr.Zero,OpenExisting,0,IntPtr.Zero)){
+      using(var output=stdout==null?CreateFileW("NUL",GenericWrite,ShareReadWrite,IntPtr.Zero,OpenExisting,0,IntPtr.Zero):null){
         try{
           // Nonblocking single write. A smaller-than-requested kernel buffer
           // must fail before a reader exists, never run a truncated prefix.
           uint mode=PipeNowait;
-          if(output.IsInvalid||!SetNamedPipeHandleState(pipe.SafePipeHandle,ref mode,IntPtr.Zero,IntPtr.Zero)||
+          if(output?.IsInvalid==true||!SetNamedPipeHandleState(pipe.SafePipeHandle,ref mode,IntPtr.Zero,IntPtr.Zero)||
              !WriteFile(pipe.SafePipeHandle,bytes,bytes.Length,out int written,IntPtr.Zero))throw new Win32Exception();
           if(written!=bytes.Length)throw new InvalidOperationException("无法完整传递 PowerShell 命令，未启动");
-          return Launch(owner,shell,cmd,line,directory,map,pipe.ClientSafePipeHandle,output);
+          return Launch(owner,shell,cmd,line,directory,map,pipe.ClientSafePipeHandle,stdout?.Writer??output,stderr?.Writer);
         }finally{
           pipe.DisposeLocalCopyOfClientHandle();
           Array.Clear(bytes,0,bytes.Length);
@@ -171,7 +199,7 @@ namespace EeveeIme {
       return Marshal.StringToHGlobalUni(block.ToString());
     }
     static ProcessInfo Launch(SafeFileHandle owner,string shell,string exe,StringBuilder line,string directory,string map,
-                              SafeHandle input=null,SafeHandle output=null){
+                              SafeHandle input=null,SafeHandle output=null,SafeHandle error=null){
       bool inherit=input!=null;
       int count=inherit?2:1;
       var size=IntPtr.Zero;
@@ -193,22 +221,27 @@ namespace EeveeIme {
           // handles must never be inherited by the command processor.
           startup.Flags|=UseStdHandles;
           startup.Input=input.DangerousGetHandle();
-          startup.Output=startup.Error=output.DangerousGetHandle();
-          handles=Marshal.AllocHGlobal(IntPtr.Size*2);
+          startup.Output=output.DangerousGetHandle();
+          startup.Error=error?.DangerousGetHandle()??startup.Output;
+          int bytes=IntPtr.Size*(error==null?2:3);
+          handles=Marshal.AllocHGlobal(bytes);
           Marshal.WriteIntPtr(handles,startup.Input);
           Marshal.WriteIntPtr(handles,IntPtr.Size,startup.Output);
+          if(error!=null)Marshal.WriteIntPtr(handles,2*IntPtr.Size,startup.Error);
           if(!SetHandleInformation(input,HandleInherit,HandleInherit)||!SetHandleInformation(output,HandleInherit,HandleInherit)||
-             !UpdateProcThreadAttribute(list,0,new IntPtr(HandleList),handles,new IntPtr(IntPtr.Size*2),IntPtr.Zero,IntPtr.Zero))
+             error!=null&&!SetHandleInformation(error,HandleInherit,HandleInherit)||
+             !UpdateProcThreadAttribute(list,0,new IntPtr(HandleList),handles,new IntPtr(bytes),IntPtr.Zero,IntPtr.Zero))
             throw new Win32Exception();
         }
-        uint flags=ExtendedStartup|NewConsole;
+        // Captured jobs use a windowless console. Do not use SW_HIDE on
+        // their first application window: that can hide the effect itself.
+        bool noWindow=error!=null||map!=null&&!inherit;
+        uint flags=ExtendedStartup|(noWindow?NoWindow:NewConsole);
+        if(noWindow)startup.Flags&=~UseShowWindow;
         if(map!=null){
           environment=PanelEnvironment(map);
-          // Only panel-driven visuals omit the extra console. The piped
-          // launcher still needs its own hidden console for chcp and CONOUT$.
-          flags=ExtendedStartup|UnicodeEnvironment|(inherit?NewConsole:NoWindow);
-          if(inherit)startup.Show=0;
-          else startup.Flags&=~UseShowWindow;
+          flags|=UnicodeEnvironment;
+          if(!noWindow)startup.Show=0;
         }
 #if CHECK
         if(!inherit&&map==null)flags=ExtendedStartup|NoWindow;
@@ -223,13 +256,14 @@ namespace EeveeIme {
         Marshal.FreeHGlobal(handles);
         Marshal.FreeHGlobal(slot);
         Marshal.FreeHGlobal(list);
+        GC.KeepAlive(input);GC.KeepAlive(output);GC.KeepAlive(error);
         GC.KeepAlive(owner);
       }
     }
 
     const int BasicAccounting=1,ExtendedLimit=9,JobList=0x2000D,KillOnClose=0x2000;
     const int UseShowWindow=1,ShowNoActivate=4,UseStdHandles=0x100,HandleList=0x20002;
-    const uint PipeNowait=1,HandleInherit=1,GenericWrite=0x40000000,ShareReadWrite=3,OpenExisting=3;
+    const uint PipeNowait=1,HandleInherit=1,GenericRead=0x80000000,GenericWrite=0x40000000,ShareReadWrite=3,OpenExisting=3;
     const uint NewConsole=0x10,UnicodeEnvironment=0x400,ExtendedStartup=0x80000,NoWindow=0x08000000;
     [StructLayout(LayoutKind.Sequential)]struct Accounting {
       internal long User,Kernel,IntervalUser,IntervalKernel;
@@ -258,6 +292,7 @@ namespace EeveeIme {
       internal int Id,ThreadId;
     }
     const string Kernel="kernel32.dll";
+    [DllImport(Kernel)]static extern uint GetOEMCP();
     [DllImport(Kernel,ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)]
     static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport(Kernel,SetLastError=true)]

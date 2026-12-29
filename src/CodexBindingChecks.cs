@@ -16,7 +16,7 @@ namespace EeveeIme {
       var previous=panel.HubTestProvider(ModelProfile.Preset(4));
       var client=panel.TestPictureService();
       var old=client.TestCodex;
-      var item=new CodexThreadItem{Id=Guid.NewGuid().ToString("D"),Title=title,Folder="private-dir"};
+      var item=new LinkedThreadItem{Id=Guid.NewGuid().ToString("D"),Title=title,Folder="private-dir"};
       int reads=0;
       CodexLinkIO.TestRead=(id,ct)=>{reads++;return Task.FromResult(id==item.Id?excerpt:"不正确的来源");};
       var args=new Dictionary<string,object>{{"index",1}};
@@ -27,7 +27,7 @@ namespace EeveeIme {
           Assert(book.Enable(true)&&book.Create("联通示例")&&book.CodexBindings().Length==0,"Link: opt in only");
           var target=book.CodexTargets().Single();
           Assert(book.BindCodex(target,item)&&!book.BindCodex(target,item)&&reads==0,"Link: no reads on bind, no duplicates");
-          var ctx=book.CodexContext(app,book.Hint(app));
+          var ctx=book.LinkedContext(app,book.Hint(app));
           Assert(ctx!=null&&!ctx.Call(new Dictionary<string,object>{{"index",2}},token).Ok&&
             !ctx.Call(new Dictionary<string,object>{{"index",1},{"id",item.Id}},token).Ok&&reads==0,"Link: no arbitrary id or index");
           bool menu=false;
@@ -45,7 +45,7 @@ namespace EeveeIme {
             !book.Dialogues.Read(book.Hint(app),"101","","进度").Contains(excerpt),
             "Link: derived answers isolated from ordinary history");
           var row=book.CodexBindings().Single();
-          Assert(book.PauseCodex(row.Id,true)&&!ctx.Current&&!temporary.Current()&&book.CodexContext(app,book.Hint(app))==null,
+          Assert(book.PauseCodex(row.Id,true)&&!ctx.Current&&!temporary.Current()&&book.LinkedContext(app,book.Hint(app))==null,
             "Link: pause invalidates active tools and temporary history");
           Assert(book.PauseCodex(row.Id,false)&&!ctx.Current,"Link: resume never revalidates a stale tool");
           bool hidden=false;
@@ -56,7 +56,7 @@ namespace EeveeIme {
           await panel.TestFollow("msedge.exe","找一个公开站点",field:FieldKind.Address);
           Assert(hidden&&reads==1,"Link: navigation does not receive the tool or titles");
           book.Create("另一个话题");
-          Assert(book.CodexContext(app,book.Hint(app))==null,"Link: no cross-task access");
+          Assert(book.LinkedContext(app,book.Hint(app))==null,"Link: no cross-task access");
         }
         using(var book=new TaskBook(dir,null)){
           panel.taskBook=book;
@@ -67,15 +67,15 @@ namespace EeveeIme {
           book.SetCommandProject(link.TaskId,a,true);
           book.SetCommandProject(link.TaskId,b,true);
           book.OpenProjectTask(a,link.TaskId);
-          Assert(book.CodexBindings().Length==1&&book.CodexContext(app,book.Hint(app))==null,"Link: no automatic grant when adding a parent project");
+          Assert(book.CodexBindings().Length==1&&book.LinkedContext(app,book.Hint(app))==null,"Link: no automatic grant when adding a parent project");
           var target=book.CodexTargets().Single(t=>t.ProjectId==a);
-          Assert(book.BindCodex(target,item)&&book.CodexContext(app,book.Hint(app))!=null,"Link: pinned project can read without binding a folder");
+          Assert(book.BindCodex(target,item)&&book.LinkedContext(app,book.Hint(app))!=null,"Link: pinned project can read without binding a folder");
           book.OpenProjectTask(b,link.TaskId);
-          Assert(book.CodexContext(app,book.Hint(app))==null,"Link: same task in another project is isolated");
+          Assert(book.LinkedContext(app,book.Hint(app))==null,"Link: same task in another project is isolated");
           book.OpenProjectTask(a,link.TaskId);
-          var ctx=book.CodexContext(app,book.Hint(app));
+          var ctx=book.LinkedContext(app,book.Hint(app));
           var projectLink=book.CodexBindings().Single(x=>x.ProjectId==a);
-          await CheckLinkProtocol(book.CodexContext(app,book.Hint(app)),item.Id,excerpt);
+          await CheckLinkProtocol(book.LinkedContext(app,book.Hint(app)),item.Id,excerpt);
           CodexLinkIO.TestRead=(id,ct)=>{book.UnbindCodex(projectLink.Id);return Task.FromResult("不应返回");};
           bool revoked=false;
           try{ctx.Call(args,token);}catch(InvalidOperationException ex){revoked=ex.Message==CodexText.Changed;}

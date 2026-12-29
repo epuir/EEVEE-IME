@@ -5,7 +5,7 @@ namespace EeveeIme {
   // The order is shared with the native card and the saved REG_DWORD.
   // Snapshot the preference per request. Never set a process-wide "current"
   // level: concurrent completions and instructions can use different workers.
-  internal static class CodexEffort {
+  internal static partial class ReasoningPolicy {
     internal static readonly string[] Labels={"自动","Low","Medium","High","Ultra"};
     static readonly string[] names={null,"low","medium","high","ultra"};
     static volatile int preference;
@@ -35,7 +35,7 @@ namespace EeveeIme {
       RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     internal static int Resolve(int? choice,string prompt,bool program,bool image,bool documents,bool address,bool history){
       int selected=choice??Default;
-      if(selected>=1&&selected<Labels.Length)return selected;
+      if((selected>=1&&selected<Labels.Length)||CatalogCode(selected))return selected;
       string text=prompt??"";
       if(documents||text.Length>900)return 3;
       bool inspect=analysis.IsMatch(text);

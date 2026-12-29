@@ -24,7 +24,7 @@ namespace EeveeIme {
       using(var client=new ModelService(new SimulatedAPI()))
       using(var worker=new CodexText()){
         client.TestCodex=(rules,input,preview,ct,lines)=>worker.Generate(rules,input,preview,ct,lines,
-          canSend:client.TestSendGuard,longCommand:true,codexEffort:2,pictures:client.TestPictures);
+          canSend:client.TestSendGuard,longCommand:true,reasoningLevel:2,pictures:client.TestPictures);
         var p=book.CreateProject("活动");
         book.CreateProjectTask(p,"跳转");
         var t=book.Snapshot().Items.Single().Id;

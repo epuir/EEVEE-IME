@@ -94,8 +94,14 @@ namespace EeveeIme {
     readonly TextBlock notice;
     readonly TextBox input;
     readonly Button send;
-    readonly string serviceName;
+    readonly string serviceName,visionLabel;
+    readonly Func<bool> recipientCurrent;
+    readonly string pictureHint,pictureTip;
     readonly bool showEffort;
+    readonly ModelProfile effortModel;
+    bool textScale=>effortModel?.Has(ModelFeatures.TextThinking)==true&&!effortModel.SupportsEffortPicker;
+    string[] scale=>ReasoningPolicy.Scale(effortModel);
+    int defaultChoice=>effortModel==null?PanelApp.ReadDefaultEffort(ReasoningPolicy.Default):ReasoningPolicy.Selected(effortModel);
     readonly Button effort;
     readonly TextBlock effortTimer;
     int? effortOverride;
@@ -121,10 +127,18 @@ namespace EeveeIme {
         Math.Max(area.Left+8,area.Right-width-pad);
     }
     const string idle="仅聊天，不上屏   ·   追问不自动截图";
+    static string VisionRecipient(ModelProfile model){
+      if(model?.Configured!=true)return null;
+      if(model.ExplicitReader)return ProviderSettings.VisionLabel(model);
+      if(!string.IsNullOrEmpty(model.VisionRoute))return null;
+      return model.Adapter.DefaultReader(model)?.DisplayModel;
+    }
     T Find<T>(string name)where T:FrameworkElement=>(T)View.FindName(name);
     static TextBlock Caption(string text)=>new TextBlock{Text=text,FontSize=12,Foreground=SkinUI.Muted,VerticalAlignment=VerticalAlignment.Center};
-    internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index,OwnerMemory owner){
+    internal DiscussionWindow(Discussion first,Func<Discussion,string,CancellationToken,Task<Discussion>> sendTurn,bool activate,int index,OwnerMemory owner,
+                             Func<bool> current=null){
       last=first;submit=sendTurn;scope=ScopeOf(first);
+      recipientCurrent=current;
       using(var xml=Assembly.GetExecutingAssembly().GetManifestResourceStream("Discussion.xaml"))View=(Window)XamlReader.Load(xml);
       View.ShowActivated=activate;
       var area=SystemParameters.WorkArea;
@@ -154,12 +168,17 @@ namespace EeveeIme {
       turns=Find<StackPanel>("Turns");history=Find<ScrollViewer>("History");
       notice=Find<TextBlock>("Notice");input=Find<TextBox>("Input");send=Find<Button>("Send");
       effort=Find<Button>("ChatEffort");effortTimer=Find<TextBlock>("ChatEffortTimer");
-      serviceName=first.Recipient?.Name()??"Codex";
+      serviceName=first.Recipient?.Name()??"当前模型";
+      visionLabel=VisionRecipient(first.Recipient);
       Find<TextBlock>("ChatService").Text=serviceName;
-      showEffort=first.Recipient?.Codex()!=false;
+      effortModel=first.Recipient;
+      showEffort=effortModel?.HasCommandPicker!=false;
       if(showEffort)InitEffort();else effort.Visibility=Visibility.Collapsed;
       usage=Find<TextBlock>("Usage");context=Find<TextBlock>("ContextInfo");attach=Find<Button>("Attach");
       fileList=Find<WrapPanel>("Files");editor=Find<Border>("DocumentEditor");fileText=Find<TextBox>("FileText");
+      pictureHint=Find<TextBlock>("Hint").Text;
+      pictureTip=string.IsNullOrEmpty(visionLabel)?attach.ToolTip.ToString():
+        "添加图片、文本或代码文件，可多选。发送时由 "+visionLabel+" 识图，"+serviceName+" 回答。";
       InitializeAttachments();
       RefreshShortcutHints();
       buddy=new PanelMotion(View,input,Find<Image>("Avatar"),null,owner);
@@ -176,7 +195,7 @@ namespace EeveeIme {
       var hint=Find<TextBlock>("Hint");
       new InternalIme(View);
       InternalIme.Allow(input);
-      View.Activated+=(s,e)=>RefreshEffort();
+      View.Activated+=(s,e)=>{RefreshEffort();RefreshAttachmentHints();};
       View.Closing+=(s,e)=>closed=true;
       View.PreviewKeyDown+=(s,e)=>{
         if(ViewingPicture){
@@ -242,15 +261,15 @@ namespace EeveeIme {
       var menu=new ContextMenu{PlacementTarget=effort,Placement=PlacementMode.Top,
         Background=SkinUI.Paper,Foreground=SkinUI.Ink,BorderBrush=SkinUI.Border};
       void Add(int? value){
-        var item=new MenuItem{Tag=value,Header=value.HasValue?CodexEffort.Labels[value.Value]:"跟随设置"};
+        var item=new MenuItem{Tag=value,Header=value.HasValue?scale[value.Value]:"跟随设置"};
         item.Click+=(s,e)=>{effortOverride=value;RefreshEffort();};
         menu.Items.Add(item);
       }
       Add(null);menu.Items.Add(new Separator());
-      for(int i=0;i<CodexEffort.Labels.Length;i++)Add(i);
+      for(int i=0;i<scale.Length;i++)Add(i);
       menu.Opened+=(s,e)=>{
         foreach(var item in menu.Items.OfType<MenuItem>()){
-          if(item.Tag==null)item.Header="跟随设置   ·   "+CodexEffort.Labels[CodexEffort.Default];
+          if(item.Tag==null)item.Header="跟随设置   ·   "+scale[defaultChoice];
           item.IsChecked=Equals(item.Tag,effortOverride);
         }
       };
@@ -260,7 +279,7 @@ namespace EeveeIme {
       RefreshEffort();
     }
     void RefreshEffort(){
-      string label=CodexEffort.Labels[effortOverride??CodexEffort.Default];
+      string label=scale[effortOverride??defaultChoice];
       Find<TextBlock>("ChatEffortLabel").Text="推理 · "+label;
       effort.ToolTip=(effortOverride.HasValue?"当前聊天":"跟随设置")+" · "+label+"。切换仅对本窗口后续消息生效。";
     }
@@ -288,10 +307,13 @@ namespace EeveeIme {
       reject.ToolTip=Shortcuts.Label("ChatReject")+" 补充要求，不自动发送";
     }
     void Ready(){
-      notice.Text=CanContinue?(last.Navigation?"补充要求可继续找网址   ·   仅聊天，不上屏":idle):"本轮未保存，无法继续引用。你仍可复制回答。";
+      var model=last.Recipient?.DisplayModel;
+      string ready=string.IsNullOrEmpty(model)?idle:idle+"   ·   "+model;
+      notice.Text=CanContinue?(last.Navigation?"补充要求可继续找网址   ·   仅聊天，不上屏":ready):"本轮未保存，无法继续引用。你仍可复制回答。";
       if(last.Alongside&&CanContinue)notice.Text="在原输入框选词上屏   ·   在这里继续追问";
       if(activeOptions!=null&&CanContinue)notice.Text=OptionHint();
       if(draftParent!=null)notice.Text=ReplyHint();
+      RefreshAttachmentHints();
       input.IsEnabled=CanContinue;Update();
     }
     void Update(){
@@ -307,17 +329,21 @@ namespace EeveeIme {
       send.Content=pending==null?"发送":"停止";
       send.ToolTip=pending==null?over?ChatAttachment.TooLarge:Shortcuts.Label("ChatSend")+" 发送":Shortcuts.Label("ChatCancel")+" 停止";
     }
+    void RefreshAttachmentHints(){
+      var turn=draftParent??last;
+      string issue=PictureIssue(turn,true);
+      Find<TextBlock>("Hint").Text=turn.Navigation?"输入网址查找要求…":issue==null?pictureHint:"输入消息，粘贴或拖入文本和代码…";
+      attach.ToolTip=turn.Navigation?"网址导航只接受文字":issue==null?pictureTip:"添加文本或代码文件。"+issue;
+      if(issue!=null&&pictures.Count>0&&pending==null)notice.Text=issue;
+    }
     void InitializeAttachments(){
       Find<Button>("ClosePicture").Click+=(s,e)=>ClosePicture();
-      if(last.Navigation){
-        Find<TextBlock>("Hint").Text="输入网址查找要求…";
-        attach.ToolTip="网址导航只接受文字";
-      }
       View.SizeChanged+=(s,e)=>input.MaxHeight=Math.Max(52,Math.Min(250,(e.NewSize.Height-260)*0.48));
       View.AllowDrop=true;
       View.PreviewDragOver+=(s,e)=>{
         if(!IsAttachment(e.Data))return;
-        e.Effects=attach.IsEnabled?DragDropEffects.Copy:DragDropEffects.None;
+        e.Effects=attach.IsEnabled&&(!AttachedPicture.CanPaste(e.Data)||PictureIssue(draftParent??last,false)==null)
+          ?DragDropEffects.Copy:DragDropEffects.None;
         e.Handled=true;
       };
       View.PreviewDrop+=(s,e)=>{
@@ -325,14 +351,17 @@ namespace EeveeIme {
         e.Handled=true;e.Effects=DragDropEffects.None;
         if(!attach.IsEnabled)return;
         try{
+          if(AttachedPicture.CanPaste(e.Data)&&!CheckPictures(draftParent??last))return;
           if(e.Data.GetDataPresent(DataFormats.FileDrop)&&e.Data.GetData(DataFormats.FileDrop) is string[] paths)_=AddFiles(paths);
           else if(!PastePictures(e.Data))return;
           e.Effects=DragDropEffects.Copy;
         }catch(Exception){notice.Text="无法读取拖入的附件，请使用回形针选择文件。";}
       };
       attach.Click+=async(s,e)=>{
-        var dialog=new Microsoft.Win32.OpenFileDialog{Title="添加图片、文本或代码",Multiselect=true,CheckFileExists=true,
-          Filter="所有文件|*.*|"+AttachedPicture.Filter+"|文本和代码|*.txt;*.md;*.log;*.csv;*.ts;*.js;*.html;*.css;*.json;*.cs;*.py;*.xml;*.cpp;*.yml;*.sql"};
+        const string documents="文本和代码|*.txt;*.md;*.log;*.csv;*.ts;*.js;*.html;*.css;*.json;*.cs;*.py;*.xml;*.cpp;*.yml;*.sql";
+        bool images=PictureIssue(draftParent??last,true)==null;
+        var dialog=new Microsoft.Win32.OpenFileDialog{Title=images?"添加图片、文本或代码":"添加文本或代码",Multiselect=true,CheckFileExists=true,
+          Filter=images?"所有文件|*.*|"+AttachedPicture.Filter+"|"+documents:documents+"|所有文件|*.*"};
         // A native command can arrive during the modal file picker's message loop.
         // Reserve the current reply target just as when decoding a dropped file.
         bool picked=false;
@@ -381,7 +410,7 @@ namespace EeveeIme {
         // A mixed batch either succeeds in full or keeps the draft untouched.
         var batch=await Task.Run(()=>ChatAttachment.Read(documents,remaining));
         var added=images.Length==0?null:await Task.Run(()=>AttachedPicture.Read(images,slots));
-        if(closed)return;
+        if(closed||added!=null&&!CheckPictures(draftParent??last))return;
         if(added!=null)pictures.AddRange(added);
         files.AddRange(batch);RenderFiles();
       }catch(InvalidOperationException ex){notice.Text=ex.Message;}
@@ -427,8 +456,10 @@ namespace EeveeIme {
       var scroll=Find<ScrollViewer>("Attachments");
       RenderPictures(fileList,pictures,true);
       scroll.Visibility=HasFiles?Visibility.Visible:Visibility.Collapsed;scroll.ScrollToEnd();
-      if(HasFiles)notice.Text=draftParent!=null?ReplyHint():pictures.Count>0?
-        "点击缩略图预览，发送时才将附件交给当前模型。":"点击附件编辑副本，发送时交给当前模型 按需读取。";
+      if(pictures.Count>0&&!string.IsNullOrEmpty(visionLabel))
+        notice.Text="发送时由 "+visionLabel+" 读取图片和本轮问题，"+serviceName+" 回答。";
+      else if(HasFiles)notice.Text=draftParent!=null?ReplyHint():pictures.Count>0?
+        "点击缩略图预览，发送时才将附件交给当前模型。":"点击附件编辑副本，发送时交给当前模型按需读取。";
       else{ReleaseEmptyDraft();Ready();}
       Update();
     }
@@ -583,6 +614,29 @@ namespace EeveeIme {
         card.Children.Add(note);
       }
     }
+    // Keep the public summary separate from answer selection, copy and paging.
+    internal sealed class SummaryPanel:Expander {
+      readonly TextBlock summary;
+      readonly ScrollViewer scroll;
+      internal SummaryPanel(bool streaming){
+        Header=Caption("思考摘要");Foreground=SkinUI.Muted;IsExpanded=streaming;
+        Margin=new Thickness(0,1,0,8);
+        HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        summary=new TextBlock{Foreground=SkinUI.Muted,FontSize=13,TextWrapping=TextWrapping.Wrap,LineHeight=21};
+        scroll=new ScrollViewer{MaxHeight=152,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+          HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=summary};
+        Content=new Border{Background=SkinUI.Soft,CornerRadius=new CornerRadius(8),Padding=new Thickness(10,7,10,7),
+          Margin=new Thickness(0,4,0,0),Child=scroll};
+      }
+      internal void ShowText(string value,bool streaming){
+        bool follow=scroll.ScrollableHeight-scroll.VerticalOffset<20;
+        int start=streaming?Math.Max(0,value.Length-2400):0;
+        if(start>0&&char.IsLowSurrogate(value[start]))start--;
+        summary.Text=start==0?value:"…"+value.Substring(start);
+        if(follow&&streaming&&IsExpanded)scroll.ScrollToEnd();
+      }
+    }
+    static bool ShowsSummary(Discussion turn)=>turn.Recipient?.ShowSummary==true;
     Border Message(string text,bool mine,string meta,Border before=null,AttachedPicture[] images=null){
       text=text??"";
       bool longText=text.Length>ChatAttachment.PageSize;
@@ -612,6 +666,10 @@ namespace EeveeIme {
         }
         if(!mine&&CanContinue&&!last.Navigation&&last.Pictures?.Length>0)OfferPictures(heading,last);
         heading.Children.Add(label);stack.Children.Add(heading);
+      }
+      if(!mine&&ShowsSummary(last)&&!string.IsNullOrWhiteSpace(last.Summary)){
+        var summary=new SummaryPanel(false);
+        summary.ShowText(last.Summary,false);stack.Children.Add(summary);
       }
       if(mine&&images?.Length>0){
         var strip=new WrapPanel();
@@ -668,6 +726,7 @@ namespace EeveeIme {
       string question=standalone?files[0].Text:draft;
       var docs=standalone||files.Count==0?null:files.ToArray();
       var parent=draftParent??last;
+      if(pictures.Count>0&&!CheckPictures(parent))return;
       var previous=parent.ForSubmit();
       previous.Pictures=pictures.Count>0?pictures.ToArray():null;
       if(last.Answer==null)turns.Children.Clear();
@@ -683,22 +742,30 @@ namespace EeveeIme {
 
         // Model callbacks may run outside the dispatcher. Keep one pending
         // cumulative snapshot and let the UI consume it at a bounded rate.
-        string update=null,usageUpdate=null;
-        int choice=effortOverride??CodexEffort.Default;
+        string update=null,usageUpdate=null,summaryUpdate=null;
+        int choice=effortOverride??defaultChoice;
         int actual=0;
         var elapsed=System.Diagnostics.Stopwatch.StartNew();
-        previous.EffortChoice=parent.EffortChoice=choice;
-        previous.EffortStatus=level=>Interlocked.Exchange(ref actual,level);
+        if(textScale)previous.TextThinkingChoice=parent.TextThinkingChoice=(Thinking)ReasoningPolicy.Encode(effortModel,choice);
+        else if(showEffort){
+          previous.EffortChoice=parent.EffortChoice=ReasoningPolicy.Encode(effortModel,choice);
+          previous.EffortStatus=level=>Interlocked.Exchange(ref actual,level);
+        }
         effort.Visibility=Visibility.Collapsed;
         effortTimer.Visibility=Visibility.Visible;
         previous.Documents=docs;
         previous.StreamText=text=>Interlocked.Exchange(ref update,text);
+        if(ShowsSummary(previous))previous.StreamSummary=text=>Interlocked.Exchange(ref summaryUpdate,text);
         previous.ContextStatus=text=>Interlocked.Exchange(ref usageUpdate,text);
-        var live=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=15,LineHeight=24,Foreground=SkinUI.Ink,Margin=new Thickness(12,0,12,12)};
+        var liveBody=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=15,LineHeight=24,Foreground=SkinUI.Ink,Margin=new Thickness(12,0,12,12)};
+        var liveGroup=previous.StreamSummary==null?null:new StackPanel();
+        if(liveGroup!=null)liveGroup.Children.Add(liveBody);
+        FrameworkElement live=(FrameworkElement)liveGroup??liveBody;
+        SummaryPanel liveSummary=null;
         void Meter(){
           int level=Volatile.Read(ref actual);
-          string caption=level>0&&level<CodexEffort.Labels.Length
-            ?(choice==0?"自动 · ":"")+CodexEffort.Labels[level]:choice==0?"判断中":CodexEffort.Labels[choice];
+          string caption=textScale?scale[choice]:level>0
+            ?(choice==0?"自动 · ":"")+ReasoningPolicy.Display(effortModel,level):choice==0?"判断中":scale[choice];
           effortTimer.Text=(showEffort?caption:serviceName)+" · "+elapsed.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
           string status=Interlocked.Exchange(ref usageUpdate,null);
           if(string.IsNullOrEmpty(status))return;
@@ -709,13 +776,23 @@ namespace EeveeIme {
           if(closed||request.IsCancellationRequested){timer.Stop();return;}
           Meter();
           var text=Interlocked.Exchange(ref update,null);
-          if(string.IsNullOrEmpty(text))return;
+          var summary=Interlocked.Exchange(ref summaryUpdate,null);
+          if(string.IsNullOrEmpty(text)&&string.IsNullOrWhiteSpace(summary))return;
           bool follow=history.ScrollableHeight-history.VerticalOffset<28;
           if(live.Parent==null)turns.Children.Add(live);
-          int start=Math.Max(0,text.Length-2400);
-          if(start>0&&char.IsLowSurrogate(text[start]))start--;
-          live.Text=start==0?text:"…"+text.Substring(start);
-          notice.Text="正在回答 · "+text.Length.ToString("N0")+" 字符";
+          if(liveGroup!=null&&!string.IsNullOrWhiteSpace(summary)){
+            if(liveSummary==null){
+              liveSummary=new SummaryPanel(true);
+              liveGroup.Children.Insert(0,liveSummary);
+            }
+            liveSummary.ShowText(summary,true);
+          }
+          if(!string.IsNullOrEmpty(text)){
+            int start=Math.Max(0,text.Length-2400);
+            if(start>0&&char.IsLowSurrogate(text[start]))start--;
+            liveBody.Text=start==0?text:"…"+text.Substring(start);
+            notice.Text="正在回答 · "+text.Length.ToString("N0")+" 字符";
+          }
           if(follow)history.ScrollToEnd();
         };
         Meter();timer.Start();
@@ -744,7 +821,7 @@ namespace EeveeIme {
           notice.Text=request.IsCancellationRequested?"已停止，消息已放回输入框":e is InvalidOperationException?e.Message:"发送失败，请重试";
         }finally{
           timer.Stop();
-          previous.Documents=null;previous.StreamText=null;previous.ContextStatus=null;previous.EffortStatus=null;
+          previous.Documents=null;previous.StreamText=null;previous.StreamSummary=null;previous.ContextStatus=null;previous.EffortStatus=null;
           pending=null;pendingQuestion=null;
           if(!closed){
             effortTimer.Visibility=Visibility.Collapsed;if(showEffort){effort.Visibility=Visibility.Visible;RefreshEffort();}

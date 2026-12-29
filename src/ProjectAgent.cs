@@ -120,7 +120,7 @@ namespace EeveeIme {
           pictures=page.PictureCount,hasBrief=SelectedProject?.MaterialTask!=null&&page.Brief()!=null})).ToArray();
       internal Output Call(string tool,Dictionary<string,object> values,CancellationToken ct){
         ct.ThrowIfCancellationRequested();
-        if(!Available)throw new InvalidOperationException(CodexText.Changed);
+        if(!Available)throw new InvalidOperationException(ModelFailure.Changed);
         if(++Calls>MaxCalls||used>=MaxChars)throw new InvalidOperationException("本次查询已达到检索上限，请缩小范围");
 #if CHECK
         Trace.Add(tool);
@@ -150,7 +150,7 @@ namespace EeveeIme {
         }catch(BadInput e){ok=false;data=e.Message;}
          catch(Exception e)when(Expected(e)||e is System.ComponentModel.Win32Exception){ok=false;data="本次读取失败，请调整范围或使用其他线索。";}
         ct.ThrowIfCancellationRequested();
-        if(!Available)throw new InvalidOperationException(CodexText.Changed);
+        if(!Available)throw new InvalidOperationException(ModelFailure.Changed);
         int remaining=Math.Max(0,MaxCalls-Calls);
         string text=choices?.Length>1&&SelectedProject!=null?
           json.Serialize(new{project=scope.Suffix,name=SelectedProject.Title,data,remaining}):json.Serialize(new{data,remaining});

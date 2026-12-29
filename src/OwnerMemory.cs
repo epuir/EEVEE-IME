@@ -113,7 +113,7 @@ namespace EeveeIme {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(next));
         File.WriteAllBytes(tmp,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
-        if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+        SettingsFiles.Publish(tmp,path);
       }catch{
         problem="主人记忆未能保存，请检查数据目录后再试。";
         throw new InvalidOperationException(problem);

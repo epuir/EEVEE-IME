@@ -12,10 +12,19 @@ namespace EeveeIme {
       async Task Verify(string shell,string command,int expected){
         using(var job=TerminalJob.Start(shell,command,directory)){
           for(int i=0;i<200&&job.Running;i++)await Task.Delay(50);
-          Assert(!job.Running&&job.ExitCode==expected,"Jobs: "+shell+" preserves quotes and exit code "+expected);
+          Assert(!job.Running&&job.ExitCode==expected&&job.OutputComplete&&job.OutputText==""&&job.ErrorText=="",
+            "Jobs: "+shell+" preserves quotes and exit code "+expected+" without capturing by default");
+        }
+      }
+      async Task VerifyCapture(string shell,string command,Func<TerminalJob,bool> check,string label){
+        using(var job=TerminalJob.Start(shell,command,directory,capture:true)){
+          for(int i=0;i<250&&(job.Running||!job.OutputComplete);i++)await Task.Delay(50);
+          Assert(!job.Running&&job.OutputComplete&&check(job),"Jobs: "+shell+" "+label);
         }
       }
       await Verify("CMD","if \"中文 a\"==\"中文 a\" exit /b 23",23);
+      await VerifyCapture("CMD","echo one&echo two 1>&2&exit /b 14",
+        j=>j.ExitCode==14&&j.OutputText.Trim()=="one"&&j.ErrorText.Trim()=="two","separates output and diagnostics");
       const string script="$s='测试 \\ \"quoted\" ' + \"  测试\"\r\n"+
         "if($s -ceq '测试 \\ \"quoted\"   测试'){exit 27}\r\nexit 10";
       const string prefix="$s='",suffix="中\ud83d\ude00'; if($s.Length -eq $n -and [int]$s[-3] -eq 20013 -and "+
@@ -30,6 +39,21 @@ namespace EeveeIme {
         // Escaping the quotes takes this below-limit input over the Windows
         // command-line ceiling. The script must arrive with all quotes intact.
         await Verify(shell,prefix+new string('"',30000)+"';if($s.Length -eq 30000){exit 29};exit 8",29);
+        await VerifyCapture(shell,"'你好';throw '图层创建失败'",
+          j=>j.ExitCode!=0&&j.OutputText.Trim()=="你好"&&j.ErrorText.Contains("图层创建失败"),
+          "keeps Chinese output and terminating errors separate");
+        await VerifyCapture(shell,"'first'\r\nthrow 'second'",
+          j=>j.ExitCode!=0&&j.OutputText.Trim()=="first"&&j.ErrorText.Contains("second")&&j.ErrorText.Contains("2"),
+          "reports the second line of a multiline command");
+        await VerifyCapture(shell,prefix+new string('测',50000)+"';Write-Error '非终止错误';'完成\ud83d\ude00';exit 0",
+          j=>j.ExitCode==0&&j.OutputText.Trim()=="完成\ud83d\ude00"&&j.ErrorText.Contains("非终止错误"),
+          "reports stderr even when a long UTF-8 command exits successfully");
+        await VerifyCapture(shell,"[Console]::Write('begin'+('x'*131072)+'end');"+
+          "[Console]::Error.Write('start'+('y'*131072)+'finish');exit 19",
+          j=>j.ExitCode==19&&j.OutputText.Length<=8192&&j.ErrorText.Length<=8192&&
+            j.OutputText.StartsWith("begin")&&j.OutputText.EndsWith("end")&&j.OutputText.Contains("省略")&&
+            j.ErrorText.StartsWith("start")&&j.ErrorText.EndsWith("finish")&&j.ErrorText.Contains("省略"),
+          "drains both pipes without newlines and bounds the excerpts");
       }
       await VerifyPowerShell("Windows PowerShell");
       try{await VerifyPowerShell("PowerShell 7");}
@@ -58,6 +82,14 @@ namespace EeveeIme {
           Assert(await Task.Run(()=>root.WaitForExit(4000))&&!longJob.Running,
             "Jobs: manual close releases the long PowerShell job");
         }
+      }
+      using(var captured=TerminalJob.Start("Windows PowerShell","[Console]::Write('ready');Start-Sleep -Seconds 20",directory,capture:true)){
+        for(int i=0;i<200&&captured.OutputText!="ready";i++)await Task.Delay(50);
+        Assert(captured.Running&&!captured.OutputComplete&&captured.OutputText=="ready",
+          "Jobs: captured task reports partial output before exit");
+        captured.Dispose();
+        for(int i=0;i<80&&!captured.OutputComplete;i++)await Task.Delay(50);
+        Assert(!captured.Running&&captured.OutputComplete,"Jobs: stopping the process tree also drains both streams");
       }
 
       // Return our own child's PID as the parent's exit code so we can wait

@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace EeveeIme {
   // Explicitly tagged blocks are preferred. Never split ordinary paragraphs,
   // numbered instructions or code into choices.
-  internal sealed class CommandChoice {
+  internal sealed partial class CommandChoice {
     internal const int PageSize=5,PacketUnits=8190,LegacyUnits=2046;
     // A row needs a value and at least two separators. The transferable
     // size, not a second page count, bounds allocations from untrusted text.
@@ -42,8 +42,8 @@ namespace EeveeIme {
     // Conversation replies, histories, tools and execution require separate capabilities.
     internal const string DirectValues=
       "\n可直接填写的短答案优先。颜色、命名、标题、搜索词、短句和消息回复有多种合适写法时，默认给 3 到 5 个不同成品，用户指定数量时按要求给。"+
-      "每项只放实际要填入的值，把颜色名称、适用场景、理由等放在 "+InfoTag+" 之后。不加序号、引号或操作步骤。"+
-      "例如颜色框当前是 000000 时，给出同格式的六位色值，保留前导零，不加 #。若目标格式带 # 或用户指定前缀、位数，则按要求保留。"+
+      "每项只放实际要填入的值，把颜色名称、适用场景、理由等放在 "+InfoTag+" 之后。不要用表格，不加序号、引号或操作步骤。"+
+      "颜色框沿用原值的位数、前缀和前导零。000000 用六位且不加 #，00BFFF8B 用八位且默认保留末尾透明度 8B。用户另有要求时按要求填写。"+
       "需要解释、步骤、完整代码或整篇文章时不要拆成选项。";
     internal const string Fill=Common+DirectValues+
       "先根据焦点和意图判断可填的不同值。找同一个目标也可能有多个能定位它的检索词，不能因为目标唯一就省略其他合适入口。命名、短文案、表达方式等通常有多种合理答案，应提供候选。写入字段时每行的候选值必须是可直接使用的一个完整短答案，不加引言，遵守目标字段格式。若有字段用途标记，放在候选标记之前。";
@@ -93,11 +93,18 @@ namespace EeveeIme {
     internal CommandChoice(string value,string label="",string intro=""){Value=value;Label=label;Intro=intro;}
     // Decode before validating a value. A malformed caption must never become
     // insertable text, part of a link or a term in a catalog lookup.
-    internal static string TakeIntro(string line,out string intro){
-      intro="";
+    internal static string TakeIntro(string line,out string intro)=>TakeIntro(line,out intro,out _);
+    static string TakeIntro(string line,out string intro,out string label){
+      intro=label="";
       int at=line.IndexOf(InfoTag,StringComparison.Ordinal);
       if(at<0)return line;
       var note=line.Substring(at+InfoTag.Length).Trim();
+      int split=note.IndexOf(LabelTag,StringComparison.Ordinal);
+      if(split>=0){
+        var caption=note.Substring(split+LabelTag.Length).Trim();
+        if(Clean(caption,30)&&!caption.Contains("://")&&!caption.Contains("[[")&&!caption.Contains("<"))label=caption;
+        note=note.Substring(0,split).TrimEnd();
+      }
       if(Clean(note,240)&&!note.Contains("://")&&!note.Contains("[[")&&!note.Contains("<")){
         if(note.Length>48)note=note.Substring(0,char.IsHighSurrogate(note[46])?46:47).TrimEnd()+"…";
         intro=note;
@@ -122,6 +129,7 @@ namespace EeveeIme {
     static readonly Regex keepTogether=new Regex(
       @"步骤|教程|方法|清单|列表说明|过程|解释|为什么|区别|原理|代码块|脚本|函数|逐行|诗|原样|照抄|只要一个|仅一个|只给一个|只需一个|只选一个|instructions|steps|explain|\x60{3}",RegexOptions.IgnoreCase);
     static readonly Regex numbered=new Regex(@"^(?<index>[1-9][0-9]{0,2})[.．、)）](?!\d)\s*");
+    static readonly Regex fieldPrefix=new Regex(@"\A\s*(\[\[EEVEE_FIELD[:：][\p{L}\p{Nd}]{2,12}\]\])\s*");
     static readonly Regex colourRequest=new Regex(@"(?<!角|特|出|神|音|润)色|配色|color|colour|hex\b|rgb\b",RegexOptions.IgnoreCase);
     static readonly Regex plainColour=new Regex(@"\A(?:(?<label>[\p{L} ]{1,24})\s*[：:|｜]\s*)?(?<code>#?[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\z");
     static readonly Regex hexValue=new Regex(@"(?<![A-Za-z0-9_#])#(?<hex>[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?)(?![A-Za-z0-9_])");
@@ -130,22 +138,33 @@ namespace EeveeIme {
     internal static string[] DirectLines(ref string answer,string prompt,FieldKind field,string app){
       var lines=Split(ref answer);
       bool colour=field==FieldKind.Text&&colourRequest.IsMatch(prompt);
-      bool bare=colour&&(CocosFocus.IsApp(app)&&!Regex.IsMatch(prompt,@"#|CSS|网页",RegexOptions.IgnoreCase)||
+      bool bare=field==FieldKind.Text&&(CocosFocus.IsApp(app)&&!Regex.IsMatch(prompt,@"#|CSS|网页",RegexOptions.IgnoreCase)||
         Regex.IsMatch(prompt,@"(?:不带|不要|去掉|不加|无)\s*#"));
+      // The field hint belongs to ExtractPurpose, even if the provider omitted
+      // the choices tag. Only strip the recovered list after finding usable rows.
+      string body=answer,purpose="";
       if(lines==null){
         if(field==FieldKind.Address||field==FieldKind.Protected||answer.Length>PacketUnits||
-           keepTogether.IsMatch(prompt)||answer.Contains("\x60\x60\x60"))return null;
-        bool descriptions=answer.Contains(InfoTag);
-        if(answer.Contains("[[EEVEE_")&&!descriptions)return null;
+           keepTogether.IsMatch(prompt)||answer.Contains("\x60\x60\x60")||answer.Contains("~~~"))return null;
+        var prefix=fieldPrefix.Match(body);
+        if(prefix.Success){body=body.Substring(prefix.Length);purpose=prefix.Groups[1].Value;}
+        if(body.Replace(InfoTag,"").Contains("[[EEVEE_"))return null;
+      }
+      if(TryChoiceTable(body,lines,prompt,field,bare,out var table)){
+        if(lines==null&&table!=null)answer=purpose;
+        return table;
+      }
+      if(lines==null){
+        bool descriptions=body.Contains(InfoTag);
         if(colour&&!descriptions){
           // A colour recommendation can arrive as one sentence. Do not treat
           // the current (unprefixed) field value or unrelated numbers as choices.
-          var codes=hexValue.Matches(answer).Cast<Match>().Select(m=>m.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+          var codes=hexValue.Matches(body).Cast<Match>().Select(m=>m.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
           if(codes.Length>=2)lines=codes;
         }
         if(lines==null){
-          if(!answer.Contains("\n"))return null;
-          var list=answer.Replace('\r','\n').Split('\n').Select(x=>x.Trim()).Where(x=>x.Length>0).ToArray();
+          if(!body.Contains("\n"))return null;
+          var list=body.Replace('\r','\n').Split('\n').Select(x=>x.Trim()).Where(x=>x.Length>0).ToArray();
           if(list.Length<2||list.Length>100)return null;
           if(descriptions){
             if(!list.All(x=>x.IndexOf(InfoTag,StringComparison.Ordinal)>0))return null;
@@ -156,7 +175,7 @@ namespace EeveeIme {
           }
           lines=list;
         }
-        answer="";
+        answer=purpose;
       }
       bool sequential=Sequential(lines);
       for(int i=0;i<lines.Length;i++){
@@ -224,10 +243,11 @@ namespace EeveeIme {
       var seen=new HashSet<string>(StringComparer.Ordinal);
       int length=0;
       foreach(string line in lines){
-        string raw=TakeIntro(line,out string intro);
-        string value=raw,label="";
+        string raw=TakeIntro(line,out string intro,out string label);
+        string value=raw;
         if(!Clean(raw,1550))continue;
         if(replies){
+          label="";
           if(!Clean(value,90)||value.Contains("://")||value.Contains("[[")||value.StartsWith("<"))continue;
         }else if(field==FieldKind.Address){
           int bar=raw.IndexOf('|');

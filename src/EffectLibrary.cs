@@ -158,7 +158,7 @@ namespace EeveeIme {
           if(encrypted.Length>MaxBytes)return "收藏空间已满，请先移除部分收藏";
           Directory.CreateDirectory(Path.GetDirectoryName(path));
           File.WriteAllBytes(temp,encrypted);
-          if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+          SettingsFiles.Publish(temp,path);
         }catch{
           Error="任务记录未能保存，请检查本地存储";
           Changed?.Invoke();

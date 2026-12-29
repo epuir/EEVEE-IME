@@ -1193,11 +1193,15 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   if(preview&&previewCount==3)check(saveCard(preview,canvas.dc,pictureHeight),"save synthetic picture card");
   draft.codex=false;draft.apiConfigured=true;draft.modelLabel=L"DeepSeek";draft.modelSession.emplace();paint();
   check(!draft.applyInputSettings(true,0)&&!draft.attach&&draft.pictures.suffix()==suffix&&
-    hit(draft.removePicture[0])==DraftPictures::removeButton&&labels.find(L"2 次调用")!=wstring::npos&&
-    labels.find(L"不截窗口")!=wstring::npos,"manual DeepSeek pictures disclose two calls and suppress automatic capture");
-  draft.modelLabel=L"兼容 API";paint();
-  check(hit(draft.removePicture[1])==DraftPictures::removeButton+1&&labels.find(L"需支持识图")!=wstring::npos,
-        "other APIs keep the same picture controls and indicate required vision support");
+    hit(draft.removePicture[0])==DraftPictures::removeButton&&labels.find(L"Flash 识图 · 所选模型回答")!=wstring::npos&&
+    labels.find(L"不截窗口")!=wstring::npos,"manual DeepSeek pictures identify the selected model and suppress automatic capture");
+  for(auto name:{L"兼容 API",L"AIOA"}){
+    draft.modelLabel=name;paint();
+    check(!draft.applyInputSettings(true,0)&&!draft.attach&&draft.pictures.suffix()==suffix&&
+          hit(draft.addPicture)==DraftPictures::addButton&&hit(draft.removePicture[1])==DraftPictures::removeButton+1&&
+          labels.find(L"需支持识图")!=wstring::npos&&labels.find(L"Flash")==wstring::npos,
+          "selected APIs keep manual picture controls and suppress capture without a second vision provider");
+  }
   draft.codex=true;draft.apiConfigured=false;draft.modelLabel=L"Codex";
   draft.omitWindow=true;
   draft.previous.pictures=draft.pictures;
@@ -1489,9 +1493,9 @@ void backgroundWritingChecks(Check check){
   ShortcutMap keys;RECT art={};wstring labels;
   auto text=[&](const wstring& s,auto...){labels+=s;};
   auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
-  for(auto provider:{L"Codex",L"DeepSeek",L"OpenAI",L"兼容 API"}){
+  for(auto provider:{L"Codex",L"DeepSeek",L"OpenAI",L"兼容 API",L"AIOA",L"新模型 1.0"}){
     WritingDraft draft;draft.active=draft.floating=true;draft.modelLabel=provider;
-    draft.codex=draft.modelLabel==L"Codex";draft.apiConfigured=!draft.codex;draft.modelSession.emplace();
+    draft.codex=draft.modelLabel==L"Codex";draft.apiConfigured=!draft.codex;draft.modelSession.emplace(32,L'a');
     draft.body=L"原指令";draft.spelling=L"py";draft.attach=true;
     auto paint=[&](bool waiting,const wstring& temporary=L""){
       labels.clear();
@@ -1698,13 +1702,35 @@ void choiceClickChecks(Check check){
         "Codex row clicks and checkbox toggles use independent hits and keep the chosen URL receipt");
   draft.dialogue=L"网页链接 · 本输入框";
   check(!draft.clickToFill(),"a web-link answer cannot override the address action guard");
+
+  // Every provider consumes the same packet. Select a color on page two
+  // and check that neither the Chinese label nor the intro can be inserted.
+  const wstring colors=L"~#\t\t颜色\t淡梅粉\tF5B7C78B\t温柔、清雅\t胭脂梅\tD94F708B\t古典、有韵味"
+    L"\t朱砂梅\tC832468B\t浓郁、高贵\t雪中白梅\tFFF5F08B\t清冷、素雅\t烟粉梅\tDCA0AE8B\t含蓄、柔和"
+    L"\t青梅\t8FB99B8B\t清新\t红梅\tB932468B\t明亮";
+  for(auto name:{L"Codex",L"DeepSeek",L"兼容 API",L"OpenAI",L"AIOA",L"新模型 1.0"}){
+    draft={};draft.active=true;draft.modelLabel=name;draft.codex=draft.modelLabel==L"Codex";
+    draft.apiConfigured=!draft.codex;draft.modelSession.emplace(32,L'a');
+    if(!choices.read(colors,draft.turn,draft.dialogue)||!choices.choose(0,draft.answer)){
+      check(false,"load provider-independent Cocos colors");return;
+    }
+    paint();
+    check(draft.configured()&&draft.clickToFill()&&choices.rows[0].intro==L"温柔、清雅"&&
+      hit(draft.pinBox)==WritingDraft::pinButton&&hit(draft.nextChoiceBox)==WritingDraft::nextChoices&&
+      choices.choose(choices.pageTarget(1),draft.answer),"all models expose color descriptions, pinning and paging");
+    draft.pinned=draft.pinnedInput=true;paint();
+    button=hit(choices.rows[6].hit);
+    check(button==11&&draft.passesTyping()&&choices.choose(choices.atSlot(button-10),draft.answer)&&
+      draft.clickToFill()&&draft.answer==L"B932468B"&&choices.insertion(draft.answer)==&draft.answer&&
+      !choices.insertion(L"红梅")&&!choices.insertion(L"明亮"),"a pinned row sends only its exact RGBA value for every model");
+  }
 }
 template<class Check>
 void effortChecks(Check check){
   TestShortcutHive profiles;
   if(!profiles.start(false)){check(false,"create isolated provider settings");return;}
   check(WritingDraft::selectedLabel(false)==L"AI","missing provider name uses a neutral label");
-  for(const auto* label:{L"OpenAI",L"兼容 API",L"DeepSeek"}){
+  for(const auto* label:{L"OpenAI",L"兼容 API",L"AIOA",L"DeepSeek"}){
     check(profiles.setting(L"ModelLabel",REG_SZ,label,DWORD((wcslen(label)+1)*sizeof(wchar_t)))&&
           WritingDraft::selectedLabel(false)==label&&WritingDraft::selectedLabel(true)==L"Codex",
           "API name follows settings without changing Codex capabilities");
@@ -1771,8 +1797,31 @@ void effortChecks(Check check){
     }
     packet=L"i~L\ti~n\t";packet.resize(WritingDraft::packetLimit+WritingDraft::limit+4,L'文');
     auto oversized=packet+L"x";
-    check(first.wrapApi(packet)&&prefix.size()==WritingDraft::apiHeaderLimit&&packet.size()==WritingDraft::wireLimit&&
+    check(first.wrapApi(packet)&&packet.size()==prefix.size()+oversized.size()-1&&
           !first.wrapApi(oversized),"session header preserves the entire nested payload without increasing its body limit");
+    const wstring future=wstring(ModelBinding::labelLimit-8,L'新')+L" API_1-+";
+    WritingDraft added;
+    check(provider(future.c_str())&&flag(L"ModelWritingShot",on)&&flag(L"ModelContext",on),
+          "publish a new provider with its own session");
+    added.bindProvider();
+    packet=oversized.substr(0,oversized.size()-1);
+    check(added.configured()&&added.sameProvider()&&added.modelLabel==future&&added.contextEnabled()&&
+          added.writingShotEnabled()&&wstring(added.commandHeader(true,true))==L"iA4+\t"&&
+          added.wrapApi(packet)&&packet.size()==WritingDraft::wireLimit&&
+          packet.rfind(L"i~A\t"+future+L"\t"+initial+L"\t",0)==0&&!added.wrapApi(oversized)&&!first.sameProvider(),
+          "a new provider uses shared envelopes and permissions with no native registration");
+    check(removeSession()&&!added.sameProvider(),"removing a new API session invalidates its composition");
+    added.bindProvider();packet=L"i3\t";
+    check(!added.configured()&&!added.sameProvider()&&!added.wrapApi(packet)&&session(initial),
+          "new providers cannot downgrade to a legacy name-only session");
+    for(auto bad:{L"",L"AI",L"codEX",L" A",L"X ",L"A\tB",L"A\r\n",L"X:Y",L"X\u202eY"}){
+      check(provider(bad)&&WritingDraft::selectedLabel(false)==L"AI"&&!WritingDraft::apiSelected(bad),
+            "provider labels exclude reserved names, controls and separators");
+    }
+    const wchar_t split[]=L"OpenAI\0Other";
+    check(provider((future+L"X").c_str())&&WritingDraft::selectedLabel(false)==L"AI"&&
+          profiles.setting(L"ModelLabel",REG_SZ,split,sizeof(split))&&WritingDraft::selectedLabel(false)==L"AI",
+          "overlong or embedded-null model labels never alias another endpoint");
     check(provider(L"兼容 API")&&flag(L"ModelContext",on)&&flag(L"ModelWritingShot",on),
           "publish a configured compatible API with separate permissions");
     WritingDraft prior;prior.active=true;prior.bindProvider();
@@ -1797,6 +1846,47 @@ void effortChecks(Check check){
     check(flag(L"ModelSession",on)&&!ModelBinding::selectedSession()&&removeSession()&&provider(L"DeepSeek")&&
           flag(L"ModelContext",off)&&flag(L"ModelWritingShot",off)&&shot.sameProvider(),
           "a wrong registry type is invalid, while a truly absent key uses the legacy wire");
+    check(session(initial)&&flag(L"ModelProtocol",2)&&flag(L"ModelReasoning",2)&&flag(L"ModelEffort",3)&&
+          flag(L"ModelWritingShot",on)&&flag(L"ModelContext",on)&&flag(L"ModelVisionStages",on)&&
+          provider(L"Future (V2)")&&!shot.sameProvider(),"upgrade invalidates cards opened under the old protocol");
+    WritingDraft modern;modern.bindProvider();
+    modern.effort.thinking=modern.textPicker;
+    modern.effort.choice=CommandEffort::defaultLevel(true,modern.textPicker);
+    packet=modern.effort.frame(L"i3\t正文");
+    check(modern.sameProvider()&&modern.configured()&&modern.effortPicker()&&modern.textPicker&&
+          modern.modelLabel==L"Future (V2)"&&modern.contextEnabled()&&modern.writingShotEnabled()&&
+          modern.hasVisionStage()&&modern.effort.count()==4&&modern.wrapApi(packet)&&
+          packet==L"i~M\t"+initial+L"\ti~T3\ti3\t正文"&&!modern.wrapApi(packet),
+          "capabilities and opaque session, never display spelling, bind text thinking and screenshots");
+    const wchar_t genericScale[]=L"服务默认\tminimal\tlow\tmedium\thigh\txhigh\textended";
+    check(profiles.setting(L"ModelEffortLevels",REG_SZ,genericScale,sizeof(genericScale))&&flag(L"ModelEffort",6),
+          "publish a model-specific set of effort options in the isolated registry");
+    modern.effort.load(true,true);
+    packet=modern.effort.frame(L"i3\t正文");
+    check(modern.effort.dynamic()&&modern.effort.count()==7&&modern.effort.choice==6&&
+          wstring(modern.effort.caption(6))==L"extended"&&modern.wrapApi(packet)&&
+          packet==L"i~M\t"+initial+L"\ti~RG\ti3\t正文"&&
+          modern.effort.select(CommandEffort::toggle)&&modern.effort.select(CommandEffort::priorPage)&&
+          !modern.effort.select(CommandEffort::catalogFirst+6)&&modern.effort.select(CommandEffort::catalogFirst+5)&&
+          modern.effort.choice==5&&modern.effort.frame(L"i3\t正文")==L"i~RF\ti3\t正文",
+          "catalog effort choice and pagination stay scoped to the bound model");
+    modern.effort.load(true,false);
+    modern.effort.choice=0;
+    modern.effort.begin(1000);
+    check(modern.effort.receive(L"~\teffort\tF")&&!modern.effort.receive(L"~\teffort\tH")&&
+          modern.effort.status().find(L"xhigh")!=wstring::npos,"automatic desktop effort displays the actual catalog item");
+    check(profiles.setting(L"ModelEffortLevels",REG_SZ,L"",sizeof(wchar_t))&&
+          provider(L"Codex")&&flag(L"UseCodex",on)&&flag(L"ModelContext",off)&&
+          flag(L"ModelWritingShot",off)&&session(next)&&!modern.sameProvider()&&flag(L"ModelReasoning",1),
+          "same session rules also invalidate desktop-account cards");
+    modern.bindProvider();
+    packet=L"i~E0\ti3\t正文";
+    check(modern.sameProvider()&&modern.levelPicker&&!modern.textPicker&&!modern.contextEnabled()&&
+          !modern.writingShotEnabled()&&modern.wrapApi(packet)&&packet==L"i~M\t"+next+L"\ti~E0\ti3\t正文"&&
+          removeSession()&&!modern.sameProvider(),"desktop-account permissions and effort use the same envelope");
+    modern.bindProvider();
+    check(!modern.configured()&&flag(L"ModelProtocol",off)&&flag(L"UseCodex",off)&&provider(L"DeepSeek")&&
+          shot.sameProvider(),"a missing current session cannot fall back to historical name-only routing");
   }
   shot.field=L'u';shot.applyInputSettings(true,0);bool restricted=!shot.attach;
   shot.field=L'd';shot.navigation=true;shot.applyInputSettings(true,0);
@@ -1813,11 +1903,69 @@ void effortChecks(Check check){
           shot.wrapApi(packet)&&packet==wstring(L"i~A\t")+name+L"\ti~P\ti~m\tiA+\t"&&
           flag(L"ModelWritingShot",off),"API screenshot requires its own permission and no caret coordinates");
   }
+  {
+    WritingDraft ga;ga.active=true;
+    const wstring session(32,L'a');
+    check(provider(L"AIOA")&&profiles.setting(L"ModelSession",REG_SZ,session.c_str(),DWORD((session.size()+1)*sizeof(wchar_t))),
+          "prepare a configured AIOA session with automatic capture off");
+    ga.bindProvider();
+    auto frame=[&](bool positioned,const wchar_t* header){
+      ga.applyInputSettings(ga.writingShotEnabled(),0);
+      wstring body=wstring(ga.commandHeader(ga.attach,positioned))+L"昨日 GA 数据";
+      return ga.wrapApi(body)&&body==L"i~A\tAIOA\t"+session+L"\t"+header+L"昨日 GA 数据";
+    };
+    check(ga.configured()&&ga.sameProvider()&&ga.modelLabel==L"AIOA"&&ga.acceptsPictures()&&!ga.writingShotEnabled()&&
+          frame(true,L"i3\t")&&!ga.attach,"AIOA manual pictures do not require or inherit automatic capture");
+    for(const auto* spelling:{L"g~\twm",L"V~\twomen",L"a~\twm",L"r~\twm"}){
+      wstring request=spelling;
+      check(ga.wrapApi(request)&&request==L"i~A\tAIOA\t"+session+L"\t"+spelling,
+            "AIOA spelling, vision and following pages pin the active session");
+    }
+    check(flag(L"ModelContext",on)&&ga.contextEnabled()&&flag(L"ModelContext",off)&&!ga.contextEnabled(),
+          "AIOA extended context follows the same separate opt-in as other APIs");
+    const wchar_t label[]=L"OpenAI / example";
+    check(profiles.setting(L"ModelVisionLabel",REG_SZ,label,sizeof(label)),"publish a display-only vision assistant");
+    WritingDraft assistant,child;
+    assistant.bindProvider();child.bindProvider(&assistant);
+    check(assistant.hasVisionStage()&&assistant.visionNotice()==L"辅助识图 · OpenAI / example"&&
+          child.visionNotice()==assistant.visionNotice()&&assistant.modelLabel==ga.modelLabel&&
+          !assistant.writingShotEnabled()&&profiles.setting(L"ModelVisionLabel",REG_SZ,nullptr,0),
+          "assistant presentation never selects a different primary or grants screenshot permission");
+    check(flag(L"ModelWritingShot",on)&&frame(false,L"iA+\t")&&ga.attach&&frame(true,L"iA4+\t")&&
+          !ga.contextEnabled(),"AIOA captures the selected window only with explicit permission in the same session");
+    ga.field=L'u';
+    check(frame(false,L"i3\t")&&!ga.attach&&!ga.acceptsPictures(),"AIOA address commands exclude screenshots and images");
+    ga.field=L'd';
+    check(frame(false,L"iA+\t")&&flag(L"ModelWritingShot",off)&&frame(false,L"i3\t")&&!ga.attach&&ga.acceptsPictures(),
+          "revoking AIOA screenshot permission preserves manual attachments");
+    check(profiles.setting(L"ModelSession",REG_SZ,nullptr,0)&&!ga.sameProvider()&&!frame(false,L"i3\t"),
+          "a stale AIOA session cannot send image or text commands");
+  }
   shot.codex=true;shot.modelLabel=L"Codex";
   check(provider(L"DeepSeek")&&flag(L"UseCodex",on)&&shot.writingShotEnabled()&&!shot.wrapApi(packet)&&
         wstring(shot.commandHeader(true,true))==L"i4+\t"&&
         wstring(shot.commandHeader(true,false))==L"i3+\t"&&flag(L"UseCodex",off),
         "Codex keeps its separate permission and image headers");
+  for(const auto* name:{L"OpenAI",L"兼容 API",L"AIOA",L"DeepSeek",L"Codex"}){
+    WritingDraft current;current.active=true;
+    const bool useCodex=wstring(name)==L"Codex";
+    auto key=useCodex?L"CodexWritingShot":wstring(name)==L"DeepSeek"?L"DeepSeekWritingShot":L"ModelWritingShot";
+    bool ok=provider(name)&&flag(L"UseCodex",useCodex?on:off)&&flag(key,on);
+    current.bindProvider();
+    current.applyInputSettings(current.writingShotEnabled(),0);
+    ok=ok&&current.sameProvider()&&current.captureForSubmit(true)&&!current.captureForSubmit(false)&&!current.attach;
+    current.applyInputSettings(true,0);
+    ok=ok&&!current.applyInputSettings(false,0,true)&&!current.attach&&current.applyInputSettings(true,0,true)&&current.attach;
+    ok=ok&&flag(key,off)&&!current.captureForSubmit(true)&&!current.attach&&current.sameProvider()&&flag(key,on);
+    current.applyInputSettings(true,0);
+    current.navigation=true;
+    ok=ok&&!current.captureForSubmit(true)&&!current.attach&&!current.acceptsPictures();
+    current.navigation=false;current.field=L'u';current.applyInputSettings(true,0);
+    wstring wire=current.commandHeader(current.captureForSubmit(false),true);
+    check(ok&&wire==L"i3\t"&&(useCodex||current.wrapApi(wire)&&wire==wstring(L"i~A\t")+name+L"\ti3\t"),
+          "optional screenshot loss uses text from the same provider without sending geometry");
+  }
+  check(provider(L"DeepSeek")&&flag(L"UseCodex",off),"restore selected provider after text-only checks");
   WritingDraft draft;draft.active=draft.codex=draft.attach=true;
   draft.modelLabel=WritingDraft::selectedLabel(true);
   draft.append(L"用原来的方案再检查一下");
@@ -1886,12 +2034,12 @@ void effortChecks(Check check){
     paint(true);
     check(labels.find(L"DeepSeek 正在处理指令")!=wstring::npos,"waiting state identifies the selected API");
     draft.applyInputSettings(draft.writingShotEnabled(),1);paint();
-    check(labels.find(L"提交时发送整窗截图")!=wstring::npos&&labels.find(L"Flash 识图")!=wstring::npos&&
-          labels.find(L"Pro")!=wstring::npos&&labels.find(L"2 次调用")!=wstring::npos&&
+    check(labels.find(L"提交时发送整窗截图")!=wstring::npos&&labels.find(L"Flash 识图 · 所选模型回答")!=wstring::npos&&
+          labels.find(L"Pro")==wstring::npos&&labels.find(L"2 次调用")==wstring::npos&&
           hit(settings)==WritingDraft::settingsButton&&hit(draft.addPicture)==DraftPictures::addButton&&hit(draft.chatBox)==7,
-          "DeepSeek card discloses whole-window capture and two requests alongside attachment and chat controls");
+          "DeepSeek card names the selected model path without promising a Pro call");
     paint(true);
-    check(labels.find(L"正在处理整窗截图")!=wstring::npos&&labels.find(L"2 次调用")!=wstring::npos&&hit(draft.back)==2&&
+    check(labels.find(L"正在处理整窗截图")!=wstring::npos&&labels.find(L"所选模型回答")!=wstring::npos&&hit(draft.back)==2&&
           hit(settings)==WritingDraft::settingsButton,"DeepSeek waiting card retains stop and settings controls");
     check(e.receiveTeam(L"~\tteam\t"+progress,true)&&!e.receive(L"~\teffort\t4")&&paint(true)==height&&
           labels.find(progress)!=wstring::npos&&labels.find(L"推理")==wstring::npos&&labels.find(L"High")==wstring::npos&&
@@ -1907,6 +2055,39 @@ void effortChecks(Check check){
     draft.floating=true;paint();
     check(hit(settings)==WritingDraft::settingsButton&&hit(draft.closeBox)==4,"floating result retains separate settings and close");
     draft.turn.clear();draft.answer.clear();draft.floating=false;
+    draft.codex=false;draft.apiConfigured=true;draft.modelLabel=L"AIOA";
+    draft.applyInputSettings(false,0);paint();
+    check(labels.find(L"文字补全")!=wstring::npos,"AIOA offers the same manual completion as any API");
+    draft.visionAssistant=L"示例视觉服务";draft.applyInputSettings(true,0);paint();
+    check(labels.find(L"辅助识图 · 示例视觉服务")!=wstring::npos&&labels.find(L"Flash")==wstring::npos,
+          "automatic screenshot names the explicitly chosen assistant on an ordinary API card");
+    draft.visionAssistant.clear();
+    for(bool identifiedLate:{false,true}){
+      draft.field=identifiedLate?L'd':L'u';draft.navigation=identifiedLate;
+      draft.applyInputSettings(true,0);paint(true);
+      check(!draft.attach&&labels.find(L"核对网址")!=wstring::npos,
+            "AIOA address bar uses shared text-only verification for early and late field detection");
+      draft.turn=wstring(32,L'1');draft.dialogue=L"AIOA · 仅文字";draft.answer=L"https://example.org/";paint();
+      check(draft.copyAddressAnswer()&&hit(draft.action)==1&&IsRectEmpty(&draft.copyBox)&&
+            labels.find(L"复制")!=wstring::npos&&labels.find(L"上屏")==wstring::npos&&
+            !draft.canMakePage()&&!draft.clickToFill()&&draft.addressReceipt(draft.answer).empty(),
+            "legacy AIOA text answers can be copied but never become verified URLs or site receipts");
+      const wstring verified=L"~#\t"+draft.turn+L"\t网址 · AIOA · 已查证\t甲\thttps://example.org/a\t简介甲"
+        L"\t乙\thttps://example.org/b\t简介乙";
+      if(!draft.picks.read(verified,draft.turn,draft.dialogue)||!draft.picks.choose(0,draft.answer)){
+        check(false,"load a verified AIOA address list");return;
+      }
+      paint();
+      check(!draft.copyAddressAnswer()&&draft.clickToFill()&&draft.canMakePage()&&
+            hit(draft.picks.rows[1].hit)==11&&draft.picks.choose(1,draft.answer)&&
+            draft.answer==L"https://example.org/b"&&draft.picks.insertion(draft.answer)==&draft.answer&&
+            draft.addressReceipt(draft.answer)==(identifiedLate?L"ic\t"+draft.turn+L"\t1":wstring{}),
+            "AIOA verified URLs use the same click action, selection and receipt as other models");
+      draft.picks={};
+      draft.answer.clear();draft.dialogue.clear();draft.turn.clear();
+    }
+    draft.navigation=false;draft.field=L'd';draft.codex=true;draft.apiConfigured=false;draft.modelLabel=L"Codex";
+    draft.applyInputSettings(true,0);
   }
 }
 template<class Check>
@@ -2027,6 +2208,11 @@ static int pinyinAheadChecks(){
 int run(int argc,wchar_t** argv){
   if(argc<2)return 1;
   if(argc==2&&!wcscmp(argv[1],L"--pinyin-ahead"))return pinyinAheadChecks();
+  if(argc==2&&!wcscmp(argv[1],L"--model-protocol")){
+    int errors=0;
+    effortChecks([&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);});
+    return errors?1:0;
+  }
   if(argc==2&&!wcscmp(argv[1],L"--long-draft")){
     int errors=0;
     auto check=[&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);};
@@ -2864,6 +3050,9 @@ int run(int argc,wchar_t** argv){
     nav.active=nav.codex=nav.navigation=true;
     nav.turn=L"0123456789abcdef0123456789abcdef";
     nav.answer=L"https://example.com/";
+    check(nav.copyAddressAnswer()&&nav.addressReceipt(nav.answer).empty()&&!nav.canMakePage(),
+          "an unverified URL-shaped answer cannot create a receipt even on Codex");
+    nav.dialogue=L"网址 · 已联网";
     check(nav.addressReceipt(nav.answer)==L"ic\t"+nav.turn+L"\t0","scalar address receipt has only turn and index");
     nav.picks.rows={{L"A",nav.answer,L""},{L"B",L"https://example.org/",L""}};
     check(nav.picks.choose(1,nav.answer)&&nav.addressReceipt(nav.answer)==L"ic\t"+nav.turn+L"\t1"&&

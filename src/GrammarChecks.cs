@@ -57,6 +57,9 @@ namespace EeveeIme {
         Assert(endpoint.body.Contains("除了 / 饼干 / 我 / 还 / 喜欢 / 沙琪玛")&&
           !endpoint.body.Contains("吃了不过")&&endpoint.calls==start+1,
           "Send only the segmented reading without extra cloud calls");
+        endpoint.forced="我还是喜欢看中超";
+        var match=await panel.TestIme('g',"whsxhkzc",before:"英超比赛也好看，");
+        Assert(match.Split('\t')[2]==endpoint.forced,"Any API can outrank a grammar guess with an exact first reading");
       }finally{endpoint.forced=null;}
     }
   }

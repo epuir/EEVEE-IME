@@ -45,17 +45,18 @@ namespace EeveeIme{
     }
     internal static Dictionary<string,int> Decode(string data){
       var map=Defaults();
-      bool terminalSaved=false;
+      var saved=new HashSet<string>();
       foreach(var pair in (data??"").Split(';')){
         var parts=pair.Split('=');int code;
         if(parts.Length==2&&map.ContainsKey(parts[0])&&int.TryParse(parts[1],NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code)){
           map[parts[0]]=code;
-          if(parts[0]=="Terminal")terminalSaved=true;
+          saved.Add(parts[0]);
         }
       }
-      // Earlier versions let other actions use Ctrl+Alt+T. Keep that
-      // assignment and leave only the newly introduced action unassigned.
-      if(!terminalSaved&&map.Any(p=>p.Key!="Terminal"&&p.Value==map["Terminal"]))map["Terminal"]=0;
+      // Preserve older custom shortcuts. Do not claim the default for a
+      // newly added action if some other action is already using it.
+      foreach(string id in new[]{"Terminal","DesktopCommand"})
+        if(!saved.Contains(id)&&map.Any(p=>p.Key!=id&&p.Value==map[id]))map[id]=0;
       return Validate(map)==null?map:Defaults();
     }
     internal static string Encode(Dictionary<string,int> map)=>string.Concat(All.Where(a=>map[a.Id]!=a.Default)
@@ -117,7 +118,7 @@ namespace EeveeIme{
       var seen=new Dictionary<int,List<ShortcutSpec>>();
       foreach(var spec in All){
         int code=map[spec.Id];
-        if(code==0&&spec.Id=="Terminal")continue;
+        if(code==0&&(spec.Id=="Terminal"||spec.Id=="DesktopCommand"))continue;
         var reason=Invalid(spec,code);
         if(reason!=null)return spec.Title+" · "+reason;
         List<ShortcutSpec> entries;

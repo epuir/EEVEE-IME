@@ -84,7 +84,7 @@ namespace EeveeIme {
       var body=string.Join("\n",m.Snapshot.Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries)
         .Select(line=>line.Trim()).Where(line=>line.Length>0&&!ProjectDocuments.SensitivePageLine(line)));
       var images=new List<AttachedPicture>();
-      if(m.Pictures.Length>0&&!writer.SupportsPictures)throw new Failure("当前模型不支持图片，请检查模型设置后再总结。");
+      if(m.Pictures.Length>0&&!writer.PrivatePictures)throw new Failure("当前模型不支持图片，请检查模型设置后再总结。");
       foreach(var id in m.Pictures){
         Check();
         var jpeg=book.LoadTaskPicture(project,task,site,id);
@@ -95,7 +95,7 @@ namespace EeveeIme {
       var input=new JavaScriptSerializer().Serialize(new{正文=body,图片数量=images.Count});
       Check();
       var answer=await client.Chat(writer,Instructions,input,4096,token,canSend:Current,
-        longCommand:true,codexEffort:2,pictures:images.ToArray()).ConfigureAwait(false);
+        longCommand:true,reasoningLevel:ReasoningPolicy.DefaultLevel(writer,2),pictures:images.ToArray()).ConfigureAwait(false);
       Check();
       var brief=Parse(answer,body,images.Count);
       if(brief==null)throw new Failure("摘要格式不完整，原快照未改动。请重新总结。");

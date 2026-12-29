@@ -53,7 +53,7 @@ namespace EeveeIme {
             codexCalls++;
             if(id!=ModelProfile.CodexId||image!=null||!role.Contains(TerminalCommand.ProgramChoices))
               throw new Exception("Unexpected Codex route for "+name);
-            return Task.FromResult(response);
+            return Task.FromResult(TerminalReply(role,response));
           };
           await panel.WithWritingModel(writer,service,book,async ()=>{
             var previous=panel.TestTerminalOptions;
@@ -90,6 +90,14 @@ namespace EeveeIme {
                 panel.TestHub.Snapshot().Select(item=>item.Id).SequenceEqual(tasks)&&
                 panel.TestHub.Recent().Select(item=>item.Id).SequenceEqual(history),
                 "Terminal choices stay in preview without task registration or execution for "+name);
+              foreach(var unmarked in new[]{"Write-Output 'hello'","请按回车运行程序","[[TERMINAL]\nWrite-Output 1"}){
+                service.TestCodex=(role,text,image,token,progress)=>Task.FromResult(unmarked);
+                api.forced=unmarked;
+                var rejected=new TerminalSubmission{Interactive=true,LargePreview=true};
+                var check=await panel.ProbeTerminalChoiceProvider(writer,new Discussion{CanChoose=true},rejected);
+                Assert(check.SameTickets&&check.SameProvider&&check.Reply.StartsWith("!\t")&&rejected.Launchers==null&&reviews==1,
+                  "Terminal choices: unmarked or partial envelopes never get an execution ticket for "+name);
+              }
               // A syntax repair may see the faulty command and diagnostic only.
               // The middle option deliberately cannot be fixed.
               const string broken="Write-Output (19 + )",bad="Write-Output (37 + )";
@@ -106,7 +114,7 @@ namespace EeveeIme {
               }
               service.TestCodex=(role,text,image,token,progress)=>{
                 isolated&=writer.Codex()&&image==null;
-                return Task.FromResult(Respond(text,role!=TerminalValidation.RepairRules));
+                return Task.FromResult(TerminalReply(role,Respond(text,role!=TerminalValidation.RepairRules)));
               };
               api.onBody=body=>{
                 isolated&=!writer.Codex()&&api.url==endpoint&&api.key==writer.Secret&&body.Contains("\"model\":\""+model+"\"");

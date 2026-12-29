@@ -39,13 +39,13 @@ namespace EeveeIme {
       path=Path.Combine(directory,"profiles.dat");
     }
 
-    // Match the workspace boundary (provider + canonical service endpoint).
-    // Never persist an API key, model choice or account name as a grant.
+    // Match the exact workspace scope, including the connection and submodel.
+    // Older endpoint-only approvals cannot cross this boundary.
     internal static string Recipient(ModelProfile model){
       if(model?.Configured!=true||!model.ContextEnabled)return "";
       try{
         model.Validate();
-        var key=model.Provider.ToString(System.Globalization.CultureInfo.InvariantCulture)+"/"+model.Endpoint();
+        var key=ModelScope.Identity(model);
         using(var hash=SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(Utf8.GetBytes(key)));
       }catch(ArgumentException){return "";}
     }
@@ -194,10 +194,14 @@ namespace EeveeIme {
           output.Write(encrypted,0,encrypted.Length);
           output.Flush(true);
         }
-        if(File.Exists(path))File.Replace(temp,path,null);
-        else File.Move(temp,path);
+        bool replace=File.Exists(path);
+        SettingsFiles.Retry(()=>{
+          if(Linked(directory)||replace&&Linked(path))throw new InvalidDataException();
+          if(replace)File.Replace(temp,path,null);
+          else File.Move(temp,path);
+        });
       }catch{throw new InvalidOperationException("保存失败，请检查本机配置目录或缩减连接配置。");}
-      finally{try{File.Delete(temp);}catch{}}
+      finally{try{SettingsFiles.Retry(()=>File.Delete(temp));}catch{}}
     }
   }
 }

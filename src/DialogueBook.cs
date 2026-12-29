@@ -70,9 +70,9 @@ namespace EeveeIme {
         var encrypted=ProtectedData.Protect(plain,Encoding.UTF8.GetBytes(key),DataProtectionScope.CurrentUser);
         if(encrypted.Length>4194304)throw new InvalidDataException("历史索引太大，保留原记录");
         File.WriteAllBytes(temp,encrypted);
-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        SettingsFiles.Publish(temp,path);
         CollectOriginals(key,turns);
-      }finally{try{File.Delete(temp);}catch{}}
+      }finally{try{SettingsFiles.Retry(()=>File.Delete(temp));}catch{}}
     }
     internal void Unbind(string key){
       // Keep unrelated dialogue from before the project was attached.
@@ -81,15 +81,15 @@ namespace EeveeIme {
           ForgetTaskFields(key);
           var rows=Load(key);
           rows.RemoveAll(t=>t.Project);
-          if(rows.Count==0){File.Delete(PathFor(key));CollectOriginals(key);}else Save(key,rows);
-        }catch{try{File.Delete(PathFor(key));CollectOriginals(key);}catch{}}
+          if(rows.Count==0){SettingsFiles.Retry(()=>File.Delete(PathFor(key)));CollectOriginals(key);}else Save(key,rows);
+        }catch{try{SettingsFiles.Retry(()=>File.Delete(PathFor(key)));CollectOriginals(key);}catch{}}
       }
     }
     internal bool Clear(string key){
       if(string.IsNullOrEmpty(key))return false;
       lock(io){
         ForgetTaskFields(key);
-        try{File.Delete(PathFor(key));return CollectOriginals(key);}catch{return false;}
+        try{SettingsFiles.Retry(()=>File.Delete(PathFor(key)));return CollectOriginals(key);}catch{return false;}
       }
     }
     static HashSet<string> Words(string text){
@@ -112,7 +112,7 @@ namespace EeveeIme {
     // The selected task is always resolved by the broker from the caller.
     internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false,int selectedChoice=0,Action<string> pending=null){
       if(task==null&&parent.Length==0)return "";
-      if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
+      if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
       Turn[] rows;
       lock(io){
         try{
@@ -214,8 +214,8 @@ namespace EeveeIme {
         App=task==null?owner:app,Question=prompt,Answer=answer,Evidence=Excerpt(evidence??"",1850),Asking=asking,Project=task?.Files!=null,Contact=contact};
       lock(io){
         ct.ThrowIfCancellationRequested();
-        if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
-        if(!FieldValid(visit))throw new InvalidOperationException(CodexText.Changed);
+        if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
+        if(!FieldValid(visit))throw new InvalidOperationException(ModelFailure.Changed);
         try{
           var rows=task==null?new List<Turn>(isolated):Load(task.Id);
           if(!string.IsNullOrEmpty(parent)&&rows.Any(t=>t.Id==parent&&t.Contact))row.Contact=true;

@@ -21,6 +21,12 @@ namespace EeveeIme {
     }
   }
   internal static partial class Checks {
+    // Fixtures supply the same terminal envelope as the selected service.
+    // Keep questions, diagnostics, patch responses and non-terminal calls raw.
+    internal static string TerminalReply(string role,string answer)=>
+      role.Contains("[[TERMINAL]]")&&!answer.StartsWith(Discussion.Tag,StringComparison.Ordinal)&&
+        !answer.Contains(CommandField.AskTag)?"[[TERMINAL]]\n"+answer:answer;
+
     static async Task CheckTerminalRecovery(){
       var client=new ModelService();
       panel.TestService(client);
@@ -78,7 +84,7 @@ namespace EeveeIme {
               if(role==TerminalCommand.InlineRules)return "NONE";
               if(role!=TerminalValidation.RepairRules){
                 askedTeam=role.Contains(TerminalTeamPlan.Tag);
-                return TerminalCommand.ScriptTag+source;
+                return TerminalReply(role,TerminalCommand.ScriptTag+source);
               }
               attempts++;
               if(mode=="cancel"){stop.Cancel();token.ThrowIfCancellationRequested();}
@@ -166,7 +172,7 @@ namespace EeveeIme {
               "Preflight: isolated text-only repair with diagnostic, no capture or tools");
             return Task.FromResult(patch);
           }
-          return Task.FromResult(sample);
+          return Task.FromResult(TerminalReply(rules,sample));
         };
         var reply=await panel.CombinedProbe(new Discussion{CanChoose=true},"WindowsTerminal.exe","模拟倒计时",FieldKind.Text,new byte[]{1,2,3},ct);
         Assert(calls==2&&reply.StartsWith("+@\t")&&reply.Contains("已修复")&&reply.EndsWith("\t"+good,StringComparison.Ordinal),
@@ -203,7 +209,7 @@ namespace EeveeIme {
           FieldEdit.For("S地址",FieldKind.Address,true)==null&&FieldEdit.For("S一\n二",FieldKind.Text,true)==null&&
           FieldEdit.For("S"+new string('a',513),FieldKind.Text,true)==null,"Edit: context opt-out, protected data, URL, multiline and overflow ignored");
         var response=FieldEdit.Delete+"\n今天";
-        client.TestCodex=(r,t,i,c,p)=>Task.FromResult(response);
+        client.TestCodex=(r,t,i,c,p)=>Task.FromResult(TerminalReply(r,response));
         Assert(await panel.EditProbe("notepad.exe",prefix,"帮我删掉重复的词")=="!E\tD\t今天",
           "Edit: only propose deletion of the live suffix, never an insert packet");
         Assert((await panel.EditProbe("notepad.exe","S今天今天","帮我删掉重复的词")).StartsWith("!\t"),
@@ -271,7 +277,7 @@ namespace EeveeIme {
       var saved=client.TestCodex;
       try{
         string answer=max,rules="";
-        client.TestCodex=(role,text,image,ct,progress)=>{rules=role;return Task.FromResult(answer);};
+        client.TestCodex=(role,text,image,ct,progress)=>{rules=role;return Task.FromResult(TerminalReply(role,answer));};
         Task<string> Preview(string app)=>panel.EditProbe(app,null,"生成单行输出命令");
         foreach(var app in new[]{"powershell.exe","pwsh.exe"}){
           var target=new Native.Target{App=app,Field=FieldKind.Text};
@@ -298,7 +304,7 @@ namespace EeveeIme {
         var broken=corrected.Replace("1 + 2)","1 + )");
         int repairs=0;
         client.TestCodex=(role,input,image,ct,progress)=>{
-          if(role!=TerminalValidation.RepairRules)return Task.FromResult(broken);
+          if(role!=TerminalValidation.RepairRules)return Task.FromResult(TerminalReply(role,broken));
           repairs++;
           Assert(input.EndsWith(broken,StringComparison.Ordinal)&&image==null,"Terminal: repair sees the complete long command");
           return Task.FromResult(TerminalValidation.Patch+"\n1 + )\n1 + 2)");
@@ -319,7 +325,7 @@ namespace EeveeIme {
       int calls=0;
       try{
         client.TestCodex=(role,text,image,ct,update)=>{
-          calls++;input=text;rules=role;return Task.FromResult(answer);
+          calls++;input=text;rules=role;return Task.FromResult(TerminalReply(role,answer));
         };
         var first=new TerminalSubmission();
         var chat=new Discussion{CanChoose=true,CanDescribe=true};
@@ -373,7 +379,7 @@ namespace EeveeIme {
       try{
         toggle(true);
         client.TestCodex=(role,input,image,ct,progress)=>{
-          calls++;rules=role;received=image;return Task.FromResult(answer);
+          calls++;rules=role;received=image;return Task.FromResult(TerminalReply(role,answer));
         };
         foreach(string app in new[]{"cmd.exe","powershell.exe","pwsh.exe","WindowsTerminal.exe","conhost.exe","openconsole.exe","windowsterminalpreview.exe"}){
           var text=app=="cmd.exe"||app=="WindowsTerminal.exe"?cmd:power;
@@ -400,7 +406,7 @@ namespace EeveeIme {
         answer=CommandChoice.Enough+"[[EEVEE_FIELD:命令]]\n"+CommandChoice.Tag+"\n"+cmd+CommandChoice.InfoTag+"测试";
         Assert((await Probe("cmd.exe")).EndsWith("\t"+cmd),"Terminal: single legacy candidate bypasses short-value limit");
         answer=power;
-        Assert((await Probe("powershell.exe")).EndsWith("\t"+power),"Terminal: untagged command remains byte-for-byte intact");
+        Assert((await Probe("powershell.exe")).EndsWith("\t"+power),"Terminal: plain payload in a terminal envelope remains byte-for-byte intact");
         foreach(var bad in new[]{cmd+new string('x',TerminalCommand.CmdLine+1-cmd.Length),"echo 1\necho 2","echo 1\recho 2","echo a\tb","echo a\u2028b","echo a\u202eb",
             "[[EEVEE_FIELD:命令]]","[[EEVEE_FIELD:命令]]echo a[[EEVEE_URL]]","[[EEVEE_FIELD:broken!]]echo a",
             "\u0060\u0060\u0060cmd\necho a\necho b\n\u0060\u0060\u0060"}){

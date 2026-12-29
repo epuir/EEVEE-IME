@@ -10,23 +10,24 @@ using System.Windows;
 using System.Windows.Threading;
 
 namespace EeveeIme {
-  // Only the task center can stop jobs. Its authenticated inline view must
-  // identify the exact snapshot it is displaying. No OS process IDs, handles
-  // or audio samples are exchanged. The host retains the only library writer.
+  // The task center must identify the exact snapshot it is displaying.
+  // Desktop status/stop uses a separate private, per-launch receipt.
+  // No OS process IDs, handles or audio samples are exchanged.
   internal sealed class HostRequest {
     public int Version=1,Skin=-1,Revision;
     public bool? Dark;
-    public string Op,Shortcut,Plan,Origin,RecordId,Directory;
+    public string Op,Shortcut,Plan,Origin,RecordId,Directory,DesktopId;
     public EffectRecord[] Programs;
     public DeskAction Desk;
     internal static JavaScriptSerializer Json()=>new JavaScriptSerializer{MaxJsonLength=12*1024*1024,RecursionLimit=12};
   }
   internal sealed class HostReply {
     public int Version=1,Running;
-    public bool Active,Starred,SupportsDesk;
+    public bool Active,Starred,SupportsDesk,SupportsDesktop;
     public string Error,RecordId;
     public Visual[] States;
     public DeskFrame Desk;
+    public DesktopRunStatus Desktop;
     public sealed class Visual {
       public string Id,Kind,Origin,Color,Source;
       public double Speed,Wind,Density,Sensitivity;
@@ -91,7 +92,7 @@ namespace EeveeIme {
                 if(retiring)throw new OperationCanceledException();
                 if(request.Op!="status")idle.Restart();
                 surface.Update(Online());
-                var result=new HostReply{SupportsDesk=true};
+                var result=new HostReply{SupportsDesk=true,SupportsDesktop=true};
                 try{
                   if(request.Op=="desk")desk.Handle(request.Desk,result);
                   else Execute(hub,request,result);
@@ -128,6 +129,9 @@ namespace EeveeIme {
     static void Execute(EffectHub hub,HostRequest req,HostReply reply){
       switch(req.Op){
         case "status":return;
+        case "desktop-read":case "desktop-stop":
+          if(req.Programs!=null)throw new InvalidOperationException();
+          reply.Desktop=hub.ReadDesktop(req.DesktopId,req.Op=="desktop-stop");return;
         case "open":reply.Error=TerminalLink.Request();return; // Legacy activation only.
         case "login":
           using(var identity=System.Security.Principal.WindowsIdentity.GetCurrent())
@@ -158,6 +162,7 @@ namespace EeveeIme {
         case "redeem":
         case "starred":
         case "star":
+        case "desktop-launch":
         case "preview":break;
         default:throw new InvalidOperationException();
       }
@@ -169,6 +174,9 @@ namespace EeveeIme {
       var first=rows[0];
       switch(req.Op){
         case "record":reply.Error=hub.RecordPrograms(rows);break;
+        case "desktop-launch":
+          if(req.DesktopId!=null||req.Directory!=null)throw new InvalidOperationException();
+          reply.Desktop=hub.StartDesktop(first);break;
         case "redeem":
           if(req.Directory!=null&&!EffectRecord.LocalDirectory(req.Directory))throw new InvalidOperationException();
           reply.Error=hub.LaunchReceipt(first,req.Directory);break;

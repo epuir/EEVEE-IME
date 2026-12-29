@@ -58,7 +58,7 @@ namespace EeveeIme {
         Func<string,string,CancellationToken,Task<string>> repair,Action<string> status,CancellationToken ct,EffectReview effect=null,int repairMs=TerminalValidation.RepairMs){
       void Guard(){
         ct.ThrowIfCancellationRequested();
-        if(!current())throw new InvalidOperationException(CodexText.Changed);
+        if(!current())throw new InvalidOperationException(ModelFailure.Changed);
       }
       Guard();
       if(string.IsNullOrWhiteSpace(response))throw Invalid();

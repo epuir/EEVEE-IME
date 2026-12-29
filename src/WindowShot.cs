@@ -59,11 +59,11 @@ namespace EeveeIme {
     internal static WindowShot ForPanel(Native.Target origin,IntPtr owner,bool sheet=false,bool blender=false){
       if(origin==null||owner==IntPtr.Zero||origin.Window==owner||origin.Process==0||origin.Focus==IntPtr.Zero)return null;
       var shot=new WindowShot(origin,owner){sheetPanel=sheet,blenderPanel=blender};
-      return shot.Current()?shot:null;
+      return shot.CurrentForWriting()?shot:null;
     }
     internal static WindowShot BindWriting(uint client,string handle,string focus){
       if(!long.TryParse(focus,out var field)||field<=0)return null;
-      var shot=Bind(client,handle);
+      var shot=Bind(client,handle,writing:true);
       // WPS can put the document canvas and frame in separate processes.
       // Bind the exact TSF caller and focus, never any editor with that name.
       if(shot==null&&client!=0&&long.TryParse(handle,out var id)&&id>0){
@@ -75,44 +75,53 @@ namespace EeveeIme {
           bool writer=WpsWriter.IsDocument(t,client);
           if(!writer&&!SheetTarget.IsSheetHost(t))return null;
           var exact=new WindowShot(t,writer:writer?client:0);
-          if(exact.Current())shot=exact;
+          if(exact.CurrentForWriting())shot=exact;
         }
       }
       return shot!=null&&shot.target.Focus.ToInt64()==field?shot:null;
     }
-    internal static WindowShot Bind(uint client,string handle){
+    internal static WindowShot Bind(uint client,string handle,bool writing=false){
       if(client==0||!long.TryParse(handle,out var id)||id<=0)return null;
       var t=Native.Capture(IntPtr.Zero);
       if(t==null||t.Process!=client||t.Window.ToInt64()!=id)return null;
       var shot=new WindowShot(t);
-      return shot.Current()?shot:null;
+      return (writing?shot.CurrentForWriting():shot.Current())?shot:null;
     }
 #if CHECK
     Func<bool> testActive,testAlive;
     Func<byte[]> testFrame;
     internal Action TestAfterPixels;
+    internal bool TestCaptureBlocked;
     internal static WindowShot ForTest(string app,Func<bool> valid,Func<byte[]> frame,bool? cocosConsole=null,Func<bool> alive=null,IntPtr window=default){
       return new WindowShot(new Native.Target{App=app,CocosConsole=cocosConsole,Window=window}){testActive=valid,testFrame=frame,testAlive=alive};
     }
 #endif
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
-    internal bool OriginAlive(){
+    // Display affinity prevents reading pixels. Keep identity and private-screen
+    // checks even when a command can proceed with the user's text alone.
+    internal bool CaptureAllowed(){
+#if CHECK
+      if(testActive!=null)return !TestCaptureBlocked;
+#endif
+      return !GetWindowDisplayAffinity(target.Window,out uint affinity)||affinity==0;
+    }
+    internal bool OriginAlive()=>WritingOriginAlive()&&CaptureAllowed();
+    internal bool WritingOriginAlive(){
       if(!AllowedScreen)return false;
 #if CHECK
       if(testActive!=null)return testAlive?.Invoke()??true;
 #endif
       return GetWindowThreadProcessId(target.Window,out uint process)!=0&&process==target.Process&&
-        (writerEditor==0||WpsWriter.IsDocument(target,writerEditor))&&
-        (!GetWindowDisplayAffinity(target.Window,out uint affinity)||affinity==0);
+        (writerEditor==0||WpsWriter.IsDocument(target,writerEditor));
     }
-    public bool Current(){
+    public bool Current()=>CurrentForWriting()&&CaptureAllowed();
+    internal bool CurrentForWriting(){
       if(!AllowedScreen)return false;
 #if CHECK
       if(testActive!=null)return testActive();
 #endif
       if(!IsWindowVisible(target.Window)||IsIconic(target.Window)||
-         (writerEditor!=0&&(!IsWindowVisible(target.Focus)||!WpsWriter.IsDocument(target,writerEditor)))||
-         (GetWindowDisplayAffinity(target.Window,out uint affinity)&&affinity!=0))return false;
+         (writerEditor!=0&&(!IsWindowVisible(target.Focus)||!WpsWriter.IsDocument(target,writerEditor))))return false;
       if(panel!=IntPtr.Zero){
         // The hotkey panel owns the foreground. Keep the original application
         // and input field, never pick another window behind the panel.
@@ -225,7 +234,7 @@ namespace EeveeIme {
         Margin=new Thickness(9,0,0,0),FontSize=14,BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand};
     }
     internal static Task<VisionMode> Review(byte[] jpeg,string spelling,string ctx,string pins,
-                                      Func<bool> current,CancellationToken ct,bool codex=false,string selected=null){
+                                      Func<bool> current,CancellationToken ct,string selected,string assistant=null,string reader=null,string writer=null){
       ct.ThrowIfCancellationRequested();
       if(!current())return Task.FromResult(VisionMode.Cancel);
       var image=new BitmapImage();
@@ -252,16 +261,21 @@ namespace EeveeIme {
       var mascot=SkinUI.Mascot(53,13);
       top.Children.Add(mascot);
       var header=new StackPanel();top.Children.Add(header);
-      var title=Label(selected!=null?"检查截图，确认后发给 "+selected:codex?"检查截图，确认后发给 Codex":"检查截图，选择发送方式",20,SkinUI.Ink);
+      bool split=!string.IsNullOrEmpty(assistant);
+      bool choose=!split&&!string.IsNullOrEmpty(reader)&&!string.IsNullOrEmpty(writer);
+      var title=Label(split?"检查截图，确认双模型补全":choose?"检查截图，选择本次发送方式":"检查截图，确认后发给 "+selected,20,SkinUI.Ink);
       title.FontWeight=FontWeights.SemiBold;header.Children.Add(title);
-      header.Children.Add(Label(selected!=null?"确认后发送预览图、拼音、锁定字和下方前文。请检查敏感信息。":codex?"将预览图、拼音、锁定字及下方前文发给 OpenAI。请检查敏感信息。":"请检查敏感信息。双模型先由 Flash 看图，再把摘要和下方文字发给 Pro。图片只发给 Flash。",13,SkinUI.Muted));
+      header.Children.Add(Label(split?"截图发给 "+assistant+" 识别，摘要和下方文字交给 "+selected+" 补全。请检查敏感信息。":
+        choose?"单模型使用 "+reader+" 看图并补全。双模型先由 "+reader+" 看图，再把摘要和下方文字发给 "+writer+"。":
+        "确认后发送预览图、拼音、锁定字和下方前文。请检查敏感信息。",13,SkinUI.Muted));
       var bottom=new StackPanel();
       DockPanel.SetDock(bottom,Dock.Bottom);main.Children.Add(bottom);
       var details=new StackPanel();
       details.Children.Add(Label("拼音　"+spelling+(pins==null?"":"　　锁定　"+pins),14,SkinUI.Accent));
       details.Children.Add(Label(string.IsNullOrEmpty(ctx)?"没有附加前文":"前文　"+ctx,13,SkinUI.Ink));
       bottom.Children.Add(new ScrollViewer{Content=details,MaxHeight=120,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-      bottom.Children.Add(Label(selected!=null?"确认后发给当前模型，需支持图片输入，可能产生费用。":codex?"使用 ChatGPT 账号的 Codex 额度，取消不会发送。":"点击下方按钮即发送。双模型按两次 API 调用计费，最高思考可能增加用时和费用。",12,SkinUI.Muted));
+      bottom.Children.Add(Label(split?"本次会调用两个模型，可能分别计费。取消不会发送。":
+        choose?"点击下方按钮即发送，双模型会调用两次。请检查敏感信息。":"确认后发给当前模型，需支持图片输入，可能产生费用。",12,SkinUI.Muted));
       var buttons=new WrapPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
       bottom.Children.Add(buttons);
       var cancel=ActionButton("取消  "+Shortcuts.Label("Cancel"),false);cancel.Name="CancelShot";buttons.Children.Add(cancel);
@@ -275,7 +289,7 @@ namespace EeveeIme {
       timer.Tick+=(s,e)=>{if(!closed&&(!current()||DateTime.UtcNow>=until))dialog.Close();};
       cancel.Click+=(s,e)=>dialog.Close();
       void AddSend(string name,string caption,VisionMode route){
-        var button=ActionButton(caption,route==VisionMode.Max||route==VisionMode.Codex);
+        var button=ActionButton(caption,route==VisionMode.Max||route==VisionMode.Selected);
         button.Name=name;
         button.Click+=(s,e)=>{
           if(closed)return;
@@ -284,11 +298,10 @@ namespace EeveeIme {
         };
         buttons.Children.Add(button);
       }
-      if(selected!=null)AddSend("SendSelected","发送至 "+selected,VisionMode.Selected);
-      else if(codex)AddSend("SendCodex","发送至 Codex",VisionMode.Codex);
+      if(!choose)AddSend("SendSelected",split?"确认双模型补全":selected?.Length>26?"确认发送":"发送至 "+selected,VisionMode.Selected);
       else{
-        AddSend("SendShot","仅 Flash",VisionMode.Flash);
-        AddSend("SendPro","双模型 · 不思考",VisionMode.Pro);
+        AddSend("SendShot","仅识图模型",VisionMode.ReaderOnly);
+        AddSend("SendPro","双模型 · 不思考",VisionMode.Pair);
         AddSend("SendLight","双模型 · 轻量",VisionMode.Light);
         AddSend("SendDeep","双模型 · 深度",VisionMode.Deep);
         AddSend("SendMax","双模型 · 最高",VisionMode.Max);

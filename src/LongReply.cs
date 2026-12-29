@@ -18,7 +18,7 @@ namespace EeveeIme {
     internal const string ScriptPrefix="i~Q\t";
     internal const int Slice=8000;
     internal const int NestedPacket=Writing.PacketLimit+Writing.Limit;
-    internal const int MaxPacket=NestedPacket+4+46;
+    internal const int MaxPacket=NestedPacket+4+(4+32+1+32+1);
     internal static bool HasPrefix(string wire,int offset)=>wire.Length>=offset+Prefix.Length&&
       (string.CompareOrdinal(wire,offset,Prefix,0,Prefix.Length)==0||
        string.CompareOrdinal(wire,offset,PagedPrefix,0,PagedPrefix.Length)==0||
@@ -107,7 +107,7 @@ namespace EeveeIme {
       ct.ThrowIfCancellationRequested();
       return await Window.Dispatcher.InvokeAsync(()=>{
         ct.ThrowIfCancellationRequested();
-        if(valid!=null&&!valid())return "!\t"+CodexText.Changed;
+        if(valid!=null&&!valid())return "!\t"+ModelFailure.Changed;
 #if CHECK
         if(TestLongResult!=null){TestResume=resume;TestLongResult(text,reason);}
         else

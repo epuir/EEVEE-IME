@@ -316,7 +316,7 @@ public:
       if(!effort&&!api)framed=request;
       framed.insert(effort?CommandEffort::headerSize:0,wstring(L"i~")+envelope+L"\t");
     }
-    if(api&&(effort||!api->wrapApi(framed))){close();modeError=true;return false;}
+    if(api&&((effort&&!api->unified)||!api->wrapApi(framed))){close();modeError=true;return false;}
     const auto& wire=effort||envelope||api?framed:request;
     if(wire.size()>WritingDraft::wireLimit){close();longWriteError=true;return false;}
     DWORD wrote=0;DWORD size=DWORD(wire.size()*sizeof(wchar_t));
@@ -1208,9 +1208,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       if(canComplete())footer=source.rfind(writing.modelLabel,0)==0?writing.modelLabel+L" · 仅文字   "+footer:footer+L"   "+complete+L" 文字补全";
       footer+=L"   "+keyLabel(Shortcut::Generate)+(writing.previewMode()?(writing.terminalReady()?L" 发送预览文本":L" 预览文本"):
         writing.attach?L" 附整窗截图生成":writing.pictures.empty()?L" 生成":L" 附图片生成");
-      if(writing.deepSeek()&&writing.attach&&!writing.previewMode())footer=keyLabel(Shortcut::Generate)+L" 发整窗截图 · Flash→Pro · 2 次调用";
-      if(writing.deepSeek()&&!writing.pictures.empty()&&(!writing.previewMode()||writing.terminalReady()))
-        footer=keyLabel(Shortcut::Generate)+L" 附图片生成 · Flash→Pro · 2 次调用";
+      if(writing.hasVisionStage()&&writing.attach&&!writing.previewMode())footer=keyLabel(Shortcut::Generate)+L" 发整窗截图 · "+writing.visionNotice();
+      if(writing.hasVisionStage()&&!writing.pictures.empty()&&(!writing.previewMode()||writing.terminalReady()))
+        footer=keyLabel(Shortcut::Generate)+L" 附图片生成 · "+writing.visionNotice();
     }
     if(!pins.empty())footer=L"已锁定   "+keyLabel(Shortcut::LockWord)+L" 调整   "+keyLabel(Shortcut::Unlock)+L" 全部解锁";
     if(selecting)footer=keyLabel(Shortcut::Left)+L" "+keyLabel(Shortcut::Right)+L" 移动   "+
@@ -1302,7 +1302,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   // Pin the displayed provider to this composition. A draft can remain
   // open across a settings change, including a change of recipient.
   bool sameProvider()const{return writing.sameProvider();}
-  bool refreshInputSettings(){
+  bool refreshInputSettings(bool submitting=false){
     if(!writing.active||!writing.answer.empty()||writing.editPending||writingBusy())return false;
     const bool allowed=!writing.nested()&&learnableField&&writing.contextEnabled();
     const bool editAllowed=allowed&&epoch&&FieldEdit::eligible(writing.field);
@@ -1311,7 +1311,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     writing.editContext=editAllowed;writing.terminalContext=terminalAllowed;
     const int mode=writing.terminalControls()?terminalReadMode():0;
     if(mode!=writing.terminalMode)stopTerminal();
-    return writing.applyInputSettings(learnableField&&writing.writingShotEnabled(),mode)||changed;
+    return writing.applyInputSettings(learnableField&&writing.writingShotEnabled(),mode,submitting)||changed;
   }
   bool begin(ITfContext* c,const ModelBinding* pending=nullptr){
     foreground=GetForegroundWindow();focusWindow=GetFocus();
@@ -1397,6 +1397,10 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return false;
     }
     if(writing.active&&!finalWriting){addWriting(text);return true;}
+    // Recheck the broker's address marker after focus checks. A legacy
+    // plain-text reply may look like a URL but only permits copying.
+    if(finalWriting&&!writing.answer.empty()&&(writing.navigation||writing.addressTarget())&&
+       (writing.unverifiedAddress()||text!=writing.answer))return false;
     if(effect){
       auto ticket=writing.picks.insertion(writing.answer);
       if(!writing.clickToFill()||!ticket||*ticket!=text)return false;
@@ -1465,7 +1469,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
   bool startWriting(ITfContext* c){
     writing.active=true;
     if(!begin(c)||!writing.active){clear();return false;}
-    if(writing.codex)writing.effort.choice=CommandEffort::defaultLevel();
+    if(writing.effortPicker()){
+      writing.effort.load(writing.unified,writing.textPicker);
+    }
     claimWriting();
     finishWord();react(BuddySpeech::Open);refreshWriting();return true;
   }
@@ -1689,6 +1695,9 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     child.bindProvider(&writing);
     child.field=writing.field;child.browser=writing.browser;child.directInput=writing.directInput;
     child.effort.choice=writing.effort.choice;
+    child.effort.thinking=writing.effort.thinking;
+    child.effort.catalog=writing.effort.catalog;
+    child.effort.page=writing.effort.page;
     writing.effort.expanded=false;
     child.navigation=writing.navigation||writing.field==L'u';
     child.omitWindow=writing.omitWindow||!writing.pictures.empty();
@@ -1818,12 +1827,11 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         writing.modelLabel==L"AI"?L"请在设置中连接模型":L"请在设置中填写 "+writing.modelLabel+L" 的 API 密钥";
       refreshWriting();return;
     }
-    if(refreshInputSettings()){
+    if(refreshInputSettings(true)){
       note=L"设置已更新，请核对后再提交";refreshWriting();return;
     }
     const bool withPreview=writing.previewMode();
     if(withPreview&&writing.terminalReading)return;
-    const bool attach=writing.attach&&!withPreview;
     if(!code.empty()&&writing.retainedSize()+code.size()>WritingDraft::limit){
       note=WritingDraft::tooLong;refreshWriting();return;
     }
@@ -1861,9 +1869,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
        (writing.terminalContext&&writing.terminalMode!=terminalReadMode()))){
       note=L"终端或设置已变化，请重新打开指令";refreshWriting();return;
     }
-    if(attach&&(!check->canLearn||!writing.writingShotEnabled())){
-      note=L"当前窗口无法附图，请在设置中关闭截图";refreshWriting();return;
-    }
+    const bool attach=writing.captureForSubmit(check->canLearn);
     // Keep the displayed interpretation, including a streamed first choice.
     // Never submit a stale placeholder while the fast lookup is pending.
     if(!code.empty()&&preview.empty()&&selected<int(choices.size())&&!choices[selected].empty()&&
@@ -1907,14 +1913,14 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       edit=move(check->edit);editEpoch=check->editEpoch;
       query=(console?L"i~y\t":terminal?L"i~W\t":L"i~m\t")+query+(edit.selection?L"\tS":L"\tL")+edit.text;
     }else query=(writing.chatOnly?L"if\t":console?L"i~z\t":terminal?L"i~V\t":L"i~k\t")+query;
-    if(query.size()+(writing.codex?CommandEffort::headerSize:0)>WritingDraft::packetLimit+(writing.nested()?WritingDraft::limit:0)){
+    if(query.size()+(writing.effortPicker()?CommandEffort::headerSize:0)>WritingDraft::packetLimit+(writing.nested()?WritingDraft::limit:0)){
       editWriting(writing.nested()?L"选区和子指令过长，请缩短后再试":L"指令和附加信息过长，请用独立聊天");return;
     }
     if(withPreview)stopTerminal(); // Only the single-use reference is in the request.
     queryNeedsContext=terminalHost&&writing.terminalContext;
     react(BuddySpeech::Working);
     since=GetTickCount64();lastTry=0;
-    if(writing.codex)writing.effort.begin(since);
+    if(writing.effortPicker())writing.effort.begin(since);
     else writing.effort.progress.clear();
     refreshWriting();tick();
   }
@@ -2145,7 +2151,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
         note.clear();refreshWriting();return;
       }
     }
-    if(mouse&&writing.codex&&!writing.floating&&!writingBusy()&&!writing.editPending&&writing.answer.empty()&&
+    if(mouse&&writing.effortPicker()&&!writing.floating&&!writingBusy()&&!writing.editPending&&writing.answer.empty()&&
        writing.effort.select(button)){
       refreshWriting();return;
     }
@@ -2190,7 +2196,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       InvalidateRect(popup,nullptr,FALSE);return;
     }
     if(writing.nested()&&(button==6||button==7||button==8))return;
-    if(button==5){
+    if(button==5||(button==1&&writing.copyAddressAnswer())){
       if(writing.copy(popup)){note=L"已复制";react(BuddySpeech::Copied);}
       else note=L"复制失败，请重试";
       InvalidateRect(popup,nullptr,FALSE);return;
@@ -2573,8 +2579,8 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
     const ULONGLONG timeout=fast?4200:refilling()?(writing.navigation?54000:11000):writingBusy()?(!channel.connected()?15000:script?scriptReplyMs:
       writing.effort.running||writing.nested()||TerminalWire::enabled(query)||apiSender()?308000:108000):
       // The broker knows the selected Pro effort. Leave room for Max on
-      // explicit DeepSeek requests, without extending automatic completion.
-      querying(L'v')?(writing.deepSeek()?365000:91000):querying(L'g')&&writing.deepSeek()?255000:56000;
+      // explicit vision stages, without extending automatic completion.
+      querying(L'v')?(writing.hasVisionStage()?365000:writing.textPicker?255000:91000):querying(L'g')&&(writing.textPicker||writing.deepSeek())?255000:56000;
     const bool expired=now-since>timeout;
     auto timedOut=[&](){
       if(refilling()){stop();refreshWriting();return;} // supplemental choices are optional
@@ -2615,7 +2621,7 @@ class Tip final:public EeveeCoreV1,public ITfCompartmentEventSink{
       return;
     }
     if(status==2&&response.rfind(L"~\teffort\t",0)==0){
-      if(writing.codex&&writing.effort.receive(response))InvalidateRect(popup,nullptr,FALSE);
+      if(writing.effortPicker()&&writing.effort.receive(response))InvalidateRect(popup,nullptr,FALSE);
       return;
     }
     if(refilling()){

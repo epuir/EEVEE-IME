@@ -17,14 +17,14 @@ namespace EeveeIme {
       var oldSend=CodexLinkIO.TestSend;
       int lists=0,reads=0,sends=0;
       string sentId=null,sentText=null;
-      CodexThreadItem Thread(string title,string dir)=>new CodexThreadItem{
+      LinkedThreadItem Thread(string title,string dir)=>new LinkedThreadItem{
         Id=Guid.NewGuid().ToString("D"),Title=title,Folder=dir,Updated=DateTimeOffset.UtcNow.ToUnixTimeSeconds()};
       var first=Thread("每日奖励与积分核对","client");
       var second=Thread(first.Title,"server");
-      var page=new CodexThreadPage{Items=new[]{first,Thread("活动页的弹窗样式","client"),Thread("动画资源整理","art")},Next="older"};
+      var page=new LinkedThreadPage{Items=new[]{first,Thread("活动页的弹窗样式","client"),Thread("动画资源整理","art")},Next="older"};
       CodexLinkIO.TestList=(cursor,ct)=>{
         lists++;
-        return Task.FromResult(cursor==null?page:new CodexThreadPage{Items=new[]{first,second}});
+        return Task.FromResult(cursor==null?page:new LinkedThreadPage{Items=new[]{first,second}});
       };
       CodexLinkIO.TestRead=(id,ct)=>{reads++;return Task.FromResult("unexpected");};
       CodexLinkIO.TestSend=(id,body,ct)=>{sends++;sentId=id;sentText=body;return Task.CompletedTask;};
@@ -95,7 +95,7 @@ namespace EeveeIme {
           Assert(sentId==second.Id&&sentText==edited&&sends==1&&reads==0,"Codex links: send only the exact edited preview once");
           Press("PauseCodexLink",1);Press("RemoveCodexLink",1);
           Assert(book.CodexBindings().Single().Id==bound.Id,"Codex links: remove one binding only");
-          var waiting=new TaskCompletionSource<CodexThreadPage>();
+          var waiting=new TaskCompletionSource<LinkedThreadPage>();
           CancellationToken token=default;
           CodexLinkIO.TestList=(cursor,ct)=>{token=ct;return waiting.Task;};
           Go("AddCodexLink");Go("CancelCodexLink");

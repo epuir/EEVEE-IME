@@ -206,6 +206,9 @@ namespace EeveeIme {
       }))
       using(var client=new TaskHostClient())
       using(var page=new TerminalDesk(client)){
+        var legacy=await client.StartDesktopAsync(
+          EffectRecord.Program("Windows PowerShell","Write-Output 1","Legacy"),CancellationToken.None);
+        Assert(legacy.Error!=null&&!legacy.Running&&actions==0,"Desktop: a legacy host receives no launch or script");
         page.Availability=message=>{
           if(!updated)pending.TrySetResult(message);else connected.TrySetResult(message==null&&page.Ready);
         };
@@ -216,6 +219,59 @@ namespace EeveeIme {
         Assert(await Task.WhenAny(connected.Task,Task.Delay(6500))==connected.Task&&connected.Task.Result&&actions==0,
           "Desk: the visible page connects automatically when the service updates");
       }
+    }
+    static async Task CheckDesktopRuns(TaskHostClient client){
+      var ct=CancellationToken.None;
+      EffectRecord Script(string command)=>EffectRecord.Program("Windows PowerShell",command,"Desktop");
+      // Hold the test dispatcher's timer back until the shell has really
+      // exited. This exercises Stop arriving before the first CheckJobs tick.
+      using(var local=new EffectHub(preview:true)){
+        var localRun=await local.StartDesktopAsync(Script("Write-Output 'done'; exit 0"),ct);
+        var state=local.Snapshot().Single();
+        using(var shell=Process.GetProcessById(local.JobPid(state.Id)))
+          Assert(shell.WaitForExit(8000),"Desktop: fixture exits before the timer can run");
+        var ended=await local.ReadDesktopAsync(localRun.Id,true,ct);
+        for(int i=0;i<80&&ended.Running;i++){
+          await Task.Delay(25);
+          ended=await local.ReadDesktopAsync(localRun.Id,false,ct);
+        }
+        Assert(!ended.Running&&!ended.Stopped&&ended.ExitCode==0&&ended.Output.Trim()=="done",
+          "Desktop: Stop before the first timer tick preserves natural completion and buffered output");
+      }
+      var bad=await client.StartDesktopAsync(Script("Write-Output ("),ct);
+      Assert(bad.Error!=null&&!bad.Running&&(await ReadTaskDesk()).Live.Length==0,
+        "Desktop: syntax failures never launch");
+      var failing=Script("Write-Output ('hello'+'123'); [Console]::Error.WriteLine('err'+'456'); exit 17");
+      var run=await client.StartDesktopAsync(failing,ct);
+      Assert(run.Error==null&&run.Running&&run.Id!=failing.Id,"Desktop: confirmed launch returns a distinct private receipt");
+      for(int i=0;i<100&&run.Running;i++){
+        await Task.Delay(90);
+        run=await client.ReadDesktopAsync(run.Id,false,ct);
+      }
+      Assert(run.Error==null&&!run.Running&&!run.Stopped&&run.ExitCode==17&&
+        run.Output.Contains("hello123")&&run.Stderr.Contains("err456"),
+        "Desktop: separate stdout, stderr and exit code survive the authenticated host");
+      var finished=await client.ReadDesktopAsync(run.Id,true,ct);
+      Assert(finished.ExitCode==17&&!finished.Stopped&&finished.Stderr==run.Stderr,
+        "Desktop: late stop preserves a completed result");
+      var sleeper=Script("Start-Sleep -Seconds 30");
+      var one=await client.StartDesktopAsync(sleeper,ct);
+      var two=await client.StartDesktopAsync(sleeper,ct);
+      var desk=await ReadTaskDesk();
+      var wire=HostRequest.Json().Serialize(desk);
+      Assert(one.Running&&two.Running&&one.Id!=two.Id&&!wire.Contains(one.Id)&&!wire.Contains(two.Id)&&
+        !wire.Contains("hello123")&&!wire.Contains("err456"),"Desktop: no output or receipts on the task list");
+      var taskId=desk.Live.First(t=>t.Row.Record.Id==sleeper.Id).State.Id;
+      Assert((await client.ReadDesktopAsync(taskId,true,ct)).Error!=null&&
+        (await client.ReadDesktopAsync(sleeper.Id,true,ct)).Error!=null&&
+        (await client.ReadDesktopAsync(one.Id,false,ct)).Running&&(await client.ReadDesktopAsync(two.Id,false,ct)).Running,
+        "Desktop: task and script identifiers cannot read or stop a process");
+      Assert((await client.ReadDesktopAsync(one.Id,true,ct)).Stopped&&(await client.ReadDesktopAsync(two.Id,false,ct)).Running,
+        "Desktop: stop targets one invocation, not a replay of the same script");
+      desk=await ReadTaskDesk();
+      var stop=await DeskRequest(new DeskAction{Op="stop",Epoch=desk.Epoch,Id=desk.Live.Single(t=>t.Row.Record.Id==sleeper.Id).State.Id});
+      Assert(stop.Error==null&&(await client.ReadDesktopAsync(two.Id,false,ct)).Stopped,
+        "Desktop: task center cancellation reaches the original desktop window");
     }
     static async Task TestTaskRestart(){
       await TaskHostPipe.CheckTransport();
@@ -278,6 +334,7 @@ namespace EeveeIme {
           Assert(client.Apply(next)==null&&client.Apply(next)!=null&&client.Snapshot().Single().Wind==1,
             "Host preserves IDs and rejects a stale edit after reconnect");
           await CheckTaskDesk(next);
+          if(Environment.GetEnvironmentVariable("EEVEE_HOST_UPGRADE")!="1")await CheckDesktopRuns(client);
         }
       }finally{
         if(TaskHost.Present(TaskHost.MutexName))await ProbeHost("cleanup");

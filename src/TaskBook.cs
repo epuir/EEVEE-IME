@@ -41,7 +41,7 @@ namespace EeveeIme {
     internal async Task<string> Reference(string query,string raw,Language engine,bool writing,CancellationToken token){
       if(Files==null||!Current())return "";
       var excerpts=await Files.Read(writing?query:PanelApp.Tail(query,200),Title+" "+(writing?Summary:Brief),raw,engine,writing,token).ConfigureAwait(false);
-      if(!Current())throw new InvalidOperationException(CodexText.Changed);
+      if(!Current())throw new InvalidOperationException(ModelFailure.Changed);
       return excerpts;
     }
     internal string Match(Language engine,string raw,bool full,string pins){
@@ -182,18 +182,7 @@ namespace EeveeIme {
       }catch{unreadable=true;problem="无法读取任务记忆，已停止使用。原文件保留。";}
     }
     static bool ValidApp(string app)=>app==AppScope.Panel||app!=null&&app==AppScope.FromFile(app);
-    static void ReplaceTaskFile(string temp,string destination){
-      // A reader may briefly hold the previous encrypted index open. Only
-      // retry errors that leave both files at their original names.
-      for(int attempt=0;;attempt++){
-        try{File.Replace(temp,destination,null);return;}
-        catch(IOException error)when(attempt<3){
-          int code=error.HResult&0xffff;
-          if(code!=32&&code!=33&&code!=1175)throw;
-          Thread.Sleep(5<<attempt);
-        }
-      }
-    }
+    static void ReplaceTaskFile(string temp,string destination)=>SettingsFiles.Retry(()=>File.Replace(temp,destination,null));
     bool Save(State next,bool preserveState=false){
       if(unreadable||closed)return false;
       var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";

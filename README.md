@@ -17,7 +17,7 @@
 
 <!-- android-version-code: 32 -->
 <p align="center">
-  <a href="docs/guide.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
+  <a href="docs/guide.md">使用手册</a> · <a href="CHANGELOG.md">Windows 更新日志</a> · <a href="LICENSE.md">授权协议</a>
 </p>
 
 <p align="center">
@@ -45,7 +45,7 @@
 
 1. **安装 Windows 版。** 在 Windows 10 / 11 x64 上运行[安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe)，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。
 2. **试试本地拼音。** 按 <kbd>Win</kbd> + <kbd>空格</kbd> 切到 EEVEE，输入 `woxiangquly`，按空格选「我想去旅游」。全拼、简拼可以混着打，无需登录。
-3. **试试 AI 指令。** 登录 Windows 版 Codex，或在「AI 能力」配置 DeepSeek、OpenAI API 或兼容服务。输入 `<给周末徒步群起个名字>`，选中喜欢的名字填回原处。想连续选几个，先点「固定」。
+3. **试试 AI 指令。** 在「AI 能力」选择服务和模型，点「保存并启用」。输入 `<给周末徒步群起个名字>`，选中喜欢的名字填回原处。想连续选几个，先点「固定」。
 
 <p align="center">
   <a href="docs/mixed.png"><img src="docs/mixed.png" width="48%" alt="全拼和简拼混打，woxiangquly 的首选是我想去旅游"></a>
@@ -53,7 +53,7 @@
 </p>
 
 > [!IMPORTANT]
-> 新用户默认开启 Codex 停顿补全和指令附图，输入、相关前文或当前窗口截图可能发送到 OpenAI，并消耗账号额度。可在「AI 能力 → 系统补全与指令」分别关闭。终端文本读取需单独设为「不读取」。[查看发送范围](docs/guide.md#指令截图)
+> Windows 2.99.22 新用户的停顿补全和自动截图默认关闭，升级保留原设置。2.99.10 新用户默认开启这两项。启用后，输入、相关前文或当前窗口截图可能发送给所选服务并消耗额度。使用前请在「AI 能力」中核对[模型与授权](docs/windows-models.md)。
 
 ## 换个输入框试试
 
@@ -166,16 +166,19 @@
 | `Ctrl + ,` | 候选框显示时打开「AI 能力」 |
 | `Ctrl + G` | 手动补全 |
 | `Ctrl + Alt + J` | 打开独立输入面板 |
+| `Ctrl + Alt + K` | 打开桌面 AI 指令（2.99.22） |
 | `Ctrl + Alt + M` | 打开工作空间 |
 | `Ctrl + Alt + T` | 打开终端任务中心 |
 
-本地拼音快选随安装包提供。在「AI 能力」选择 Codex、DeepSeek、OpenAI API 或兼容服务，点「保存并启用」。手动补全、停顿补全、指令草稿补全和纯文字 `<指令>` 都使用你保存的模型。使用 API 时，系统停顿补全需单独开启，可能产生费用。「Codex 联通」和 Codex 推理档位仅在选择 Codex 时可用。
+本地拼音快选随安装包提供。Windows 2.99.22 的[模型管理器](docs/windows-models.md)支持 Codex、DeepSeek、AIOA、OpenAI API 和兼容服务。主模型负责补全和回答，识图、复核及团队开发可分别指定模型。多模型协作可能产生多次费用。
 
 [系统输入法快捷键](docs/guide.md#系统输入法快捷键) · [模型与数据](docs/guide.md#模型与数据) · [伊布记忆](docs/memory.png)
 
 </details>
 
 ## 版本记录
+
+**Windows 2.99.22**　新增桌面 AI 指令和模型管理器，支持 AIOA 及跨模型识图、回答和复核。改进图片授权、模型切换与连接恢复。[查看完整更新日志和实测结果](CHANGELOG.md)
 
 [Windows 2.99.10 更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10)
 

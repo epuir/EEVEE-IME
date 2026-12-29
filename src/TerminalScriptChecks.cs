@@ -56,7 +56,7 @@ namespace EeveeIme {
             Assert(input.EndsWith(answer,StringComparison.Ordinal)&&image==null,"Terminal scripts: only original text on conversion");
             return Task.FromResult(marked);
           }
-          return Task.FromResult(answer);
+          return Task.FromResult(TerminalReply(role,answer));
         };
         var cmd=new Native.Target{App="cmd.exe",Field=FieldKind.Text};
         Assert(answer.Length==8191&&(await Probe()).EndsWith("\t"+answer,StringComparison.Ordinal)&&

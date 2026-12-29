@@ -97,9 +97,9 @@ namespace EeveeIme {
       return new Draft{Code=code,Error=error};
     }
     async Task<Draft> FixBlenderDraft(string python,ModelProfile writer,int level,Draft source,string feedback,
-        Func<bool> valid,CancellationToken ct,byte[] jpeg=null,AttachedPicture[] pictures=null){
+        Func<bool> valid,CancellationToken ct,byte[] jpeg=null,AttachedPicture[] pictures=null,Thinking? thinking=null){
       ct.ThrowIfCancellationRequested();
-      if(!valid())throw new InvalidOperationException(CodexText.Changed);
+      if(!valid())throw new InvalidOperationException(ModelFailure.Changed);
       string role="结合用户反馈、报错位置与原始目标，给出修复后的整个 Python 源文件，不要只给差异或步骤。"+
         BlenderCommand.Script+BlenderCommand.Version(python);
       string input="用户反馈\n"+feedback+"\n本地校验\n"+(source.Error??"语法通过，请检查运行时问题")+
@@ -113,28 +113,31 @@ namespace EeveeIme {
       bool cut=false;
       try{
         raw=await service.Chat(writer,role,input,8192,ct,jpeg,canSend:valid,documents:material,
-          longCommand:true,codexEffort:level,pictures:pictures).ConfigureAwait(false);
-      }catch(Exception ex)when(!string.IsNullOrWhiteSpace(CodexText.Unfinished(ex))){
-        raw=CodexText.Unfinished(ex);cut=true;
+          longCommand:true,effort:thinking,reasoningLevel:level,pictures:pictures,
+          automaticScreenshot:jpeg!=null,visionPrompt:feedback).ConfigureAwait(false);
+      }catch(Exception ex)when(!string.IsNullOrWhiteSpace(ModelFailure.Unfinished(ex))){
+        raw=ModelFailure.Unfinished(ex);cut=true;
       }
-      if(!valid())throw new InvalidOperationException(CodexText.Changed);
+      if(!valid())throw new InvalidOperationException(ModelFailure.Changed);
       return await CheckBlenderDraft(python,raw,cut,ct).ConfigureAwait(false);
     }
     async Task<string> RepairBlender(WindowShot origin,ModelProfile writer,int level,string prompt,Draft previous,
-        bool capture,AttachedPicture[] pictures,CancellationToken ct){
-      bool Valid()=>!closing&&writer==profile&&writer.ContextEnabled&&origin.OriginAlive()&&(!capture||ShotEnabled(writer));
-      if(!Valid()||!origin.Current())return "!\t"+CodexText.Changed;
+        bool capture,AttachedPicture[] pictures,CancellationToken ct,Thinking? thinking=null){
+      byte[] jpeg=null;
+      bool Valid()=>!closing&&writer==profile&&writer.ContextEnabled&&origin.OriginAlive()&&(jpeg==null||ShotEnabled(writer));
+      if(!Valid()||!origin.Current())return "!\t"+ModelFailure.Changed;
       var python=BlenderPython.Find(origin.EditorTarget.Process);
-      var jpeg=capture?await origin.Capture(ct).ConfigureAwait(false):null;
-      if(capture&&(jpeg==null||!origin.Current()))return "!\t无法取得原窗口截图，请粘贴报错后重试";
-      var draft=await FixBlenderDraft(python,writer,level,previous,prompt,Valid,ct,jpeg,pictures).ConfigureAwait(false);
-      return await ShowBlender(origin,python,writer,level,prompt,null,false,Valid,ct,previous,draft).ConfigureAwait(false);
+      if(capture&&ShotEnabled(writer))jpeg=await origin.Capture(ct).ConfigureAwait(false);
+      if(!ShotEnabled(writer))jpeg=null;
+      if(capture&&!origin.Current())return "!\t原 Blender 窗口已变化，未发送";
+      var draft=await FixBlenderDraft(python,writer,level,previous,prompt,Valid,ct,jpeg,pictures,thinking).ConfigureAwait(false);
+      return await ShowBlender(origin,python,writer,level,prompt,null,false,Valid,ct,previous,draft,thinking).ConfigureAwait(false);
     }
     async Task<string> ShowBlender(WindowShot origin,string python,ModelProfile writer,int level,string request,
-      string answer,bool cut,Func<bool> allowed,CancellationToken ct,Draft initial=null,Draft prepared=null){
+      string answer,bool cut,Func<bool> allowed,CancellationToken ct,Draft initial=null,Draft prepared=null,Thinking? thinking=null){
       bool Valid()=>!closing&&profile==writer&&writer.ContextEnabled&&origin.OriginAlive();
       bool Current()=>Valid()&&(allowed==null||allowed());
-      if(!Current())return "!\t"+CodexText.Changed;
+      if(!Current())return "!\t"+ModelFailure.Changed;
       var draft=prepared??await CheckBlenderDraft(python,answer,cut,ct).ConfigureAwait(false);
       if(draft.Error!=null&&python!=null&&draft.Code.Length<=Writing.Limit&&
           !draft.Error.StartsWith("Blender Python",StringComparison.Ordinal)&&Current()){
@@ -142,16 +145,16 @@ namespace EeveeIme {
         using(var retry=CancellationTokenSource.CreateLinkedTokenSource(ct)){
           retry.CancelAfter(65000);
           try{
-            var fixedDraft=await FixBlenderDraft(python,writer,level,draft,request,Current,retry.Token).ConfigureAwait(false);
+            var fixedDraft=await FixBlenderDraft(python,writer,level,draft,request,Current,retry.Token,thinking:thinking).ConfigureAwait(false);
             if(fixedDraft.Error==null){initial=initial??draft;draft=fixedDraft;}
           }catch(Exception)when(!ct.IsCancellationRequested&&Current()){}
         }
       }
       ct.ThrowIfCancellationRequested();
-      Func<Draft,string,CancellationToken,Task<Draft>> fix=(original,error,token)=>FixBlenderDraft(python,writer,level,original,error,Valid,token);
+      Func<Draft,string,CancellationToken,Task<Draft>> fix=(original,error,token)=>FixBlenderDraft(python,writer,level,original,error,Valid,token,thinking:thinking);
       return await Window.Dispatcher.InvokeAsync(()=>{
         ct.ThrowIfCancellationRequested();
-        if(!Current())return "!\t"+CodexText.Changed;
+        if(!Current())return "!\t"+ModelFailure.Changed;
         void Remember(Draft value)=>RememberBlender(origin,writer,value);
 #if CHECK
         if(TestBlenderResult!=null){TestBlenderResult(draft,fix);Remember(draft);return BlenderCommand.Previewed;}

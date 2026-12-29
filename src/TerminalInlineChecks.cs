@@ -28,7 +28,7 @@ namespace EeveeIme {
               "Terminal inline: single-line rewrite has no image or request history");
             return Task.FromResult(rewrite);
           }
-          return Task.FromResult(first);
+          return Task.FromResult(TerminalReply(rules,first));
         };
         var wire=await Probe();
         Assert(body.Length==23688&&wire.StartsWith("+@\t")&&wire.Contains("仅 PowerShell")&&

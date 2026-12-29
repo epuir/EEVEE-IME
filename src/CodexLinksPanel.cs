@@ -9,7 +9,7 @@ using System.Windows.Controls;
 namespace EeveeIme {
   internal partial class PanelApp {
     sealed class LinkThreadRow {
-      public CodexThreadItem Item;
+      public LinkedThreadItem Item;
       public string FullId=>Item.Id;
       public string ShortId=>ShortThreadId(FullId);
       public string Title=>Item.Title;
@@ -17,18 +17,25 @@ namespace EeveeIme {
       public string When=>Item.Updated>0&&Item.Updated<253402214400?
         DateTimeOffset.FromUnixTimeSeconds(Item.Updated).ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"";
     }
-    static string ShortThreadId(string id)=>"ID  ·  "+id.Substring(id.Length-8);
+    static string ShortThreadId(string id)=>"ID  ·  "+id.Substring(Math.Max(0,id.Length-8));
     static string ThreadFolder(string folder)=>string.IsNullOrWhiteSpace(folder)?"未指定文件夹":folder;
     readonly List<LinkThreadRow> linkThreads=new List<LinkThreadRow>();
     CancellationTokenSource linkRequest;
     CodexBinding sendLink;
     string linkCursor;
-    bool LinksActive=>!closing&&currentPage=="CodexLinksPage"&&profile.Codex()&&Get<Grid>("CodexLinksPage").IsVisible;
+    bool LinksActive=>!closing&&currentPage=="CodexLinksPage"&&ConversationLinks.For(profile)!=null&&Get<Grid>("CodexLinksPage").IsVisible;
     ComboBox LinkTask=>Get<ComboBox>("CodexLinkTask");
     ListBox ThreadList=>Get<ListBox>("CodexThreadList");
     TextBox LinkBody=>Get<TextBox>("CodexSendBody");
     void InitCodexLinks(){
-      On("OpenCodexLinks",()=>{if(profile.Codex()&&currentPage=="SettingsPage")Page("CodexLinksPage");});
+      On("OpenCodexLinks",()=>{
+        if(ConversationLinks.For(profile)==null||currentPage!="SettingsPage")return;
+        if(!EditingCurrent()){
+          Label("CodexLinksHint").Text="模型或连接已更改，请先保存再关联对话。";
+          return;
+        }
+        Page("CodexLinksPage");
+      });
       On("CodexLinksBack",Settings);
       On("CodexGoTasks",OpenTasks);
       On("AddCodexLink",StartLinkPicker);
@@ -82,6 +89,9 @@ namespace EeveeIme {
     void ShowLinkCards(string notice=""){
       if(!LinksActive)return;
       ResetLinks();LinkView("CodexLinksHome");
+      Label("LinkedSource").Text=profile.Name()+"  →  EEVEE";
+      Label("LinkedDestination").Text="EEVEE  →  "+profile.Name();
+      Label("LinkedPrivacy").Text="开启任务记忆后，仅在获准的软件中为当前任务提交 AI 指令时，才会向 "+profile.Name()+" 发送对话标题和按需读取的近期文字。项目任务还需允许该软件查询项目。";
       var tasks=taskBook.CodexTargets();
       var links=taskBook.CodexBindings();
       B("AddCodexLink").IsEnabled=tasks.Length>0;
@@ -151,15 +161,15 @@ namespace EeveeIme {
       Label("CodexThreadCount").Text="正在加载…";
       bool Current()=>request==linkRequest&&profileAtStart==profile&&LinksActive;
       try{
-        var page=await CodexLinkIO.List(linkCursor,request.Token);
+        var page=await CodexLinkIO.List(profileAtStart,linkCursor,request.Token);
         if(!Current())return;
         var known=new HashSet<string>(linkThreads.Select(t=>t.FullId));
-        foreach(var item in page.Items)if(known.Add(item.Id))linkThreads.Add(new LinkThreadRow{Item=item});
+        foreach(var item in page.Items)if(ConversationLinks.ValidId(item?.Id)&&ConversationLinks.Require(profileAtStart).ValidThread(item.Id)&&!string.IsNullOrWhiteSpace(item.Title)&&known.Add(item.Id))linkThreads.Add(new LinkThreadRow{Item=item});
         linkCursor=page.Next;
         more.IsEnabled=!string.IsNullOrEmpty(linkCursor);more.Content=more.IsEnabled?"加载更多":"已全部加载";
       }catch(Exception){
         if(!Current())return;
-        LinkStatus("无法加载对话，请确认已安装并登录本机 Codex 后重试。");
+        LinkStatus("无法加载对话，请核对 "+profileAtStart.Name()+" 登录与对话权限后重试。");
         more.IsEnabled=true;more.Content="重试";
       }finally{
         if(request==linkRequest){
@@ -196,7 +206,7 @@ namespace EeveeIme {
         await taskBook.SendCodex(sendLink,LinkBody.Text,Current,ct);
         if(Current()){linkRequest=null;ShowLinkCards("已添加到指定对话的隐藏上下文。必要时请重新打开该对话。");}
       }catch(Exception ex){
-        if(Current())LinkStatus(ex is InvalidOperationException?ex.Message:"未能确认发送结果，请先在 Codex 检查该对话。");
+        if(Current())LinkStatus(ex is InvalidOperationException?ex.Message:"未能确认发送结果，请先在 "+selected.Name()+" 检查该对话。");
       }finally{
         if(linkRequest==request){linkRequest=null;RefreshLinkSend();}
         request.Dispose();

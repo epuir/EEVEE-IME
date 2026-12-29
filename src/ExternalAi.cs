@@ -62,6 +62,17 @@ namespace EeveeIme {
         }catch(InvalidOperationException){return false;}
       }
       bool Allowed()=>Authorized()&&(!query.Contact||ShotEnabled(writer)&&(shot==null||shot.OriginAlive()));
+      // A local authorization identifies a saved connection. A desktop login
+      // can change without reloading those settings. Verify before any external
+      // read and again before revealing results, including local-only fallbacks.
+      async Task<bool> Verified(){
+        if(!Allowed())return false;
+        try{await writer.Adapter.CheckHandoff(writer,ct).ConfigureAwait(false);}
+        catch(Exception){ct.ThrowIfCancellationRequested();return false;}
+        ct.ThrowIfCancellationRequested();
+        return Allowed();
+      }
+      const string verifyFailed="!\t无法核对当前账号或授权，未展示查询结果。请检查登录和外部连接设置。";
       if(query.Contact){
         if(!ExternalContact.ChatApp(appName))return Show("这里无法确定「他」指谁。"+specify);
         if(!ShotEnabled(writer))return Show("识别单聊对象需要在「AI 能力」开启当前模型的指令截图。也可以直接写姓名查询。");
@@ -92,6 +103,7 @@ namespace EeveeIme {
       }
       ExternalReport report;
       if(!Allowed())return changed;
+      if(!await Verified().ConfigureAwait(false))return verifyFailed;
       using(var client=
 #if CHECK
         TestExternalClient?.Invoke()??
@@ -102,6 +114,7 @@ namespace EeveeIme {
       }
       ct.ThrowIfCancellationRequested();
       if(!Allowed())return changed;
+      if(!await Verified().ConfigureAwait(false))return verifyFailed;
       if(!report.HasItems)return Show(report.Local);
       // A server could reflect its own credential or address inside a title.
       if(report.Json.Contains(source.Secret)||report.Json.Contains(source.Endpoint))
@@ -111,11 +124,11 @@ namespace EeveeIme {
       // contains the person's name and is never needed by the summarizer.
       string summary=null;
       try{
-        var summarizer=query.Contact&&writer.Provider==1?writer.DeepSeekVisionStage(false):writer;
-        summary=(await service.Chat(summarizer,ReportRules,report.Json,512,ct,canSend:Allowed).ConfigureAwait(false))?.Trim();
+        summary=(await service.Chat(writer,ReportRules,report.Json,512,ct,canSend:Allowed).ConfigureAwait(false))?.Trim();
       }catch(Exception){ct.ThrowIfCancellationRequested();}
       ct.ThrowIfCancellationRequested();
       if(!Allowed())return changed;
+      if(!await Verified().ConfigureAwait(false))return verifyFailed;
       chat.Peer=peer;
       if(string.IsNullOrEmpty(summary)||summary.Length>512||summary.Contains("[[EEVEE_"))
         return Show(report.Local,"外部连接 · 未生成 AI 摘要，显示查询结果");

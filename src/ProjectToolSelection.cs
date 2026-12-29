@@ -68,7 +68,7 @@ namespace EeveeIme {
       }
       internal void ResumeProject(TaskHint previous){
         var match=choices.SingleOrDefault(p=>p.Id==previous.Id);
-        if(match==null||!previous.Current()||!Available)throw new InvalidOperationException(CodexText.Changed);
+        if(match==null||!previous.Current()||!Available)throw new InvalidOperationException(ModelFailure.Changed);
         match.ProjectPreferred=true;
         ActivateProject(match);
       }
@@ -113,7 +113,7 @@ namespace EeveeIme {
             MaterialDeclined=true;
             throw new BadInput("未获子任务读取授权，请停止查询。");
           }
-          if(opened.Id!=selected.Id||!opened.Current())throw new InvalidOperationException(CodexText.Changed);
+          if(opened.Id!=selected.Id||!opened.Current())throw new InvalidOperationException(ModelFailure.Changed);
           choices[index]=selected=opened;
         }
         if(mode=="compare")IncludeSelectedWork=false;

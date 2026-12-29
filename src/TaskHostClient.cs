@@ -83,6 +83,36 @@ namespace EeveeIme {
     }
     internal Task<HostReply> DeskAsync(DeskAction action,CancellationToken ct,bool start=false)=>
       Send(Prepare(new HostRequest{Op=action==null?"status":"desk",Desk=action}),ct,start);
+    internal Task<DesktopRunStatus> StartDesktopAsync(EffectRecord record,CancellationToken ct)=>
+      DesktopAsync(new HostRequest{Op="desktop-launch",Programs=new[]{record?.Copy()}},ct);
+    internal Task<DesktopRunStatus> ReadDesktopAsync(string id,bool stop,CancellationToken ct)=>
+      DesktopAsync(new HostRequest{Op=stop?"desktop-stop":"desktop-read",DesktopId=id},ct);
+    async Task<DesktopRunStatus> DesktopAsync(HostRequest request,CancellationToken ct){
+      using(var scope=CancellationTokenSource.CreateLinkedTokenSource(stop.Token,ct)){
+        var token=scope.Token;
+        token.ThrowIfCancellationRequested();
+        try{
+          if(request.Op=="desktop-launch"){
+            // Never send a script to a legacy host. Only a read-only probe
+            // may start a host. Never replay a launch or stop on timeout.
+            var probe=await Send(Prepare(new HostRequest{Op="status"}),token);
+            if(!probe.SupportsDesktop)
+              return DesktopRunStatus.Failed("旧版任务后台仍在运行。请等原任务结束、后台更新后再试。");
+          }
+          var index=++sequence;
+          var reply=await Send(Prepare(request),token,false);
+          Observe(reply,index);
+          if(reply.Error!=null)return DesktopRunStatus.Failed(reply.Error);
+          var result=reply.Desktop;
+          if(result==null||result.Error==null&&(!Guid.TryParseExact(result.Id,"N",out _)||
+             request.Op!="desktop-launch"&&request.DesktopId!=result.Id))return DesktopRunStatus.Failed(Unavailable);
+          return result;
+        }catch(Exception){
+          token.ThrowIfCancellationRequested();
+          return DesktopRunStatus.Failed(Unavailable);
+        }
+      }
+    }
     internal void RestoreTerminalLogin(bool elevated){
       if(elevated){Error?.Invoke("管理员模式下已跳过开机自启任务。");return;}
       NotifyHost("login");

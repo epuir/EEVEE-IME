@@ -37,9 +37,9 @@ namespace EeveeIme {
       if(header==null||!current())return null;
       // DeepSeek's text model must never receive pixels. The selected
       // provider remains the revocation boundary throughout both requests.
-      var vision=writer.Provider==1?writer.DeepSeekVisionStage(true):writer;
+      var vision=ModelService.PrivateReader(writer);
       string result=await service.Chat(vision,Rules,"识别当前主会话的单聊对象。",96,ct,
-        preview:header,canSend:current,visionStage:true).ConfigureAwait(false);
+        preview:header,canSend:current,confirmedVision:true).ConfigureAwait(false);
       ct.ThrowIfCancellationRequested();
       if(!current()||string.IsNullOrEmpty(result)||result.Length>64)return null;
       result=result.Trim();

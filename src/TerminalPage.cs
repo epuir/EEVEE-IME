@@ -34,7 +34,7 @@ namespace EeveeIme {
           bool Current()=>!closing&&profile==writer&&writer.Configured;
           using(var model=new ModelService()){
             var result=await model.Chat(writer,role,input,64,ct,canSend:Current);
-            if(!Current())throw new InvalidOperationException(CodexText.Changed);
+            if(!Current())throw new InvalidOperationException(ModelFailure.Changed);
             return result;
           }
         });
@@ -46,7 +46,7 @@ namespace EeveeIme {
         var writer=profile;
         int limit=commandLimit;
         bool Current()=>!closing&&writer==profile&&writer.Configured&&limit==CommandLimit;
-        return Current()?new RevisionClient(new ModelService(),writer,Current,limit,CodexEffort.Default):null;
+        return Current()?new RevisionClient(new ModelService(),writer,Current,limit,ReasoningPolicy.DefaultLevel(writer,0)):null;
 #endif
       }
       string Save(EffectRecord item,string originalId){

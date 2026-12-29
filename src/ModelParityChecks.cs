@@ -14,6 +14,7 @@ namespace EeveeIme {
   }
   internal static partial class Checks {
     static async Task CheckModelParity(){
+      await CheckEffortCatalog();
       const string link="https://example.org/recipes",rss="<rss><channel><item><title>新鲜食材</title><link>"+link+
         "</link><description>公开菜谱摘要</description></item><item><title>更多晚餐</title><link>https://example.org/dinner</link></item></channel></rss>";
       const string request="[[EEVEE_TOOL]]";
@@ -31,9 +32,29 @@ namespace EeveeIme {
         catch(InvalidOperationException){truncated=true;}
       }
       Assert(truncated,"A partial stream cannot become a final command");
-      foreach(var id in new[]{0,1,2}){
+      foreach(int id in ModelProfile.Providers){
+        var selected=ModelProfile.Preset(id);
+        if(!selected.Codex())selected.Secret="offline-binding-test";
+        if(id==1)selected.Model="deepseek-v4-pro";
+        if(id==2)selected.Model="mock";
+        string prefix=Writing.SessionEnvelope+selected.Session+"\t";
+        string original=prefix+"iA4+\t正文",requestCopy=original,repeated=prefix+original;
+        Assert(Writing.UnwrapProvider(ref requestCopy,selected,out var interactive,out var session)&&interactive&&session&&
+          requestCopy=="iA4+\t正文"&&!Writing.UnwrapProvider(ref repeated,selected,out _),
+          "Universal session and screenshot envelope "+selected.Name());
+        var other=ModelProfile.Preset(id);other.Model=selected.Model;other.Secret=selected.Secret;
+        Assert(!Writing.UnwrapProvider(ref original,other,out _),"Changed profile with identical label rejected "+selected.Name());
+        string manual="i~T0\ti3\t正文",badScale="i~T4\ti3\t正文",unbound=manual;
+        bool text=selected.Has(ModelFeatures.TextThinking)&&!selected.SupportsEffortPicker;
+        Assert(!Writing.UnwrapThinking(ref badScale,selected,true,out _)&&!Writing.UnwrapThinking(ref unbound,selected,false,out _)&&
+          Writing.UnwrapThinking(ref manual,selected,true,out var choice)==text&&
+          (!text||choice==Thinking.Off&&manual=="i3\t正文"&&selected.CommandThinking==Thinking.Max),
+          "Text-thinking zero is explicit and does not change the profile "+selected.Name());
+      }
+      foreach(var id in ModelProfile.Providers.Where(id=>id!=ModelProfile.CodexId)){
         var p=ModelProfile.Preset(id);
         p.Secret="parity-fake-key";
+        if(p.Aioa)p.AioaModelId="parity-selected";
         if(id==1)p.Model="deepseek-v4-pro";
         if(id==2){p.Model="my-model";p.Base="https://test.example.org/v1";}
         string name=p.Name(),tag="i~A\t"+name+"\t"+p.Session+"\t";
@@ -63,10 +84,15 @@ namespace EeveeIme {
             endpoint.forced=CommandChoice.Tag+"\n6F4E37\n8B5A2B\n5C4033";
             var reply=await panel.TestCard(card,"三个咖啡色值");
             Assert(CommandChoice.IsPacket(reply)&&card.Options?.Length==3&&card.Options[1].Value=="8B5A2B"&&
-              reply.Split('\t')[1].Length==32&&endpoint.calls==1&&endpoint.url==p.Endpoint()&&endpoint.body.Contains(p.Model)&&
+              reply.Split('\t')[1].Length==32&&endpoint.calls==1&&endpoint.url==p.Endpoint()&&endpoint.body.Contains(p.DisplayModel)&&
               !endpoint.body.Contains("CocosCreator.exe"),"Interactive options and local turn ID "+name+" "+reply.Substring(0,Math.Min(60,reply.Length)));
             if(id==1){
               Assert(endpoint.body.Contains("reasoning_effort")&&endpoint.body.Contains("enabled"),"Pro command effort applies to the selected Pro model");
+              var once=Card();
+              once.TextThinkingChoice=Thinking.Off;
+              await panel.TestCard(once,"三个米色值");
+              Assert(endpoint.body.Contains("disabled")&&!endpoint.body.Contains("reasoning_effort")&&p.CommandThinking==Thinking.Low,
+                "Command text-thinking override affects the dispatched request only");
               p.ProCommandThinking=0;
             }
             endpoint.forced="我建议用浅咖啡色，和白底搭配。";
@@ -100,13 +126,14 @@ namespace EeveeIme {
             Assert(page.PageSource(link)&&!page.PageSource("https://example.org/dinner")&&endpoint.body.Contains("公开菜谱摘要"),"Page evidence restricted to selected links "+name);
             start=endpoint.calls;bool sawImage=false;
             endpoint.onBody=body=>{
-              if(body.Contains("image_url"))sawImage=body.Contains(id==1?"deepseek-flash":p.Model);
+              if(body.Contains("image_url"))sawImage=body.Contains(id==1?"deepseek-flash":p.DisplayModel);
               endpoint.forced=body.Contains("image_url")&&id==1?"有一个红色圆圈。":"图中有红色。";
             };
             var image=Card();image.Force=true;
-            image.Pictures=new[]{AttachedPicture.ForSnapshot(new byte[]{255,216,255,217})};
+            image.Pictures=new[]{AttachedPicture.FromBitmap(System.Windows.Media.Imaging.BitmapSource.Create(
+              40,30,96,96,System.Windows.Media.PixelFormats.Bgr32,null,new byte[40*30*4],160))};
             var received=await panel.TestCard(image,"图上是什么颜色");
-            Assert(received==Discussion.Opened&&sawImage&&endpoint.calls==start+(id==1?2:1)&&endpoint.body.Contains(p.Model)&&
+            Assert(received==Discussion.Opened&&sawImage&&endpoint.calls==start+(id==1?2:1)&&endpoint.body.Contains(p.DisplayModel)&&
               (id!=1||!endpoint.body.Contains("image_url")&&endpoint.body.Contains("红色圆圈")),"Picture route "+name+" "+received);
             endpoint.onBody=null;
             var delivery=new TerminalSubmission{Interactive=true};
@@ -124,9 +151,24 @@ namespace EeveeIme {
             bool stopped=false;
             try{await client.Chat(p,"问答","问题",200,ct,search:PublicSearch.For("问题",true));}catch(InvalidOperationException){stopped=true;}
             Assert(stopped,"Reject unoffered tool "+name);
+            var context=panel.Get<System.Windows.Controls.CheckBox>("ImeContext");
+            bool wasEnabled=context.IsChecked==true;
+            void Context(bool enabled){
+              context.IsChecked=enabled;
+              context.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            }
+            try{
+              endpoint.forced="今晚吃点什么";
+              foreach(bool enabled in new[]{true,false}){
+                Context(enabled);start=endpoint.calls;
+                await panel.TestIme('g',"jwcdsm",before:"短前文标记",last:"上屏标记");
+                Assert(endpoint.calls==start+1&&endpoint.body.Contains("短前文标记")==enabled&&
+                  endpoint.body.Contains("上屏标记")==enabled,"Short typing context follows its own consent "+name+" "+enabled);
+              }
+            }finally{Context(wasEnabled);}
             start=endpoint.calls;endpoint.code=HttpStatusCode.Unauthorized;
             var failure=await panel.TestCard(Card(),"写一句话");
-            Assert(failure.Contains("密钥无效")&&endpoint.calls==start+1&&endpoint.url==p.Endpoint(),"Failure never changes service "+name);
+            Assert(failure.Contains(p.Aioa?"HTTP 401":"密钥无效")&&endpoint.calls==start+1&&endpoint.url==p.Endpoint(),"Failure never changes service "+name);
             stopped=false;start=endpoint.calls;panel.SwapTestProfile(ModelProfile.Preset(4));
             try{await panel.ApiFollow(next,"重复上次回答");}catch(InvalidOperationException){stopped=true;}
             Assert(stopped&&endpoint.calls==start,"Previous room cannot send after switching "+name);

@@ -6,14 +6,15 @@ using System.Windows.Threading;
 
 namespace EeveeIme {
   // The inline center is a client of this host. Disconnecting the page never
-  // ends jobs. Only the center has removal actions; plans can adjust, never close.
+  // ends jobs. The center can remove tasks and a desktop run can stop itself.
+  // Model-generated plans can adjust effects, never close them.
   internal sealed partial class EffectHub : IDisposable {
     sealed class Active : IDisposable {
       internal EffectState State;
       internal TaskParticles View;
       internal TaskPlayer Player;
       internal TerminalJob Job;
-      internal string FileName;
+      internal string FileName,DesktopRunId;
       public void Dispose(){
         Job?.Dispose();
         View?.Dispose();
@@ -156,6 +157,7 @@ namespace EeveeIme {
     }
     void Remove(Active item){
       if(!tasks.Remove(item))return;
+      FinishDesktop(item,true);
       item.Dispose();
       // A missing player must never silently turn into system-wide audio.
       foreach(var t in tasks.Where(t=>t.State.Source==item.State.Id)){
@@ -170,7 +172,7 @@ namespace EeveeIme {
       // selection refreshes must not see half a group or affect new tasks.
       var current=tasks.ToArray();
       tasks.Clear();
-      foreach(var item in current)item.Dispose();
+      foreach(var item in current){FinishDesktop(item,true);item.Dispose();}
       Refresh();
     }
     void Refresh(){
@@ -213,6 +215,7 @@ namespace EeveeIme {
       pulse.Stop();
       foreach(var t in tasks.ToArray())t.Dispose();
       tasks.Clear();
+      desktopResults.Clear();
       output?.Dispose();
     }
   }

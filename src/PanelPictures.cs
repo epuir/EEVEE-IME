@@ -20,7 +20,7 @@ namespace EeveeIme {
     StackPanel PictureList=>Get<StackPanel>("PanelPictures");
     bool VisualCommand=>!closing&&!transferring&&currentPage=="Compose"&&WritingMode&&
       target?.Embedded==null&&target?.Field!=FieldKind.Address&&target?.Field!=FieldKind.Protected;
-    bool CanAttachPictures=>VisualCommand&&profile.Configured;
+    bool CanAttachPictures=>VisualCommand&&profile.SupportsPictures;
     bool PanelWithShot=>target!=null&&VisualCommand&&ShotEnabled(profile)&&(!manualPictures||PictureShot.IsChecked==true);
 
     void InitPanelPictures(){
@@ -92,7 +92,7 @@ namespace EeveeIme {
       B("PanelAddPicture").IsEnabled=editable&&panelPictures.Count<AttachedPicture.MaxCount;
       Label("PanelPictureCount").Text=readingPictures?"读取中…":panelPictures.Count==0?"图片":
         "图片 "+panelPictures.Count+"/"+AttachedPicture.MaxCount;
-      bool allowShot=target!=null&&writingShot;
+      bool allowShot=target!=null&&ShotEnabled(profile);
       Show("PanelPictureBar",panelPictures.Count>0||manualPictures&&allowShot);
       Show("PanelPictureShot",manualPictures&&allowShot);
       Get<Border>("PanelPictureBar").IsEnabled=editable;

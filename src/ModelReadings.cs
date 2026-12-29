@@ -13,6 +13,7 @@ namespace EeveeIme {
     public const int ExtraCount=2;
     readonly List<string> original=new List<string>();
     public readonly List<string> Best=new List<string>();
+    internal bool FirstReadingMatched {get;private set;}
 
     public List<string> Extras(IEnumerable<string> regular){
       var shown=new HashSet<string>(regular.Select(Lexicon.Identity));
@@ -39,6 +40,7 @@ namespace EeveeIme {
         if(!ReverseLexicon.Accept(pins,text))continue;
         if(engine==null||grammar!=null&&Lexicon.Identity(text)==Lexicon.Identity(grammar.Text)||
            (full?engine.FitsSpelling(raw,text):engine.Fits(raw,text,pins!=null||grammar!=null))){
+          FirstReadingMatched=original.Count==1;
           Best.Add(text);
         }
       }
@@ -90,8 +92,8 @@ namespace EeveeIme {
         };
       }
       string answer=await Chat(p,sys+" 输出四种不同的读法，"+rules,user+"\n请直接写四行不同的中文候选：",
-        Math.Min(768,Math.Max(160,raw.Length*7)),ct,effort:effort,onLines:onLines,canSend:()=>current?.Invoke()!=false&&(task==null||task.Current())).ConfigureAwait(false);
-      if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        Math.Min(768,Math.Max(160,raw.Length*7)),ct,effort:effort,onLines:onLines,reasoningLevel:1,canSend:()=>current?.Invoke()!=false&&(task==null||task.Current())).ConfigureAwait(false);
+      if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
       return Read(answer);
     }
   }

@@ -79,15 +79,15 @@ namespace EeveeIme {
           Assert(refused&&turns==3,"Focus: reject orphaned or over-budget detail");
         }
         Assert(efforts.All(e=>e=="low"),"Effort: completions use Low by default");
-        var previous=CodexEffort.Default;
+        var previous=ReasoningPolicy.Default;
         try{
-          CodexEffort.Default=4;
+          ReasoningPolicy.Default=4;
           foreach(int choice in new[]{1,2,3,4})
-            await worker.Generate("测试","同一后台切换档位",null,CancellationToken.None,codexEffort:choice);
+            await worker.Generate("测试","同一后台切换档位",null,CancellationToken.None,reasoningLevel:choice);
           await worker.Generate("普通输入","拼音",null,CancellationToken.None);
           Assert(efforts.Skip(3).SequenceEqual(new[]{"low","medium","high","ultra","low"})&&processes==1,
             "Effort: exact per-turn wire levels, no Ultra leak into typing on a reused server");
-        }finally{CodexEffort.Default=previous;}
+        }finally{ReasoningPolicy.Default=previous;}
         var sample=AttachedPicture.FromBitmap(System.Windows.Media.Imaging.BitmapSource.Create(1,1,96,96,
           System.Windows.Media.PixelFormats.Bgr32,null,new byte[]{25,120,230,255},4));
         await worker.Generate("测试","附件顺序",new byte[]{1,2},CancellationToken.None,detail:new byte[]{3,4},
@@ -145,6 +145,19 @@ namespace EeveeIme {
       var r=new CodexText.Reply{model=CodexText.Model,modelProvider="openai",approvalPolicy="never",
         isolatedDynamicTools=true,thread=new CodexText.Data{id="one",ephemeral=true},sandbox=new CodexText.Data{type="readOnly"}};
       Assert(CodexText.Isolated(r),"Codex checks isolated ephemeral startup before sending content");
+      Assert(!CodexText.Isolated(r,"another-model"),"Codex never submits to a server-selected replacement model");
+      var identity=ModelProfile.Preset(ModelProfile.CodexId);
+      identity.SettingsRoot=Path.Combine(folder,"account-submodel-test");
+      var nextIdentity=identity.Copy();nextIdentity.Model="different-model";nextIdentity.Validate();
+      Assert(ModelScope.BindAccount(identity,"account-one")&&ModelScope.BindAccount(nextIdentity,"account-one")&&
+        !ModelScope.BindAccount(nextIdentity,"account-two")&&ModelScope.Workspace(identity.SettingsRoot,identity)!=ModelScope.Workspace(identity.SettingsRoot,nextIdentity),
+        "Desktop account guard persists across submodels, with separate workspaces");
+      Assert(ModelScope.BindAccount(identity,"account-one","user-a","space-one")&&
+        ModelScope.BindAccount(nextIdentity,"account-one","user-a","space-one")&&
+        !ModelScope.BindAccount(nextIdentity,"account-one","user-b","space-one")&&
+        !ModelScope.BindAccount(nextIdentity,"account-one","user-a","space-two")&&
+        !ModelScope.BindAccount(nextIdentity,"account-one","user-a",null),
+        "Desktop account guards pin available user and workspace IDs even if the email stays the same");
       r.thread.ephemeral=false;
       Assert(!CodexText.Isolated(r),"No submission to a persistent conversation");
       r.thread.ephemeral=true;r.isolatedDynamicTools=false;
@@ -164,6 +177,13 @@ namespace EeveeIme {
       Assert(panel.Get<FrameworkElement>("ApiFields").Visibility==Visibility.Collapsed&&
         panel.Get<PasswordBox>("ApiKey").Password==""&&Box("ModelId").Text==CodexText.Model,
         "Codex selection never inherits an API key");
+      Assert(panel.Get<CheckBox>("ModelContext").IsVisible&&panel.Get<CheckBox>("ModelWritingShot").IsVisible&&
+        panel.Get<CheckBox>("ImeAuto").IsChecked!=true,"Desktop account uses the common privacy controls and requires typing opt-in");
+      // First-use completion starts off. Simulate the user enabling both types of completion.
+      panel.Get<CheckBox>("ImeAuto").IsChecked=true;
+      panel.Get<CheckBox>("Automatic").IsChecked=true;
+      panel.Get<CheckBox>("Remember").IsChecked=true;
+      panel.Get<CheckBox>("ModelContext").IsChecked=true;
       Click("SaveModel");Click("ModelMenu");Snap("codex-settings");Click("SettingsBack");
       Assert(File.ReadAllText(ModelProfile.SettingsPath(folder))==old,"Codex preserves the previous encrypted settings");
       const string raw="jtwsyqcfm";
@@ -197,19 +217,19 @@ namespace EeveeIme {
       Assert(calls==5&&client.TestSearch?.Used==false&&sent=="写一句问候"&&result=="+\t清风入梦，愿君安好。","Codex writing receives just the bracketed instruction");
       var model=ModelProfile.Preset(4);
       var image=new byte[]{1,2,3};
-      foreach(var mode in new[]{VisionMode.Cancel,VisionMode.Flash,VisionMode.Codex}){
+      foreach(var mode in new[]{VisionMode.Cancel,VisionMode.ReaderOnly,VisionMode.Selected}){
         rejected=false;
-        try{await client.VisionExpand(mode,model,image,raw,"",false,null,()=>mode!=VisionMode.Codex,CancellationToken.None);}
+        try{await client.VisionExpand(mode,model,image,raw,"",false,null,()=>mode!=VisionMode.Selected,CancellationToken.None);}
         catch(InvalidOperationException){rejected=true;}
         Assert(rejected&&calls==5,"No Codex upload for cancelled, stale or mismatched preview "+mode);
       }
-      await client.VisionExpand(VisionMode.Codex,model,image,raw,"今晚",false,null,()=>true,CancellationToken.None);
+      await client.VisionExpand(VisionMode.Selected,model,image,raw,"今晚",false,null,()=>true,CancellationToken.None);
       Assert(calls==6&&seen==image&&sent.Contains("今晚"),"Confirmed screenshot reaches Codex once");
       try{await client.Chat(model,"","",20,new CancellationToken(true));}catch(OperationCanceledException){}
       Assert(calls==6,"Cancelled input does not start another generation");
       string match=await panel.TestIme('g',"whsxhkzc",before:"英超比赛也好看，");
       Assert(match.Split('\t')[2]=="我还是喜欢看中超","An exact Codex reading can outrank a local grammar guess");
-      var opt=panel.Get<CheckBox>("WritingShot");
+      var opt=panel.Get<CheckBox>("ModelWritingShot");
       void ToggleShot(bool active){
         opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       }
@@ -222,12 +242,13 @@ namespace EeveeIme {
       Assert(WindowShot.BindWriting(0,"0","1")==null&&WindowShot.BindWriting(1,"0","bad")==null&&
         WindowShot.ForPanel(null,IntPtr.Zero)==null,"An image request requires a valid source and focus");
       ToggleShot(false);
-      Assert((await panel.TestWrite("何时开会",shot)).StartsWith("!")&&captured==0&&written==0,
-        "Disabled command screenshot never captures or sends");
+      Assert(await panel.TestWrite("何时开会",shot)=="+\t周五下午开会。"&&captured==0&&written==1&&
+        seen==null&&sent.Contains("何时开会")&&!rules.Contains(Writing.VisualInstruction),
+        "Codex skips disabled capture and sends the text command once");
       ToggleShot(true);
       var visual=await panel.TestWrite("何时开会",shot);
       Assert(visual=="+\t周五下午开会。"&&rules.Contains(Writing.VisualInstruction)&&seen==image&&
-        sent.Contains("Codex")&&sent.EndsWith("何时开会")&&captured==1&&written==1,
+        sent.Contains("Codex")&&sent.EndsWith("何时开会")&&captured==1&&written==2,
         "Command sends the app name, one image and the instruction together");
       var priorMock=client.TestCodex;
       try{
@@ -253,13 +274,15 @@ namespace EeveeIme {
       Assert(!client.TestSendGuard(),"Revoking screenshots still invalidates the frozen frame");
       ToggleShot(true);
       await panel.TestWrite("只要文字");
-      Assert(sent=="只要文字"&&rules.Contains(CommandField.Planner)&&seen==null&&written==3&&captured==2,
+      Assert(sent=="只要文字"&&rules.Contains(CommandField.Planner)&&seen==null&&written==4&&captured==2,
         "A text-only override removes the image");
       var blank=WindowShot.ForTest("code.exe",()=>true,()=>null);
-      Assert((await panel.TestWrite("读图",blank)).StartsWith("!")&&written==3,"No silent upload after screenshot failure");
+      Assert(await panel.TestWrite("何时开会",blank)=="+\t周五下午开会。"&&written==5&&
+        seen==null&&sent.Contains("何时开会")&&!rules.Contains(Writing.VisualInstruction),
+        "Codex keeps the command without claiming a blank frame was provided");
       bool focused=true;
       var stale=WindowShot.ForTest("code.exe",()=>focused,()=>{focused=false;return image;});
-      Assert((await panel.TestWrite("读图",stale)).StartsWith("!")&&written==3,"Focus loss during capture blocks generation");
+      Assert((await panel.TestWrite("读图",stale)).StartsWith("!")&&written==5,"Focus loss during capture blocks generation");
       ToggleShot(false);
       await CheckDraftCompletion(client,ToggleShot);
       await CheckFieldHints();

@@ -124,7 +124,7 @@ namespace EeveeIme {
         var body=header+"i3\t示例";
         var packet="i~E2\t"+LongReply.PagedPrefix+body;
         bool cocos=header=="i~z\t"||header=="i~y\t";
-        Assert(LongReply.HasPrefix(packet,5)&&CodexEffort.Unwrap(ref packet,out var level)&&level==2&&
+        Assert(LongReply.HasPrefix(packet,5)&&ReasoningPolicy.Unwrap(ref packet,out var level)&&level==2&&
           LongReply.Unwrap(ref packet,out var segmented,out var multi)&&multi&&segmented!=cocos&&packet==body&&
           PanelApp.UnwrapConsole(ref packet)==cocos,"Paged: capability preserves command type "+header.Trim());
       }
@@ -133,7 +133,7 @@ namespace EeveeIme {
       foreach(char op in "zyVWXYFG"){
         bool console=op=='z'||op=='y',edit=op=='y'||op=='W'||op=='Y'||op=='G';
         string packet="i~E2\t"+LongReply.ScriptPrefix+"i~"+op+"\ti3\t示例"+(edit?"\tS原文":"");
-        Assert(LongReply.HasPrefix(packet,5)&&CodexEffort.Unwrap(ref packet,out var level)&&level==2&&
+        Assert(LongReply.HasPrefix(packet,5)&&ReasoningPolicy.Unwrap(ref packet,out var level)&&level==2&&
           LongReply.Unwrap(ref packet,out var segmented,out var multi,out var scripts)&&multi&&scripts&&!segmented&&
           PanelApp.UnwrapTerminal(ref packet,out var managed,out var large,out var team,out var effects)==!console&&managed==!console&&large==!console&&
           team==("XYFG".Contains(op))&&effects==("FG".Contains(op))&&PanelApp.UnwrapConsole(ref packet)==console&&FieldEdit.Unwrap(ref packet,out var old)&&

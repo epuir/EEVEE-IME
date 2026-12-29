@@ -47,12 +47,12 @@ namespace EeveeIme {
         try{
           SelectProject("project_sources",new Args(new Dictionary<string,object>{{"project",key}}),ct);
           var task=SelectedProject;
-          if(!task.Current()||!parent.Current())throw new InvalidOperationException(CodexText.Changed);
+          if(!task.Current()||!parent.Current())throw new InvalidOperationException(ModelFailure.Changed);
           var goals=project.pages.OrderByDescending(p=>p.Captured).Select(p=>new{p.Captured,brief=p.Brief()})
             .Where(p=>p.brief!=null).Take(3).Select(p=>new{captured=p.Captured,
               goal=PageText(p.brief.Goal),progress=PageText(p.brief.Progress)}).ToArray();
           ct.ThrowIfCancellationRequested();
-          if(!task.Current()||!parent.Current())throw new InvalidOperationException(CodexText.Changed);
+          if(!task.Current()||!parent.Current())throw new InvalidOperationException(ModelFailure.Changed);
           Note(task.Title,goals.Length==0?"资源检索目标":"任务目标与进展");
           ActivateProject(parent);
           usedProject=true;

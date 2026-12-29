@@ -42,7 +42,7 @@ namespace EeveeIme {
     internal async Task<string> ScriptProbe(string host,string prompt,string response,TerminalSubmission delivery,string snapshot=null){
       var original=service.TestCodex;
       try{
-        service.TestCodex=(role,input,image,ct,progress)=>Task.FromResult(response);
+        service.TestCodex=(role,input,image,ct,progress)=>Task.FromResult(Checks.TerminalReply(role,response));
         return await WriteFromPrompt("i\t"+prompt.Replace('\t','\v')+"\t\ts",CancellationToken.None,appName:host,owner:"1628",
           field:FieldKind.Text,fieldKey:"sample",chat:new Discussion{CanChoose=true,CanDescribe=true},
           nativeText:true,terminalClient:true,submission:delivery,edit:FieldEdit.For(snapshot,FieldKind.Text,true));

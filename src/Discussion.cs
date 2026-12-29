@@ -48,6 +48,7 @@ namespace EeveeIme {
     internal Discussion Explanation;
     internal ModelProfile Recipient;
     internal bool InteractiveApi;
+    internal bool PlainCard;
     // Verified address rows may arrive during search. The optional Refill
     // still runs at most once, after the primary generation has finished.
     internal Action<string,CommandChoice[]> Progress;
@@ -55,12 +56,20 @@ namespace EeveeIme {
     internal AttachedPicture[] Pictures;
     internal Discussion ForSubmit(){
       var copy=(Discussion)MemberwiseClone();
+      // Only images visible in this draft may accompany a new message.
+      copy.Image=false;
+      copy.Pictures=null;
       copy.FormulaChoices=null;
       copy.RejectedFormula=false;
+      copy.Summary=null;
+      copy.StreamSummary=null;
       return copy;
     }
-    internal Action<string> StreamText,ContextStatus;
+    internal Action<string> StreamText,StreamSummary,ContextStatus;
+    // Display only. Neither a submitted draft nor a saved reply contains it.
+    internal string Summary;
     internal int? EffortChoice;
+    internal Thinking? TextThinkingChoice;
     internal Action<int> EffortStatus;
     internal bool StreamChoices,PagedChoices,ScriptChoices;
     internal Func<Task<string>> Refill;
@@ -122,7 +131,7 @@ namespace EeveeIme {
     internal Discussion Next()=>new Discussion{Recipient=Recipient,InteractiveApi=true,Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey,
       Peer=ExternalQuery?Peer:null};
     // The prefix tells us how to dismiss the card, not whether to ask
-    // Codex for an answer for the operator. i3/i4 already carry field scope.
+    // the model for an answer for the operator. i3/i4 already carry field scope.
     internal static bool Unwrap(ref string message,out Discussion request){
       bool detailed=message.StartsWith("ie\t",StringComparison.Ordinal)||message.StartsWith("if\t",StringComparison.Ordinal);
       bool choices=detailed||message.StartsWith("ib\t",StringComparison.Ordinal)||message.StartsWith("id\t",StringComparison.Ordinal);
@@ -176,6 +185,19 @@ namespace EeveeIme {
   }
 
   internal partial class PanelApp {
+    // Transfer only after the dialogue book confirms the original owner.
+    // No summary is written to the dialogue log or the native insertion wire.
+    readonly Queue<(string Session,string Id,string Text)> turnSummaries=new Queue<(string,string,string)>();
+    void RememberSummary(ModelProfile writer,string id,string text){
+      lock(turnSummaries){
+        if(profile!=writer||!writer.ShowSummary)return;
+        while(turnSummaries.Count>=10)turnSummaries.Dequeue();
+        turnSummaries.Enqueue((writer.Session,id,text));
+      }
+    }
+    string RecallSummary(ModelProfile writer,string id){
+      lock(turnSummaries)return writer.ShowSummary?turnSummaries.FirstOrDefault(x=>x.Session==writer.Session&&x.Id==id).Text:null;
+    }
     readonly HashSet<DiscussionWindow> discussions=new HashSet<DiscussionWindow>();
     internal bool InDiscussion=>discussions.Count!=0||pageWindows.Count!=0||stitchWindows.Count!=0||terminalTalk?.Busy==true;
     internal event Action LastDiscussionClosed;
@@ -215,7 +237,7 @@ namespace EeveeIme {
     }
     internal DiscussionWindow Present(Discussion first,bool activate){
       if(first.Recipient==null)first.Recipient=profile;
-      if(closing||!profile.Configured||first.Recipient!=profile||(first.Navigation||!profile.ContextEnabled?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(CodexText.Changed);
+      if(closing||!profile.Configured||first.Recipient!=profile||(first.Navigation||!profile.ContextEnabled?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(ModelFailure.Changed);
       BindPage(first);
       // The dispatcher owns both lookup and creation, even when several
       // background commands finish at once. Never bypass the grant check above.
@@ -224,7 +246,7 @@ namespace EeveeIme {
         shared.Receive(first,activate);
         return shared;
       }
-      var room=new DiscussionWindow(first,Discuss,activate,discussions.Count,owner);
+      var room=new DiscussionWindow(first,Discuss,activate,discussions.Count,owner,()=>!closing&&profile==first.Recipient);
       room.View.Closed+=(s,e)=>{
         discussions.Remove(room);
         if(!InDiscussion)LastDiscussionClosed?.Invoke();
@@ -264,16 +286,19 @@ namespace EeveeIme {
       next.Documents=previous.Documents;
       next.Pictures=previous.Pictures;
       next.StreamText=previous.StreamText;
+      next.StreamSummary=previous.StreamSummary;
       next.ContextStatus=previous.ContextStatus;
       next.EffortChoice=previous.EffortChoice;
+      next.TextThinkingChoice=previous.TextThinkingChoice;
       next.EffortStatus=previous.EffortStatus;
       string result;
       try{
-        result=await Task.Run(()=>WriteFromPrompt("",ct,appName:previous.App,parent:previous.Id,
-          owner:previous.Owner,fieldKey:previous.FieldKey,field:previous.Navigation?FieldKind.Address:FieldKind.Text,
-          chat:next,directText:input??""),ct);
+        result=await Task.Run(()=>GenerateCommand(new WritingRequest{
+          AppName=previous.App,Parent=previous.Id,Owner=previous.Owner,FieldKey=previous.FieldKey,
+          Field=previous.Navigation?FieldKind.Address:FieldKind.Text,Chat=next,DirectText=input??""
+        },ct),ct);
       }finally{
-        next.Documents=null;next.StreamText=null;next.ContextStatus=null;next.EffortStatus=null;
+        next.Documents=null;next.StreamText=null;next.StreamSummary=null;next.ContextStatus=null;next.EffortStatus=null;
       }
       ct.ThrowIfCancellationRequested();
       if(result.StartsWith("!\t"))throw new InvalidOperationException(result.Substring(2));

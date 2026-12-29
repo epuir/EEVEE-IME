@@ -42,12 +42,12 @@ namespace EeveeIme {
           var label=(TextBlock)view.FindName("ChatEffortLabel");
           void Choose(int? index)=>effort.ContextMenu.Items.OfType<MenuItem>().Single(i=>Equals(i.Tag,index))
             .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-          Assert(effort.ContextMenu.Items.OfType<MenuItem>().Count()==6&&label.Text.Contains(CodexEffort.Labels[CodexEffort.Default])&&
+          Assert(effort.ContextMenu.Items.OfType<MenuItem>().Count()==6&&label.Text.Contains(ReasoningPolicy.Labels[ReasoningPolicy.Default])&&
             meter.Visibility==Visibility.Collapsed,"Chat effort: default and all five overrides are available");
           Choose(4);
           var manual=panel.Present(new Discussion{App=AppScope.Panel,Owner="panel",Id="",TaskId=first.TaskId,Title=first.Title},false);
           Assert(manual!=room&&panel.TestRooms().Length==2,"Chat reuse: explicit blank chat is independent");
-          Assert(label.Text.Contains("Ultra")&&((TextBlock)manual.View.FindName("ChatEffortLabel")).Text.Contains(CodexEffort.Labels[CodexEffort.Default]),
+          Assert(label.Text.Contains("Ultra")&&((TextBlock)manual.View.FindName("ChatEffortLabel")).Text.Contains(ReasoningPolicy.Labels[ReasoningPolicy.Default]),
             "Chat effort: an Ultra override applies only to this window");
           draft.Text="要再往上移吗";
           draft.Select(2,2);
@@ -123,7 +123,7 @@ namespace EeveeIme {
           Press(room,"Send");
           await WaitFor(()=>waiting.Task.IsCompleted);
           await WaitFor(()=>meter.Text.StartsWith("自动 · ")&&meter.Text.Count(c=>c=='·')==2);
-          Assert(CodexEffort.Labels.Skip(1).Any(mode=>meter.Text.Contains(mode)),
+          Assert(ReasoningPolicy.Labels.Skip(1).Any(mode=>meter.Text.Contains(mode)),
             "Chat effort: auto shows the actual backend level during generation");
           var duringCancel=Turn("code.exe","行高呢","建议二十四像素。");
           panel.Present(duringCancel,false);
@@ -134,7 +134,7 @@ namespace EeveeIme {
             "Chat reuse: cancel restores the draft without dropping either incoming answer");
           Choose(null);
           Assert(meter.Visibility==Visibility.Collapsed&&effort.Visibility==Visibility.Visible&&
-            label.Text.Contains(CodexEffort.Labels[CodexEffort.Default]),"Chat effort: cancel stops the timer and following settings can be restored");
+            label.Text.Contains(ReasoningPolicy.Labels[ReasoningPolicy.Default]),"Chat effort: cancel stops the timer and following settings can be restored");
           string retry="";
           model.TestCodex=(r,t,img,c,p)=>{retry=t;return Task.FromResult("已考虑附件。");};
           Press(room,"Minimize");Press(room,"Send");

@@ -298,7 +298,7 @@ namespace EeveeIme {
       Run("switch -q dev/dev");
       Run("-c user.name=CurrentTester commit -q --allow-empty -m current-only");
       await CheckGitBranches(root);
-      var old=panel.taskBook;var mock=client.TestCodex;var toggle=panel.Get<CheckBox>("WritingShot");
+      var old=panel.taskBook;var mock=client.TestCodex;var toggle=panel.Get<CheckBox>("ModelWritingShot");
       var initial=toggle.IsChecked;
       using(var book=new TaskBook(Path.Combine(folder,"history-book"),null)){
         try{

@@ -81,8 +81,8 @@ namespace EeveeIme{
       object Read(string name)=>values.TryGetValue(name,out var value)?value:null;
       void Start(string dir)=>PanelApp.InitializeDefaults(dir,Read,(name,value)=>values[name]=value);
       Start(home);
-      Assert((int)Read("UseCodex")==1&&(int)Read("CodexWritingShot")==1&&values.Count==2,
-        "Fresh profile: both TSF flags on, no extra permissions");
+      Assert((int)Read("UseCodex")==0&&(int)Read("CodexWritingShot")==0,
+        "Fresh profile: no cloud service or automatic capture by default");
       PanelApp.TestOptions=(name,fallback)=>Read(name)??fallback;
       try{
         var first=new PanelApp(home,false);
@@ -95,16 +95,16 @@ namespace EeveeIme{
           w.Show();
           first.Get<Button>("ModelMenu").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           w.UpdateLayout();
-          Assert(first.Get<ComboBox>("Provider").SelectedIndex==3&&
-            first.Get<CheckBox>("Automatic").IsChecked==true&&first.Get<CheckBox>("Remember").IsChecked==true,
-            "Fresh profile: Codex is selected with panel completion and context");
+          Assert(first.Get<ComboBox>("Provider").SelectedIndex!=Array.IndexOf(ModelProfile.Providers,ModelProfile.CodexId)&&
+            first.Get<CheckBox>("Automatic").IsChecked!=true&&first.Get<CheckBox>("Remember").IsChecked!=true&&first.Get<CheckBox>("ImeAuto").IsChecked!=true&&first.Get<CheckBox>("ModelWritingShot").IsChecked!=true,
+            "Fresh profile: panel completion, context recall and capture are opt-in");
           var terminal=first.Get<ComboBox>("TerminalContext");
-          Assert(terminal.IsVisible&&terminal.SelectedIndex==0&&first.Get<CheckBox>("WritingShot").IsVisible&&
+          Assert(terminal.IsVisible&&terminal.SelectedIndex==0&&first.Get<CheckBox>("ModelWritingShot").IsVisible&&
             first.TestTerminalReading(true,false),"Fresh profile: screenshot and automatic terminal reading share AI settings");
           first.Get<Button>("NavMemory").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
           w.UpdateLayout();
           Assert(first.Get<Border>("SiteMemoryCard").IsVisible,"Fresh profile: site settings card loaded");
-          foreach(var name in new[]{"BuddySpeech","ImeHints","ImeContext","WritingShot","ImeAuto",
+          foreach(var name in new[]{"BuddySpeech","ImeHints","ImeContext",
             "OwnerEnabled","OwnerLearn","LearnHabits","RememberSites"})
             Assert(first.Get<CheckBox>(name).IsChecked==true,"Fresh profile: "+name+" on");
           first.OwnerForTest.Clear();
@@ -141,7 +141,7 @@ namespace EeveeIme{
         probe.Get<Button>("NavAI").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var picker=probe.Get<ComboBox>("TerminalContext");
         var hint=probe.Get<TextBlock>("TerminalContextHint");
-        var shot=probe.Get<CheckBox>("WritingShot");
+        var shot=probe.Get<CheckBox>("ModelWritingShot");
         var provider=probe.Get<ComboBox>("Provider");
         provider.SelectedIndex=0;provider.SelectedIndex=3;
         Assert(picker.Items.Count==3&&picker.SelectedIndex==2&&probe.TestTerminalReading(false,false)&&
@@ -169,7 +169,7 @@ namespace EeveeIme{
         probe.TestWriteTerminalOption=(name,value)=>values[name]=value;
         picker.SelectedIndex=0;
         Assert(probe.TestTerminalReading(true,false)&&values["TerminalContext"]==1&&values["TerminalPreview"]==0&&
-          probe.Get<CheckBox>("WritingShot").IsChecked==false,"Terminal settings: automatic mode preserves screenshot opt-out");
+          probe.Get<CheckBox>("ModelWritingShot").IsChecked==false,"Terminal settings: automatic mode preserves screenshot opt-out");
       }finally{probe?.Window.Close();PanelApp.TestOptions=previous;}
     }
     static void CheckShortcuts(){
@@ -192,6 +192,9 @@ namespace EeveeIme{
       Box("ShortcutSearch").Text="终端任务中心";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="1 项"&&Shortcuts.Label("Terminal")=="Ctrl+Alt+T"&&
         Shortcuts.All.Single(a=>a.Id=="Terminal").Scope==0x1fff,"Shortcuts: find the global terminal center binding by name");
+      Box("ShortcutSearch").Text="桌面 AI 指令";
+      Assert(panel.Get<TextBlock>("ShortcutCount").Text=="1 项"&&Shortcuts.Label("DesktopCommand")=="Ctrl+Alt+K"&&
+        Shortcuts.All.Single(a=>a.Id=="DesktopCommand").Scope==0x1fff,"Shortcuts: find the global desktop command binding");
       Box("ShortcutSearch").Text="翻译";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="0 项"&&
         panel.Window.FindName("Translate")==null&&panel.Window.FindName("TranslationPage")==null,
@@ -203,6 +206,10 @@ namespace EeveeIme{
       Assert(earlier["Panel"]==0x354&&earlier["Language"]==0x24c&&earlier["Terminal"]==0&&
         Shortcuts.Decode(Shortcuts.Encode(earlier))["Terminal"]==0,
         "Shortcuts: migrate an occupied Ctrl+Alt+T without resetting user bindings");
+      var occupied=Shortcuts.Decode("Panel=34B;Language=24C;Command=77;");
+      Assert(occupied["Panel"]==0x34b&&occupied["Language"]==0x24c&&occupied["Command"]==0x77&&
+        occupied["DesktopCommand"]==0&&Shortcuts.Decode(Shortcuts.Encode(occupied))["DesktopCommand"]==0,
+        "Shortcuts: migrate an occupied Ctrl+Alt+K and preserve the custom command opener");
       Box("ShortcutSearch").Text="AI 补全";
       Assert(panel.Get<TextBlock>("ShortcutCount").Text=="2 项","Shortcuts: filter by action");
       Box("ShortcutSearch").Clear();
@@ -213,6 +220,12 @@ namespace EeveeIme{
       panel.TestBinding("Panel",0x24c);
       Assert(!panel.Get<Button>("ShortcutSave").IsEnabled,"Shortcuts: global conflict across scopes");
       panel.TestBinding("Panel",0x34c);
+      Assert(Shortcuts.Invalid(Shortcuts.All.Single(a=>a.Id=="DesktopCommand"),defs["Command"])!=null,
+        "Shortcuts: the desktop typing key cannot be assigned globally");
+      panel.TestBinding("DesktopCommand",defs["Terminal"]);
+      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("桌面 AI 指令"),
+        "Shortcuts: desktop command cannot shadow the terminal center");
+      panel.TestBinding("DesktopCommand",0x74b);
       panel.TestBinding("Terminal",defs["Tasks"]);
       Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("终端任务中心"),
         "Shortcuts: terminal center cannot shadow the project workspace");
@@ -236,6 +249,8 @@ namespace EeveeIme{
       Assert(restored["Terminal"]==0x754&&panel.TestHub.CenterShortcut=="Ctrl+Alt+Shift+T"&&
         panel.Get<Button>("HomeTerminal").ToolTip.ToString().Contains("Ctrl+Alt+Shift+T"),
         "Shortcuts: remapped terminal key round trips and refreshes home and center hints");
+      Assert(restored["DesktopCommand"]==0x74b&&Shortcuts.Label("DesktopCommand")=="Ctrl+Alt+Shift+K",
+        "Shortcuts: the desktop global key can change independently of the command opener");
       Assert(Shortcuts.Decode("Language=247;")["Language"]==0x220,"Shortcuts: reject invalid saved conflicts");
       Click("ShortcutBack");Click("ShortcutSettings");Click("ShortcutReset");
       Assert(Shortcuts.Code("Language")==0x24c,"Shortcuts: reset requires save");
@@ -401,6 +416,20 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="manager"){
+            await CheckCatalogManager();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="orchestration"){
+            ProviderSettingsTests();await CheckOrchestration();await CheckRoles();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="aioa"){
+            await CheckAioaEvents();await CheckAioaCatalog();await CheckAioaChatSummary();
+            await CheckAioaPictures();await CheckAioaChatPictures();
+            await CheckAioa();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="desktop-command"){
+            await panel.TestDesktopCommand(Assert);await CheckDesktopProviders();CheckShortcuts();w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="external"){
             await CheckExternal();w.Close();app.Shutdown(0);return;
           }
@@ -435,14 +464,26 @@ namespace EeveeIme{
             await CheckPanelChoiceClick();
             await CheckProviderAddresses();
             void ToggleNavigationShot(bool enabled){
-              var opt=panel.Get<CheckBox>("WritingShot");
+              var opt=panel.Get<CheckBox>("ModelWritingShot");
               opt.IsChecked=enabled;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
             await CheckNavigationRecovery(panel.TestPictureService(),ToggleNavigationShot);
             w.Close();app.Shutdown(0);return;
           }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="capture-fallback"){
+            Click("NavHome");Click("QuickCompose");
+            var model=panel.TestPictureService();
+            void SetCapture(bool active){
+              var opt=panel.Get<CheckBox>("ModelWritingShot");
+              opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            await CheckCommandFields(model,SetCapture);
+            await CheckSheetRouting(model);
+            await CheckEditorRouting(model);
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="provider-choices"){
-            await CheckPanelChoiceClick();await CheckProviderChoices();await CheckDeepSeekWriting();
+            CheckChoiceTables();await CheckPanelChoiceClick();await CheckProviderChoices();await CheckUnifiedChoices();await CheckDeepSeekWriting();
             w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="deepseek-writing"){
@@ -530,7 +571,7 @@ namespace EeveeIme{
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="terminal-commands"){
             void ShotToggle(bool active){
-              var opt=panel.Get<CheckBox>("WritingShot");
+              var opt=panel.Get<CheckBox>("ModelWritingShot");
               opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
             await CheckTerminalCommands(panel.TestPictureService(),ShotToggle);
@@ -552,7 +593,7 @@ namespace EeveeIme{
             Click("NavHome");Click("QuickCompose");
             var service=panel.TestPictureService();
             void ToggleLibraryShot(bool active){
-              var opt=panel.Get<CheckBox>("WritingShot");
+              var opt=panel.Get<CheckBox>("ModelWritingShot");
               opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
             ToggleLibraryShot(true);
@@ -569,7 +610,7 @@ namespace EeveeIme{
           await CheckHub();
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="hub"){w.Close();app.Shutdown(0);return;}
           await CheckExternal();
-          CheckFirstUse();
+          CheckFirstUse();ProviderSettingsTests();
           CheckTerminalSettings();
           CheckSkins();
           CheckLongHistory();
@@ -653,9 +694,9 @@ namespace EeveeIme{
           await CheckPaging();
           await CheckHabits();
           await CheckDeepSeekWriting();
-          await CheckProviderChoices();
+          CheckChoiceTables();await CheckProviderChoices();await CheckUnifiedChoices();
           await CheckProviderAddresses();
-          await CheckTaskProviders();await CheckTerminalProviders();await CheckModelParity();await CheckBackgroundWriting();
+          await CheckTaskProviders();await CheckRoles();await CheckTerminalProviders();await CheckModelParity();await CheckBackgroundWriting();
           await CheckModels();
           w.Close();app.Shutdown(0);
         }catch(Exception ex){Console.WriteLine(ex.ToString());app.Shutdown(2);}

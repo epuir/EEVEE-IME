@@ -71,6 +71,16 @@ namespace EeveeIme {
         Grant(true);
         Assert(store.ForAi(panel.ExternalModel)!=null&&clients==0&&sends==0,"External AI: consent alone never fetches");
         Snap("external-ai");
+        if(panel.ExternalModel.Has(ModelFeatures.DesktopAccount)){
+          var identity=CodexProvider.TestIdentity;
+          try{
+            CodexProvider.TestIdentity=(profile,ct)=>Task.FromException(new InvalidOperationException("账号切换"));
+            var denied=new Discussion{Force=true};
+            var reply=await Ask(denied,"我有哪些需求");
+            Assert(reply.StartsWith("!\t")&&!denied.Open&&clients==0&&sends==0,
+              "External AI: switched desktop identity cannot open the saved external connection");
+          }finally{CodexProvider.TestIdentity=identity;}
+        }
         var unsure=new Discussion{Force=true};
         Assert(await Ask(unsure,"查一下需求和 Bug")==Discussion.Opened&&unsure.Answer.Contains("负责人")&&clients==0&&sends==0,
           "External AI: an omitted owner never expands to everyone");
@@ -103,6 +113,17 @@ namespace EeveeIme {
         var local=new Discussion{Force=true};
         Assert(await panel.ExternalPanelQuestion(local,"我有哪些需求")==Discussion.Opened&&local.Answer.Contains("完善表单")&&!local.Answer.Contains("服务端错误")&&
           local.Status.Contains("未生成")&&sends==3,"External AI: model failures retain the verified local list");
+        if(panel.ExternalModel.Has(ModelFeatures.DesktopAccount)){
+          var identity=CodexProvider.TestIdentity;
+          int verified=0;
+          try{
+            CodexProvider.TestIdentity=(profile,ct)=>++verified==1?Task.CompletedTask:Task.FromException(new InvalidOperationException("账号切换"));
+            var denied=new Discussion{Force=true};
+            var reply=await Ask(denied,"我有哪些需求");
+            Assert(reply.StartsWith("!\t")&&!denied.Open&&verified==2&&sends==3,
+              "External AI: switched identity after discovery cannot reveal the local list or submit a summary");
+          }finally{CodexProvider.TestIdentity=identity;}
+        }
         revoke=true;calls.Clear();
         var interrupted=new Discussion{Force=true};
         Assert((await Ask(interrupted,"我有哪些需求")).StartsWith("!\t")&&!interrupted.Open&&sends==3&&calls.SequenceEqual(new[]{"current_user"}),

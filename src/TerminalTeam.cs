@@ -29,23 +29,38 @@ namespace EeveeIme {
     readonly int limit;
     readonly Func<bool> current;
     readonly Action<string> progress;
-    readonly Ask ask;
+    delegate Task<string> Assign(ModelRole? role,int slot,string rules,string text,CancellationToken ct,Action<int> meter);
+    readonly Assign ask;
     string[] sources;
     string bulletin;
+    bool pinnedRoles;
+    internal static bool HasPartners(ModelProfile writer)=>
+      !string.IsNullOrEmpty(writer.TeamRoute)||!string.IsNullOrEmpty(writer.ReviewRoute);
+    internal const string Restricted="本轮含额外资料、敏感内容或超出共享范围，未交给协作模型。";
+    static ModelProfile Partner(ModelProfile writer,ModelRole role,string text){
+      var route=role==ModelRole.Team?writer.TeamRoute:writer.ReviewRoute;
+      if(string.IsNullOrEmpty(route))return writer;
+      if(!ModelService.ShareableText(text))throw new InvalidOperationException(Restricted+"请精简内容或关闭协作后重试。");
+      return ProviderSettings.Resolve(writer,role)??throw new InvalidOperationException("指定的协作模型不可用，请重新选择并授权。");
+    }
     // Only generated-content problems reach the retry path. Keep their
     // messages free of model text, code, identifiers and private values.
     sealed class OutputProblem:InvalidOperationException{
       internal OutputProblem(string reason):base(reason){}
     }
     int Count=>plan.Ids.Length;
-    internal TerminalTeam(int limit,Func<bool> current,Action<string> progress,Ask ask){
+    internal TerminalTeam(int limit,Func<bool> current,Action<string> progress,Ask ask)
+      :this(limit,current,progress,(role,slot,rules,text,ct,meter)=>ask(slot,rules,text,ct,meter)){}
+    TerminalTeam(int limit,Func<bool> current,Action<string> progress,Assign ask){
       this.limit=limit;this.current=current;this.progress=progress;this.ask=ask;
     }
 
     internal static async Task<(string Command,int Parts)> Generate(ModelProfile writer,string proposal,string request,int limit,int level,Func<bool> current,
-        Action<string> progress,CancellationToken ct,ModelService model=null){
-      bool Enabled()=>writer.Configured&&writer.ContextEnabled&&current();
-      if(!Enabled())throw new InvalidOperationException(CodexText.Changed);
+        Action<string> progress,CancellationToken ct,ModelService model=null,bool allowPartners=false,Thinking? thinking=null){
+      string teamRoute=writer.TeamRoute,reviewRoute=writer.ReviewRoute,teamModel=writer.TeamModel,reviewModel=writer.ReviewModel;
+      bool Enabled()=>writer.ContextEnabled&&current()&&writer.TeamRoute==teamRoute&&writer.ReviewRoute==reviewRoute&&
+        writer.TeamModel==teamModel&&writer.ReviewModel==reviewModel;
+      if(!Enabled())throw new InvalidOperationException(ModelFailure.Changed);
       if(!group.Wait(0)){
         progress("等待上一组协作完成");
         await group.WaitAsync(ct).ConfigureAwait(false);
@@ -55,16 +70,32 @@ namespace EeveeIme {
         // Codex worker for API profiles or pass the provider to a task host.
         var service=model??new ModelService();
         try{
-          Task<string> Send(int slot,string role,string text,CancellationToken token,Action<int> report)=>
-            service.Chat(writer,role,text,8192,token,effort:writer.CommandThinking,canSend:Enabled,longCommand:true,codexEffort:level,teamProgress:report);
-          return await new TerminalTeam(limit,Enabled,progress,Send).Run(proposal,request,ct).ConfigureAwait(false);
+          ct.ThrowIfCancellationRequested();
+          if(!Enabled())throw new InvalidOperationException(ModelFailure.Changed);
+          bool pinned=HasPartners(writer);
+          if(pinned){
+            if(!allowPartners||!ModelService.ShareableText(request,4000))throw new InvalidOperationException(Restricted);
+            // Check both grants before asking the first worker and again before
+            // each request. A revoked role cannot turn into another writer.
+            var dev=Partner(writer,ModelRole.Team,proposal);
+            var review=Partner(writer,ModelRole.Review,proposal);
+            progress("开发 "+dev.DisplayModel+" · 复核 "+review.DisplayModel);
+          }
+          Task<string> Send(ModelRole? assignment,int slot,string role,string text,CancellationToken token,Action<int> report){
+            token.ThrowIfCancellationRequested();
+            if(!Enabled())throw new InvalidOperationException(ModelFailure.Changed);
+            var target=assignment.HasValue?Partner(writer,assignment.Value,text):writer;
+            return service.Chat(target,role,text,8192,token,effort:target==writer?(thinking??writer.CommandThinking):target.CommandThinking,
+              canSend:Enabled,longCommand:true,reasoningLevel:target==writer?level:ReasoningPolicy.ForRole(target,text),teamProgress:report);
+          }
+          return await new TerminalTeam(limit,Enabled,progress,Send){pinnedRoles=pinned}.Run(proposal,request,ct).ConfigureAwait(false);
         }finally{if(model==null)service.Dispose();}
       }finally{group.Release();}
     }
 
     void Guard(CancellationToken ct){
       ct.ThrowIfCancellationRequested();
-      if(!current())throw new InvalidOperationException(CodexText.Changed);
+      if(!current())throw new InvalidOperationException(ModelFailure.Changed);
     }
     string Context=>"协作计划\n"+plan.Manifest+"\n"+bulletin;
     string Snapshot()=>string.Join("\n",plan.Ids.Select((id,i)=>"模块 "+id+" 源码\n"+sources[i]));
@@ -72,10 +103,11 @@ namespace EeveeIme {
       Guard(ct);
       string response;
       try{
-        response=await ask(slot,Safety+role+(role==Solo||role==Replan?"":"\n"+plan.Format),text,ct,meter).ConfigureAwait(false);
-      }catch(InvalidOperationException ex)when(CodexText.TeamOutputError(ex)!=null){
+        ModelRole? assignment=role==Review?ModelRole.Review:role==Build||role==Sync?ModelRole.Team:(ModelRole?)null;
+        response=await ask(assignment,slot,Safety+role+(role==Solo||role==Replan?"":"\n"+plan.Format),text,ct,meter).ConfigureAwait(false);
+      }catch(InvalidOperationException ex)when(ModelFailure.TeamOutputError(ex)!=null){
         Guard(ct);
-        throw new OutputProblem(CodexText.TeamOutputError(ex));
+        throw new OutputProblem(ModelFailure.TeamOutputError(ex));
       }
       Guard(ct);
       if(string.IsNullOrWhiteSpace(response))throw new OutputProblem("没有返回正文");
@@ -162,6 +194,7 @@ namespace EeveeIme {
       }
       catch(OutputProblem problem){
         Guard(ct);
+        if(pinnedRoles)throw new InvalidOperationException("协作未完成，"+problem.Message+"。已保留指定模型，请重试。");
         progress("转单人 "+problem.Message);
         // Use only the checked contract (or the checked plain request if
         // planning failed). The rejected reply cannot reach this turn.

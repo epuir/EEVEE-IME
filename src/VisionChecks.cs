@@ -37,7 +37,13 @@ namespace EeveeIme {
     }
     static async Task CheckVision(SimulatedAPI endpoint){
       var pro=ModelProfile.Preset(1);pro.Secret="mock-only";pro.Model="deepseek-v4-pro";
-      var model=PanelApp.VisionProfile(pro);
+      Assert(PanelApp.OffersVisionStages(pro),"Default DeepSeek route retains the per-request Flash/Pro choice");
+      pro.VisionRoute="self";
+      Assert(!PanelApp.OffersVisionStages(pro),"An explicit direct route never forces Flash");
+      pro.VisionRoute="explicit";
+      Assert(!PanelApp.OffersVisionStages(pro),"A configured helper keeps the selected primary");
+      pro.VisionRoute=null;
+      var model=pro.Adapter.VisionStage(pro,true);
       Assert(pro.Model=="deepseek-v4-pro"&&model.Model=="deepseek-flash"&&model!=pro,"Vision is a one-shot override");
       Assert(WindowShot.Bind(0,"1")==null&&WindowShot.Bind(1,"0")==null,"No capture from unvalidated handles");
       using(var blank=new Drawing.Bitmap(100,80))Assert(WindowShot.Encode(blank)==null,"Reject blank frames");
@@ -66,7 +72,8 @@ namespace EeveeIme {
       int start=endpoint.calls;
       const string mask="........排球",code="clzqwhxhpq",before="周末去运动，";
       Func<bool> current=()=>true;
-      Task<VisionMode> show(CancellationToken token)=>WindowShot.Review(jpeg,code,before,mask,current,token);
+      Task<VisionMode> show(CancellationToken token)=>WindowShot.Review(jpeg,code,before,mask,current,token,
+        model.Name(),reader:model.DisplayModel,writer:pro.DisplayModel);
       Window dialog()=>Application.Current.Windows.OfType<Window>().Single(w=>w.Title=="EEVEE · 截图预览");
       var pending=show(CancellationToken.None);
       await Task.Delay(160);
@@ -79,6 +86,13 @@ namespace EeveeIme {
       using(var stream=File.Create(Path.Combine(where,"synthetic-preview.png")))enc.Save(stream);
       ButtonIn(d,"CancelShot").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       Assert(await pending==VisionMode.Cancel&&endpoint.calls==start,"Cancel button never approves");
+      pending=WindowShot.Review(jpeg,code,before,mask,current,CancellationToken.None,selected:"AIOA",assistant:"OpenAI");
+      await Task.Delay(100);
+      Assert(ButtonIn(dialog(),"SendShot")==null&&ButtonIn(dialog(),"SendPro")==null&&
+        (string)ButtonIn(dialog(),"SendSelected").Content=="确认双模型补全",
+        "Assistant confirmation only offers the current pair of models");
+      ButtonIn(dialog(),"SendSelected").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      Assert(await pending==VisionMode.Selected&&endpoint.calls==start,"Preview only authorizes the selected vision route");
       using(var abort=new CancellationTokenSource()){
         pending=show(abort.Token);abort.Cancel();
         Assert(await pending==VisionMode.Cancel&&endpoint.calls==start,"Closing TSF pipe discards preview");
@@ -88,10 +102,10 @@ namespace EeveeIme {
       Assert(await pending==VisionMode.Cancel&&endpoint.calls==start,"Changing the source window discards preview");
       active=true;pending=show(CancellationToken.None);await Task.Delay(120);
       ButtonIn(dialog(),"SendShot").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-      Assert(await pending==VisionMode.Flash,"Explicit preview confirmation");
-      foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
+      Assert(await pending==VisionMode.ReaderOnly,"Explicit preview confirmation");
+      foreach(var mode in new[]{VisionMode.Pair,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
         pending=show(CancellationToken.None);await Task.Delay(100);
-        ButtonIn(dialog(),mode==VisionMode.Pro?"SendPro":mode==VisionMode.Light?"SendLight":mode==VisionMode.Deep?"SendDeep":"SendMax").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ButtonIn(dialog(),mode==VisionMode.Pair?"SendPro":mode==VisionMode.Light?"SendLight":mode==VisionMode.Deep?"SendDeep":"SendMax").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert(await pending==mode&&endpoint.calls==start,"Review preserves the selected route "+mode);
       }
       var original=panel.SwapTestProfile(pro);
@@ -131,7 +145,7 @@ namespace EeveeIme {
             bodies.Add(b);
             endpoint.forced=b.Contains("image_url")?"对方在问运动偏好":"除了足球我还喜欢排球";
           };
-          foreach(var mode in new[]{VisionMode.Pro,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
+          foreach(var mode in new[]{VisionMode.Pair,VisionMode.Light,VisionMode.Deep,VisionMode.Max}){
             bodies.Clear();
             var result=await svc.VisionExpand(mode,model,jpeg,code,before,false,mask,()=>true,CancellationToken.None);
             Assert(result.First()=="除了足球我还喜欢排球"&&bodies.Count==2,"Visual two-step returns only final candidates "+mode);
@@ -140,7 +154,7 @@ namespace EeveeIme {
             Assert(bodies[1].Contains("deepseek-v4-pro")&&!bodies[1].Contains("image_url")&&!bodies[1].Contains("base64")&&
               bodies[1].Contains("对方在问运动偏好")&&bodies[1].Contains(before)&&bodies[1].Contains(code)&&bodies[1].Contains(mask),
               "Only text, context and pin positions reach Pro");
-            Assert(mode==VisionMode.Pro?bodies[1].Contains("disabled")&&!bodies[1].Contains("reasoning_effort"):
+            Assert(mode==VisionMode.Pair?bodies[1].Contains("disabled")&&!bodies[1].Contains("reasoning_effort"):
               bodies[1].Contains("enabled")&&bodies[1].Contains("\"reasoning_effort\":\""+(mode==VisionMode.Max?"max":mode==VisionMode.Deep?"high":"low")+"\"")&&
               bodies[1].Contains("\"max_tokens\":"+(mode==VisionMode.Max?16384:3072)),"Per-request reasoning setting "+mode);
           }

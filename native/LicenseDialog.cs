@@ -59,7 +59,7 @@ sealed class LicenseDialog:Form {
         page.Controls.Add(new Label{
             AutoSize=true,Dock=DockStyle.Fill,Margin=new Padding(0,12,0,12),ForeColor=Color.FromArgb(71,85,105),
             Text=(enableOnly?"将为当前用户启用 EEVEE 输入法。":"将安装到 Program Files，添加简体中文输入法，保留现有输入法和设置。")+
-                "\n新用户默认使用 Codex。停顿补全会向 OpenAI 发送输入和相关前文，提交 AI 指令时默认附当前窗口截图，会消耗账号额度。可在设置中关闭。"
+                "\n新用户可在设置中选择模型并启用补全、截图或协作。按授权向所选服务发送输入、前文或图片，可能消耗账号额度。"
         },0,3);
         agreement.Name="Agree";
         agreement.Text="我已阅读并同意《EEVEE 输入法非商业授权协议》";

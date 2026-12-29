@@ -125,8 +125,8 @@ namespace EeveeIme {
         Assert(await panel.SheetProbe("excel.exe",exact,true,missing:true)==Discussion.Opened&&
           image==null&&input.Contains("未获取到整窗截图")&&preview.Rows==43,"Sheets: explicitly synthetic sample survives capture failure");
         before=calls;
-        Assert((await panel.SheetProbe("excel.exe","根据截图生成一张示例财务表",true,missing:true)).StartsWith("!\t")&&
-          calls==before,"Sheets: never substitute invented data for a requested screenshot");
+        Assert(await panel.SheetProbe("excel.exe","根据截图生成一张示例财务表",true,missing:true)==Discussion.Opened&&
+          calls==before+1&&image==null&&input.Contains("不要编造原表数据"),"Sheets: missing screenshot still produces a preview without claiming source data");
         result="名称\t数量\n示例\t100";
         Assert(await panel.SheetProbe("excel.exe",request)==Discussion.Opened&&preview.Columns==2&&preview.Rows==2,
           "Sheets: copy-only generation when native object is unavailable");

@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.99.10.0")]
+[assembly: AssemblyVersion("2.99.22.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -87,7 +87,7 @@ namespace EeveeIme{
           root.LastDiscussionClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           LongResultWindow.LastClosed+=()=>{if(!root.Window.IsVisible)deferred.Start();};
           deferred.Tick+=(s,e)=>{
-            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||root.Commands.Busy||LongResultWindow.InUse)return;
+            if(root.Window.IsVisible||root.Transferring||root.InDiscussion||root.Commands.Busy||root.DesktopBusy||LongResultWindow.InUse)return;
             deferred.Stop();
             try{
               if(!File.Exists(Path.Combine(Path.GetDirectoryName(exe),"EeveeLive.v1")))return;
@@ -210,7 +210,7 @@ namespace EeveeIme{
         // A window close during a request must leave it running. Setup can
         // also close the hidden window while a native card is still generating.
         if(!LongResultWindow.InUse&&(!system||explicitQuit||
-           !transferring&&!InDiscussion)&&Commands.Retire(explicitQuit)){
+           !transferring&&!InDiscussion&&!DesktopBusy)&&Commands.Retire(explicitQuit)){
           BrokerLog.Write(explicitQuit?"quit-requested":"window-close");
           return;
         }
@@ -227,7 +227,7 @@ namespace EeveeIme{
       };
       Window.Closed+=(s,e)=>{
         if(system)RecentPages.SetContextAllowed(false);
-        closing=true;CloseTerminalPage();effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
+        closing=true;CloseDesktopCommand();CloseTerminalPage();effects.Dispose();fieldHints?.Dispose();CloseDiscussions();pending?.Cancel();clearNote.Stop();StopIme();CloseTasks();ShutdownAI();habits.Dispose();
         PauseGlobalShortcuts();
         if(tray!=null){tray.Visible=false;tray.Dispose();}
         if(gate.Wait(0))engine?.Dispose();
@@ -300,6 +300,7 @@ namespace EeveeIme{
       RegisterStartupShortcuts();
       var menu=new Forms.ContextMenuStrip();
       menu.Items.Add("打开伊布小屋",null,(s,e)=>OpenCenter("HomePage"));
+      desktopMenu=menu.Items.Add("桌面 AI 指令",null,(s,e)=>OpenDesktopCommand());
       var terminal=menu.Items.Add("终端任务中心",null,(s,e)=>RevealTerminal());
       menu.Opening+=(s,e)=>{
         int count=effects.RunningCount;
@@ -317,12 +318,14 @@ namespace EeveeIme{
       menu.Items.Add("使用帮助",null,(s,e)=>OpenCenter("HelpPage"));
       menu.Items.Add("退出",null,(s,e)=>{
         if(LongResultWindow.InUse){
+          desktopNotice=false;
           tray.ShowBalloonTip(3500,"EEVEE 仍在运行","长结果仅保留在预览窗口中，请先复制所需内容并关闭预览。",Forms.ToolTipIcon.Info);
           return;
         }
         QuitPanel();
       });
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
+      tray.BalloonTipClicked+=(s,e)=>{if(desktopNotice)OpenDesktopCommand();};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
       RefreshShortcutHints();
     }
@@ -414,6 +417,7 @@ namespace EeveeIme{
       if(name!="Compose"){CancelChoicePress();clickList=null;pending?.Cancel();CancelExpand();ClearPanelPictures();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
       if(currentPage=="SettingsPage"&&name!=currentPage){
+        StopProviderCatalog();
         testRequest?.Cancel();editingSettings=true;
         try{Get<PasswordBox>("ApiKey").Clear();}finally{editingSettings=false;}
       }

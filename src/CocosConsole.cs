@@ -91,12 +91,12 @@ namespace EeveeIme {
             s=>{if(s.StartsWith("已修复",StringComparison.Ordinal))repairs++;},
             (int)Math.Min(32000,budget-timer.ElapsedMilliseconds),ct,limit).ConfigureAwait(false);
           if(seen.Add(value))rows.Add(new CommandChoice(value,label,intro));
-        }catch(InvalidOperationException e)when(e.Message!=CodexText.Changed&&current()){
+        }catch(InvalidOperationException e)when(e.Message!=ModelFailure.Changed&&current()){
           skipped++;issue=e.Message;
         }
       }
       ct.ThrowIfCancellationRequested();
-      if(!current())throw new InvalidOperationException(CodexText.Changed);
+      if(!current())throw new InvalidOperationException(ModelFailure.Changed);
       if(rows.Count==0)throw new InvalidOperationException(issue??"没有可用的 Console 命令，请重新生成");
       string note=null;
       if(noteAt>=0&&skipped==0){

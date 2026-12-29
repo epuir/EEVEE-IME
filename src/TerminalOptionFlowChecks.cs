@@ -19,7 +19,7 @@ namespace EeveeIme {
       string response="",rules="",input="";
       panel.TestTerminalOptions=values=>items=values;
       client.TestCodex=(role,text,image,token,update)=>{
-        rules=role;input=text;return Task.FromResult(response);
+        rules=role;input=text;return Task.FromResult(TerminalReply(role,response));
       };
       const string prefix="$value='",suffix="末尾'; if($value.EndsWith('末尾')){exit 41};exit 42";
       string Program(int size)=>prefix+new string('伊',size-prefix.Length-suffix.Length)+suffix;
@@ -138,7 +138,7 @@ namespace EeveeIme {
         const string ticks="\u0060\u0060\u0060",block="if ($true) {\n  Write-Output 82\n}";
         int conversions=0;
         client.TestCodex=(role,text,image,token,update)=>{
-          if(role!=TerminalCommand.InlineRules)return Task.FromResult(response);
+          if(role!=TerminalCommand.InlineRules)return Task.FromResult(TerminalReply(role,response));
           conversions++;
           Assert(image==null&&text.Contains(block)&&!text.Contains(Short(81))&&!text.Contains(Short(83)),
             "Options: conversion is isolated to the wrapped program");

@@ -90,19 +90,20 @@ namespace EeveeIme {
         if(!p.Codex())p.Secret="offline-only";
         if(id==1)p.Model="deepseek-v4-pro";
         if(id==2){p.Model="offline-visual";p.Base="https://test.example.org/v1";p.ShareContext=true;}
-        if(id==0||id==2)p.WritingScreenshot=true;
+        if(p.UsesApiScreenshot)p.WritingScreenshot=true;
+        if(p.Aioa)p.AioaModelId="offline-selected";
         var transport=new SimulatedAPI();
         using(var client=new ModelService(transport))
         using(var book=new TaskBook(Path.Combine(folder,"visual"+id),p)){
           await panel.WithWritingModel(p,client,book,async ()=>{
-            panel.TestDeepSeekShot=id==1;
+            p.WritingScreenshot=true;
             if(p.Codex()){
-              var box=panel.Get<System.Windows.Controls.CheckBox>("WritingShot");
+              var box=panel.Get<System.Windows.Controls.CheckBox>("ModelWritingShot");
               box.IsChecked=true;
               box.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             }
             var original=panel.TestHub.Snapshot().Select(item=>item.Id).ToArray();
-            string name=p.Name(),prefix=p.Codex()?"":"[[TERMINAL]]\n";
+            string name=p.Name(),prefix="[[TERMINAL]]\n";
             int calls=0,frames=0,flash=0;
             bool current=true,valid=true;
             Discussion card=null;TerminalSubmission submission=null;
@@ -117,7 +118,7 @@ namespace EeveeIme {
             }
             transport.onBody=body=>{
               bool image=body.Contains("\"image_url\"");
-              string model=id==1&&image?"deepseek-flash":p.Model;
+              string model=id==1&&image?"deepseek-flash":p.DisplayModel;
               valid&=!p.Codex()&&transport.url==p.Endpoint()&&body.Contains("\"model\":\""+model+"\"");
               if(id==1&&!image)valid&=body.Contains("\"reasoning_effort\":\"max\"")&&body.Contains("\"enabled\"");
               transport.forced=Answer(body,image);
@@ -199,10 +200,12 @@ namespace EeveeIme {
             Assert(generic.StartsWith("?@\t")&&!card.Open&&submission.Launchers==null,"Visual "+name+" other clarifications remain in card");
             var fallback=await Request(requestText,n=>Discussion.Tag+vague);
             Assert(fallback.StartsWith("?@\t")&&calls==2&&!card.Open&&submission.Launchers==null,"Visual "+name+" bounded clarification recovery");
-            if(!p.Codex()){
-              var unmarked=await Request(requestText,n=>options);
-              Assert(unmarked.StartsWith("!\t")&&unmarked.Contains("缺少终端命令标记")&&calls==2&&!card.Open&&submission.Launchers==null,"Visual "+name+" rejects missing terminal authorization");
-            }
+            var unmarked=await Request(requestText,n=>options);
+            Assert(unmarked.StartsWith(TerminalSubmission.EffectWire)&&calls==1&&!card.Open&&panel.VisualPairs("终端",submission,card),
+              "Visual "+name+" accepts a complete shell + choices packet only after validating its rows");
+            var prose=await Request(requestText,n=>"我会为你制作倒计时。");
+            Assert(prose.StartsWith("!\t")&&prose.Contains("缺少终端命令标记")&&calls==2&&!card.Open&&submission.Launchers==null,
+              "Visual "+name+" refuses plain text as a script without registering tasks");
             var wrongHost=await Request(requestText,n=>prefix+"[[SHELL:cmd]]\necho 10");
             Assert(wrongHost.StartsWith("!\t")&&wrongHost.Contains("解释器")&&!card.Open&&submission.Launchers==null,
               "Visual "+name+" reports shell mismatch in card");

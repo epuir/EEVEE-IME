@@ -36,7 +36,10 @@ namespace EeveeIme {
             n+=count;
           }while(!client.IsMessageComplete);
           result=Encoding.Unicode.GetString(buffer,0,n);
-        }while(result.StartsWith("~\teffort\t")||result.StartsWith("~\tteam\t"));
+        // Native clients drain all progress frames, including a partially
+        // ranked URL menu, before the final reply. Otherwise a pending write
+        // can block the server while the fixture waits for it to finish.
+        }while(result.StartsWith("~\t",StringComparison.Ordinal));
         await receive;
         return result;
       }

@@ -145,7 +145,7 @@ namespace EeveeIme {
       CancellationToken stop;
       string value=CommandText(prompt);
       lock(sync){
-        if(epoch.HasValue&&epoch!=modelEpoch)throw new InvalidOperationException(CodexText.Changed);
+        if(epoch.HasValue&&epoch!=modelEpoch)throw new InvalidOperationException(ModelFailure.Changed);
         if(!TopicMode||!Allowed(app)||value==null)return Hint(app);
         var known=Named(app,value);
         if(known!=null&&(known.CommandProjects.Length!=0||Key(value)==Key(known.Title))){
@@ -172,7 +172,7 @@ namespace EeveeIme {
       }
       lock(sync){
         ct.ThrowIfCancellationRequested();
-        if(generation!=revision||!Allowed(app))throw new InvalidOperationException(CodexText.Changed);
+        if(generation!=revision||!Allowed(app))throw new InvalidOperationException(ModelFailure.Changed);
         return id==null?Hint(app):TopicHint(app,state.Items.Find(t=>t.Id==id));
       }
     }
@@ -286,7 +286,7 @@ namespace EeveeIme {
         plan.Finish=()=>{
           TaskHint hint;
           lock(sync){
-            if(closed||revision!=generation)throw new InvalidOperationException(CodexText.Changed);
+            if(closed||revision!=generation)throw new InvalidOperationException(ModelFailure.Changed);
             if(state!=previous||!Commit())return null;
             hint=TopicHint(batch[0].App,state.Items.Find(t=>t.Id==last));
           }

@@ -70,7 +70,7 @@ namespace EeveeIme {
             "Only the active task summary is added to ordinary Codex input");
           await panel.TestWrite("帮我跟进一下");
           Assert(requests==2&&sent.Contains(task.Summary)&&sent.EndsWith("帮我跟进一下"),"Bracket commands receive the same context");
-          var opt=panel.Get<CheckBox>("WritingShot");
+          var opt=panel.Get<CheckBox>("ModelWritingShot");
           opt.IsChecked=true;opt.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
           await panel.TestWrite("根据当前画面写一句话",WindowShot.ForTest("excel.exe",()=>true,()=>new byte[]{1}));
           Assert(sent.Contains(task.Summary)&&sent.Contains("Excel")&&instruction.Contains(Writing.VisualInstruction),

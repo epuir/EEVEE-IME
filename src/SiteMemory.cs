@@ -61,7 +61,7 @@ namespace EeveeIme {
         var text=string.Join("\n",new[]{active?"1":"0"}.Concat(rows.Select(p=>p.Key+"\t"+p.Value)));
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         File.WriteAllBytes(tmp,ProtectedData.Protect(Encoding.UTF8.GetBytes(text),null,DataProtectionScope.CurrentUser));
-        if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+        SettingsFiles.Publish(tmp,path);
         enabled=active;entries.Clear();entries.AddRange(rows);problem=null;
       }catch{throw new InvalidOperationException("官网记忆未能保存，请重试。");}
       finally{try{File.Delete(tmp);}catch{}}

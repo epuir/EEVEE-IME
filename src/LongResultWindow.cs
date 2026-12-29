@@ -94,7 +94,7 @@ namespace EeveeIme {
               await resume(run.Token,n=>Interlocked.Exchange(ref size,n));
               hint.Text="新结果已在脚本预览中打开，请检查后再使用。";
             }catch(OperationCanceledException){hint.Text="已停止，本页片段仍可复制。";}
-             catch(Exception ex){hint.Text=CodexText.GenerationTimedOut(ex)?ex.Message:"未能生成完整脚本，原片段仍可复制。";}
+             catch(Exception ex){hint.Text=ModelFailure.GenerationTimedOut(ex)?ex.Message:"未能生成完整脚本，原片段仍可复制。";}
              finally{clock.Stop();active=null;button.Content="继续生成";}
           }
         };

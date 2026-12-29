@@ -15,7 +15,8 @@ using System.Collections.Generic;
 
 [assembly:AssemblyTitle("EEVEE输入法安装程序")]
 [assembly:AssemblyCompany("EEVEE-IME")]
-[assembly:AssemblyVersion("2.99.10.0")]
+[assembly:AssemblyProduct("EEVEE-IME")]
+[assembly:AssemblyVersion("2.99.22.0")]
 
 static class Setup {
     const string name="EEVEE输入法";

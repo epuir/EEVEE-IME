@@ -81,7 +81,13 @@ namespace EeveeIme {
       Assert(missing&&log.Read(task,"one",first,"继续").Contains("底部说明")&&log.ResumeTask(task,next).Answer=="继续",
         "Missing document fails explicitly without breaking other dialogue or excerpts");
       log.Complete(task,"code.exe","one","",attachment,"待清理","",ct);
-      Assert(log.Clear(id)&&Directory.GetFiles(dir).Length==0,"Clear removes the index and encrypted originals together");
+      // Windows indexers can still hold a short read handle on a new encrypted file.
+      using(var reader=File.Open(Directory.GetFiles(dir,"original-*.dat").Single(),FileMode.Open,FileAccess.Read,FileShare.Read)){
+        var release=new Thread(()=>{Thread.Sleep(35);reader.Dispose();});
+        release.Start();
+        try{Assert(log.Clear(id)&&Directory.GetFiles(dir).Length==0,"Clear removes the index and encrypted originals together");}
+        finally{release.Join();}
+      }
     }
   }
 }

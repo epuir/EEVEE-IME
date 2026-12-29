@@ -10,20 +10,20 @@ using System.Windows.Controls;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    internal bool TestDeepSeekShot {get=>deepSeekWritingShot;set=>deepSeekWritingShot=value;}
-    internal bool TestCodexShot=>writingShot;
+    bool writingShot {get=>profile.WritingScreenshot;set=>profile.WritingScreenshot=value;}
+    internal bool TestDeepSeekShot {get=>writingShot;set=>writingShot=value;}
     internal async Task<bool> TestDeepSeekPanel(){
       Settings();
-      bool separate=Visible("DeepSeekShotOptions")&&Visible("TerminalContextOptions")&&!Visible("WritingShot");
+      bool separate=Visible("TextThinkingOptions")&&Visible("TerminalContextOptions")&&Visible("ModelWritingShot");
       providers.SelectedIndex=ModelProfile.Preset(ModelProfile.CodexId).Index();
-      separate&=!Visible("DeepSeekShotOptions")&&Visible("TerminalContextOptions");
+      separate&=!Visible("TextThinkingOptions")&&Visible("TerminalContextOptions")&&Visible("ModelWritingShot");
       providers.SelectedIndex=profile.Index();
       Page("Compose");
       var saved=target;var prior=commandTarget;
       try{
         target=commandTarget=new Native.Target{Field=FieldKind.Text,App="code.exe"};
         keys.Text="<窗口中有几颗星星";
-        bool hint=PanelWithShot&&CanAttachPictures&&Label("ModelTip").Text.Contains("Flash")&&Label("ModelTip").Text.Contains("Pro");
+        bool hint=PanelWithShot&&CanAttachPictures&&Label("ModelTip").Text.Contains("Flash")&&Label("ModelTip").Text.Contains(profile.Model);
         await RefreshWriting(keys.Text+">",System.Threading.CancellationToken.None,true);
         bool refused=Label("ModelTip").Text.Contains("未发送");
         target.Field=FieldKind.Address;bool address=!PanelWithShot;
@@ -34,18 +34,17 @@ namespace EeveeIme {
     }
     internal async Task WithWritingModel(ModelProfile selected,ModelService client,TaskBook book,Func<Task> verify){
       var prior=profile;var api=service;var memory=taskBook;var mock=TestWriter;
-      bool codex=writingShot,deep=deepSeekWritingShot;
-      var shot=Get<CheckBox>("DeepSeekWritingShot");
-      var codexShot=Get<CheckBox>("WritingShot");
-      var oldShot=shot.IsChecked;var oldCodexShot=codexShot.IsChecked;
+      bool oldCapture=selected.WritingScreenshot;
+      var shot=Get<CheckBox>("ModelWritingShot");
+      var oldShot=shot.IsChecked;
       var status=Label("ProfileStatus").Text;
       try{
         profile=selected;service=client;taskBook=book;TestWriter=null;
         await verify();
       }finally{
         profile=prior;service=api;taskBook=memory;TestWriter=mock;
-        writingShot=codex;deepSeekWritingShot=deep;
-        shot.IsChecked=oldShot;codexShot.IsChecked=oldCodexShot;
+        selected.WritingScreenshot=oldCapture;
+        shot.IsChecked=oldShot;
         Label("ProfileStatus").Text=status;
       }
     }
@@ -122,7 +121,7 @@ namespace EeveeIme {
           unexpectedEndpoint|=endpoint.url!="https://api.deepseek.com/chat/completions"||endpoint.key!=key;
           privateData|=body.Contains(privateTitle);
           bool picture=body.Contains("\"image_url\"");
-          endpoint.forced=picture?description:reply;
+          endpoint.forced=picture&&body.Contains("你是窗口截图识别助手")?description:reply;
           if(picture)afterFlash?.Invoke();
         };
         void Toggle(string name,bool value){
@@ -136,19 +135,24 @@ namespace EeveeIme {
             bodies.All(b=>IsModel(b,"deepseek-flash")&&b.Contains(encoded)),"DeepSeek writing: "+reason);
         }
         await panel.WithWritingModel(pro,client,book,async ()=>{
-          Toggle("DeepSeekWritingShot",false);Toggle("WritingShot",true);
-          await Refuse(shot,0,"Codex screenshot permission cannot authorize DeepSeek");
-          Assert(captures==0&&panel.TestCodexShot&&!panel.TestDeepSeekShot,"DeepSeek writing: disabled permission prevents capture");
+          Toggle("ModelWritingShot",false);codex.WritingScreenshot=true;
+          var textOnly=await panel.TestWrite(prompt,shot);
+          Assert(textOnly.Contains(reply)&&bodies.Count==1&&IsModel(bodies[0],pro.Model)&&
+            bodies[0].Contains(prompt)&&!bodies[0].Contains("image_url"),
+            "DeepSeek writing: disabled capture routes directly to selected Pro despite Codex permission");
+          Assert(captures==0&&codex.WritingScreenshot&&!panel.TestDeepSeekShot,"DeepSeek writing: disabled permission prevents capture");
           foreach(var model in new[]{pro,flash}){
             panel.SwapTestProfile(model);bodies.Clear();
             var result=await panel.TestWrite(prompt);
             Assert(result.Contains(reply)&&bodies.Count==1&&IsModel(bodies[0],model.Model)&&bodies[0].Contains(prompt)&&
               !bodies[0].Contains("image_url")&&captures==0,"DeepSeek writing: text uses the selected "+model.Model);
           }
-          Toggle("WritingShot",false);Toggle("DeepSeekWritingShot",true);
-          Assert(panel.TestDeepSeekShot&&!panel.TestCodexShot,"DeepSeek writing: independent screenshot setting");
+          codex.WritingScreenshot=false;
+          foreach(var selected in new[]{pro,flash}){panel.SwapTestProfile(selected);Toggle("ModelWritingShot",true);}
+          Assert(panel.TestDeepSeekShot&&!codex.WritingScreenshot,"DeepSeek writing: independent screenshot setting");
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="deepseek-writing"){
             bodies.Clear();
+            panel.SwapTestProfile(pro);
             Assert(await panel.TestDeepSeekPanel()&&bodies.Count==0,
               "DeepSeek writing: panel shows both stages, fails closed on lost target and excludes tray and protected fields");
           }
@@ -157,6 +161,12 @@ namespace EeveeIme {
             string selected=model.Model;
             int before=captures;
             var result=await panel.TestWrite(prompt,shot);
+            if(model==flash){
+              Assert(result.Contains(reply)&&model.Model==selected&&captures==before+1&&bodies.Count==1&&
+                IsModel(bodies[0],selected)&&bodies[0].Contains(encoded)&&bodies[0].Contains(prompt)&&
+                !bodies[0].Contains("你是窗口截图识别助手"),"DeepSeek writing: Flash answers the picture directly without invoking Pro");
+              continue;
+            }
             Assert(result.Contains(reply)&&model.Model==selected&&captures==before+1&&bodies.Count==2&&
               IsModel(bodies[0],"deepseek-flash")&&bodies[0].Contains(prompt)&&bodies[0].Contains("image_url")&&bodies[0].Contains(encoded)&&
               IsModel(bodies[1],"deepseek-v4-pro")&&bodies[1].Contains(prompt)&&bodies[1].Contains(scene)&&
@@ -182,11 +192,21 @@ namespace EeveeIme {
           await client.Chat(pro,"脚本检查","测试",1152,System.Threading.CancellationToken.None,effort:pro.CommandThinking,longCommand:true);
           Assert(bodies.Count==1&&bodies[0].Contains("\"reasoning_effort\":\"max\"")&&bodies[0].Contains("\"max_tokens\":32768"),
             "DeepSeek writing: long scripts reserve room for reasoning and answer");
-          await Refuse(WindowShot.ForTest("code.exe",()=>true,()=>null),0,"blank capture sends nothing");
+          foreach(var selected in new[]{flash,pro}){
+            panel.SwapTestProfile(selected);bodies.Clear();
+            textOnly=await panel.TestWrite(prompt,WindowShot.ForTest("code.exe",()=>true,()=>null));
+            Assert(textOnly.Contains(reply)&&bodies.Count==1&&IsModel(bodies[0],selected.Model)&&
+              bodies[0].Contains(prompt)&&!bodies[0].Contains("image_url")&&!bodies[0].Contains("base64"),
+              "DeepSeek writing: blank frame keeps the selected text model "+selected.Model);
+          }
           await Refuse(WindowShot.ForTest("code.exe",()=>active,()=>{active=false;return jpeg;}),0,"lost focus during capture sends nothing");
           active=true;
           description="无可用语境";
-          await Refuse(shot,1,"unreadable scene skips Pro");
+          bodies.Clear();
+          var noScene=await panel.TestWrite(prompt,shot);
+          Assert(bodies.Count==2&&IsModel(bodies[0],"deepseek-flash")&&IsModel(bodies[1],pro.Model)&&
+            !bodies[1].Contains("image_url")&&bodies[1].Contains("没有可用的图片")&&noScene.Contains(reply),
+            "DeepSeek writing: unusable optional screenshot continues with text and asks instead of guessing");
           description=scene;endpoint.code=HttpStatusCode.Unauthorized;
           await Refuse(shot,1,"Flash errors do not fall back to a second provider");
           endpoint.code=HttpStatusCode.OK;

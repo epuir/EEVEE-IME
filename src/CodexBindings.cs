@@ -21,31 +21,31 @@ namespace EeveeIme {
   }
   internal static class CodexLinkIO {
 #if CHECK
-    internal static Func<string,CancellationToken,Task<CodexThreadPage>> TestList;
+    internal static Func<string,CancellationToken,Task<LinkedThreadPage>> TestList;
     internal static Func<string,CancellationToken,Task<string>> TestRead;
     internal static Func<string,string,CancellationToken,Task> TestSend;
 #endif
-    internal static Task<CodexThreadPage> List(string cursor,CancellationToken ct){
+    internal static Task<LinkedThreadPage> List(ModelProfile profile,string cursor,CancellationToken ct){
       ct.ThrowIfCancellationRequested();
 #if CHECK
       if(TestList!=null)return TestList(cursor,ct);
 #endif
-      return CodexThreadApi.List(cursor,ct);
+      return ConversationLinks.Require(profile).List(profile,cursor,ct);
     }
-    internal static Task<string> Read(string id,CancellationToken ct){
+    internal static Task<string> Read(ModelProfile profile,string id,CancellationToken ct){
       ct.ThrowIfCancellationRequested();
 #if CHECK
       if(TestRead!=null)return TestRead(id,ct);
 #endif
-      return CodexThreadApi.Read(id,ct);
+      return ConversationLinks.Require(profile).Read(profile,id,ct);
     }
-    internal static Task Send(string id,string text,CancellationToken ct,Func<bool> current){
+    internal static Task Send(ModelProfile profile,string id,string text,CancellationToken ct,Func<bool> current){
       ct.ThrowIfCancellationRequested();
       if(!current())throw new InvalidOperationException("关联或模型已变化，请重新预览。");
 #if CHECK
       if(TestSend!=null)return TestSend(id,text,ct);
 #endif
-      return CodexThreadApi.Send(id,text,ct,current);
+      return ConversationLinks.Require(profile).Send(profile,id,text,ct,current);
     }
   }
   internal sealed partial class TaskBook {
@@ -56,13 +56,13 @@ namespace EeveeIme {
     static void PruneCodexLinks(State s){
       if(s.CodexLinks==null){s.CodexLinks=new List<CodexBinding>();return;}
       var ids=new HashSet<string>();
-      s.CodexLinks.RemoveAll(b=>b==null||!Guid.TryParseExact(b.Id,"N",out _)||!CodexThreadApi.ValidId(b.ThreadId)||
+      s.CodexLinks.RemoveAll(b=>b==null||!Guid.TryParseExact(b.Id,"N",out _)||!ConversationLinks.ValidId(b.ThreadId)||
         string.IsNullOrWhiteSpace(b.Title)||b.Title.Length>256||b.Title.Any(char.IsControl)||b.Folder?.Length>256||
         !CodexScope(s,b.TaskId,b.ProjectId)||!ids.Add(b.Id));
     }
     internal CodexTarget[] CodexTargets(){
       lock(sync){
-        if(!ContextAllowed||!taskModel.Codex())return Array.Empty<CodexTarget>();
+        if(!ContextAllowed||ConversationLinks.For(taskModel)==null)return Array.Empty<CodexTarget>();
         var targets=new List<CodexTarget>();
         foreach(var task in state.Items.Where(t=>!t.Archived).OrderByDescending(t=>t.Last)){
           var parents=state.Projects.Where(p=>LinkedTask(state,p.Id,task.Id)!=null).ToArray();
@@ -78,13 +78,13 @@ namespace EeveeIme {
       }
     }
     internal CodexBinding[] CodexBindings(){
-      lock(sync)return !ContextAllowed||!taskModel.Codex()?Array.Empty<CodexBinding>():state.CodexLinks.Select(b=>b.Copy()).ToArray();
+      lock(sync)return !ContextAllowed||ConversationLinks.For(taskModel)==null?Array.Empty<CodexBinding>():state.CodexLinks.Select(b=>b.Copy()).ToArray();
     }
-    internal bool BindCodex(CodexTarget target,CodexThreadItem item){
-      if(target==null||item==null||!CodexThreadApi.ValidId(item.Id)||string.IsNullOrWhiteSpace(item.Title)||
+    internal bool BindCodex(CodexTarget target,LinkedThreadItem item){
+      if(target==null||item==null||!ConversationLinks.ValidId(item.Id)||string.IsNullOrWhiteSpace(item.Title)||
          item.Title.Length>256||item.Title.Any(char.IsControl)||item.Folder?.Length>256)return false;
       lock(sync){
-        if(!CodexTargets().Any(t=>t.TaskId==target.TaskId&&t.ProjectId==target.ProjectId&&t.Title==target.Title)||
+        if(ConversationLinks.For(taskModel)?.ValidThread(item.Id)!=true||!CodexTargets().Any(t=>t.TaskId==target.TaskId&&t.ProjectId==target.ProjectId&&t.Title==target.Title)||
           state.CodexLinks.Any(b=>b.TaskId==target.TaskId&&b.ProjectId==target.ProjectId&&b.ThreadId==item.Id))return false;
         return ChangeLibrary(s=>s.CodexLinks.Add(new CodexBinding{Id=Guid.NewGuid().ToString("N"),TaskId=target.TaskId,
           ProjectId=target.ProjectId,ThreadId=item.Id,Title=item.Title,Folder=item.Folder??""}),true);
@@ -102,23 +102,25 @@ namespace EeveeIme {
         throw new InvalidOperationException("请检查摘要，移除敏感信息或无效字符，最多 3,000 字。");
       var selected=link.Copy();
       long generation;
+      ModelProfile recipient;
       lock(sync){
-        if(!ContextAllowed||!taskModel.Codex())throw new InvalidOperationException(CodexText.Changed);
+        recipient=taskModel;
+        if(!ContextAllowed||ConversationLinks.For(taskModel)==null)throw new InvalidOperationException(ModelFailure.Changed);
         generation=revision;
       }
       bool Valid(){
         if(!current()||ct.IsCancellationRequested)return false;
-        lock(sync)return !closed&&!unreadable&&generation==revision&&state.CodexLinks.Any(b=>!b.Paused&&b.Same(selected))&&
+        lock(sync)return recipient==taskModel&&!closed&&!unreadable&&generation==revision&&state.CodexLinks.Any(b=>!b.Paused&&b.Same(selected))&&
           CodexTargets().Any(t=>t.TaskId==selected.TaskId&&t.ProjectId==selected.ProjectId);
       }
-      return CodexLinkIO.Send(selected.ThreadId,editedBody,ct,Valid);
+      return CodexLinkIO.Send(recipient,selected.ThreadId,editedBody,ct,Valid);
     }
     // Called exclusively by the explicit command path. A topic with more
     // than one project needs an unambiguous project+task selection.
-    internal CodexLinkContext CodexContext(string app,TaskHint hint){
+    internal CodexLinkContext LinkedContext(string app,TaskHint hint){
       if(hint==null||hint.Comparison!=null)return null;
       lock(sync){
-        if(state.CodexLinks.Count==0||!Allowed(app)||!taskModel.Codex()||!hint.Current())return null;
+        if(state.CodexLinks.Count==0||!Allowed(app)||ConversationLinks.For(taskModel)==null||!hint.Current())return null;
         string task=hint.MaterialTask??hint.Id;
         var row=state.Items.Find(t=>t.Id==task&&!t.Archived);
         if(row==null)return null;
@@ -127,13 +129,15 @@ namespace EeveeIme {
         if(project==null&&parents.Length==1)project=parents[0].Id;
         if(project==null&&parents.Length!=0)return null;
         long generation=revision;
+        var recipient=taskModel;
+        var transport=ConversationLinks.Require(recipient);
         bool Valid(){
-          lock(sync)return !closed&&!unreadable&&generation==revision&&Allowed(app)&&state.Apps.Contains(app)&&hint.Current()&&
+          lock(sync)return recipient==taskModel&&!closed&&!unreadable&&generation==revision&&Allowed(app)&&state.Apps.Contains(app)&&hint.Current()&&
             (project==null||ProjectApp(app)&&state.Projects.Any(p=>p.Id==project&&p.AvailableForCommands));
         }
         if(!Valid())return null;
-        var rows=state.CodexLinks.Where(b=>!b.Paused&&b.TaskId==task&&b.ProjectId==project).Select(b=>b.Copy()).ToArray();
-        return rows.Length==0?null:new CodexLinkContext(rows,Valid);
+        var rows=state.CodexLinks.Where(b=>!b.Paused&&transport.ValidThread(b.ThreadId)&&b.TaskId==task&&b.ProjectId==project).Select(b=>b.Copy()).ToArray();
+        return rows.Length==0?null:new CodexLinkContext(recipient,rows,Valid);
       }
     }
   }

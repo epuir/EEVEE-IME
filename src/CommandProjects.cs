@@ -69,23 +69,23 @@ namespace EeveeIme {
       bool Permitted(string p)=>CanQuery(p,app)||CurrentMaterials(app,p);
       if(!LinkAllowed()||ids.Any(p=>!Permitted(p)))return null;
       bool Current(){lock(sync)return comparisons.ContainsKey(id)&&LinkAllowed()&&ids.All(Permitted);}
-      var title=linked?"Codex 联通 · 临时":ids.Any(IsMaterialId)?"子任务资料 · 临时":ids.Length>1?"项目对比":state.Projects.Find(p=>p.Id==ids[0]).Title+" · 临时";
+      var title=linked?"关联对话 · 临时":ids.Any(IsMaterialId)?"子任务资料 · 临时":ids.Length>1?"项目对比":state.Projects.Find(p=>p.Id==ids[0]).Title+" · 临时";
       return new TaskHint(title,"",Current,null,id,linked?new[]{app}:state.Apps.Where(ProjectApp).ToArray()){Comparison=ids};
     }
     // A response derived from linked text must not populate either the
     // project's shared history or the same task under a different project.
-    internal TaskHint CodexResult(string app,TaskHint[] used){
+    internal TaskHint LinkedResult(string app,TaskHint[] used){
       lock(sync){
         if(comparisons.Count>=32)comparisons.Remove(comparisons.Keys.First());
         string key="compare-codex-"+Guid.NewGuid().ToString("N")+"_"+app;
         var ids=used.Select(p=>p.Id).Distinct().ToArray();
         comparisons[key]=ids;
-        return ComparisonHint(app,key,ids)??throw new InvalidOperationException(CodexText.Changed);
+        return ComparisonHint(app,key,ids)??throw new InvalidOperationException(ModelFailure.Changed);
       }
     }
     internal TaskHint ProjectResult(string app,TaskHint before,TaskHint[] used){
       lock(sync){
-        if(used.Any(p=>!p.Current()))throw new InvalidOperationException(CodexText.Changed);
+        if(used.Any(p=>!p.Current()))throw new InvalidOperationException(ModelFailure.Changed);
         // With task memory paused a single project also gets a volatile,
         // permission-checked thread. Never leak it into an ordinary field log.
         if(Allowed(app)&&before?.Comparison==null&&used.Length==1&&used[0].MaterialTask==null)return used[0];

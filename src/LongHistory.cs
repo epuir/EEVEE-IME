@@ -93,7 +93,7 @@ namespace EeveeIme {
         foreach(string file in Directory.GetFiles(folder,prefix+"*.dat")){
           string id=Path.GetFileNameWithoutExtension(file).Substring(prefix.Length);
           if(!Guid.TryParseExact(id,"N",out _)||keep.Contains(id))continue;
-          try{File.Delete(file);}catch{ok=false;}
+          try{SettingsFiles.Retry(()=>File.Delete(file));}catch{ok=false;}
         }
         return ok;
       }catch{return false;}
@@ -117,7 +117,7 @@ namespace EeveeIme {
       }
       ct.ThrowIfCancellationRequested();
       if(task?.Comparison!=null){
-        if(!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
         if(comparisonLogs.Count>=32&&!comparisonLogs.ContainsKey(task.Id))comparisonLogs.Remove(comparisonLogs.Keys.First());
         comparisonLogs[task.Id]=rows;
         return;
@@ -130,10 +130,10 @@ namespace EeveeIme {
       try{
         if(row.Document!=null)WriteOriginal(task.Id,row,question,answer);
         ct.ThrowIfCancellationRequested();
-        if(!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
         Save(task.Id,rows);
       }catch{
-        if(row.Document!=null)try{File.Delete(OriginalPath(task.Id,row.Document));}catch{}
+        if(row.Document!=null)try{SettingsFiles.Retry(()=>File.Delete(OriginalPath(task.Id,row.Document)));}catch{}
         throw;
       }
     }
@@ -144,7 +144,7 @@ namespace EeveeIme {
       ct.ThrowIfCancellationRequested();
       if(string.IsNullOrEmpty(parent)||task==null&&string.IsNullOrEmpty(owner))return result;
       lock(io){
-        if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
         var rows=task==null?isolated:Load(task.Id);
         int available=OriginalBudget;
         var seen=new HashSet<string>();
@@ -165,7 +165,7 @@ namespace EeveeIme {
           }
         }
         ct.ThrowIfCancellationRequested();
-        if(task!=null&&!task.Current())throw new InvalidOperationException(CodexText.Changed);
+        if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
         return result;
       }
     }

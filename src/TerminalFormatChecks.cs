@@ -46,7 +46,7 @@ namespace EeveeIme {
             return Task.FromResult(converted);
           }
           if(role==TerminalValidation.RepairRules)return Task.FromResult(TerminalValidation.Patch+"\n1 + )\n1 + 2)");
-          return Task.FromResult(first);
+          return Task.FromResult(TerminalReply(role,first));
         };
         var forms=new[]{sample,Fence(sample),"生成的脚本如下。\n"+Fence(sample,"ps1")+"\n请先预览。",
           Fence("[[eevee_ps1]]\r\n"+sample),"[[EEVEE_PS1]]\n"+Fence(sample,""),source,

@@ -17,7 +17,41 @@ namespace EeveeIme {
           "Live read: public HTML fetched and decoded from the selected URL, length "+text?.Length);
       }
     }
+    static async Task CheckOpenPages(){
+      const string topic="查询示例模型计价",index="<rss><channel><item><title>计价</title><link>"+ExamplePageUrl+
+        "</link><description>示例价格</description></item></channel></rss>";
+      var model=ModelProfile.Preset(2);
+      model.Secret="offline-page";model.Base="https://test.example.org/v1";model.Model="page-checked";
+      var mock=new SimulatedAPI{forced=ExamplePageJson};
+      using(var client=new ModelService(mock)){
+        int lookups=0;
+        bool valid=true;
+        Task<ResearchDocument> Build()=>client.BuildResearchPage(model,topic,Array.Empty<PageCandidate>(),()=>valid,CancellationToken.None);
+        client.TestAddressIndex=(q,t)=>{
+          Assert(q==topic&&t.CanBeCanceled,"Page: only the public topic enters the index, with a bounded deadline");
+          if(++lookups==1)throw new TaskCanceledException();
+          return Task.FromResult(index);
+        };
+        var result=await Build();
+        Assert(result?.SourceCount==1&&lookups==2&&mock.calls==1&&mock.url==model.Endpoint()&&mock.body.Contains(model.Model)&&
+          mock.body.Contains(ExamplePageUrl)&&mock.body.Contains("示例价格")&&!mock.body.Contains("image_url"),
+          "Page: retry an unavailable index once, then use the selected model and verified public evidence");
+        mock.forced=ExamplePageJson.Replace(ExamplePageUrl,"https://example.org/forged");
+        bool rejected=false;
+        try{await Build();}catch(InvalidOperationException e){rejected=e.Message.Contains("核对来源");}
+        Assert(rejected&&lookups==3&&mock.calls==2,"Page: fabricated citations do not trigger a second billable draft");
+        mock.code=HttpStatusCode.Unauthorized;
+        rejected=false;
+        try{await Build();}catch(InvalidOperationException e){rejected=e.Message.Contains("401");}
+        Assert(rejected&&lookups==4&&mock.calls==3,"Page: authentication failure is not a transient public search failure");
+        client.TestAddressIndex=(q,t)=>{lookups++;valid=false;throw new System.Net.Http.HttpRequestException();};
+        rejected=false;
+        try{await Build();}catch(InvalidOperationException e){rejected=e.Message==ModelFailure.Changed;}
+        Assert(rejected&&lookups==5&&mock.calls==3,"Page: revoked permission stops retries and forwarding");
+      }
+    }
     static async Task CheckSelectedPages(){
+      await CheckOpenPages();
       var ct=CancellationToken.None;
       const string a="https://example.org/one",b="https://example.org/two",c="https://example.org/three",topic="推荐一本奇幻小说";
       var pages=new[]{new PageCandidate("甲",a,"简介不作资料","过期甲摘要"),

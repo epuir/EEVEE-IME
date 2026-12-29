@@ -29,6 +29,7 @@ namespace EeveeIme {
     const string TeamPart="function CountItems { param([hashtable]$State) $State.CountValue=2; $State.Note='Authorization: Bearer example' }";
     static async Task CheckTeamRounds(){
       CheckRequestPrivacy();
+      await CheckPinnedTeamRoles();
       await CheckTeamRecovery();
       var plan=new TerminalTeamPlan(TeamSample);
       foreach(string raw in new[]{TeamSample.Replace("CountItems","render"),TeamSample.Replace("ps\"","cmd\""),
@@ -88,6 +89,24 @@ namespace EeveeIme {
         try{await new TerminalTeam(32000,()=>true,s=>{},Cancel).Run(TeamSample,"生成统计脚本",cts.Token);}
         catch(OperationCanceledException){canceled=true;}
         Assert(canceled&&count==2,"Team: stop prevents any preview");
+      }
+    }
+
+    static async Task CheckPinnedTeamRoles(){
+      var writer=ModelProfile.Preset(0);
+      writer.Secret="test-only";writer.ShareContext=true;writer.TeamRoute="revoked";
+      var mock=new SimulatedAPI{forced="unexpected"};
+      using(var service=new ModelService(mock)){
+        foreach(var mode in new[]{"restricted","sensitive","revoked"}){
+          bool rejected=false;
+          try{
+            await TerminalTeam.Generate(writer,TeamSample,mode=="sensitive"?"password=testValue":"生成统计脚本",
+              32000,1,()=>true,_=>{},CancellationToken.None,service,mode!="restricted");
+          }catch(InvalidOperationException e){
+            rejected=e.Message.Contains(mode=="revoked"?"授权":"未交给协作模型");
+          }
+          Assert(rejected&&mock.calls==0,"Team: explicit role "+mode+" cannot silently switch to the main model");
+        }
       }
     }
 

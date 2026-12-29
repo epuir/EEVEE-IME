@@ -67,13 +67,13 @@ namespace EeveeIme {
           bool Current(){lock(sync)return generation==revision&&CanMatch(app,project,task);}
           TaskHint Unlock(CancellationToken token){
             token.ThrowIfCancellationRequested();
-            if(!Current())throw new InvalidOperationException(CodexText.Changed);
+            if(!Current())throw new InvalidOperationException(ModelFailure.Changed);
             if(!AutoReadAllowed(project,task)){
               // Concurrent command windows may request the same permission.
               // Never hold sync while awaiting the user or another command.
               materialPrompt.Wait(token);
               try{
-                if(!Current())throw new InvalidOperationException(CodexText.Changed);
+                if(!Current())throw new InvalidOperationException(ModelFailure.Changed);
                 if(!AutoReadAllowed(project,task)){
                   if(confirm==null||!confirm(parent.Title,row.Title,Current,token))return null;
                   token.ThrowIfCancellationRequested();

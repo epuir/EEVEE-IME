@@ -39,8 +39,8 @@ namespace EeveeIme {
         Background=SkinUI.Wash,Margin=new Thickness(0,10,0,10),Child=new TextBlock{Text=project+"  /  "+task,
           TextWrapping=TextWrapping.Wrap,FontSize=14,Foreground=SkinUI.Ink,FontWeight=FontWeights.SemiBold}});
       string payload=images>0?"正文和已勾选的 "+images+" 张图片":"已保存的正文";
-      string cost=writer.Codex()?"，消耗 Codex 额度。":writer.Provider==1&&(enableOnly||images>0)?
-        "。有图片时由 Flash 识图、Pro 总结，可能产生两次 API 费用。":"，可能产生 API 费用。";
+      string cost=writer.Codex()?"，消耗当前账号额度。":writer.PrivatePictures&&!writer.Has(ModelFeatures.DirectPictures)&&(enableOnly||images>0)?
+        "。有图片时由 "+writer.Adapter.ReaderName+" 识图、所选模型总结，可能产生两次 API 费用。":"，可能产生 API 费用。";
       layout.Children.Add(new TextBlock{Text=(enableOnly?"开启后，每次保存该子任务下的网页快照时，都会将正文和勾选的图片":
         "本次将把"+payload)+"发给 "+writer.Name()+cost+"摘要加密保存在本机。此操作不会为 AI 指令开通资料读取权限。"+
         (enableOnly?"":"\n选择「开启自动总结」后，该子任务以后保存的网页快照也会自动总结。"),

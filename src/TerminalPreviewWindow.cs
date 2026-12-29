@@ -47,7 +47,7 @@ namespace EeveeIme {
       if(!primary)b.Background=SkinUI.Soft;
       return b;
     }
-    static bool Confirm(Window owner,TerminalOption item,string title){
+    internal static bool Confirm(Window owner,TerminalOption item,string title){
       var prompt=new Window{
         Owner=owner,Title="EEVEE · 确认运行",WindowStartupLocation=WindowStartupLocation.CenterOwner,
         Width=Math.Min(460,SystemParameters.WorkArea.Width-20),SizeToContent=SizeToContent.Height,
@@ -55,7 +55,7 @@ namespace EeveeIme {
         Foreground=SkinUI.Ink,FontFamily=owner.FontFamily,FontSize=14
       };
       var panel=new StackPanel{Margin=new Thickness(20,16,20,16)};
-      prompt.Content=panel;
+      DesktopWindowFrame.Mount(prompt,panel,"确认运行");
       var heading=Label("运行所选版本的完整脚本？",18,SkinUI.Ink);
       heading.FontWeight=FontWeights.SemiBold;panel.Children.Add(heading);
       var summary=Label(title+"\n"+item.Host+"  ·  "+item.Text.Length.ToString("N0")+" 个字符",14,SkinUI.Accent);

@@ -13,7 +13,35 @@ namespace EeveeIme {
     readonly List<AttachedPicture> pictures=new List<AttachedPicture>();
     bool HasFiles=>pictures.Count>0||files.Count>0;
     bool ViewingPicture=>Find<Border>("PictureViewer").Visibility==Visibility.Visible;
-    bool CanAddPictures(int count){
+    // Text and code share the paperclip with images. Keep them available
+    // even when this draft has no authorized image recipient.
+    const string TextOnly="当前模型仅支持文字。可在「AI 能力」选择识图助手。";
+    const string NavigationOnly="网址导航只接受文字，请在独立聊天中添加图片。";
+    string PictureIssue(Discussion turn,bool verifyGrant){
+      if(turn.Navigation)return NavigationOnly;
+      var model=turn.Recipient;
+      if(model==null||model!=effortModel||recipientCurrent?.Invoke()==false)return "当前模型已切换，请重新打开聊天。";
+      if(!model.SupportsPictures)return TextOnly;
+      // Resolve only on an attachment action, never on each keystroke.
+      // The dispatcher checks the grant again before sending the request.
+      if(verifyGrant&&model.ExplicitReader){
+        try{
+          if(ProviderSettings.ResolveVision(model)?.Has(ModelFeatures.DirectPictures)==true)return null;
+        }catch(Exception ex)when(ex is InvalidOperationException||ex is ArgumentException||
+                                  ex is IOException||ex is UnauthorizedAccessException){}
+        return "识图助手授权已失效，请在「AI 能力」重新选择并授权。";
+      }
+      return null;
+    }
+    bool CheckPictures(Discussion turn){
+      var issue=PictureIssue(turn,true);
+      if(issue==null)return true;
+      notice.Text=issue;
+      return false;
+    }
+    bool CanAddPictures(int count,Discussion turn=null){
+      if(count==0)return true;
+      if(!CheckPictures(turn??draftParent??last))return false;
       if(count<=AttachedPicture.MaxCount-pictures.Count)return true;
       notice.Text="每条消息最多添加 "+AttachedPicture.MaxCount+" 张图片，请分开发送。";return false;
     }
@@ -29,8 +57,12 @@ namespace EeveeIme {
     bool PastePictures(IDataObject data){
       try{
         if(data==null||!AttachedPicture.CanPaste(data))return false;
+        // Some editors publish a bitmap alongside copied text. Preserve
+        // ordinary text paste without turning file paths into messages.
+        if(PictureIssue(draftParent??last,false)!=null&&data.GetDataPresent(DataFormats.UnicodeText)&&
+           !data.GetDataPresent(DataFormats.FileDrop))return false;
         if(!attach.IsEnabled){
-          if(last.Navigation)notice.Text="网址导航只接受文字，请在独立聊天中添加图片。";
+          if(last.Navigation)notice.Text=NavigationOnly;
           else if(reading)notice.Text="正在读取文件，请稍后再粘贴图片。";
           return true;
         }
@@ -86,6 +118,7 @@ namespace EeveeIme {
     }
     // Reuse is explicit. A later text-only question never resends a picture.
     void OfferPictures(DockPanel heading,Discussion turn){
+      if(PictureIssue(turn,true)!=null)return;
       var use=new Button{Name="ReusePictures",Content="用图追问",ToolTip="将本轮图片放回输入框，确认发送后再交给当前模型",
         Background=SkinUI.Soft,Foreground=SkinUI.Accent,Padding=new Thickness(9,3,9,3),Margin=new Thickness(0,0,5,0)};
       DockPanel.SetDock(use,Dock.Right);heading.Children.Add(use);
@@ -97,7 +130,7 @@ namespace EeveeIme {
           notice.Text="已保留当前草稿。清空后可用这组图追问原消息。";return;
         }
         var add=turn.Pictures.Where(p=>!pictures.Contains(p)).ToArray();
-        if(!CanAddPictures(add.Length))return;
+        if(!CanAddPictures(add.Length,turn))return;
         draftParent=last.Id==turn.Id?null:turn;
         pictures.AddRange(add);RenderFiles();
         input.Focus();

@@ -36,6 +36,11 @@ namespace EeveeIme{
         var answer=body.Contains("测试连接")?"OK":"1. 今晚吃点什么？\n2. 今晚吃什么呢？";
         if(forced!=null)answer=forced;
         if(slow)await Task.Delay(450);
+        if(url==ModelProfile.AioaUrl){
+          string delta=new JavaScriptSerializer().Serialize(new{type="response.output_text.delta",delta=answer});
+          string events="data: "+delta+"\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+          return new HttpResponseMessage(code){Content=new StringContent(events,Encoding.UTF8,"text/event-stream")};
+        }
         var content=new JavaScriptSerializer().Serialize(new{choices=new[]{new{message=new{content=answer},finish_reason="stop"}}});
         return new HttpResponseMessage(code){Content=new StringContent(content,Encoding.UTF8,"application/json")};
       }
@@ -45,6 +50,7 @@ namespace EeveeIme{
       if(!condition())throw new Exception("Wait timeout "+panel.Get<TextBlock>("ModelTip").Text+" / "+panel.Get<TextBlock>("ProfileStatus").Text);
     }
     static async Task CheckModels(){
+      await SharedGenerationTests();
       string legacyDir=Path.Combine(folder,"legacy");
       Directory.CreateDirectory(legacyDir);
       File.WriteAllText(ModelProfile.SettingsPath(legacyDir),"{\"Provider\":3,\"Auto\":true,\"Recall\":true}");
@@ -55,7 +61,7 @@ namespace EeveeIme{
       var client=new ModelService(endpoint);
       panel.TestService(client);
       Click("ModelMenu");var providers=panel.Get<ComboBox>("Provider");
-      Assert(providers.Items.Count==4&&providers.Items[3].ToString()=="Codex · ChatGPT","Only supported services appear");
+      Assert(providers.Items.Cast<string>().SequenceEqual(ModelProfile.Titles)&&ModelProfile.Providers.Distinct().Count()==providers.Items.Count,"Only supported services appear");
       providers.SelectedIndex=0;Snap("settings");
       var keyBox=panel.Get<PasswordBox>("ApiKey");
       keyBox.Password="not-a-real-credential-unit-test";
@@ -136,8 +142,7 @@ namespace EeveeIme{
       Assert(keyBox.Password=="","Never reuse the key across providers");
       var proLevel=panel.Get<ComboBox>("ProCommandThinking");
       var textLevel=panel.Get<ComboBox>("ImeProThinking");
-      Assert(proLevel.Items.Count==4&&textLevel.Items.Count==4&&proLevel.SelectedIndex==3&&textLevel.SelectedIndex==3&&
-        proLevel.SelectedItem.ToString().Contains("Max"),"DeepSeek settings default to Max with separate Pro command and completion options");
+      Assert(!proLevel.IsVisible&&!textLevel.IsVisible,"A model without thinking does not expose inactive controls");
       keyBox.Password="fake-test-key";endpoint.slow=false;Click("TestModel");
       await WaitFor(()=>panel.Get<Button>("TestModel").IsEnabled);
       Assert(endpoint.url=="https://api.deepseek.com/chat/completions"&&endpoint.body.Contains("deepseek-flash")&&endpoint.body.Contains("disabled"),"DeepSeek route and non-thinking preset");
@@ -146,6 +151,9 @@ namespace EeveeIme{
       Assert(panel.Get<TextBlock>("ProfileStatus").Text.Contains("密钥无效"),"401 error explanation");
       endpoint.code=HttpStatusCode.OK;
       Box("ModelId").Text="deepseek-v4-pro";
+      Assert(proLevel.IsVisible&&textLevel.IsVisible&&proLevel.Items.Count==4&&textLevel.Items.Count==4&&
+        proLevel.SelectedIndex==3&&textLevel.SelectedIndex==3&&proLevel.SelectedItem.ToString().Contains("Max"),
+        "Text-thinking models default to Max with separate command and completion options");
       Click("SaveModel");
       Assert(!panel.Get<CheckBox>("ImeAuto").IsChecked.Value,"API does not inherit legacy idle requests");
       Assert(ModelProfile.Load(folder).CommandThinking==Thinking.Max,"Saved Pro profile restores the configured Max level");

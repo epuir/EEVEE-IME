@@ -27,7 +27,7 @@ namespace EeveeIme {
     internal string Resolve(TerminalChoice choice,Func<bool> current,CancellationToken ct){
       void Guard(){
         ct.ThrowIfCancellationRequested();
-        if(!current())throw new InvalidOperationException(CodexText.Changed);
+        if(!current())throw new InvalidOperationException(ModelFailure.Changed);
       }
       Guard();
       if(choice==TerminalChoice.Direct&&CanDirect)return Body;
