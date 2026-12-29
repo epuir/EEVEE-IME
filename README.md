@@ -7,12 +7,17 @@
 
 <p align="center">
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.10 安装包 · x64"></picture></a>
-  <a href="https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md#安装"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="macOS 预览版安装指南"></picture></a>
-  <a href="https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="Android 从源码构建 APK"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/macos-v2.99.17/EEVEE-2.99.17-macOS-universal.zip"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="下载 macOS 2.99.17 通用预览版 ZIP"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/android-v0.21.1-preview/EEVEE-Android-0.21.1-preview.apk"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="下载 Android 0.21.1-preview 预览版 APK"></picture></a>
 </p>
 
 <p align="center">
-  <a href="android/README.md#从伊布小屋开始">Android 预览版</a> · <a href="android/README.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10">Windows 2.99.10</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.17">macOS 2.99.17</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.21.1-preview">Android 0.21.1-preview</a>
+</p>
+
+<!-- android-version-code: 32 -->
+<p align="center">
+  <a href="android/README.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
 </p>
 
 <p align="center">
@@ -31,7 +36,7 @@
 
 ## 第一次使用
 
-1. **构建并安装。** 按[构建指南](android/README.md#从源码构建)生成预览版 APK，安装后打开「伊布输入法」。若要覆盖已有版本，两份 APK 的签名需要一致。
+1. **下载并安装。** 点上方 Android 按钮下载预览版 APK，安装后打开「伊布输入法」。本机调试版和公开预览版签名不同，请先备份数据。首个公开 APK 来自本机构建，本分支暂未同步这一版的全部源码。
 2. **启用键盘。** 在小屋点「输入设置」，进入系统设置启用「伊布输入法」。回到小屋，点「选用伊布键盘」，选择伊布。
 3. **试打拼音。** 在试打框输入 `nihaosj`，轻点「你好世界」或按空格。左右滑动查看更多候选，点「中」切换英文。
 
