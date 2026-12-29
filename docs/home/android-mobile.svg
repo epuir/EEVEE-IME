@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="156" height="134" viewBox="0 0 156 134" font-family="Segoe UI, Arial, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
-  <title>Android · 从源码构建 APK</title>
+  <title>Android · 下载预览版 APK</title>
   <rect x=".8" y=".8" width="154.4" height="132.4" rx="15" fill="#eff8f5" stroke="#cce4db" stroke-width="1.6"/>
   <g fill="#12805c" transform="translate(60 14) scale(.9)"><path d="M.2 31a20 20 0 0 1 39.6 0Z"/><path d="M10 15L6 8m24 7 4-7" stroke="#12805c" stroke-width="2.1" stroke-linecap="round"/><g fill="#eff8f5"><circle cx="11.2" cy="23.4" r="1.9"/><circle cx="28.8" cy="23.4" r="1.9"/></g></g>
   <g text-anchor="middle">
     <text x="78" y="82" fill="#163d38" font-size="25" font-weight="700">Android</text>
-    <text x="78" y="113" fill="#456860" font-size="20">构建 APK</text>
+    <text x="78" y="113" fill="#456860" font-size="20">下载 APK</text>
   </g>
 </svg>

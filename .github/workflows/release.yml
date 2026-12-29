@@ -1,0 +1,70 @@
+name: Publish tested EEVEE installers
+
+on:
+  workflow_run:
+    workflows: [EEVEE macOS preview, EEVEE Android preview, EEVEE Windows installer]
+    branches: [macos, android, windows]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        required: true
+        options: [macos, android, windows]
+      run_id:
+        description: Successful build run ID (not job number)
+        required: true
+        type: string
+      verify_only:
+        description: Check eligibility and downloads without publishing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: eevee-release-${{ github.event.workflow_run.head_branch || inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'epuir/EEVEE-IME' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: ${{ (github.event.workflow_run.head_branch || inputs.platform) == 'android' && 'eevee-android-preview' || 'eevee-downloads' }}
+    env:
+      PLATFORM: ${{ github.event.workflow_run.head_branch || inputs.platform }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      VERIFY_ONLY: ${{ inputs.verify_only || false }}
+    steps:
+      # Never check out or run code from the triggering branch with write access.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github/eevee
+      - name: Check publication rules offline
+        run: python3 -m unittest discover -b -s .github/eevee
+      - name: Prepare Android signing tools
+        if: env.PLATFORM == 'android'
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          if [[ ! -f "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+      - name: Validate run, verify digest, publish and check anonymous downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EEVEE_ANDROID_KEYSTORE: ${{ env.PLATFORM == 'android' && !inputs.verify_only && secrets.EEVEE_ANDROID_KEYSTORE || '' }}
+        run: |
+          args=("$PLATFORM" "$RUN_ID")
+          if [[ "$VERIFY_ONLY" != false ]]; then args+=(--check); fi
+          python3 .github/eevee/release.py "${args[@]}"

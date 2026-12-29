@@ -7,12 +7,17 @@
 
 <p align="center">
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.10 安装包 · x64"></picture></a>
-  <a href="https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md#安装"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="macOS 预览版安装指南"></picture></a>
-  <a href="https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="Android 从源码构建 APK"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/macos-v2.99.17/EEVEE-2.99.17-macOS-universal.zip"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="下载 macOS 2.99.17 通用预览版 ZIP"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/android-v0.21.1-preview/EEVEE-Android-0.21.1-preview.apk"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="下载 Android 0.21.1-preview 预览版 APK"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10" title="更新说明与 SHA-256 校验值">Windows 2.99.10</a> · <a href="docs/guide.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10">Windows 2.99.10</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.17">macOS 2.99.17</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.21.1-preview">Android 0.21.1-preview</a>
+</p>
+
+<!-- android-version-code: 32 -->
+<p align="center">
+  <a href="docs/guide.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
 </p>
 
 <p align="center">
@@ -31,6 +36,12 @@
 </p>
 
 ## 第一次使用
+
+**macOS 预览版**　适用于 macOS 13 及以上的 Apple 芯片和 Intel Mac。点击上方 macOS 按钮，完整解压 ZIP 后在解压目录运行 `bash install.sh`，再在键盘设置中添加 EEVEE。预览包未经 Apple 公证。[安装与验证](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md#安装)
+
+**Android 预览版**　支持 Android 8.0 及以上的 ARM64 和 x86_64 设备。点击上方 Android 按钮下载 APK，安装后在系统键盘设置中启用伊布输入法。旧调试版可能无法覆盖安装，请先备份数据。首个公开 APK 来自本机构建，安卓分支暂未同步这一版的全部源码。
+
+### Windows
 
 1. **安装 Windows 版。** 在 Windows 10 / 11 x64 上运行[安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe)，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。
 2. **试试本地拼音。** 按 <kbd>Win</kbd> + <kbd>空格</kbd> 切到 EEVEE，输入 `woxiangquly`，按空格选「我想去旅游」。全拼、简拼可以混着打，无需登录。

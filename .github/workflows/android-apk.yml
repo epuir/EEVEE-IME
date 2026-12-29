@@ -1,0 +1,76 @@
+name: Test signed Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Signed Android preview release ID
+        type: string
+        required: true
+      publish:
+        description: Publish a verified draft and refresh the download buttons
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  test:
+    if: github.repository == 'epuir/EEVEE-IME' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      checksum: ${{ steps.apk.outputs.checksum }}
+      code: ${{ steps.apk.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/eevee
+      - name: Prepare Android SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          if [[ ! -f "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          fi
+      - name: Verify APK identity, checksum, certificate and payload
+        id: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: python3 .github/eevee/apk.py prepare "$RELEASE_ID"
+      - name: Install APK, enable keyboard and start app on Android 35
+        env:
+          CHECKSUM: ${{ steps.apk.outputs.checksum }}
+        run: |
+          apk="$RUNNER_TEMP/candidate.apk"
+          printf '%s  %s\n' "$CHECKSUM" "$apk" | sha256sum --check --strict
+          bash .github/eevee/smoke-android.sh "$apk"
+          printf '%s  %s\n' "$CHECKSUM" "$apk" | sha256sum --check --strict
+
+  publish:
+    needs: test
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: eevee-release-android
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/eevee
+      - name: Check publication rules offline
+        run: python3 -m unittest discover -b -s .github/eevee
+      - name: Publish only the tested APK and refresh the download buttons
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          TESTED_CODE: ${{ needs.test.outputs.code }}
+          TESTED_SHA256: ${{ needs.test.outputs.checksum }}
+        run: python3 .github/eevee/apk.py promote "$RELEASE_ID"
