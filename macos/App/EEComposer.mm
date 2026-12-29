@@ -186,6 +186,7 @@ BOOL EELoadPinyin(void) {
     EECrop *_crop;
     BOOL _capturing;
     BOOL _address;
+    EEWritingField *_writingField;
 }
 - (instancetype)initWithClient:(id)client model:(EEModel *)model panel:(EECandidates *)panel {
     if ((self = [super init])) {
@@ -249,6 +250,7 @@ BOOL EELoadPinyin(void) {
     return EEPagingUnique(lockedWords(_spelling,words,_locks),nil,_spelling,_strictInitials,_locks);
 }
 - (void)modelChanged:(NSNotification *)note {
+    [_writingField forget]; _writingField=nil;
     [_crop close]; _crop=nil;
     _effort=nil;
     _floating=nil;
@@ -268,6 +270,7 @@ BOOL EELoadPinyin(void) {
     [self refresh];
 }
 - (void)preferences:(NSNotification *)note {
+    [_writingField forget]; _writingField=nil;
     if (!_spelling.length) return;
     [self stopPrediction];
     _selecting = NO;
@@ -413,6 +416,11 @@ BOOL EELoadPinyin(void) {
     }
     BOOL context = EEContextEnabled();
     BOOL brief = !picture && context && _mode == Mode::Typing && EEMayUseBrief(app);
+    EEWritingField *field=nil;
+    if (manual && context && !brief && !picture && _mode==Mode::Typing && EELongPrefixEnabled()) {
+        field=[EEWritingField focus:app previous:_writingField];
+        _writingField=field;
+    }
     NSUInteger access = EEAccessRevision();
     __block NSUInteger memoryVersion = 0;
     NSUInteger ticket = _prediction;
@@ -421,6 +429,7 @@ BOOL EELoadPinyin(void) {
         EEComposer *c = weak;
         return c && c->_prediction == ticket && [c->_spelling isEqual:spelling] &&
             (manual || EEAutoEnabled(NO)) && (!context || EEContextEnabled()) &&
+            (!field || (field==c->_writingField && [field current])) &&
             (!picture || ([EECapture authorized] && window() && [[c clientID] isEqual:app])) &&
             (!brief || (access == EEAccessRevision() && EEMayUseBrief(app) &&
                 (!memoryVersion || memoryVersion == EEMemoryRevision()))) &&
@@ -433,7 +442,8 @@ BOOL EELoadPinyin(void) {
         // Wait for the pause before asking the client for any document text.
         // Never combine a draft with the underlying document.
         if (context) prior = c->_mode == Mode::Draft ?
-            EETrimContext([c->_draft substringToIndex:c->_caret]) : EEPrefix(c->_client);
+            EETrimContext([c->_draft substringToIndex:c->_caret]) :
+            field ? [field before:c->_client] : EEPrefix(c->_client);
         if (brief) {
             NSString *summary = EEMemoryContext(app,spelling,YES);
             memoryVersion = EEMemoryRevision();
@@ -474,6 +484,7 @@ BOOL EELoadPinyin(void) {
             [owner refresh];
             if (!valid()) return;
             NSArray *words = picture ? @[] : lockedWords(spelling,EEReadingWords(spelling,strict,NO),locks);
+            owner->_model.extendedPrefixOnce=field && prior.length>512;
             if (picture || locks.length || mode != EEWritingSelected)
                 [owner->_model completeSpelling:reading context:prior candidates:words locks:locks
                     jpeg:jpeg mode:mode valid:valid completion:done];
@@ -522,9 +533,15 @@ BOOL EELoadPinyin(void) {
 }
 - (void)commitWord:(NSString *)value {
     NSString *bundle = [self clientID];
+    EEWritingField *field=nil;
+    if (EELongPrefixEnabled() && ![self secureInput] && [self foreground:bundle]) {
+        field=[EEWritingField focus:bundle previous:_writingField];
+        _writingField=field;
+    }
     BOOL record = [self foreground:bundle] && EEAccessAllowed(@"memory",bundle);
     NSUInteger access = EEAccessRevision();
     [self commit:value];
+    if (field && _writingField==field && [self foreground:bundle]) [field record:value];
     if (record && access==EEAccessRevision() && [self foreground:bundle]) EEMemoryRecord(bundle,value,NO);
 }
 - (NSRect)anchor {
@@ -784,6 +801,7 @@ BOOL EELoadPinyin(void) {
                  hint:hint preview:_mode == Mode::Answer];
 }
 - (void)finish:(BOOL)commitSpelling {
+    [_writingField forget]; _writingField=nil;
     [self clearPin];
     [self resetInput:commitSpelling];
 }

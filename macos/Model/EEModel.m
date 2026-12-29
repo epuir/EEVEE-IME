@@ -1265,8 +1265,10 @@ static NSString *threadExcerpt(NSArray *turns) {
         completion(@[], @"请输入有效拼音");
         return;
     }
-    if (context.length > EEMaxContext) {
-        NSUInteger start = context.length - EEMaxContext;
+    NSUInteger limit=self.extendedPrefixOnce && !jpeg ? 3000 : EEMaxContext;
+    self.extendedPrefixOnce=NO;
+    if (context.length > limit) {
+        NSUInteger start = context.length - limit;
         if (CFStringIsSurrogateLowCharacter([context characterAtIndex:start])) start++;
         context = [context substringFromIndex:start];
     }
@@ -1336,6 +1338,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 
 - (void)cancel {
     _instructionThinkingOverride=nil;
+    _extendedPrefixOnce=NO;
     [_current cancel];
     _current = nil;
 }

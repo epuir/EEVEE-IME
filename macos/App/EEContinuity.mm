@@ -11,6 +11,7 @@
 
 namespace {
 NSString *const setting=@"EESameFieldRecipient";
+NSString *const longPermission=@"EELongPrefixRecipient";
 NSMutableArray<EEFieldDialogue *> *recent;
 NSUInteger revision;
 NSTimer *expiry;
@@ -20,6 +21,15 @@ double now() {
     return mach_continuous_time()*(double)base.numer/base.denom/1e9;
 }
 BOOL live(double start, double current) { return current>=start && current-start<900; }
+BOOL wordLive(double start,double current) { return current>=start && current-start<120; }
+NSString *joined(NSString *before,NSString *word) {
+    if (!word.length || word.length>512 || ![EETrimContext(word) isEqual:word]) return @"";
+    NSString *s=[(before ?: @"") stringByAppendingString:word];
+    if (s.length<=3000) return s;
+    NSUInteger first=s.length-3000;
+    if (CFStringIsSurrogateLowCharacter([s characterAtIndex:first])) ++first;
+    return [s substringFromIndex:first];
+}
 BOOL allowed(NSString *bundle) {
     return !EEVaultOffline() && EESameFieldEnabled() && !IsSecureEventInputEnabled() && EEAllowedApp(bundle) &&
         !EEAddressProtectsDraft(bundle) && !EEIsTerminal(bundle) && AXIsProcessTrusted();
@@ -86,6 +96,95 @@ void EEToggleSameField(void) {
     clear();
     EEPreferencesChanged();
 }
+
+BOOL EELongPrefixEnabled(void) {
+    return EEContextEnabled() && [[NSUserDefaults.standardUserDefaults stringForKey:longPermission] isEqual:EERecipient()];
+}
+void EEToggleLongPrefix(void) {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    NSString *recipient=EERecipient();
+    if (EELongPrefixEnabled()) [prefs removeObjectForKey:longPermission];
+    else {
+        [NSApp activateIgnoringOtherApps:YES];
+        NSAlert *a=[NSAlert new];
+        if (!EEContextEnabled()) {
+            a.messageText=@"先在「AI 能力」开启「允许补全参考前文」。";
+            [a runModal];
+            return;
+        }
+        a.messageText=@"允许手动补全参考同一输入框内的较长前文？";
+        a.informativeText=[NSString stringWithFormat:@"需要辅助功能权限核对输入框。在普通应用中手动用文字补全时，读取光标前最多 2,000 字。若与本框最近上屏的拼音候选一致，可用本机内存补足至 3,000 字，发给 %@。内容可能含工作资料。临时记录在两分钟无上屏、切换输入会话或清空时失效。停顿、附图和草稿不扩大范围。",EEProviderLabel()];
+        [a addButtonWithTitle:@"取消"]; [a addButtonWithTitle:@"允许此服务"];
+        if ([a runModal]!=NSAlertSecondButtonReturn || !EEContextEnabled() || ![recipient isEqual:EERecipient()]) return;
+        [prefs setObject:recipient forKey:longPermission];
+    }
+    EEPreferencesChanged();
+}
+
+@implementation EEWritingField {
+    id _app,_window,_field;
+    pid_t _pid;
+    NSString *_bundle,*_recipient,*_recentWords;
+    NSTimer *_timer;
+    BOOL _expired;
+    double _last;
+}
++ (instancetype)focus:(NSString *)bundle previous:(EEWritingField *)previous {
+    if (EEVaultOffline() || !EELongPrefixEnabled() || !EEAllowedApp(bundle) ||
+        EEIsTerminal(bundle) || EEAddressProtectsDraft(bundle) || IsSecureEventInputEnabled() || !AXIsProcessTrusted()) {
+        [previous forget];
+        return nil;
+    }
+    if (previous && [previous->_bundle isEqual:bundle] && [previous current]) return previous;
+    [previous forget];
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front.processIdentifier<=0 || ![front.bundleIdentifier isEqual:bundle]) return nil;
+    EEWritingField *item=[self new];
+    item->_pid=front.processIdentifier;
+    item->_app=CFBridgingRelease(AXUIElementCreateApplication(item->_pid));
+    if (!item->_app) return nil;
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)item->_app,.05f);
+    item->_window=attribute(item->_app,@"AXFocusedWindow");
+    item->_field=attribute(item->_app,@"AXFocusedUIElement");
+    if (!item->_field || !same(item->_window,attribute(item->_field,@"AXWindow")) || !ordinary(item->_field)) return nil;
+    item->_bundle=bundle.copy;
+    item->_recipient=EERecipient();
+    item->_last=now();
+    return item;
+}
+- (BOOL)current {
+    return !_expired && wordLive(_last,now()) && !IsSecureEventInputEnabled() && EELongPrefixEnabled() &&
+        [_recipient isEqual:EERecipient()] && EEAllowedApp(_bundle) && AXIsProcessTrusted() &&
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==_pid &&
+        same(_window,attribute(_app,@"AXFocusedWindow")) && same(_field,attribute(_app,@"AXFocusedUIElement")) &&
+        same(_window,attribute(_field,@"AXWindow")) && ordinary(_field);
+}
+- (void)forget {
+    [_timer invalidate]; _timer=nil;
+    _expired=YES;
+    _recentWords=nil;
+    _app=_window=_field=nil;
+}
+- (void)record:(NSString *)value {
+    if (![self current]) { [self forget]; return; }
+    _recentWords=joined(_recentWords,value);
+    _last=now();
+    [_timer invalidate];
+    __weak EEWritingField *weak=self;
+    _timer=[NSTimer timerWithTimeInterval:120 repeats:NO block:^(NSTimer *timer) {
+        EEWritingField *owner=weak;
+        if (owner && owner->_timer==timer) [owner forget];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+- (NSString *)before:(id)client {
+    if (![self current]) return @"";
+    NSString *prefix=EEManualPrefix(client,_recentWords);
+    if (![_recentWords isEqual:prefix]) _recentWords=nil;
+    return [self current] ? prefix : @"";
+}
+- (void)dealloc { [_timer invalidate]; }
+@end
 
 @implementation EEFieldDialogue {
     id _app, _window, _field;
@@ -163,6 +262,10 @@ void EEToggleSameField(void) {
 }
 @end
 BOOL EETestContinuity(void) {
+    if (!wordLive(0,119.9) || wordLive(0,120) || wordLive(4,2) ||
+        ![joined(@"测试",@"前文") isEqual:@"测试前文"] || joined(@"历史",@"密码").length ||
+        joined([@"" stringByPaddingToLength:3000 withString:@"一" startingAtIndex:0],@"二").length!=3000 ||
+        [EEWritingField focus:@"org.example.Offline" previous:nil]) return NO;
     NSArray *rows=@[];
     for (int i=0;i<8;++i) rows=push(rows,[@(i) stringValue],@"离线回答");
     if (rows.count!=6 || ![rows.firstObject[@"question"] isEqual:@"2"] || !live(1,900) || live(1,901)) return NO;

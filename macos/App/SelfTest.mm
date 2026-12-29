@@ -314,6 +314,19 @@ static NSInteger predictions(void) {
         VERIFY(!EEAutoEnabled(NO) && !EEAutoEnabled(YES) && !EEContextEnabled());
         VERIFY(!EECanPredict(@"n",NO) && !EECanPredict(@"a''b",YES) && EECanPredict(@"xi'an",NO));
         VERIFY(!EETrimContext(@"验证码 123456").length && !EEAllowedApp(@"com.apple.Terminal"));
+        EETestClient *longField=[EETestClient new];
+        longField.marked=@"ni";
+        longField.before=[@"长" stringByPaddingToLength:2800 withString:@"字" startingAtIndex:0];
+        VERIFY(EEPrefix(longField).length==512 && EEManualPrefix(longField,@"").length==2000 &&
+               [EEManualPrefix(longField,longField.before) isEqual:longField.before] &&
+               EEManualPrefix(longField,[longField.before stringByAppendingString:@"另"]).length==2000);
+        longField.before=[longField.before substringFromIndex:800];
+        VERIFY(EEManualPrefix(longField,[@"已删除" stringByAppendingString:longField.before]).length==2000);
+        longField.wrongRange=YES;
+        VERIFY(!EEManualPrefix(longField,longField.before).length);
+        longField.wrongRange=NO;
+        longField.before=@"验证码 123456";
+        VERIFY(!EEManualPrefix(longField,@"").length);
         VERIFY(!EEAllowedApp(@"org.example.Excluded") && EEAllowedApp(@"org.example.Offline"));
         configure(NO,NO);
         VERIFY(typeKeys(c,@"ni"));

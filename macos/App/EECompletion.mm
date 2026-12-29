@@ -36,6 +36,7 @@ void EEToggleAuto(BOOL pad) {
                  @"普通拼音和 AI 指令草稿中，停顿后会自动发送拼音、标准词库的参考候选，以及本次锁定的字和位置。若已授权参考前文，还会发送前文。不会附图。可在「输入设置」排除应用。");
 }
 void EEToggleContext(void) {
+    if (EEContextEnabled()) [prefs() removeObjectForKey:@"EELongPrefixRecipient"];
     toggle(@"EEContextPermission",@"允许补全参考前文？",
         @"手动和自动补全时，最多再发送光标前 512 个字符，可能包含公司资料或聊天内容。指令草稿与输入面板只使用各自内部的前文。不会读取选区或光标之后的内容。");
 }
@@ -59,10 +60,10 @@ BOOL EEAllowedApp(NSString *bundle) {
     return [bundle rangeOfString:@"(?:^|\\.)(?:terminal|iterm2?|wezterm|ghostty|warp(?:-stable)?|1password[^.]*|onepassword[^.]*|passwords|keychainaccess|bitwarden[^.]*|keepass[^.]*)(?:\\.|$)"
         options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location == NSNotFound;
 }
-NSString *EETrimContext(NSString *text) {
+static NSString *filtered(NSString *text,NSUInteger limit) {
     if (!text.length) return @"";
-    if (text.length > 512) {
-        NSUInteger start = text.length-512;
+    if (text.length > limit) {
+        NSUInteger start = text.length-limit;
         if (CFStringIsSurrogateLowCharacter([text characterAtIndex:start])) ++start;
         text = [text substringFromIndex:start];
     }
@@ -71,14 +72,15 @@ NSString *EETrimContext(NSString *text) {
         options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location != NSNotFound) return @"";
     return text;
 }
-NSString *EEPrefix(id raw) {
+NSString *EETrimContext(NSString *text) { return filtered(text,512); }
+static NSString *prefixBeforeMark(id raw,NSUInteger limit) {
     id<IMKTextInput, NSObject> client = raw;
     @try {
         NSRange mark = client.markedRange;
         NSRange selection = client.selectedRange;
         if (!mark.length || mark.location == NSNotFound || !mark.location || selection.length ||
             selection.location < mark.location || selection.location-mark.location > mark.length) return @"";
-        NSUInteger length = MIN(mark.location,(NSUInteger)512);
+        NSUInteger length = MIN(mark.location,limit);
         NSRange r = NSMakeRange(mark.location-length,length);
         NSRange actual = NSMakeRange(NSNotFound,0);
         NSString *s = [client stringFromRange:r actualRange:&actual];
@@ -86,6 +88,19 @@ NSString *EEPrefix(id raw) {
             actual.location > mark.location || actual.length != mark.location-actual.location ||
             s.length != actual.length) return @"";
         if (s.length && CFStringIsSurrogateLowCharacter([s characterAtIndex:0])) s = [s substringFromIndex:1];
-        return EETrimContext(s);
+        return filtered(s,limit);
     } @catch (NSException *exception) { return @""; }
+}
+NSString *EEPrefix(id raw) { return prefixBeforeMark(raw,512); }
+NSString *EEManualPrefix(id raw,NSString *committed) {
+    NSString *s=prefixBeforeMark(raw,2000);
+    // Only extend a prefix that agrees with the recent text at the caret.
+    // A deletion, moved caret or unavailable prefix can never resurrect history.
+    if (s.length!=2000 || committed.length>3000 || s.length>=committed.length ||
+        ![committed hasSuffix:s]) return s;
+    @try {
+        NSRange mark=[(id<IMKTextInput, NSObject>)raw markedRange];
+        if (!mark.length || mark.location==NSNotFound || mark.location<committed.length) return s;
+    } @catch (NSException *exception) { return @""; }
+    return filtered(committed,3000);
 }

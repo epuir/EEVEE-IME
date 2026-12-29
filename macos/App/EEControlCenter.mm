@@ -297,7 +297,7 @@ NSStatusItem *status;
     }
     [self setting:93 title:@"系统拼音自动补全" detail:@"停顿后发送拼音、标准候选和本次锁定字" key:@"system" on:EEAutoEnabled(NO)];
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
-    [self setting:231 title:@"允许补全参考前文" detail:@"手动和自动补全最多附上光标前 512 个字符" key:@"context" on:EEContextEnabled()];
+    [self setting:231 title:@"允许补全参考前文" detail:@"默认最多 512 字，手动长前文在输入法菜单另行开启" key:@"context" on:EEContextEnabled()];
     [self setting:300 title:@"指令附当前窗口" detail:@"仅主动提交指令时截图，查单按需识别单聊标题" key:@"shot" on:EEAttachWindow()];
     [self row:369 title:@"停顿时长" detail:@"继续打字、翻页或选词时，取消正在等待的补全"];
     NSInteger delay = [@[@300,@600,@900,@1200,@1500,@2000] indexOfObject:@((NSInteger)(EEPauseSeconds()*1000+0.5))];

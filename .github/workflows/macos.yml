@@ -52,7 +52,7 @@ jobs:
         run: bash macos/build.sh
       - name: Test input, chat, snapshots, summaries, effects, login tasks and installation offline
         run: bash macos/test.sh
-      - name: Keep the six rendered preview scenes
+      - name: Keep the nine rendered preview scenes
         if: matrix.runner == 'macos-26-intel'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -90,6 +90,21 @@ jobs:
             echo "Verified active system input on $(uname -m): nihao → 你好 and Escape." >> "$GITHUB_STEP_SUMMARY"
           fi
       # Each machine builds both architectures. Keep one ZIP only.
+      - name: Record tested version, CPU and package checksum
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
+          package="outputs/macos/EEVEE-$version-macOS-universal.zip"
+          {
+            echo "EEVEE $version · macOS $(sw_vers -productVersion) · $(uname -m)"
+            echo
+            echo "Commit \`$GITHUB_SHA\`"
+            echo
+            echo "Offline tests and input source registration passed. See the keyboard selection result above."
+            if [[ "$(uname -m)" == x86_64 ]]; then
+              echo
+              echo "Published ZIP SHA-256 \`$(shasum -a 256 "$package" | cut -d ' ' -f 1)\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep tested universal package
         if: matrix.runner == 'macos-26-intel'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

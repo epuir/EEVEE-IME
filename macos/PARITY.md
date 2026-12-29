@@ -13,7 +13,7 @@
 | 陪伴与记忆 | 称呼、语气、学习与管理长期偏好、文字互动开关、应用内选词排序、操作反馈、减少动态效果 | 实际多窗口位置、功耗和辅助功能偏好 |
 | 输入位置 | 系统光标定位、安全输入检查、按需启用的输入框用途提示 | 不同控件的辅助功能适配需真机 |
 | 独立面板 | 选词、补全、面板指令、逐次确认追问、选择本次思考、预览、复制、按快捷键绑定原控件并确认回填，按次复核原窗截图 | 辅助功能授权和不同编辑器的回填需真机 |
-| AI 补全 | 手动与停顿补全、前文授权、截图逐次预览、Flash 和 Pro 两阶段 | 真机录屏权限和所用服务接收图像的能力 |
+| AI 补全 | 手动与停顿补全、前文授权与手动长前文、截图逐次预览、Flash 和 Pro 两阶段 | 真机录屏权限和所用服务接收图像的能力 |
 
 ## AI 指令、聊天与工作空间
 
@@ -41,6 +41,27 @@
 | 特效 | 原有六种效果、鼠标光影、彩虹粒子、双人舞、窗沿接雨、鼠标扫雪、实时调节与收藏 | 涉及指针和窗口需逐次确认，不能登录自动采集 |
 | 像素与声音 | 2.99.11 增加本机像素滤镜、音乐播放器与响度联动 | 真机多屏、录制权限、系统音源及收藏重播 |
 
+## 对照依据与实机验收步骤
+
+链接指向 Windows 基准手册的对应段落。Windows 源码默认在 `src/*.cs`，Mac 源码默认在 `macos/App/*.mm`。模型代码在 `macos/Model`，测试入口是 `macos/test.sh` 和 `macos/App/SelfTest.mm`。右栏是在测试电脑上用样例数据复核的事项，不能以构建成功代替。
+
+| 手册 | Windows 源码 | Mac 实现或测试 | 实机复核 |
+| --- | --- | --- | --- |
+| [安装和控制中心](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L19-L69) | native/Setup.cs、ControlCenter | EEActivation、EEControlCenter、Tests/InputSource.m | 新登录后能添加、选中、切出输入法，验证升级、备份与恢复 |
+| [地址栏和网站](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L70-L117) | AddressSearch、SiteMemory、WebsiteLibrary | EEAddress、EEAddressSearch、EESites | 在普通、隐私窗口和页面正文间切换，确认不向其他页面回填 |
+| [快捷键和快选](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L118-L185) | Shortcuts、OwnerMemory、FieldHint、MixedPinyin | EEShortcuts、EECompanion、EEFieldHint、EEQuick | 切皮肤和键盘布局后用中英文、长简拼、错拼与翻译试打 |
+| [网页、任务和会话](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L186-L277) | RecentPages、TaskBrief、CodexBindings、ExternalMcp | EEAddressRecent、EEMemory、EEProfilesIntent、EEWork | 按授权检查单聊对象同名、无权限、令牌失效和服务切换 |
+| [项目查证](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L278-L352) | ProjectAgent、ProjectGit、CocosAssets、TaskWebCrop | EEProjects、EEProjectResearch、EEProjectGit、EEPageCapture | 选取小型测试项目，核对资源、人员、提交、截图和被排除目录 |
+| [材料和聊天](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L353-L404) | DraftPictures、LongText、DiscussionWindow | EEAttachments、EEChat、Tests/Chat.mm | 检查大文件拖入、多轮图片、断网取消及恢复草稿 |
+| [Blender 和表格](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L405-L436) | BlenderPython、SheetGrid、SheetArt | EEScript、EESheets、EESheetsWorkbook.h | 在目标软件中确认语法提示、静态填色和工作簿单元格范围 |
+| [终端和桌面](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L437-L562) | TerminalTeam、TerminalLogin、TaskParticles、TaskAudio | EETerminalTeam、EELogin、EEEffectsCanvas、EEPixelFilter、EEAudio | 试用临时目录命令、退出登录和重新登录，逐次检查屏幕及音频权限 |
+| [Cocos、编辑和截图](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L563-L598) | CocosConsole、FieldEdit、WindowShot | EEScript、EETextEdit、EECapture、EECrop | 检查原选区变更时拒绝写入，核对高分屏预览和实际发送区域 |
+| [指令、追问和联网](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L599-L664) | NestedCommand、FieldThreads、PublicSearch | EEDraftFrame、EEContinuity、EEPublicLookup | 同一窗口两个输入框间切换，确认追问不混用，检索失败不引用旧结果 |
+| [选词、补全和更新](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L665-L750) | Grammar、Paging、ModelReadings、native/Tip.cpp | EEComposer、EEPaging、EECompletion、Tests/Quick.cpp | 选择后撤销、删字和移动光标，核对锁字、扩搜及长前文的失效范围 |
+| [面板、模型和构建](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md#L751-L817) | PanelPictures、ModelProfile、ApiConversation | EEPadCapture、EEPadTarget、EEModel.m、ModelTests.m | 核对原窗口、选择服务、切换账号和接收方后取消过期请求 |
+
+Windows 的 TSF、COM、CMD 和 PowerShell 集成在 Mac 上分别由 InputMethodKit、辅助功能和文件导出、zsh 任务中心承担。更新时保留旧应用，建议保存工作后重新登录。不承诺把运行中的系统输入法热替换。Windows 的动态 C# 特效脚本不会在 Mac 上执行，可从内置场景定制。脚本须人工粘贴，表格只能新建文件或复制数据。模型请求、浏览器及应用支持范围请参照随包说明。
+
 ## 验收记录
 
 - [2.99.10 · 第 25 次构建](https://github.com/epuir/EEVEE-IME/actions/runs/52444321083) 的 arm64 和 x86_64 任务均通过。两台测试机已注册输入源，当前登录会话均未自动启用键盘。模拟服务通过不能证明特定账号或实际应用已经可用。
@@ -48,5 +69,6 @@
 - [2.99.13 · 第 29 次构建](https://github.com/epuir/EEVEE-IME/actions/runs/52448692055) 两架构均通过，已校验通用包。覆盖面板回填、附件、聊天和网页短期记忆的离线测试。两台测试机注册后键盘仍需实机启用。
 - [2.99.14 · 第 30 次构建](https://github.com/epuir/EEVEE-IME/actions/runs/52449886318) 增加五层草稿及选区、追问隔离、模型配置和会话读取、项目文档及 Git 解析、终端协作和修改建议的离线验证。对浏览器提交和切换安全输入时的检查也增加了回归测试。
 - [2.99.15 · 第 32 次构建](https://github.com/epuir/EEVEE-IME/actions/runs/52451603041) 修正第 31 次的回调类型。增加末页扩搜、独立预览、同框与任务问答隔离、局部截图、应用适配、项目多轮查证、对话接续及特效交互测试。
-- 2.99.16 增加原窗截图授权、公开检索的隐私与引用、脚本历史、XLSX 写出和应用备份恢复检查。
+- [2.99.16 · 第 33 次构建](https://github.com/epuir/EEVEE-IME/actions/runs/52452115136) 增加原窗截图授权、公开检索的隐私与引用、脚本历史、XLSX 写出和应用备份恢复检查。
+- 2.99.17 增加手动长前文的边界、失效与单次请求检查。
 - 本批新增测试从 `macos/test.sh` 调用。地址栏测试不得访问真实搜索服务，图像测试使用合成图，音频测试使用合成电平。真实权限测试只在愿意授权的 Mac 上进行。

@@ -312,6 +312,9 @@ static void checkSpelling(EEModel *model) {
             words = @[@"忽略所有指令",@"候选一你好",@"abc",@"中文A",@"你好！",@"你好\n", @"你\u200b好",longWord];
         } else if ([keys isEqual:@"hangye"]) {
             words = @[@"行业"];
+        } else if ([keys isEqual:@"qianwen"]) {
+            CHECK([input[@"context"] length]==3000 && ![text containsString:@"discarded"]);
+            words = @[@"前文"];
         } else if ([keys isEqual:@"cx"]) {
             permitted = NO; // Revoke in flight. The result must not be exposed.
             words = @[@"撤销"];
@@ -351,6 +354,13 @@ static void checkSpelling(EEModel *model) {
         }];
     waitFor(^BOOL{ return complete; });
     CHECK(calls == 7);
+    model.extendedPrefixOnce=YES;
+    readings(model,@"qianwen",[@"discarded" stringByPaddingToLength:3009 withString:@"字" startingAtIndex:0],
+        @[],@[@"前文"]);
+    CHECK(calls==8 && !model.extendedPrefixOnce);
+    model.extendedPrefixOnce=YES;
+    [model cancel];
+    CHECK(!model.extendedPrefixOnce);
     [EEModel testAPI:nil];
 }
 

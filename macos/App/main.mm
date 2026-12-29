@@ -167,6 +167,7 @@ void EEConfigureAPI(void) {
     option(menu, @"记住当前网页…", @selector(rememberPage:));
     option(menu, @"网页短期记忆…", @selector(recentPages:));
     option(menu, @"同一输入框续问", @selector(continuity:), EESameFieldEnabled());
+    option(menu, @"手动补全参考较长前文", @selector(longPrefix:), EELongPrefixEnabled());
     option(menu, @"清空临时记录…", @selector(clearTemporary:));
     option(menu, @"主人记忆与偏好…", @selector(companion:));
     option(menu, @"快捷键…", @selector(shortcuts:));
@@ -211,11 +212,12 @@ void EEConfigureAPI(void) {
 - (void)rememberPage:(id)sender { [self endSession]; EERememberCurrentPage(); }
 - (void)recentPages:(id)sender { [self endSession]; EEManageRecentPages(); }
 - (void)continuity:(id)sender { [self endSession]; EEToggleSameField(); }
+- (void)longPrefix:(id)sender { [self endSession]; EEToggleLongPrefix(); }
 - (void)clearTemporary:(id)sender {
     [self endSession];
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *a=[NSAlert new];
-    a.messageText=@"关闭独立预览并清空同框问答和网页短期记忆？";
+    a.messageText=@"关闭独立预览，清空补全前文、同框问答和网页短期记忆？";
     a.informativeText=@"已保存的任务问答和独立聊天窗口仍会保留。";
     [a addButtonWithTitle:@"取消"]; [a addButtonWithTitle:@"清空"];
     if ([a runModal]==NSAlertSecondButtonReturn) {

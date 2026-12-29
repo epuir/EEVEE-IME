@@ -4,6 +4,17 @@
 BOOL EESameFieldEnabled(void);
 void EEToggleSameField(void);
 void EEClearTemporaryHistory(void);
+BOOL EELongPrefixEnabled(void);
+void EEToggleLongPrefix(void);
+
+// Per input session. Only manually accepted pinyin candidates are eligible.
+@interface EEWritingField : NSObject
++ (instancetype)focus:(NSString *)bundle previous:(EEWritingField *)previous;
+- (BOOL)current;
+- (void)record:(NSString *)value;
+- (NSString *)before:(id)client;
+- (void)forget;
+@end
 
 @interface EEFieldDialogue : NSObject
 + (instancetype)match:(NSString *)bundle;

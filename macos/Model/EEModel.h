@@ -15,6 +15,9 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// One-shot setting. Set immediately before an ordinary answer: call only.
 /// Consumed on entry, including validation failure, and cleared on cancel.
 @property(nullable,copy) NSNumber *instructionThinkingOverride;
+/// Consumed by the next text-only spelling request. Requires a separate
+/// permission and verification of the original field at the call site.
+@property BOOL extendedPrefixOnce;
 + (BOOL)deepSeekWriting;
 /// Public profile descriptors never contain keys. Scene preferences are
 /// snapshotted per request and the identity changes when credentials change.
