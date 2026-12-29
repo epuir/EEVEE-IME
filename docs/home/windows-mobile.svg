@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="156" height="134" viewBox="0 0 156 134" font-family="Segoe UI, Arial, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title>Windows · 下载安装包</title>
+  <rect x=".8" y=".8" width="154.4" height="132.4" rx="15" fill="#2c337c" stroke="#2c337c" stroke-width="1.6"/>
+  <g fill="#ffde8e" transform="translate(60 14) scale(.9)"><path d="M1 1h17v17H1zm21 0h17v17H22zM1 22h17v17H1zm21 0h17v17H22z"/></g>
+  <g text-anchor="middle">
+    <text x="78" y="82" fill="#fff" font-size="25" font-weight="700">Windows</text>
+    <text x="78" y="113" fill="#e1e6ff" font-size="20">下载安装</text>
+  </g>
+</svg>
