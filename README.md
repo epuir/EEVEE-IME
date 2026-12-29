@@ -1,6 +1,8 @@
-<h1 align="center">EEVEE · AI 时代的输入法</h1>
+<h1 align="center">EEVEE 输入法 · macOS 开发分支</h1>
 
 <p align="center">上个时代的输入法，把读音变成文字。<br><strong>AI 时代的输入法，把你的意图变成可以直接填入的内容。</strong></p>
+
+**macOS**　[安装与启用](macos/README.md#安装) · [输入和快捷键](macos/README.md#怎么输入) · [从源码构建和测试](macos/README.md#从源码构建和测试) · [浏览 Mac 源码](macos/)
 
 ## 选择系统
 

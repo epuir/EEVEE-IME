@@ -1,5 +1,7 @@
 # EEVEE 输入法 · macOS 预览版
 
+[macOS 源码](https://github.com/epuir/EEVEE-IME/tree/macos/macos) · [项目首页与其他系统](https://github.com/epuir/EEVEE-IME/tree/main)
+
 在文本编辑里打 `nihaosj`，按空格得到「你好世界」。输入 `<`，写下「给我三个简短的会议标题」，再按 `>`，就能像选词一样选一个标题填入原来的输入框。
 
 支持 **macOS 13 及以上**，同一个应用包含 Apple 芯片和 Intel 两种架构。使用系统原生 InputMethodKit。普通拼音默认离线，不需要模型、账号或额外下载词库。
