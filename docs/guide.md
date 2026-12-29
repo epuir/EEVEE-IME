@@ -1,8 +1,8 @@
 # EEVEE 输入法使用手册
 
-[返回项目首页](../README.md) · [下载 Windows 安装包 2.95.2](https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
+[返回项目首页](../README.md) · [下载 Windows 安装包 2.99.9](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.9/EEVEE-Setup-2.99.9.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.9) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
 
-本手册适用于 **EEVEE 输入法 2.99.9** 源码构建版。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
+本手册适用于 **EEVEE 输入法 Windows 版 2.99.9**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
 
 截图使用演示任务和示例设置。下文的构建、打包和测试命令均从仓库根目录运行。
 
@@ -231,7 +231,7 @@ Codex 开始输出后，系统输入法和独立面板会先显示第一条完�
 
 ### 外部连接
 
-Windows 源码版可在工作空间直接查询外部任务。首次打开时没有预设服务。按 `Ctrl + Alt + M`，点「外部连接」。手动查询无需配置模型，与项目资料库和跨软件任务记忆相互独立。
+Windows 版可在工作空间直接查询外部任务。首次打开时没有预设服务。按 `Ctrl + Alt + M`，点「外部连接」。手动查询无需配置模型，与项目资料库和跨软件任务记忆相互独立。
 
 1. 在可信的任务系统中取得 **只读令牌** 和 HTTPS MCP 地址，使用支持 Streamable HTTP 和 Bearer 令牌的服务。请核对服务端权限。EEVEE 无法代替服务端验证令牌的全部授权范围。
 2. 在本机输入连接名称、MCP 地址和令牌。只填令牌本身，省略 `Bearer` 前缀。请勿填写网页 Cookie、登录密码或带查询参数的地址。修改地址会清空旧令牌。

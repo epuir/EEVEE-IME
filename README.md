@@ -8,7 +8,7 @@
 
 | 系统 | 源码分支 | 安装与使用 |
 | --- | --- | --- |
-| Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.95.2](https://github.com/epuir/EEVEE-IME/releases/download/v2.95.2/EEVEE-Setup-2.95.2.exe) · [校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.95.2) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
+| Windows | [windows](https://github.com/epuir/EEVEE-IME/tree/windows) | [下载安装包 2.99.9](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.9/EEVEE-Setup-2.99.9.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.9) · [使用手册](https://github.com/epuir/EEVEE-IME/blob/windows/docs/guide.md) |
 | macOS | [macos](https://github.com/epuir/EEVEE-IME/tree/macos) | [Apple 芯片和 Intel Mac 安装指南](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md) · [预览版构建记录](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos) |
 | Android | [android](https://github.com/epuir/EEVEE-IME/tree/android) | [伊布小屋、键盘和终端任务](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md) · [从源码构建 APK](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md#从源码构建) |
 
@@ -25,7 +25,7 @@
 
 同一句 `<我想要屏幕下雨>`，在 **PowerShell** 里可以得到桌面雨幕命令，在**浏览器地址栏**里可以得到[雨景网站](https://www.killyourtime.com/tools/rain-on-glass-effect/)的网址。EEVEE 会参考当前应用、输入框用途和你允许使用的资料。先看候选，再决定填哪一个。
 
-**2.99.9 源码版**　系统 AI 指令的多选项卡片可以「固定」。首次填入后保留列表和页码，能在原输入框打字、移动光标，再单击其他候选继续填入。
+**Windows 2.99.9 更新**　系统 AI 指令的多选项卡片可以「固定」。首次填入后保留列表和页码，能在原输入框打字、移动光标，再单击其他候选继续填入。
 
 **2.99.8 源码版**　[网站管理器](docs/guide.md#网站管理器)转发时可以选 PDF。AI 生成页可离线排版成 A4 文档，拼接页可以导出公开正文摘录或网址清单，原 HTML 仍会保留。
 
@@ -100,7 +100,7 @@ Codex 使用内置网页搜索。选择其他服务时，所选模型先提取�
 
 ## 工作空间
 
-**Windows 源码版支持只读查询外部任务。** 按 `Ctrl + Alt + M`，在「外部连接」填写自己的 HTTPS MCP 地址和只读令牌。连接配置在本机加密保存，手动查询结果只在本机显示。单独授权并明确提问后，才会向所选模型服务发送匹配项的编号、标题、状态、优先级和日期。识别单聊对象还需要开启指令截图，会发送窗口顶部的裁剪图。查询结果不写入 EEVEE 任务记忆。[查看连接方法和权限说明](docs/guide.md#外部连接)
+**Windows 版支持只读查询外部任务。** 按 `Ctrl + Alt + M`，在「外部连接」填写自己的 HTTPS MCP 地址和只读令牌。连接配置在本机加密保存，手动查询结果只在本机显示。单独授权并明确提问后，才会向所选模型服务发送匹配项的编号、标题、状态、优先级和日期。识别单聊对象还需要开启指令截图，会发送窗口顶部的裁剪图。查询结果不写入 EEVEE 任务记忆。[查看连接方法和权限说明](docs/guide.md#外部连接)
 
 假设你接手了「夏日庆典」的商店入口。配置已经改了，客户端还缺哪一步？谁参与过上一次改动？
 
