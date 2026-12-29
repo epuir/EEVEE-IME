@@ -154,7 +154,9 @@ namespace EeveeIme {
             var row=items.FirstOrDefault(e=>e.Text==text);
             if(row==null){row=new Entry{App=app,Code=code,Full=full,Text=text};items.Add(row);}
             row.Weight=row.Score(now)+1;row.Last=now;row.Count=Math.Min(1000000000,row.Count+1);
-            Write(tag,items.OrderByDescending(e=>e.Score(now)).ThenByDescending(e=>e.Last).Take(6).ToList());
+            // Two selections may share one Windows clock tick. Find preserves this order on exact ties.
+            Write(tag,items.OrderByDescending(e=>e.Score(now)).ThenByDescending(e=>e.Last)
+              .ThenByDescending(e=>e==row).Take(6).ToList());
             Run("DELETE FROM habits WHERE id <= (SELECT id FROM habits ORDER BY id DESC LIMIT 1 OFFSET 5000)");
           });
           Problem=null;return true;
