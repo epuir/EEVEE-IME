@@ -3,6 +3,7 @@
 #import "EEModel.h"
 #import "EEVault.h"
 #import "EEWork.h"
+#import "EESharing.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
@@ -53,8 +54,67 @@ NSString *EEPublicQuery(NSString *request) {
         options:NSRegularExpressionSearch|NSCaseInsensitiveSearch];
     if (prefix.location!=NSNotFound) return clean([s substringFromIndex:NSMaxRange(prefix)]);
     if (!EEAddress::safe(s) || has(s,@"翻译|改写|写一|润色|代码|生成|整理|解释|作[文诗]|帮我写|总结|任务|需求|查单")) return nil;
-    return has(s,@"(?:今天|明天|后天|今日|现在|本周).{0,16}(?:天气|下雨|下雪|气温|新闻|油价|汇率|限行)|"
+    return EECanAutoLookup(s) || has(s,@"(?:今天|明天|后天|今日|现在|本周).{0,16}(?:天气|下雨|下雪|气温|新闻|油价|汇率|限行)|"
                  @"(?:天气|气温|新闻|汇率|油价).{0,12}(?:今天|现在|今日)|最新(?:版(?:本)?(?:是|号)|新闻|消息|发布的版本)") ? s : nil;
+}
+
+// Fail closed for arbitrary names, internal products, appended notes and PII.
+// Only short, self-contained public questions can skip manual keyword review.
+BOOL EECanAutoLookup(NSString *q) {
+    if (!allowed(q) || !EEAllowsSharing(q,60)) return NO;
+    NSString *city=@"(?:北京|上海|天津|重庆|杭州|深圳|广州|南京|苏州|佛山|东莞|无锡|合肥|宁波|温州|南昌|厦门|福州|济南|青岛|"
+        @"郑州|武汉|西安|成都|长沙|昆明|贵阳|南宁|海口|三亚|石家庄|太原|哈尔滨|长春|沈阳|大连|拉萨|乌鲁木齐|西宁|兰州|银川|"
+        @"呼和浩特|香港|澳门|台北|东京|首尔|新加坡|伦敦|巴黎|纽约|洛杉矶)市?";
+    NSString *when=@"(?:今天|明天|后天|今日|现在|本周|这周|周末)";
+    NSString *pattern=[NSString stringWithFormat:
+        @"\\A(?:请问|帮我查一下|请查一下)? *(?:(?:%@ *(?:%@)?|%@ *(?:%@)?) *(?:的|会不会|会)?(?:天气(?:预报)?|下雨|下雪|气温|温度|限行|油价)|"
+         "(?:今天|今日|最新|现在)(?:国内|国际|科技|体育)?(?:新闻|要闻|油价)|"
+         "(?:今日|今天|现在)?(?:美元|人民币|欧元|英镑|港币|日元)(?:对|兑|兑换)(?:美元|人民币|欧元|英镑|港币|日元)(?:的)?汇率|"
+         "(?:macOS|iOS|iPadOS|Android|Windows|Chrome|Firefox|Safari|Python|Xcode|Swift|Blender|Unity|Git|Node\\.js|Java|Ubuntu) *的?最新版本?)"
+         "(?:是多少|多少度|多少|是几|是什么|怎么样|如何|情况|吗|呢)?[?？。]?\\z",city,when,when,city];
+    return has(q,pattern);
+}
+
+// A single ephemeral search. The model sees only the public query and the
+// bounded titles/snippets. It cannot supply new links or call other tools.
+EEStopLookup EEAutoLookup(NSString *query, BOOL (^valid)(void), void (^finish)(NSString *,NSString *)) {
+    if (!valid || !finish || !valid() || !EECanAutoLookup(query) || EEVaultOffline() || IsSecureEventInputEnabled()) return nil;
+    NSString *recipient=EERecipient();
+    EEAddressIndex *index=[EEAddressIndex new];
+    EEModel *model=[EEModel new];
+    __block BOOL cancelled=NO;
+    BOOL (^current)(void)=^BOOL{
+        return !cancelled && valid() && [recipient isEqual:EERecipient()] && !EEVaultOffline() && !IsSecureEventInputEnabled();
+    };
+    void (^complete)(NSString *,NSString *)=^(NSString *answer,NSString *status) {
+        if (cancelled) return;
+        if (!current()) finish(nil,@"聊天或授权已更改，已丢弃结果。");
+        else finish(answer,status);
+        cancelled=YES;
+    };
+    // Publish the cancellation handle before the first possible callback.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!current()) { complete(nil,nil); return; }
+        [index search:query page:0 completion:^(NSArray *rows) {
+            if (!current()) { complete(nil,nil); return; }
+            if (!rows.count) { complete(nil,@"未找到可核对的结果。可用 /web 手动搜索。"); return; }
+            NSString *menu=EEAddress::menu(query,rows);
+            if (!menu.length || !EEAllowsSharing(menu,24000)) {
+                complete(results(rows),@"仅显示公开检索结果，未向模型发送摘要。"); return;
+            }
+            [model plainChat:menu instructions:instructions valid:current completion:^(NSString *reply,NSString *error) {
+                if (!current()) { complete(nil,nil); return; }
+                NSString *body=error.length ? nil : grounded(reply,rows);
+                complete(body ?: results(rows),body ? @"已自动查证并核对引用编号，请核实来源和日期。" :
+                    @"未获得有效引用，仅显示检索结果。请核对原文。");
+            }];
+        }];
+    });
+    return [^{
+        cancelled=YES;
+        [index cancel];
+        [model cancel];
+    } copy];
 }
 
 @interface EEPublicWindow : NSWindowController <NSWindowDelegate,NSTextFieldDelegate>
@@ -333,7 +393,15 @@ BOOL EEChatPublicLookup(NSString *query,BOOL (^valid)(void),void (^deliver)(NSSt
 }
 
 BOOL EETestPublicLookup(void) {
-    if (!EEVaultOffline() || ![EEPublicQuery(@"帮我联网查一下 杭州天气") isEqual:@"杭州天气"] ||
+    if (!EEVaultOffline()) return NO;
+    if (!EECanAutoLookup(@"杭州今天会下雨吗") || !EECanAutoLookup(@"上海天气怎么样？") ||
+        !EECanAutoLookup(@"今天科技新闻") || !EECanAutoLookup(@"macOS 最新版本是多少") ||
+        !EECanAutoLookup(@"今日美元兑人民币汇率") || !EEPublicQuery(@"深圳天气") ||
+        EECanAutoLookup(@"上海天气 不要联网") || EECanAutoLookup(@"王某今天气温") ||
+        EECanAutoLookup(@"这周天气，附内部数据") || EECanAutoLookup(@"项目最新版本") ||
+        EECanAutoLookup(@"今天新闻密码1234") || EECanAutoLookup(@"北京天气 user@example.org") ||
+        EEAutoLookup(@"上海天气",^BOOL{ return YES; },^(NSString *,NSString *){})) return NO;
+    if (![EEPublicQuery(@"帮我联网查一下 杭州天气") isEqual:@"杭州天气"] ||
         ![EEPublicQuery(@"/web C++ 版本") isEqual:@"C++ 版本"] || !EEPublicQuery(@"杭州今天下雨吗") ||
         EEPublicQuery(@"今天天气怎么样，不要联网") || EEPublicQuery(@"翻译今天天气怎么样") ||
         EEPublicQuery(@"写一个天气应用") || EEPublicQuery(@"/webhook") || allowed(@"请查公司内部资料") ||

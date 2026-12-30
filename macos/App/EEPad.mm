@@ -1,4 +1,5 @@
 #import "EEPad.h"
+#import "EESticker.h"
 #import "EEQuick.h"
 #import "EEScript.h"
 #import "EEPadCommand.h"
@@ -191,7 +192,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     EEAttachments *_manualImages;
     BOOL _returning, _command, _asking;
     BOOL _compatibility;
-    NSButton *_fill, *_openCommand, *_back, *_submit, *_accept;
+    NSButton *_fill, *_openCommand, *_back, *_submit, *_accept, *_stickers;
     NSButton *_follow, *_undoTurn, *_newCommand, *_roman;
     NSArray<NSView *> *_typingViews, *_commandViews;
     NSTextField *_commandLabel, *_commandStatus;
@@ -299,6 +300,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         _follow,_undoTurn,_newCommand,_roman,_effort,_shotButton,_addImage,_strip];
     for (NSView *view in _commandViews) view.hidden=YES;
     _outputLabel = label(@"输出    可在这里直接编辑", NO);
+    _stickers = button(@"表情收藏", @selector(stickers:));
+    _stickers.toolTip=@"选中输出框里的短词后搜索表情。没有选词时打开本机收藏。";
     _copy = button(@"复制全文", @selector(copyOutput:));
     _fill = button(@"回填原框…", @selector(fill:));
     _clear = button(@"清空", @selector(clear:));
@@ -360,7 +363,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _commandStatus.frame = NSMakeRect(0,241,w-184,22);
     _addImage.frame = NSMakeRect(w-182,235,76,30);
     _shotButton.frame = NSMakeRect(w-106,235,106,30);
-    _outputLabel.frame = NSMakeRect(0,279,w-303,20);
+    _outputLabel.frame = NSMakeRect(0,279,w-395,20);
+    _stickers.frame = NSMakeRect(w-389,272,94,32);
     _fill.frame = NSMakeRect(w-295,272,115,32);
     _copy.frame = NSMakeRect(w-178,272,102,32);
     _clear.frame = NSMakeRect(w-76,272,76,32);
@@ -394,6 +398,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _request.enabled = !_busy && !_paging.busy && EECanPredict(_keys.string.lowercaseString, YES);
     _cancel.enabled = _busy || _timer || _suggestions.count || _paging.busy;
     _copy.enabled = !_returning && _output.string.length > 0;
+    _stickers.hidden=_compatibility;
+    _stickers.enabled=!_compatibility && !_returning && !_asking;
+    _stickers.title=_output.selectedRange.length ? @"搜表情" : @"表情收藏";
     _clear.enabled = !_returning && (_copy.enabled || _keys.string.length || _prompt.string.length || _history.count || _reading.length);
     _fill.hidden = !_target;
     _fill.title = _target.needsPermission ? @"授权回填…" : @"回填原框…";
@@ -949,6 +956,13 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     if (_reading.length) [self commitReading:NO];
     NSString *raw=_prompt.string.copy;
     NSString *text=EEPadQuestion(raw);
+    if (!_compatibility && !_history.count && !_manualImages.images.count && EEStickerRequest(text)) {
+        // A plain topic never goes through the automatic screenshot path.
+        [self stop:nil];
+        _commandStatus.stringValue=@"在表情窗口选择图片。原指令草稿会保留。";
+        EEOpenPadStickers(text,_target);
+        return;
+    }
     if (EEScriptCommand(text)) {
         _commandStatus.stringValue=@"脚本指令请在普通编辑器中用 <…> 提交，面板未发送。";
         [self render];
@@ -1110,9 +1124,24 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 }
 - (void)textViewDidChangeSelection:(NSNotification *)note {
     if (note.object == _output) {
+        _stickers.title=_output.selectedRange.length ? @"搜表情" : @"表情收藏";
         [_visited removeAllObjects];
         if (_cancel.enabled) [self stop:nil];
     }
+}
+- (void)stickers:(id)sender {
+    if (![self ready] || !_stickers.enabled || _compatibility || _output.hasMarkedText) return;
+    NSRange range=_output.selectedRange;
+    NSString *value=_output.string;
+    if (range.location>value.length || range.length>value.length-range.location) return;
+    if (range.length>32) {
+        NSAlert *info=[NSAlert new];
+        info.messageText=@"请选中不超过 32 字的表情主题";
+        info.informativeText=@"只选中一个简短的公开关键词。未发起搜索。";
+        [info runModal]; return;
+    }
+    [self stop:nil];
+    EEOpenStickers([[value substringWithRange:range] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
 }
 - (void)turn:(NSInteger)direction {
     if (_returning || _command || !direction || !_words.count ||
@@ -1454,6 +1483,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     NSString *longText = [@"前" stringByPaddingToLength:520 withString:@"文" startingAtIndex:0];
     _output.string = [longText stringByAppendingString:@"选区之后"];
     _output.selectedRange = NSMakeRange(520,2);
+    [self render];
+    PAD_CHECK(_stickers.enabled && [_stickers.title isEqual:@"搜表情"]);
     key(@"g", kVK_ANSI_G, NSEventModifierFlagControl);
     PAD_CHECK(probe.valid() && [probe.context isEqual:[longText substringFromIndex:8]]);
     [self clear:nil];
@@ -1464,6 +1495,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     PAD_CHECK(_command && !_promptBox.hidden && _inputBox.hidden && !_timer);
     PAD_CHECK(!_shotButton.enabled && !_shot);
     NSString *beforeShot=probe.prompt.copy;
+    _prompt.string=@"<表情 鼓掌>";
+    [self ask:nil];
+    PAD_CHECK(!_asking && !_shot && ((!beforeShot && !probe.prompt) || [beforeShot isEqual:probe.prompt]));
+    PAD_CHECK([_prompt.string isEqual:@"<表情 鼓掌>"] && [_stickers.title isEqual:@"表情收藏"]);
     _prompt.string=@"截图前必须确认";
     [self ask:_shotButton];
     PAD_CHECK(!_asking && !_shot && ((!beforeShot && !probe.prompt) || [beforeShot isEqual:probe.prompt]));

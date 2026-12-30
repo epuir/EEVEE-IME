@@ -1,4 +1,5 @@
 #import "EEComposer.h"
+#import "EESticker.h"
 #import "EEComposerChoices.h"
 #import "EEPadTarget.h"
 #import "EECandidates.h"
@@ -1396,6 +1397,16 @@ NSMutableArray<EEComposer *> *parked;
         EEIsTerminal([self clientID]) || !EEScriptFor([self clientID],request))) {
         _status=@"请在普通编辑器的最外层用文字指令检查脚本，未发送";
         [self refresh];
+        return;
+    }
+    if (!chat && !_frames.count && (!_attachments || _attachments.empty) && EEStickerRequest(request)) {
+        NSString *app=[self clientID];
+        if (![self foreground:app] || !EEAllowedApp(app) || EEAddressProtectsDraft(app) || EEIsTerminal(app)) {
+            _status=@"请在普通输入框中搜索表情"; [self refresh]; return;
+        }
+        NSRunningApplication *origin=NSWorkspace.sharedWorkspace.frontmostApplication;
+        [self finish:NO];
+        dispatch_async(dispatch_get_main_queue(), ^{ EEOpenStickerRequest(request,origin); });
         return;
     }
     if (_frames.count) { [self submitFrame:request]; return; }

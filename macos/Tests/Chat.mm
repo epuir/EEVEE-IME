@@ -40,7 +40,19 @@
 // These tests never launch the control center or a command.
 static BOOL (^webValid)(void);
 static void (^webDeliver)(NSString *,NSString *);
+static BOOL (^automaticValid)(void);
+static void (^automaticFinish)(NSString *,NSString *);
+static BOOL lookupStopped;
+BOOL EECanAutoLookup(NSString *prompt) { return [prompt isEqual:@"上海天气"]; }
+EEStopLookup EEAutoLookup(NSString *query, BOOL (^valid)(void), void (^finish)(NSString *,NSString *)) {
+    CHECK(EECanAutoLookup(query) && valid());
+    lookupStopped=NO;
+    automaticValid=valid;
+    automaticFinish=finish;
+    return ^{ lookupStopped=YES; };
+}
 NSString *EEPublicQuery(NSString *prompt) {
+    if (EECanAutoLookup(prompt)) return prompt;
     return [prompt hasPrefix:@"/web "] ? [prompt substringFromIndex:5] : nil;
 }
 BOOL EEChatPublicLookup(NSString *keywords,BOOL (^valid)(void),void (^deliver)(NSString *,NSString *)) {
@@ -397,6 +409,120 @@ static void checkChatMaterials() {
     puts("Chat attachment boundaries, paste, retry, image reuse and stale callbacks passed.");
 }
 
+static void checkChatPrivacy() {
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEChat *room=[[EEChat alloc] initWithModel:model];
+    NSTextView *draft=[room valueForKey:@"draft"], *log=[room valueForKey:@"logView"];
+    NSTextField *status=[room valueForKey:@"status"];
+    draft.string=@"验证码会过期，修改密码后请重新登录。";
+    [room send:nil];
+    CHECK([model.prompt isEqual:@"验证码会过期，修改密码后请重新登录。"] && !model.purpose);
+    [model reply:@"请用密码管理器。"];
+    draft.string=@"再讲一下";
+    [room send:nil];
+    CHECK([model.prompt containsString:@"请用密码管理器"] && [model.prompt containsString:@"验证码会过期"]);
+    [model reply:@"已解释"];
+    [room clear:nil];
+    draft.string=@"查错，密码为“模拟 凭据”，授权码 4137，电话 138-0000-0000，token=DemoEcho_42。";
+    [room send:nil];
+    CHECK(model.pending && !model.question && !model.purpose && [model.prompt containsString:@"查错"] &&
+        [model.prompt containsString:@"[已脱敏]"] && [log.string containsString:@"已脱敏"]);
+    excludes(model,@[@"模拟",@"凭据",@"4137",@"138-", @"DemoEcho"]);
+    [model reply:@"已核对 DemoEcho_42 和 4137，请先联系 ticket@example.invalid。"];
+    CHECK(![log.string containsString:@"DemoEcho"] && ![log.string containsString:@"4137"] &&
+        ![log.string containsString:@"example.invalid"] && [status.stringValue containsString:@"遮盖"]);
+    draft.string=@"继续说明";
+    [room send:nil];
+    CHECK([model.prompt containsString:@"已核对"] && [model.prompt containsString:@"请先联系"]);
+    excludes(model,@[@"DemoEcho",@"4137",@"example.invalid"]);
+    [model reply:@"已处理"];
+    [room clear:nil];
+    EEAttachments *files=[room valueForKey:@"materials"];
+    CHECK(![files addText:@"{\"api_key\":\"sample-4488 xx\"}，自测值 Demo-7788。" name:@"ticket@example.invalid"]);
+    CHECK(![files addText:@"token=Demo-7788，已结束。" name:@"demo.txt"]);
+    draft.string=@"比较两个文件和 Demo-7788";
+    [room send:nil];
+    CHECK([model.prompt containsString:@"demo.txt"] && [model.prompt containsString:@"已结束"]);
+    excludes(model,@[@"sample-4488",@"Demo-7788",@"example.invalid"]);
+    [room stop:nil];
+    CHECK([draft.string containsString:@"Demo-7788"]); // Only unsent drafts recover the user's original.
+    [room retry:nil];
+    excludes(model,@[@"sample-4488",@"Demo-7788",@"example.invalid"]);
+    [model reply:@"附件已查看"];
+    [room clear:nil];
+    NSButton *automatic=[room valueForKey:@"automatic"];
+    CHECK(automatic.state==NSControlStateValueOff);
+    automatic.state=NSControlStateValueOn;
+    draft.string=@"上海天气";
+    [room send:nil];
+    CHECK(automaticValid && automaticValid() && !model.pending);
+    auto late=automaticFinish;
+    [room stop:nil];
+    CHECK(lookupStopped && !automaticValid() && [draft.string isEqual:@"上海天气"]);
+    [room send:nil];
+    late(@"过期来源",@"过期请求");
+    CHECK(![log.string containsString:@"过期来源"] && automaticValid());
+    automaticFinish(@"核对日期和天气来源",@"已查证");
+    CHECK(!draft.string.length && [log.string containsString:@"核对日期和天气来源"] &&
+        ![[room valueForKey:@"history"] count] && ![room.window isVisible]);
+    draft.string=@"下一轮";
+    [room send:nil];
+    CHECK([model.prompt isEqual:@"下一轮"]);
+    [model reply:@"完成"];
+    [room clear:nil];
+    CHECK(automatic.state==NSControlStateValueOff);
+    automaticValid=nil; automaticFinish=nil;
+    puts("Chat redaction, attachment isolation, local history and opt-in automatic verification passed.");
+}
+
+@interface EEFailingHistoryRoom : EEChat
+@property BOOL writable;
+@end
+@implementation EEFailingHistoryRoom
+- (EEAnswerWrite)recordAnswer:(NSString *)answer question:(NSString *)question source:(NSString *)source
+                     version:(NSUInteger)version {
+    CHECK([source isEqual:@"org.example.Messenger"] && version==EEMemoryRevision());
+    CHECK(![answer containsString:@"example.invalid"]);
+    return _writable ? EEAnswerStored : EEAnswerWriteFailed;
+}
+@end
+
+// Inject failures only at the write boundary. The normal task binding, access
+// revision, model and source checks still run when building each next prompt.
+static void checkHistoryFailure() {
+    EEChatModelFixture *model=[EEChatModelFixture new];
+    EEFailingHistoryRoom *room=[[EEFailingHistoryRoom alloc] initWithModel:model];
+    auto submit=^(NSString *text) {
+        [room begin:text inquiry:nil work:nil image:nil captured:NO source:@"org.example.Messenger"];
+        CHECK(model.pending && [model.prompt containsString:@"核对文案"]);
+    };
+    NSTextField *status=[room valueForKey:@"status"];
+    NSDictionary *before=EEVaultRead(@"memory");
+    for (int n=1;n<=5;++n) {
+        submit([NSString stringWithFormat:@"步骤 %d",n]);
+        if (n>1) CHECK([model.prompt containsString:@"临时摘要"] && [model.prompt containsString:@"[已脱敏]"]);
+        [model reply:[NSString stringWithFormat:@"结果 %d，请联系 test@example.invalid",n]];
+        CHECK([status.stringValue containsString:@"写入失败"]);
+    }
+    submit(@"继续");
+    CHECK([model.prompt containsString:@"结果 2"] && [model.prompt containsString:@"结果 5"]);
+    excludes(model,@[@"结果 1",@"example.invalid"]);
+    room.writable=YES;
+    [model reply:@"恢复成功"];
+    CHECK([status.stringValue containsString:@"写入已恢复"] && ![room valueForKey:@"tail"]);
+    submit(@"再次检查");
+    excludes(model,@[@"临时摘要",@"结果 5"]);
+    room.writable=NO;
+    [model reply:@"隔离检查"];
+    CHECK([room valueForKey:@"tail"]);
+    [room begin:@"编辑器请求" inquiry:nil work:nil image:nil captured:NO source:@"org.example.Editor"];
+    excludes(model,@[@"隔离检查",@"临时摘要"]);
+    [room stop:nil];
+    [room clear:nil];
+    CHECK(![room valueForKey:@"tail"] && [before isEqual:EEVaultRead(@"memory")]);
+    puts("Four-turn masked fallback, source isolation and recovery without backfill passed.");
+}
+
 static void checkChatRecovery() {
     EEChatModelFixture *model=[EEChatModelFixture new];
     EEChat *room=[[EEChat alloc] initWithModel:model];
@@ -716,6 +842,7 @@ int main() {
         CHECK(EETestVault());
         checkManualWorkspace();
         checkChatMaterials();
+        checkChatPrivacy();
         checkChatRecovery();
         checkPictureRecipients(defaults);
         checkCollaborators(defaults);
@@ -766,6 +893,7 @@ int main() {
             @"preference":@"短句",@"keywords":@"海报",@"archived":@NO};
         CHECK(EEVaultWrite(@"memory",@{@"version":@1,@"tasks":@[task],@"fixed":taskID,@"auto":@NO,@"paused":@NO}));
         EEMemoryRecord(@"org.example.Editor",@"确认底色",NO);
+        checkHistoryFailure();
         [room begin:@"整理结论" inquiry:nil work:nil image:nil captured:NO source:@"org.example.Messenger"];
         CHECK(model.pending && [model.prompt containsString:@"确认底色"] && [model.prompt containsString:@"核对文案"]);
         CHECK(!model.purpose && !model.question);

@@ -789,23 +789,24 @@ BOOL EECanResumeAnswer(NSDictionary *snapshot) {
         if ([withoutOriginal(item) isEqual:row]) return YES;
     return NO;
 }
-void EEMemoryRecordAnswer(NSString *source,NSString *question,NSString *answer,NSUInteger expectedRevision) {
-    if (!NSThread.isMainThread || expectedRevision!=EEMemoryRevision() || !allowed(source)) return;
+EEAnswerWrite EEMemoryRecordAnswer(NSString *source,NSString *question,NSString *answer,NSUInteger expectedRevision) {
+    if (!NSThread.isMainThread || expectedRevision!=EEMemoryRevision() || !allowed(source)) return EEAnswerSkipped;
     NSDictionary *entry=task(book[@"fixed"]);
     BOOL extended=sharingAllowed(entry,source) && [entry[@"sharing"][@"extended"] isEqual:@YES];
-    if (!validText(question,extended ? 1200 : 200)) return;
+    if (!validText(question,extended ? 1200 : 200)) return EEAnswerSkipped;
     if (!answer || !sharingAllowed(entry,source)) {
         EEMemoryRecord(source,question,YES);
-        return;
+        return EEAnswerSkipped;
     }
     NSUInteger limit=extended ? 200000 : 640;
-    if (![answer isKindOfClass:NSString.class] || !answer.length || answer.length>limit) return;
+    if (![answer isKindOfClass:NSString.class] || !answer.length || answer.length>limit) return EEAnswerSkipped;
     NSString *plain=answerLine(answer);
     NSString *pair=[question stringByAppendingString:plain];
     if (!validText(plain,limit) || !validText(pair,limit+question.length) ||
         [pair rangeOfString:@"(?i)(?:/Volumes/|/private/|/tmp/|/home/|/etc/|/var/|~/|\\p{Cf}|\\bssh[- ])"
-            options:NSRegularExpressionSearch].location!=NSNotFound) return;
+            options:NSRegularExpressionSearch].location!=NSNotFound) return EEAnswerSkipped;
     // Screen the entire answer before making a local excerpt.
+    BOOL shortened=extended && plain.length>3200;
     NSString *original=extended && [entry[@"sharing"][@"originals"] isEqual:@YES] && plain.length>3200 ? answer : nil;
     if (extended) plain=excerpt(plain,3200);
     NSMutableDictionary *next=entry.mutableCopy, *settings=[entry[@"sharing"] mutableCopy];
@@ -830,10 +831,11 @@ void EEMemoryRecordAnswer(NSString *source,NSString *question,NSString *answer,N
     }
     settings[@"turns"]=turns.copy;
     next[@"sharing"]=settings.copy;
-    if (!updateTask(entry[@"id"],next.copy)) return;
+    if (!updateTask(entry[@"id"],next.copy)) return EEAnswerWriteFailed;
     if (question.length<=120)
         rememberRows(entry[@"id"],@[@{@"source":source.copy,@"text":trim(question).copy,
             @"kind":@"任务问答",@"time":NSDate.date,@"private":@YES}]);
+    return shortened ? EEAnswerExcerpt : EEAnswerStored;
 }
 
 NSString *EEMemoryContext(NSString *bundle, NSString *prompt, BOOL completion) {
