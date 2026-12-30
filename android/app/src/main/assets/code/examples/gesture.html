@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>掌心星轨</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080f1e;color:#eaf4ff;font:14px system-ui,sans-serif;color-scheme:dark}main{padding:15px;max-width:520px;margin:auto}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:8px}h1{font-size:22px;margin:0}#mode{color:#88e9f5;font-size:13px}
+figure{position:relative;margin:14px 0;background:#0c1931;border-radius:18px;overflow:hidden}
+canvas{display:block;touch-action:none;width:100%;height:clamp(275px,59vh,535px)}
+figcaption{pointer-events:none;position:absolute;bottom:11px;left:12px;color:#d3e7ff;font-size:12px;background:#051225b8;border-radius:8px;padding:5px 8px}
+button{flex:1;border-radius:13px;min-height:42px;color:#c7e8ff;font:inherit;border:1px solid #2a4258;background:#162437;cursor:pointer}
+button:first-child{background:#9cedec;color:#082842;font-weight:700}p{color:#aabfd8;font-size:13px;line-height:1.6;margin:13px 0 0}
+</style>
+</head>
+<body>
+<main>
+<header><h1>掌心星轨</h1><span id="mode">触摸体验</span></header>
+<figure><canvas id="sky" aria-label="手势与指尖控制星轨"></canvas><figcaption id="caption">拖动引力中心，松手绽放</figcaption></figure>
+<nav><button id="burst">星爆</button><button id="color">换色</button><button id="show">隐藏画面</button></nav>
+<p>在「设备」打开相机和视觉识别。张手绽放，握拳收拢，食指引导星轨，捏合形成光环。未识别到手时可跟随人脸，也能直接触摸。</p>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),canvas=$('sky'),c=canvas.getContext('2d'),tau=Math.PI*2;
+let w,h,x,y,tx,ty,gesture='',finger=false,frame=null,show=true,scheme=0,prev=0,cool=0,blast=-5;
+const palettes=[['#68f8ed','#85a8ff','#e3fdff'],['#ffa8c0','#f57de7','#fff1c3'],['#b9ff77','#fff7a0','#57eff1']];
+const stars=Array.from({length:142},(_,i)=>({a:i*2.4,b:Math.random(),v:.4+Math.random()*.9,x:0,y:0,vx:0,vy:0}));
+function size(){
+ const d=Math.min(2,devicePixelRatio||1);w=canvas.clientWidth;h=canvas.clientHeight;
+ canvas.width=w*d;canvas.height=h*d;c.setTransform(d,0,0,d,0,0);
+ tx=x=w*.5;ty=y=h*.5;
+ for(const p of stars){p.x=x;p.y=y}
+}
+function burst(){
+ blast=performance.now()/1000;
+ for(const p of stars){const q=(.5+p.b)*440;p.vx=q*Math.cos(p.a);p.vy=q*Math.sin(p.a)}
+}
+function bounds(f){
+ const k=Math.max(w/f.width,h/f.height),a=k*f.width,b=k*f.height;
+ return [(w-a)*.5,(h-b)*.5,a,b];
+}
+function track(f){
+ frame=f;if(finger)return;
+ if(!f){gesture='';$('mode').textContent='触摸体验';$('caption').textContent='拖动引力中心，松手绽放';return}
+ const hand=f.hands&&f.hands[0],face=f.faces&&f.faces[0];
+ let point=null,g='';
+ if(hand&&hand.points&&hand.points.length>=21){
+   g=hand.gesture;point=hand.points[g==='point'||g==='pinch'?8:9];
+   if(g==='open'&&gesture!=='open'&&performance.now()>cool){burst();cool=performance.now()+1150}
+   $('mode').textContent='跟随手势';
+   $('caption').textContent=({pinch:'捏合 · 光环',point:'食指 · 牵引',fist:'握拳 · 收拢',open:'张手 · 绽放'})[g]||'掌心 · 环绕';
+ }else if(face){
+   point={x:face.x+face.width*.5,y:face.y+face.height*.38};g='face';
+   $('mode').textContent='跟随人脸';$('caption').textContent='举起手掌，让星轨跟随手势';
+ }else{
+   $('mode').textContent='相机已开启';$('caption').textContent='未检测到手或人脸，可用手指拖动';
+ }
+ gesture=g;
+ if(point){
+   const [l,t,b,d]=bounds(f);
+   tx=Math.max(0,Math.min(w,l+b*point.x));ty=Math.max(0,Math.min(h,t+d*point.y));
+ }
+}
+function touch(e){tx=e.offsetX;ty=e.offsetY}
+canvas.onpointerdown=e=>{finger=true;gesture='point';canvas.setPointerCapture(e.pointerId);touch(e);$('mode').textContent='指尖牵引'};
+canvas.onpointermove=e=>{if(finger)touch(e)};
+canvas.onlostpointercapture=()=>{finger=false;burst();track(frame)};
+$('burst').onclick=burst;$('color').onclick=()=>scheme=(scheme+1)%palettes.length;
+$('show').onclick=()=>{show=!show;$('show').textContent=show?'隐藏画面':'显示画面'};
+function draw(ms){
+ const time=ms/1000,dt=Math.min(.035,time-prev),r=Math.min(w,h);prev=time;
+ if(!gesture&&!finger){tx=w*.5+r*.145*Math.sin(time*.91);ty=h*.5+r*.22*Math.cos(time*.62)}
+ x+=(tx-x)*.25;y+=(ty-y)*.25;
+ c.fillStyle='#081329';c.fillRect(0,0,w,h);
+ if(show&&frame){c.globalAlpha=.55;c.drawImage(frame.image,...bounds(frame));c.globalAlpha=1}
+ c.save();c.globalCompositeOperation='lighter';
+ const palette=palettes[scheme];
+ for(let i=0;i<83;i++){
+   c.fillStyle=palette[i%3];c.globalAlpha=.26+.19*Math.sin(time+i);c.fillRect((i*31.87)%w,(i*53.04)%h,1.5,1.5)
+ }
+ c.globalAlpha=1;
+ let rad=r*(gesture==='fist'?.1:.44);
+ let aura=c.createRadialGradient(x,y,0,x,y,rad);
+ aura.addColorStop(0,palette[0]+'66');aura.addColorStop(1,palette[1]+'00');
+ c.fillStyle=aura;c.fillRect(x-rad,y-rad,2*rad,2*rad);
+ for(let i=0;i<stars.length;i++){
+   let p=stars[i],angle=p.a+time*p.v,ring=gesture==='pinch',width=gesture==='fist'?.046:gesture==='open'?.51:.36;
+   let orbit=r*(ring?.23+.025*p.b:width*(.14+.88*p.b));
+   let u=orbit*Math.cos(angle),v=orbit*Math.sin(angle)*(ring?1:.46),spin=time*.43+p.b*2.4;
+   let qx=x+Math.cos(spin)*u-Math.sin(spin)*v,qy=y+Math.sin(spin)*u+Math.cos(spin)*v;
+   let ease=time-blast<.25?p.b*.18:1;
+   p.vx+=(qx-p.x)*dt*58*ease;p.vy+=(qy-p.y)*dt*58*ease;
+   let friction=Math.exp(-dt*(time-blast<.25?1.5:8));p.vx*=friction;p.vy*=friction;p.x+=p.vx*dt;p.y+=p.vy*dt;
+   c.fillStyle=c.strokeStyle=palette[i%3];c.lineWidth=.5+p.b;
+   c.globalAlpha=.45;c.beginPath();c.moveTo(p.x,p.y);c.lineTo(p.x-p.vx*.07,p.y-p.vy*.07);c.stroke();
+   c.globalAlpha=.85;c.beginPath();c.arc(p.x,p.y,.7+p.b*1.7,0,tau);c.fill();
+ }
+ c.globalAlpha=1;c.fillStyle='#fff';c.beginPath();c.arc(x,y,4+Math.sin(time*4),0,tau);c.fill();c.restore();
+ requestAnimationFrame(draw);
+}
+size();window.addEventListener('resize',size);requestAnimationFrame(draw);ee.onCamera(track);
+})();
+</script>
+</body>
+</html>

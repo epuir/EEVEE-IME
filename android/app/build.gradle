@@ -5,6 +5,20 @@ plugins {
 def generated = layout.buildDirectory.dir('generated/eevee')
 def python = providers.environmentVariable('PYTHON').getOrElse('python')
 def abis = providers.gradleProperty('eeveeAbis').getOrElse('arm64-v8a,x86_64')
+def speech = layout.buildDirectory.dir('generated/sensevoice')
+def speechBuild = tasks.register('prepareSenseVoice', Exec) {
+    inputs.file(rootProject.file('sensevoice.py'))
+    outputs.dir(speech)
+    commandLine python, rootProject.file('sensevoice.py'), speech.get().asFile
+}
+
+def player = layout.buildDirectory.dir('generated/player46')
+def codeVision = layout.buildDirectory.dir('generated/codevision')
+def visionBuild = tasks.register('prepareCodeVision', Exec) {
+    inputs.file(rootProject.file('codevision.py'))
+    outputs.dir(codeVision)
+    commandLine python, rootProject.file('codevision.py'), codeVision.get().asFile
+}
 
 android {
     namespace 'ime.eevee'
@@ -13,11 +27,12 @@ android {
         applicationId 'ime.eevee'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '0.4.0-preview'
+        versionCode 62
+        versionName '0.48.0-preview'
         testInstrumentationRunner 'ime.eevee.DeviceChecks'
         ndk { abiFilters.addAll(abis.split(',') as List) }
     }
+    buildFeatures { aidl true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -32,13 +47,30 @@ android {
     }
     sourceSets.main {
         assets.srcDir(generated.map { it.dir('assets') })
+        assets.srcDir(speech.map { it.dir('assets') })
+        assets.srcDir(codeVision.map { it.dir('assets') })
+        assets.srcDir(player.map { it.dir('assets') })
         jniLibs.srcDir(generated.map { it.dir('jniLibs') })
     }
-    androidResources { noCompress += ['py'] }
+    sourceSets.androidTest.assets.srcDir(speech.map { it.dir('samples') })
+    sourceSets.androidTest.assets.srcDir(codeVision.map { it.dir('samples') })
+    androidResources { noCompress += ['py', 'onnx', 'tflite'] }
     packaging {
         // CPython extensions are imported from nativeLibraryDir.
         jniLibs.useLegacyPackaging = true
     }
+}
+dependencies {
+    implementation 'com.android.tools.build:apksig:8.7.3'
+    implementation files(codeVision.map { it.file('litert.aar') }, codeVision.map { it.file('litert-api.aar') }).builtBy(visionBuild)
+    implementation files(speech.map { it.file('sherpa-onnx.aar') }).builtBy(speechBuild)
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'
+    implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
+    implementation 'org.conscrypt:conscrypt-android:2.5.3'
+    // Match the annotations provided by Shizuku on the runtime classpath.
+    compileOnly 'androidx.annotation:annotation'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
 }
 def root = rootProject.projectDir.parentFile
 def ndk = providers.environmentVariable('ANDROID_NDK_HOME').getOrElse(
@@ -48,7 +80,7 @@ def dict = tasks.register('buildDictionary', Exec) {
     inputs.files(['words.tsv.gz','everyday.txt','phrases.tsv','jieba-LICENSE.txt'].collect { new File(root, "src/$it") })
     def output = generated.get().dir('assets/pinyin').asFile
     outputs.dir(output)
-    commandLine python, new File(root, 'portable/pinyin/prepare.py'), output
+    commandLine python, '-B', new File(root, 'portable/pinyin/prepare.py'), output
 }
 def nativeBuild = tasks.register('buildRuntimes', Exec) {
     inputs.dir('src/main/cpp')
@@ -61,4 +93,15 @@ def nativeBuild = tasks.register('buildRuntimes', Exec) {
     outputs.dir(generated.map { it.dir('assets/python') })
     commandLine python, rootProject.file('runtime.py'), ndk, generated.get().asFile, abis
 }
-tasks.named('preBuild').configure { dependsOn(dict, nativeBuild) }
+def playerBuild = tasks.register('preparePlayer', Exec) {
+    inputs.dir(rootProject.file('player'))
+    inputs.files(['EffectProgram', 'EffectPainter', 'EffectView', 'EffectLandscape',
+                  'SynthMixer', 'SynthOutput', 'TiltInput', 'MiniSpec', 'MiniState', 'MiniMath',
+                  'SensorStream', 'SensorFrame', 'MiniAutomation'].collect {
+        file("src/main/java/ime/eevee/${it}.java")
+    })
+    outputs.dir(player)
+    commandLine python, rootProject.file('player/build.py'), android.sdkDirectory,
+            System.getProperty('java.home'), player.get().asFile
+}
+tasks.named('preBuild').configure { dependsOn(dict, nativeBuild, speechBuild, playerBuild) }

@@ -6,6 +6,10 @@ on:
     branches: [android]
     paths:
       - 'android/app/**'
+      - 'android/player/**'
+      - 'android/codevision.py'
+      - 'android/ci-device.sh'
+      - 'android/ci-verify.py'
       - 'android/shell/**'
       - 'android/gradle/**'
       - 'android/gradlew'

@@ -9,4 +9,21 @@
         <item name="android:fontFamily">sans</item>
     </style>
     <style name="AppTheme" parent="AppThemeBase"/>
+    <style name="AppThemeDarkBase" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#FFDC78</item>
+        <item name="android:windowBackground">#101422</item>
+        <item name="android:statusBarColor">#101422</item>
+        <item name="android:navigationBarColor">#101422</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+    <style name="AppThemeDark" parent="AppThemeDarkBase"/>
+    <style name="DesktopTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorAccent">#68E6CE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#09182A</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

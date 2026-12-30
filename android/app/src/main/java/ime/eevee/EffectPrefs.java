@@ -7,7 +7,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import ime.eevee.TaskBook.Entry;
 
-/** Store only visual parameters and opt-ins. Never persist touch events or script data here. */
+/** Store only the selected visual design and opt-ins. Never persist touch events or shell tasks. */
 final class EffectPrefs {
     private static final String SCENE = "scene", PLAY = "play", TAPS = "feedback";
 
@@ -26,6 +26,12 @@ final class EffectPrefs {
     }
 
     static boolean taps(Context c) { return store(c).getBoolean(TAPS, false); }
+    static boolean enhanced(Context c) {
+        return android.os.Build.VERSION.SDK_INT >= 30 && store(c).getBoolean("enhanced_filters", false);
+    }
+    static void enhanced(Context c, boolean enabled) {
+        store(c).edit().putBoolean("enhanced_filters", enabled).apply();
+    }
     static void taps(Context c, boolean enabled) { store(c).edit().putBoolean(TAPS, enabled).apply(); }
     static boolean playing(Context c) { return store(c).getBoolean(PLAY, true); }
     static void play(Context c, boolean value) { store(c).edit().putBoolean(PLAY, value).apply(); }
@@ -35,9 +41,16 @@ final class EffectPrefs {
         return item != null && item.visual() ? item : TaskBook.sample(0);
     }
 
+    static Entry wallpaperScene(Entry item) {
+        if (!item.visual()) throw new IllegalArgumentException("Wallpaper requires a visual effect");
+        Entry visual = item.creative != null ? TaskBook.creative(item.creative)
+                : item.program != null ? TaskBook.design(item.program) : TaskBook.sample(item.sample);
+        return visual.tune(item.speed, item.intensity, item.wind);
+    }
+
     static void select(Context c, Entry item, boolean play) {
         if (item == null || !item.visual()) return;
-        Entry scene = TaskBook.sample(item.sample).tune(item.speed, item.intensity, item.wind);
+        Entry scene = wallpaperScene(item);
         store(c).edit().putString(SCENE, scene.encode()).putBoolean(PLAY, play).apply();
     }
 }

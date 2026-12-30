@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-desktop">
+<title>节拍舞台</title>
+<style>
+html,body,canvas{margin:0;width:100%;height:100%;display:block;overflow:hidden;background:transparent;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="stage" aria-hidden="true"></canvas>
+<script>
+'use strict';
+
+// 改这几项就能换一支舞。图标和应用名由桌面绘制，这里只编排动作和灯光。
+const jump = .165;       // 跳起高度占单元格的比例
+const swing = 12;        // 最大摆动角度
+const colors = ['#52decf','#93ffcd','#ffdf94','#ff8969'];
+const canvas = document.querySelector('#stage');
+const pen = canvas.getContext('2d');
+const tau = Math.PI * 2;
+const clamp = (v,a,b) => Math.max(a,Math.min(v,b));
+let width, height, ink, sky;
+let clock = 0, previous = 0, lastBeat = -1, beatCount = 0, lastTouch = -1;
+let mode, page, beats = [], ripples = [];
+let energy = 0, low = 0, mid = 0, high = 0;
+let restingView = '';
+let lastChime = -1, lastX = 0, lastY = 0;
+
+function resize(w,h) {
+    width = w;
+    height = h;
+    const d = Math.min(1.75,devicePixelRatio||1,Math.sqrt(1250000/(w*h)));
+    canvas.width = Math.round(w*d);
+    canvas.height = Math.round(h*d);
+    pen.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+    ink = pen.createLinearGradient(0,0,w,0);
+    colors.forEach((t,i) => ink.addColorStop(i/(colors.length-1),t));
+    // 固定星位，避免每帧随机产生闪烁。
+    sky = Array.from({length:53},(_,i)=>[
+        w*((.618034*i+.13)%1),h*((.414214*i+.27)%1),.38+((i*7)%13)*.045
+    ]);
+}
+
+function glow(x,y,r,tint,alpha) {
+    if (alpha < .01) return;
+    const light = pen.createRadialGradient(x,y,0,x,y,r);
+    light.addColorStop(0,tint);
+    light.addColorStop(1,tint+'00');
+    pen.globalAlpha = alpha;
+    pen.fillStyle = light;
+    pen.fillRect(x-r,y-r,r*2,r*2);
+}
+
+// 每次鼓点产生一个独立的跳跃。用节拍间距估计落地时间，快歌也不会叠到一起。
+function hear(m,dt) {
+    const active = m.status === 'demo' || m.status === 'live';
+    if (mode !== m.status) {
+        mode = m.status;
+        beats = [];
+        lastBeat = -1;
+        beatCount = previous = 0;
+    }
+    if (!active) {
+        energy = low = mid = high = 0;
+        return;
+    }
+    const amount = 1-Math.exp(-dt*15);
+    energy += (m.level-energy)*amount;
+    low += (m.bass-low)*amount;
+    mid += (m.mid-mid)*amount;
+    high += (m.treble-high)*amount;
+    const gap = clock-lastBeat;
+    if (gap > .17 && m.beat > .085 && m.beat-previous > .06) {
+        beats.push({
+            start:clock, duration:clamp(gap*.82,.235,.46),
+            power:Math.sqrt(m.beat), step:beatCount++%8
+        });
+        lastBeat = clock;
+    }
+    previous = m.beat;
+    beats = beats.filter(b=>clock-b.start < b.duration+.14);
+}
+
+// 只由手指触发，播放频谱仍然只驱动画面。滑过一段距离再发声。
+function chime(f,g) {
+    if (!ee.sound.enabled || (g.type !== 'down' && g.type !== 'move')) return;
+    const move = g.type === 'move';
+    if (move && (clock-lastChime < .14 || Math.hypot(g.x-lastX,g.y-lastY) < 44)) return;
+    const x = clamp(g.x/width,0,1), y = clamp(g.y/height,0,1);
+    const tile = f.icons.find(a=>Math.abs(a.x-g.x)<a.w/2 && Math.abs(a.y-g.y)<a.h/2);
+    const freq = tile ? 330 * 2**(((tile.row+tile.col*3)%12)/12) : 360 + (1-y)*230;
+    ee.sound.play({wave:'sine',freq,endFreq:freq*.97,gain:move ? .10 : .16,pan:x*1.5-.75,
+        attack:.006,decay:.09,sustain:.15,duration:.13,release:.14,reverb:.16});
+    lastChime = clock; lastX = g.x; lastY = g.y;
+}
+
+function touch(f) {
+    const g = f.gesture;
+    if (g) chime(f,g);
+    if (page !== f.page || (g && g.type === 'page')) {
+        page = f.page;
+        ripples = [];
+    }
+    if (g && g.type !== 'page' && g.type !== 'up' && clock-lastTouch > (g.type === 'move' ? .105 : .052)) {
+        const icon = f.icons[g.index];
+        const x = icon ? icon.x : g.x, y = icon ? icon.y : g.y;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            ripples.push({x,y,t:clock,force:g.type==='move' ? .52 : 1});
+            lastTouch = clock;
+        }
+    }
+    ripples = ripples.filter(r=>clock-r.t<.65);
+}
+
+function backdrop(f) {
+    pen.clearRect(0,0,width,height);
+    const first = f.icons[0];
+    const edge = first ? first.y-first.h*.5 : height*.25;
+    const y = Math.max(0,edge-24);
+    const kick = beats.reduce((a,b)=>Math.max(a,b.power*Math.exp(-7*(clock-b.start))),0);
+    glow(width*.16,y,width*.62,colors[0],.10+.08*low);
+    glow(width*.96,y+15,width*.45,colors[3],.055+.062*mid);
+    pen.fillStyle = '#d0fff6';
+    for (const [px,py,r] of sky) {
+        pen.globalAlpha = .20+r*.34;
+        pen.beginPath();
+        pen.arc(px+f.tiltX*r*7,py+f.tiltY*r*7,r,0,tau);
+        pen.fill();
+    }
+
+    // 顶部一束声波。低音决定振幅，中高频负责分叉与细节。
+    if (edge >= 48) {
+        const phase = clock*3.2;
+        pen.strokeStyle = ink;
+        pen.lineCap = 'round';
+        for (let line=0;line<10;line++) {
+            const v = line/9;
+            pen.beginPath();
+            for (let j=0;j<=104;j++) {
+                const u = j/104;
+                const envelope = Math.sin(u*Math.PI);
+                const a = (3+low*8+kick*6)*Math.sin(tau*1.64*u+v*2.4-phase);
+                const b = (mid*5+1.8)*Math.sin(tau*3.7*u-v*2+phase*.7);
+                const c = high*3*Math.sin(tau*8*u+phase*1.6+v*3);
+                const offset = (a+b+c)*envelope + (v-.5)*6;
+                const resting = Math.sin(tau*(u*1.65+v*.38))*5*envelope + (v-.5)*4;
+                const blend = clamp(energy*3+kick,0,1);
+                pen.lineTo(width*u,y+resting+(offset-resting)*blend);
+            }
+            pen.globalAlpha = line===4 ? .96 : .13+.25*(1-v);
+            pen.lineWidth = line===4 ? 1.65 : .78;
+            pen.stroke();
+        }
+    }
+    // 有空行时在下方画一道声浪。图标排满时收紧并压暗，给应用名和翻页指示留白。
+    if (height > 380) {
+        const last = f.icons[f.icons.length-1];
+        const room = height-124-(last ? last.y+last.h*.5 : height*.45);
+        const open = clamp(room / 155,0,1);
+        const base = height-123-68*open;
+        const phase = energy ? clock*1.28 : 0;
+        const amplitude = 9+open*(33+17*low+17*kick);
+        glow(width*.14,base,width*.48,colors[0],.055+open*(.13+.07*energy));
+        glow(width*.92,base-12,width*.48,colors[3],.035+open*(.08+.06*mid));
+        pen.strokeStyle=ink;
+        for(let i=0;i<=22;i++) {
+            const v=i/22;
+            pen.beginPath();
+            for(let j=0;j<=72;j++) {
+                const u=j/72;
+                const crest = Math.cos(6.5*u+1.8*v+phase)*.6 + .34*Math.sin(9*u-3*v+phase*.55)
+                      +.15*Math.sin(14*u+2*v-phase)+.42*(v-.5);
+                pen.lineTo(width*u,base+amplitude*crest);
+            }
+            pen.lineWidth=i===4?1.5:.75;
+            pen.globalAlpha=(.15+.85*open)*(i===4?.82:.08+.20*(1-v));
+            pen.stroke();
+        }
+    }
+    for (const ripple of ripples) {
+        const age = clock-ripple.t;
+        pen.globalAlpha = ripple.force*.56*(1-age/.65);
+        pen.lineWidth = 1.5-age;
+        pen.strokeStyle = ink;
+        pen.beginPath();
+        pen.arc(ripple.x,ripple.y,age*470,0,tau);
+        pen.stroke();
+    }
+}
+
+function dance(icon,f) {
+    const {row,col,x,y,w,h} = icon;
+    const u = col/Math.max(1,f.columns-1);
+    const v = row/Math.max(1,f.rows-1);
+    const mirror = (row+col)%2 ? -1 : 1;
+    let lift = 0, sway = 0, land = 0;
+    for (const beat of beats) {
+        // 两拍左右传递，两拍内外呼应，再由下往上翻浪。
+        const step = beat.step;
+        const delay = [u,1-u,Math.abs(u*2-1),1-Math.abs(u*2-1),1-v,v,(u+v)/2,0][step];
+        const p = (clock-beat.start-delay*.115)/beat.duration;
+        if (p<=0 || p>=1) continue;
+        const dir = (step%2 ? -1 : 1)*(step<2 ? 1 : mirror);
+        const hop = Math.sin(Math.PI*Math.min(1,p/.8))*beat.power;
+        lift += hop;
+        sway += dir*hop;
+        if (p>.8) land += Math.sin((p-.8)*Math.PI*5)*beat.power;
+    }
+    const groove = Math.sin(clock*4.5-u*2-v*3)*mid;
+    let dx = w*(sway*.064+groove*.037+f.tiltX*.05);
+    let dy = h*(-lift*jump+land*.022+groove*.014+f.tiltY*.04);
+    let angle = swing*(sway+groove*.46)+f.tiltX*4;
+    let scale = 1+lift*.088-land*.05+high*.028;
+
+    // 手指划过时，图标在涟漪到达的一刻弹开，再回到格子中。
+    for (const r of ripples) {
+        const dist = Math.hypot(x-r.x,y-r.y);
+        const age = clock-r.t;
+        const d = (dist-age*470)/58;
+        const push = Math.exp(-d*d)*r.force*(1-age/.65);
+        dx += push*11*(x-r.x)/(dist+1);
+        dy -= push*h*.095;
+        angle += push*mirror*7;
+        scale += push*.11;
+    }
+    dx = clamp(dx,-w*.2,w*.2);
+    dy = clamp(dy,-h*.215,h*.215);
+    glow(x+dx,y+dy-7,Math.min(w,h)*.62,colors[col%4],clamp(lift*.27,0,.30));
+    return [dx,dy,clamp(angle,-25,25),clamp(scale,.9,1.19)].map(n=>Math.round(n*1000)/1000);
+}
+
+ee.onDesktop(f=>{
+    const dt = clamp(f.dt,0,.09);
+    clock += dt;
+    if (f.width!==width || f.height!==height) resize(f.width,f.height);
+    hear(f.music,dt);
+    touch(f);
+    // 等待播放时只绘制一次静态背景，保留拖动、点击和重力反馈。
+    const idle = !energy && !mid && !beats.length && !ripples.length;
+    const layout = idle ? [width,height,page,f.icons.length,f.icons.length && f.icons[0].y,
+        f.tiltX,f.tiltY].join('|') : '';
+    if (layout && layout===restingView) return f.icons.map(icon=>dance(icon,f));
+    restingView = layout;
+    backdrop(f);
+    return f.icons.map(icon=>dance(icon,f));
+});
+</script>
+</body>
+</html>

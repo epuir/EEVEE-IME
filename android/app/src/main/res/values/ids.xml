@@ -1,0 +1,7 @@
+<resources>
+    <item type="id" name="chat_composer" />
+    <item type="id" name="web_search" />
+    <item type="id" name="launcher_search" />
+    <item type="id" name="terminal_request" />
+    <item type="id" name="keyboard_trial" />
+</resources>

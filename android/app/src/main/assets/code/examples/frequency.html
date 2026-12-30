@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-runtime" content="1">
+<title>字频工坊</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#153734;background:#faf8ef;font:15px/1.5 system-ui,sans-serif}
+main{margin:auto;max-width:580px;padding:23px 19px 38px}
+h1{font-size:27px;letter-spacing:1px;margin:0}
+header,nav,article,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+small{font-size:12px;color:#50746d}
+header small{background:#dcf1dd;padding:5px 10px;border-radius:20px}
+textarea{font:inherit;background:#fffef9;border:1.5px solid #cbdad0;color:inherit;border-radius:15px;display:block;
+padding:14px;width:100%;height:129px;margin:16px 0 10px;resize:vertical;outline-color:#068078}
+button{font:inherit;font-weight:600;color:#135a54;background:#e0eee7;padding:9px 13px;min-height:43px;
+border:0;border-radius:12px;cursor:pointer;touch-action:manipulation}
+button:active{transform:scale(.96)}button:disabled{opacity:.45}
+nav button{flex:1;font-size:14px;padding:8px 2px}
+#run{background:#086960;color:white;flex:1.6}
+#msg{display:block;min-height:34px;padding:9px 1px;color:#486a63}
+section{background:#103937;border-radius:19px;color:#f2fff9;padding:19px}
+article{font-size:16px;font-weight:600}article small{color:#a2c8c2;font-weight:400}
+#plot{padding-top:10px}
+.bar{display:grid;grid-template-columns:1.3em 1fr 3em;min-height:33px;font-variant-numeric:tabular-nums}
+.bar b{font-size:14px;text-align:right;color:#d3e7e4}
+.bar div{height:11px;background:#214e4a;border-radius:8px}
+i{display:block;height:100%;border-radius:8px;transform-origin:left;animation:grow .45s both}
+@keyframes grow{from{transform:scaleX(.02)}}
+footer{padding-top:14px}footer button{font-size:14px}
+[hidden]{display:none}
+body.mini{background:#103937;color:white}body.mini main{padding:12px}
+body.mini section{padding:6px}body.mini .bar{min-height:27px}
+</style>
+</head>
+<body>
+<main>
+<div id="form">
+<header><h1>字频工坊</h1><small>本机 Python</small></header>
+<textarea aria-label="待分析文字" id="draft" placeholder="在这里输入，或导入一份文本">清晨去看海，海风带着浪花。海边有人捡贝壳，有人听风。海浪来了又去，贝壳在清晨的阳光下发亮。</textarea>
+<nav><button id="load">导入文本</button><button id="talk">听写</button><button id="run">分析字频</button></nav>
+<small id="msg" role="status">可更改示例。输入和统计结果只留在本页。</small>
+</div>
+<section>
+<article><span>常用字排行</span><small id="info">示例 · 前八位</small><button hidden id="close">关闭</button></article>
+<div id="plot"></div>
+</section>
+<footer id="actions"><small>仅统计汉字、字母和数字</small><button id="save" disabled>导出结果</button></footer>
+</main>
+<script>
+'use strict';
+const r=ee.runtime, el=id=>document.getElementById(id), draft=el('draft');
+const colors=['#ffaf72','#ffc987','#ffe2a6','#9ae4bc','#7bdbc7','#62c5c5','#8db9ee','#b9acec'];
+const demo=[['海',4],['清',2],['晨',2],['去',2],['风',2],['浪',2],['有',2],['人',2]];
+let output='',busy=false;
+function draw(rows,label){
+  const top=rows.length?rows[0][1]:1;
+  el('plot').textContent='';
+  el('info').textContent=label;
+  rows.forEach(([letter,count],index)=>{
+    const row=document.createElement('div'),track=document.createElement('div'),bar=document.createElement('i'),num=document.createElement('b');
+    row.className='bar';row.textContent=letter;
+    bar.style.width=100*count/top+'%';bar.style.background=colors[index];bar.style.animationDelay=index*35+'ms';
+    num.textContent=count;
+    track.appendChild(bar);row.appendChild(track);row.appendChild(num);el('plot').appendChild(row);
+  });
+}
+function notice(value){el('msg').textContent=String(value);}
+function reset(){
+  output='';el('save').disabled=true;
+  draw([],'请重新分析');notice('原文不会写入作品存档。');
+}
+function action(id,fn){
+  el(id).onclick=async()=>{
+    if(busy)return;
+    busy=true;
+    try{await fn();}catch(e){notice(e.message||e);}finally{busy=false;}
+  };
+}
+if(ee.floating){
+  document.body.className='mini';
+  el('form').hidden=el('actions').hidden=true;
+  el('close').hidden=false;el('close').onclick=()=>ee.closeWindow();
+  ee.window({anchor:'right',width:245,height:316,radius:16});
+  draw([],'等候分析');
+  r.on('rank',rows=>draw(rows,'已同步'));
+}else{
+  draw(demo,'图表示例');
+  draft.oninput=reset;
+  action('load',async()=>{draft.value=await r.call('readText');reset();notice('已导入，核对后点「分析字频」。');});
+  action('talk',async()=>{const text=await r.call('dictate');draft.value+=text;reset();notice('已追加听写文字。');});
+  action('run',async()=>{
+    const stdin=draft.value;
+    if(!stdin.trim()){notice('请先输入内容。');return;}
+    const code="from collections import Counter\nimport json, sys\nletters = [c.lower() for c in sys.stdin.read() if c.isalnum()]\ncounts = Counter(letters)\nprint(json.dumps([len(letters), len(counts), counts.most_common(8)]))";
+    notice('请核对脚本和输入，确认后在本机计算。');
+    const result=await r.call('script',{language:'python',code,stdin});
+    if(result.code!==0)throw Error(result.output||'分析未完成');
+    if(draft.value!==stdin){notice('内容已更改，请重新分析。');return;}
+    const [total,kinds,rows]=JSON.parse(result.output);
+    const label=total+' 字 · '+kinds+' 种';
+    draw(rows,label);
+    output=label+'\n'+rows.map(a=>a.join('\t')).join('\n');
+    el('save').disabled=!rows.length;
+    r.emit('rank',rows);
+    notice(rows.length?'已计算。运行中的同作品悬浮窗只同步排行。':'没有可统计的文字。');
+  });
+  action('save',async()=>{await r.call('writeText',{name:'字频排行.txt',text:output});notice('已保存字频排行。');});
+}
+</script>
+</body>
+</html>

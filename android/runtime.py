@@ -98,6 +98,8 @@ def build(ndk, output, abis):
         subprocess.run([tools / ("clang" + suffix), *common, "-I", headers,
                         CPP / "python.c", "-L", libs, "-lpython3.14",
                         "-o", libs / "libeeveepython.so"], check=True)
+        subprocess.run([tools / ("clang" + suffix), *common, "-Wall", "-Wextra", "-Werror",
+                        CPP / "ice.c", "-o", libs / "libeeveeice.so"], check=True)
         goarch = {"arm64-v8a": "arm64", "x86_64": "amd64"}[abi]
         cc = f'"{(tools / ("clang" + suffix)).as_posix()}" --target={triple}26'
         env = dict(os.environ, GOOS="android", GOARCH=goarch, CGO_ENABLED="1", CC=cc)

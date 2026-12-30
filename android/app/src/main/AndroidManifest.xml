@@ -1,16 +1,89 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Exclude legacy permissions inferred from the target SDK of the ADB library. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Persist only the opt-in desktop sync job. No boot receiver or foreground service. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.TRANSMIT_IR"/>
+    <uses-feature android:name="android.hardware.consumerir" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <uses-feature android:name="android.hardware.location" android:required="false"/>
+    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
+    <uses-feature android:name="android.hardware.location.network" android:required="false"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <queries>
+        <intent><action android:name="android.appwidget.action.APPWIDGET_PICK"/></intent>
+        <intent><action android:name="android.appwidget.action.APPWIDGET_BIND"/></intent>
+        <intent><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent>
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
+        <intent><action android:name="android.settings.SETTINGS"/></intent>
+        <intent><action android:name="android.settings.DISPLAY_SETTINGS"/></intent>
+        <intent><action android:name="android.settings.NIGHT_DISPLAY_SETTINGS"/></intent>
+        <intent><action android:name="android.settings.ACCESSIBILITY_SETTINGS"/></intent>
+        <intent><action android:name="com.android.settings.ACCESSIBILITY_COLOR_SPACE_SETTINGS"/></intent>
+        <intent><action android:name="android.settings.action.MANAGE_WRITE_SETTINGS"/></intent>
+        <intent><action android:name="android.settings.action.MANAGE_WRITE_SETTINGS"/><data android:scheme="package"/></intent>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+        <package android:name="moe.shizuku.privileged.api"/>
         <intent><action android:name="android.service.wallpaper.WallpaperService"/></intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
     </queries>
     <application android:label="伊布输入法" android:icon="@drawable/ic_eevee"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:fullBackupContent="false" android:dataExtractionRules="@xml/backup"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <service android:name=".HomeBadges" android:exported="false"
+            android:label="伊布桌面 · 通知圆点"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
+        <activity android:name=".LauncherActivity" android:exported="true"
+            android:label="伊布桌面" android:theme="@style/DesktopTheme"
+            android:taskAffinity="ime.eevee.home" android:excludeFromRecents="true"
+            android:launchMode="singleTask" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.HOME"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".HomeImportActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <service android:name=".HomeCopyService" android:exported="false"
+            android:stopWithTask="true" android:foregroundServiceType="dataSync"/>
+        <service android:name=".HomeSyncJob" android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true"/>
+        <provider android:name=".HomeSource" android:authorities="${applicationId}.homecopy"
+            android:process=":device_bridge" android:exported="false" android:grantUriPermissions="false"/>
+        <provider android:name=".StickerProvider" android:authorities="${applicationId}.stickers"
+            android:exported="false" android:grantUriPermissions="true"/>
+        <activity android:name=".DesktopPreviewActivity" android:exported="false"
+            android:label="伊布桌面预览" android:theme="@style/DesktopTheme" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -18,11 +91,88 @@
             </intent-filter>
         </activity>
         <activity android:name=".TerminalActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <service android:name=".GenerationService" android:exported="false"
+            android:stopWithTask="false" android:foregroundServiceType="dataSync"/>
+        <activity android:name=".TerminalLibraryActivity" android:exported="false"/>
+        <activity android:name=".MiniStudioActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".ApkExportActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".CodeStudioActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".CodeRunActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:taskAffinity="ime.eevee.code" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"/>
+        <activity android:name=".MiniRunActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:documentLaunchMode="intoExisting" android:taskAffinity="ime.eevee.mini"/>
+        <receiver android:name=".MiniWidget" android:exported="false" android:label="伊布小应用">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/mini_widget_info"/>
+        </receiver>
+        <activity android:name=".MiniWidgetSetup" android:exported="true" android:excludeFromRecents="true"
+            android:label="选择伊布小应用">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>
+        </activity>
+        <service android:name=".MiniService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started interactive floating mini app and local event rules, with visible controls to stop each session."/>
+        </service>
+        <activity android:name=".SensorCenterActivity" android:exported="false"/>
+        <activity android:name=".FilterCenterActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".PhotoLabActivity" android:exported="false"/>
+        <activity android:name=".HardwareActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".DeviceBridgeActivity" android:exported="false"
+            android:process=":device_bridge" android:windowSoftInputMode="adjustResize"/>
+        <provider android:name=".ToneProvider" android:authorities="${applicationId}.tone"
+            android:process=":device_bridge" android:exported="false" android:grantUriPermissions="false"/>
         <activity android:name=".TaskDetailActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".TouchTrialActivity" android:exported="false" android:launchMode="singleTop"/>
+        <provider android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true" android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+        <service android:name=".TouchTrialService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="A user-started 60-second non-touchable ice effect trial with visible countdown and Stop notification."/>
+        </service>
         <activity android:name=".DiscussionActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".AppearanceActivity" android:exported="false"/>
+        <activity android:name=".TypingSettingsActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".ChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".WebActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".WebMemoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".RecentSitesActivity" android:exported="false"/>
+        <activity android:name=".OwnerMemoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".WebViewerActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".WebLibraryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".WebShareActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" android:label="伊布网页">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".SystemShotService" android:label="@string/keyboard_screenshot_label"
+            android:enabled="@bool/keyboard_screenshot_available"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/keyboard_screenshot"/>
+        </service>
+        <service android:name=".PageObserverService" android:label="@string/page_observer_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/page_observer"/>
+        </service>
         <activity android:name=".AiSettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".VoiceDialogActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="ime.eevee.voice" android:excludeFromRecents="true"
+            android:windowSoftInputMode="stateUnchanged"/>
+        <activity android:name=".ScreenConsentActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="ime.eevee.capture" android:excludeFromRecents="true"
+            android:windowSoftInputMode="stateUnchanged"/>
+        <service android:name=".ScreenCaptureService" android:exported="false"
+            android:foregroundServiceType="mediaProjection"/>
         <service android:name=".KeyboardService" android:exported="true"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
@@ -37,11 +187,18 @@
             </intent-filter>
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/eevee_wallpaper"/>
         </service>
+        <service android:name=".FilterTileService" android:exported="true" android:label="伊布滤镜"
+            android:icon="@drawable/filter_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true"/>
+        </service>
         <service android:name=".OverlayService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started, non-interactive animated decoration over the home screen and apps, with pause and stop controls."/>
+                android:value="User-started, non-interactive filters and animated decoration over the home screen and apps, with pause and stop controls."/>
         </service>
+        <service android:name=".SenseVoiceService" android:exported="false"
+            android:process=":dictation" android:isolatedProcess="true"/>
         <service android:name=".ScriptService" android:exported="false"
             android:process=":sandbox" android:isolatedProcess="true"/>
     </application>

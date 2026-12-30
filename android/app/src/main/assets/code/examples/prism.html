@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>相机像素工坊</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101219;color:#f6f2ee;font:14px system-ui,sans-serif;color-scheme:dark}
+main{max-width:520px;margin:auto;padding:16px}header,.row,label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1{font-size:21px;letter-spacing:.03em;margin:0}#badge{font-size:12px;color:#ffd093}#badge:before{content:"";display:inline-block;background:currentColor;height:7px;width:7px;border-radius:100%;margin-right:6px;vertical-align:2px}
+figure{position:relative;margin:15px 0 12px;background:#251a40;border-radius:15px;overflow:hidden}
+canvas{display:block;width:100%;height:clamp(185px,41vh,350px);image-rendering:pixelated}
+figcaption{position:absolute;bottom:10px;left:10px;background:#101321c9;padding:5px 9px;border-radius:7px;color:white;font:12px monospace}
+button,input{font:inherit;cursor:pointer;min-width:0}button{color:inherit;border:1px solid #343743;border-radius:12px;background:#20232c;min-height:42px;flex:1;padding:9px 3px;touch-action:manipulation}
+button[aria-pressed=true]{border-color:#ffc493;background:#3b2c28;color:#ffcd99}button:active{opacity:.72}
+section{padding:9px 3px 15px}label{min-height:42px}label span{width:44px}input{flex:1;accent-color:#ffb379;height:30px}
+output{font:14px monospace;color:#ffd3a9;width:42px;text-align:right}#freeze{background:#ffc493;border-color:transparent;color:#301a16;flex:2;font-weight:700}small{display:block;color:#adb3c4;margin-top:12px;line-height:1.6;font-size:12px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>相机像素工坊</h1><span id="badge">样图演示</span></header>
+<figure><canvas id="screen" width="500" height="370" aria-label="像素画面"></canvas><figcaption id="size"></figcaption></figure>
+<div class="row" id="modes"><button>原彩</button><button>落日</button><button>掌机</button><button>蓝晒</button></div>
+<section>
+<label><span>像素</span><input id="grain" type="range" min="1" max="18" value="5"><output id="n"></output></label>
+<label><span>曝光</span><input id="light" type="range" min="-15" max="15" value="0"><output id="ev"></output></label>
+</section>
+<div class="row"><button id="reset">重置参数</button><button id="freeze">冻结画面</button></div>
+<small id="tip">在顶部「设备」打开前置或后置相机。冻结后仍可调色，画面仅保留在当前页面。</small>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),view=$('screen'),c=view.getContext('2d'),
+      raw=document.createElement('canvas'),g=raw.getContext('2d'),
+      tiny=document.createElement('canvas'),s=tiny.getContext('2d',{willReadFrequently:true});
+const palette=[null,
+ ['251744','542873','ab426c','e36560','ffae70','ffe398','fff1d3'],
+ ['142835','244541','55764d','93ad64','d6e38a','f8fbbd'],
+ ['091832','183467','195697','3b88b4','92cbd8','d3f5ec','ffffff']
+].map(a=>a&&a.map(hex=>hex.match(/../g).map(v=>parseInt(v,16))));
+let frozen=false,source='',mode=0,stamp=0;
+const dither=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
+function resize(){
+ if(frozen)return;
+ let w=Math.max(1,view.clientWidth),h=Math.max(1,view.clientHeight);
+ raw.width=view.width=Math.round(w*1.5);raw.height=view.height=Math.round(h*1.5);
+}
+function draw(){
+ const w=raw.width,h=raw.height,px=+$('grain').value,e=+$('light').value;
+ const gain=Math.pow(2,e/10),pal=palette[mode];
+ tiny.width=Math.max(1,Math.round(w/(1.5*px)));tiny.height=Math.max(1,Math.round(h/(1.5*px)));
+ s.drawImage(raw,0,0,tiny.width,tiny.height);
+ if(pal||e!==0){
+   let p=s.getImageData(0,0,tiny.width,tiny.height),a=p.data;
+   for(let i=0;i<a.length;i+=4){
+     if(!pal){a[i]*=gain;a[i+1]*=gain;a[i+2]*=gain;continue}
+     let x=(i/4)%tiny.width,y=Math.floor(i/4/tiny.width);
+     let l=(.22*a[i]+.68*a[i+1]+.10*a[i+2])*gain/255;
+     let k=Math.floor(l*(pal.length-1)+.22+.038*dither[(y%4)*4+x%4]);
+     let rgb=pal[Math.min(pal.length-1,k)];
+     a[i]=rgb[0];a[i+1]=rgb[1];a[i+2]=rgb[2];
+   }
+   s.putImageData(p,0,0);
+ }
+ c.imageSmoothingEnabled=false;c.drawImage(tiny,0,0,w,h);
+ $('size').textContent=tiny.width+' × '+tiny.height;
+ $('n').textContent=px+' px';$('ev').textContent=(e>0?'+':'')+(e/10).toFixed(1);
+}
+function landscape(t){
+ const w=raw.width,h=raw.height,sea=h*.62,x=w*.59;
+ const sky=g.createLinearGradient(0,0,0,h);
+ ['#302563','#974980','#f87d78','#ffcf89','#bd5885','#282158'].forEach((col,i)=>sky.addColorStop(i/5,col));
+ g.fillStyle=sky;g.fillRect(0,0,w,h);
+ g.fillStyle='#fff4be';g.beginPath();g.arc(x,h*.43,h*.182,0,Math.PI*2);g.fill();
+ g.fillStyle='#ffe5c2';
+ for(let j=0;j<10;j++)g.fillRect(((w*3.17*j+t*7)% (w*1.3))-w*.25,h*(.10+(j*7%11)*.032),w*(.06+j*.008),2+j%4);
+ function hill(start,amp,color,phase){
+   g.fillStyle=color;g.beginPath();g.moveTo(0,sea);
+   for(let i=0;i<=w;i+=2){
+     let u=i/w,f=Math.sin(u*9+phase)+.24*Math.sin(u*36+phase)+.08*Math.cos(u*89);
+     g.lineTo(i,Math.min(sea,h*(start+amp*f)));
+   }
+   g.lineTo(w,sea);g.closePath();g.fill();
+ }
+ hill(.47,.085,'#b9557b',1.7);hill(.56,.11,'#663774',2.6);hill(.606,.13,'#38255b',3.3);
+ for(let i=0;i<85;i++){
+   let j=i/85,y=sea+(h-sea)*j,u=Math.sin(t*1.7+i*13)*w*.04;
+   g.fillStyle=i%3===0?'#ffd88c':i%3===1?'#ff9c81':'#ee6b84';
+   g.fillRect(x+u-w*(.19-.16*j),y,w*(.38-.32*j),h*.004);
+   g.fillStyle='#3e265e99';g.fillRect((w*i*.273+u)%w,y,w*.15,3);
+ }
+ g.fillStyle='#211c46';
+ for(let i=0;i<2;i++){
+   g.beginPath();g.moveTo(i*w,h*.68);g.lineTo((i?.65:.43)*w,h);g.lineTo(i*w,h);g.fill();
+   for(let j=0;j<24;j++){
+     let a=Math.abs(i-j*.012)*w,b=h*(.7+j*.011),r=h*(.28-.008*j)*(.8+.2*Math.cos(j*8));
+     g.fillRect(a-2,b-r,4,r);
+     for(let k=0;k<3;k++){g.beginPath();g.moveTo(a,b-r*(1-k*.22));g.lineTo(a-r*.23,b-r*(.45-k*.22));g.lineTo(a+r*.23,b-r*(.45-k*.22));g.fill()}
+   }
+ }
+}
+function update(t){
+ if(!frozen&&!source&&t-stamp>82){stamp=t;landscape(t/1000);draw()}
+ requestAnimationFrame(update);
+}
+function badge(){
+ $('badge').textContent=frozen?'已冻结':source||'样图演示';
+ $('freeze').textContent=frozen?'恢复实时画面':'冻结画面';
+}
+function select(i){
+ mode=i;
+ Array.from($('modes').children).forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+ draw();
+}
+Array.from($('modes').children).forEach((b,i)=>b.onclick=()=>select(i));
+$('grain').oninput=$('light').oninput=draw;
+$('reset').onclick=()=>{$('grain').value=5;$('light').value=0;select(0)};
+$('freeze').onclick=()=>{frozen=!frozen;if(!frozen){resize();source='';stamp=-100}badge()};
+resize();landscape(0);select(0);requestAnimationFrame(update);
+window.addEventListener('resize',resize);
+ee.onCamera(f=>{
+ if(!f){source='';frozen=false;resize();stamp=-100;badge();return}
+ if(frozen)return;
+ source=f.front?'前置相机':'后置相机';badge();
+ const k=Math.max(raw.width/f.width,raw.height/f.height),w=k*f.width,h=k*f.height;
+ g.drawImage(f.image,(raw.width-w)/2,(raw.height-h)/2,w,h);draw();
+});
+})();
+</script>
+</body>
+</html>

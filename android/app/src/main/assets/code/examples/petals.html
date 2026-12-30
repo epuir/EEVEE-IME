@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>风中花瓣</title>
+<style>
+html,body,canvas{display:block;width:100%;height:100%;margin:0;overflow:hidden;background:transparent;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="breeze"></canvas>
+<script>
+'use strict';
+const {sin,cos,PI,min,max,random,hypot,exp}=Math;
+const tau=2*PI;
+const canvas=document.getElementById('breeze'),ctx=canvas.getContext('2d');
+
+// 将细小的色阶和脉络绘制在花瓣贴图上，飘动时只需变换这一张小画布。
+function sprite(w,h,draw) {
+    const image=document.createElement('canvas');
+    image.width=w*3;image.height=h*3;
+    const c=image.getContext('2d');
+    c.scale(3,3);draw(c);
+    return image;
+}
+function petal(edge,body,base) {
+    return sprite(26,34,c=>{
+        c.translate(13,32);
+        const g=c.createLinearGradient(6,-30,-2,0);
+        g.addColorStop(0,edge);g.addColorStop(.5,body);g.addColorStop(1,base);
+        c.beginPath();c.moveTo(0,0);
+        c.bezierCurveTo(-8,-5,-17,-26,-3,-29);
+        c.quadraticCurveTo(0,-29,1,-25);
+        c.bezierCurveTo(8,-35,20,-21,0,0);
+        c.fillStyle=g;c.fill();
+        c.strokeStyle='#fff9ecba';c.lineWidth=.7;c.stroke();
+        c.beginPath();c.moveTo(0,0);
+        c.bezierCurveTo(0,-12,11,-15,8,-28);
+        c.bezierCurveTo(15,-22,7,-9,0,0);
+        c.fillStyle='#ad3b5f30';c.fill();
+        for(const n of [-1,0,1]){
+            c.beginPath();c.moveTo(-.5,-1);
+            c.quadraticCurveTo(-4+n*5,-12,1+n*7,-21);
+            c.strokeStyle='#fffbe881';c.lineWidth=n===0 ? .84 : .55;c.stroke();
+        }
+    });
+}
+const silk=[
+    petal('#fff8f1','#ffd2d3','#dc587b'),
+    petal('#fff7eb','#ffaab2','#b82f65'),
+    petal('#fffdf5','#ffdebe','#ed7d80')
+];
+
+function bloom(c,x,y,size,angle) {
+    c.save();c.translate(x,y);c.rotate(angle);c.scale(size,size*.88);
+    for(let i=0;i<5;i++){
+        c.rotate(tau/5);
+        c.drawImage(silk[i%2],-6,-14,12,15);
+    }
+    for(let i=0;i<10;i++){
+        const a=i*tau/10,r=i%2?5:3.5;
+        c.beginPath();c.moveTo(0,0);c.lineTo(r*cos(a),r*sin(a));
+        c.strokeStyle='#fff9d7';c.lineWidth=.6;c.stroke();
+        c.beginPath();c.arc(r*cos(a),r*sin(a),.9,0,tau);
+        c.fillStyle='#ffd378';c.fill();
+    }
+    c.restore();
+}
+const branch=sprite(176,94,c=>{
+    c.fillStyle='#704856';
+    c.fill(new Path2D('M0 68Q33 47 60 52Q98 53 140 21Q111 48 65 55Q32 53 0 75Z'));
+    c.fillStyle='#c38d75';
+    c.fill(new Path2D('M0 69Q36 45 79 52Q32 49 0 71Z'));
+    c.strokeStyle='#99686b';c.lineWidth=1.6;c.lineCap='round';
+    c.stroke(new Path2D('M12 64Q44 24 86 33M28 47L38 20M51 53Q71 59 94 74M91 47Q120 39 155 49M114 39Q107 27 119 14'));
+    for(const [x,y,a] of [[29,46,-1.9],[44,37,-.95],[62,53,1.05],[88,48,-1.5],[121,43,.75],[134,27,-.3]]){
+        c.save();c.translate(x,y);c.rotate(a);
+        c.fillStyle='#77ab94';
+        c.fill(new Path2D('M0 0Q7 -9 20 -3Q8 7 0 0Z'));
+        c.fillStyle='#497e75';
+        c.fill(new Path2D('M0 0L20 -3Q8 7 0 0Z'));
+        c.restore();
+    }
+    for(const [x,y,s,a] of [[13,61,1.1,-.3],[39,44,.74,.1],[48,57,1.2,.3],[63,32,.82,-.1],[86,66,.7,.45],[109,40,1.04,-.28],[139,22,.73,.2]]){
+        bloom(c,x,y,s,a);
+    }
+    for(const [x,y,a] of [[38,21,.35],[84,33,1.6],[94,73,2.3],[118,16,.4],[155,49,1.95]]){
+        c.save();c.translate(x,y);c.rotate(a);
+        c.drawImage(silk[1],-3.6,-10,7.2,11);c.restore();
+    }
+});
+
+let width=0,height=0,flakes=[],lastTouches=[];
+function reset(p,first) {
+    p.x=random()*width;
+    p.y=first?random()*height:-20;
+    p.vx=p.vy=p.spin=0;
+    p.phase=random()*tau;
+    p.angle=random()*tau;
+    p.face=silk[Math.floor(random()*silk.length)];
+}
+function resize(w,h) {
+    const d=min(devicePixelRatio,2,1650/max(w,h));
+    canvas.width=Math.ceil(w*d);canvas.height=Math.ceil(h*d);
+    width=w;height=h;
+    ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+    const count=min(34,max(13,Math.round(w*h/16800)));
+    flakes=Array.from({length:count},(_,i)=>{
+        const p={depth:i/count};reset(p,true);return p;
+    });
+}
+function flutter(p,f,windX,windY) {
+    const z=p.depth,t=f.time,dt=f.dt;
+    const wind=13*sin(t*.72)+21*sin(p.phase+t*(1+z));
+    // 指尖周围有一小股旋风。滑过时把花瓣带向手指前进的方向。
+    for(const point of f.touches){
+        const dx=p.x-point.x,dy=p.y-point.y,d=max(8,hypot(dx,dy));
+        const force=max(0,1-d/155)**2;
+        p.vx+=dt*force*1550*(dx-.55*dy)/d;
+        p.vy+=dt*force*1550*(dy+.55*dx)/d;
+        if(point===f.touches[0]){
+            p.vx+=force*windX;
+            p.vy+=force*windY;
+        }
+        p.spin+=dt*force*27;
+    }
+    const g=f.gesture;
+    if(g&&g.type==='down'){
+        const dx=p.x-g.x,dy=p.y-g.y,d=max(8,hypot(dx,dy));
+        const push=max(0,1-d/195);
+        p.vx+=260*push*dx/d;p.vy+=235*push*dy/d;p.spin+=push*5;
+    }
+    p.vx*=exp(-3.3*dt);p.vy*=exp(-3.3*dt);p.spin*=exp(-3.8*dt);
+    p.x+=dt*(p.vx+wind*(.8+z));
+    p.y+=dt*(p.vy+16+z*28+10*cos(p.phase+t*2.4));
+    p.angle+=dt*(p.spin+.43+z*.7+.95*sin(p.phase+t*1.9));
+    if(p.y>height+22||p.y< -170)reset(p,false);
+    if(p.x< -22)p.x+=width+44;
+    if(p.x>width+22)p.x-=width+44;
+    const curl=sin(p.phase+t*(1.5+z));
+    const size=8+14*z;
+    ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.angle);
+    ctx.scale(curl*.87+.13,1);
+    ctx.globalAlpha=.39+.6*z;
+    ctx.drawImage(p.face,-.39*size,-size*.5,.78*size,size);
+    ctx.restore();
+}
+ee.onDesktop(f=>{
+    if(width!==f.width||height!==f.height)resize(f.width,f.height);
+    ctx.clearRect(0,0,width,height);
+    const a=f.area,scale=min(1.08,a.w/405,a.h/380);
+    for(const side of [1,-1]){
+        if(a.y<85&&side===1)continue;
+        ctx.save();
+        ctx.translate(side===1?0:width,side===1?a.y:a.y+a.h-(a.y<85?min(65,a.h*.16):0));
+        ctx.scale(scale*side,scale);
+        ctx.rotate(.028*sin(f.time*1.25+side));
+        ctx.drawImage(branch,-5,-74,176,94);
+        ctx.restore();
+    }
+    const point=f.touches[0],previous=point&&lastTouches.find(item=>item.id===point.id);
+    const gust=delta=>max(-190,min(190,delta*5));
+    const windX=previous?gust(point.x-previous.x):0,windY=previous?gust(point.y-previous.y):0;
+    for(const p of flakes)flutter(p,f,windX,windY);
+    lastTouches=f.touches;
+    return {scene:f.icons.map(a=>[a.x,a.y,0,1])};
+});
+</script>
+</body>
+</html>

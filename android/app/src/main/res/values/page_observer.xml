@@ -1,0 +1,4 @@
+<resources>
+    <string name="page_observer_label">伊布 · 网页短期记忆</string>
+    <string name="page_observer_description">开启伊布内的浏览器记忆后，只在 Chrome 和 Edge 读取可识别的公开网页地址、标题和少量可见正文。最近两页仅在内存中保留十分钟。不会操作屏幕、读取键入内容或自动发送给 AI。可在伊布的网页记忆中随时停用并清空。</string>
+</resources>

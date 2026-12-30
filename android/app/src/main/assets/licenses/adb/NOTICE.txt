@@ -1,0 +1,74 @@
+伊布 · 本机 ADB 第三方软件声明
+
+本机无线调试配对使用 spake2-android 和 spake2-c。这两个组件采用 GNU
+Lesser General Public License 第 3 版（LGPLv3）。许可全文见同目录下的
+LGPL-3.0.txt 和 GPL-3.0.txt。下方列出各组件的上游源码和版权声明。
+
+LibADB Android 3.1.1
+com.github.MuntashirAkon:libadb-android:3.1.1
+Copyright 2021 Muntashir Al-Islam
+https://github.com/MuntashirAkon/libadb-android/tree/3.1.1
+本应用选用上游双重授权中的 Apache-2.0，见 Apache-2.0.txt。
+部分文件同时适用 BSD-3-Clause 或 MIT，见 libadb-NOTICE.txt。
+
+SPAKE2 Android 2.2.1
+com.github.MuntashirAkon.spake2-java:spake2-android:2.2.1
+Copyright 2021 Muntashir Al-Islam
+https://github.com/MuntashirAkon/spake2-java/tree/2.2.1
+https://github.com/MuntashirAkon/spake2-java/archive/refs/tags/2.2.1.tar.gz
+LGPL-3.0，见 LGPL-3.0.txt 和 GPL-3.0.txt。
+Android 构建还使用下面列出的原生子模块，源码归档需分别取得。
+
+spake2-c · android/src/main/cpp/spake2-c
+Copyright 2021–2022 Muntashir Al-Islam and respective authors
+https://github.com/MuntashirAkon/spake2-c/tree/0d15933e5ba3e662cb01245a7ac0dc9fca3eac31
+https://github.com/MuntashirAkon/spake2-c/archive/0d15933e5ba3e662cb01245a7ac0dc9fca3eac31.tar.gz
+LGPL-3.0-or-later，见 LGPL-3.0.txt 和 GPL-3.0.txt。
+部分源码另有 ISC、MIT、Apache-2.0 和 LGPL-2.1-or-later 声明，
+见 spake2-c-NOTICE.txt、Apache-2.0.txt 和 LGPL-2.1.txt。
+
+Bouncy Castle Provider 1.81
+org.bouncycastle:bcprov-jdk15to18:1.81
+The Legion of the Bouncy Castle Inc.
+https://github.com/bcgit/bc-java/tree/r1rv81
+Bouncy Castle Licence，见 BouncyCastle.txt，取自 JAR 内的 org.bouncycastle.LICENSE。
+
+Conscrypt Android 2.5.3
+org.conscrypt:conscrypt-android:2.5.3
+Copyright 2016 The Android Open Source Project
+https://github.com/google/conscrypt/tree/2.5.3
+Apache-2.0，见 Apache-2.0.txt 和 conscrypt-NOTICE.txt。
+Netty 和 Apache Harmony 的声明见 licenses/LICENSE.netty.txt 和
+licenses/LICENSE.harmony.txt。
+
+BoringSSL · Conscrypt 2.5.3
+https://github.com/google/boringssl/tree/49f0329110a1d93a5febc2bceceedc655d995420
+版本来自 Conscrypt 的 org/conscrypt/conscrypt.properties。
+OpenSSL、Original SSLeay、Google ISC 和 fiat-crypto MIT 等许可见 BoringSSL.txt。
+
+This product includes software developed by the OpenSSL Project
+for use in the OpenSSL Toolkit. (http://www.openssl.org/)
+This product includes cryptographic software written by Eric Young
+(eay@cryptsoft.com).
+This product includes software written by Tim Hudson (tjh@cryptsoft.com).
+
+AndroidX Annotation 1.9.1
+androidx.annotation:annotation-jvm:1.9.1
+Copyright 2013–2024 The Android Open Source Project
+https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1-sources.jar
+Apache-2.0，见 Apache-2.0.txt。
+
+Kotlin Standard Library 2.1.21
+org.jetbrains.kotlin:kotlin-stdlib:2.1.21
+Copyright 2010–2024 JetBrains s.r.o. and Kotlin Programming Language contributors
+Copyright 2007 Google Inc.
+Portions based on ThreeTenBP, Copyright (c) 2007-present, Stephen Colebourne & Michael Nascimento Santos
+https://github.com/JetBrains/kotlin/tree/v2.1.21/libraries/stdlib
+Apache-2.0，见 Apache-2.0.txt。
+
+JetBrains Annotations 13.0
+org.jetbrains:annotations:13.0
+Copyright 2000–2013 JetBrains s.r.o.
+Copyright 2006 Sascha Weinreuter
+https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0-sources.jar
+Apache-2.0，见 Apache-2.0.txt。

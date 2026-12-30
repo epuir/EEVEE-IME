@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-runtime" content="1">
+<meta name="eevee-synth">
+<title>潮汐实验室</title>
+<style>
+*{box-sizing:border-box;user-select:none;-webkit-tap-highlight-color:transparent}
+:root{--glow:#9ff1e1;--edge:clamp(14px,6vw,36px)}
+html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden}
+body{background:#0a1c36;color:#fffaf2;font:14px system-ui,sans-serif;-webkit-text-size-adjust:none;touch-action:none}
+canvas,header,footer,#notice,#clock{position:absolute}
+canvas{top:0;left:0}
+header,footer{left:var(--edge);right:var(--edge);pointer-events:none}
+header{top:5vh;display:flex;align-items:flex-start;justify-content:space-between}
+h1{font-size:clamp(23px,6.9vw,36px);letter-spacing:.04em;margin:0;line-height:1.35}
+p{margin:8px 0 0;color:#e3edf9;font-size:13px;letter-spacing:.04em}
+button,input,#grip{pointer-events:auto}
+button{cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;font:inherit;color:inherit;background:transparent;border:0;padding:0}
+button:active{opacity:.65}button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible{outline:2px solid var(--glow);outline-offset:2px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#save{border:1px solid #ffffff52;border-radius:22px;height:40px;padding:0 14px;font-size:13px;background:#fff1}
+footer{bottom:4.8vh;margin:auto;max-width:420px}
+#state{height:1.5em;color:var(--glow);font-size:12px;text-align:center;letter-spacing:.07em;text-shadow:0 1px 4px #00102e}
+label,nav{display:flex;align-items:center;gap:12px}
+label{pointer-events:auto;margin:6px 0 14px;height:42px;font-size:14px}
+output{font:14px monospace;color:var(--glow);min-width:3.6em;text-align:right}
+input{appearance:none;-webkit-appearance:none;min-width:0;height:38px;flex:1;cursor:pointer;margin:0;background:none}
+input::-webkit-slider-runnable-track{height:4px;border-radius:8px;background:linear-gradient(90deg,var(--glow) var(--fill),#fff4 var(--fill))}
+input::-webkit-slider-thumb{-webkit-appearance:none;background:var(--glow);border-radius:100%;width:18px;height:18px;margin-top:-7px;box-shadow:0 0 12px #fff4}
+nav{gap:6px}
+nav button{flex:1;height:50px;border:1px solid #ffffff35;border-radius:28px;background:#ffffff0c;letter-spacing:.04em}
+nav button[aria-pressed=true]{color:#0c2233;background:var(--glow);font-weight:bold}
+#notice{pointer-events:none;bottom:37%;left:50%;transform:translateX(-50%);border-radius:16px;font-size:13px;padding:10px 16px;background:#091a30ef;color:white;max-width:92vw;width:max-content;text-align:center}
+#notice:empty,body:not(.window) .tools,body:not(.desktop) #clock,.window .heading,body:not(.app) #save,.desktop header,.desktop footer{display:none}
+#clock{font-size:clamp(32px,12vw,60px);line-height:1.05;letter-spacing:-.045em;font-weight:300;text-shadow:0 2px 10px #07132966}
+#clock p{margin:4px 0 0 2px}
+.window{--edge:12px}
+.window header{top:0;left:0;right:0}
+.tools{display:flex;width:100%;align-items:center}
+#grip{display:flex;flex:1;gap:8px;padding-left:14px;font-size:14px;align-items:center;height:44px;cursor:move}
+#grip svg{color:var(--glow);width:16px}
+.tools button{width:42px;height:44px}
+.window footer{bottom:12px}
+#expand{display:none}
+.folded header,.folded footer,.folded #notice,.folded canvas{display:none}
+.folded #expand{display:flex;background:linear-gradient(140deg,#28445d,#071a30);color:var(--glow);width:100%;height:100%}
+#expand svg{width:56%;height:56%}
+@media(max-width:330px),(max-height:450px){
+  :root{--edge:14px}header{top:4vh}footer{bottom:4vh}
+  h1{font-size:20px}p{font-size:12px;margin-top:4px}
+  #save{padding:0 10px;height:36px}
+  label{height:32px;margin:0 0 6px;gap:8px}
+  nav button{font-size:13px;height:41px;gap:4px}
+  nav svg{width:16px;height:16px}
+  #state{display:none}
+}
+@media(max-height:285px){
+  label{display:none}.window footer{bottom:7px}p{display:none}
+}
+@media(max-width:228px){
+  #grip{gap:4px;padding-left:8px;font-size:12px}.tools button{width:35px}
+  nav svg,#save svg{display:none}
+}
+@media(min-aspect-ratio:3/2){
+  footer{display:flex;align-items:center;gap:18px;max-width:700px}
+  label{flex:1;display:flex;margin:0}nav{width:49%}
+  #state{display:none}
+}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<canvas id="sea" aria-label="轻触掀起波浪，拖动帆船后松手"></canvas>
+<header>
+  <div class="heading"><h1>潮汐实验室</h1><p>轻触起浪，拖动帆船试试</p></div>
+  <button id="save" aria-label="导出模拟数据为文本"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出</button>
+  <div class="tools">
+    <div id="grip"><svg viewBox="0 0 24 24"><path d="M4 8h16M4 13h16M4 18h16"/></svg>潮汐实验室</div>
+    <button id="fold" aria-label="收起悬浮窗"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+    <button id="close" aria-label="关闭悬浮窗"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </div>
+</header>
+<div id="clock"><time></time><p></p></div>
+<footer>
+  <div id="state"></div>
+  <label>浪高<input id="height" type="range" min="0" max="100" value="45"><output for="height"></output></label>
+  <nav aria-label="海景主题">
+    <button><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a8.8 8.8 0 1 0 11 11Z"/><path d="M15 4v6m-3-3h6"/></svg>月港</button>
+    <button><svg viewBox="0 0 24 24"><path d="M3 16h18M6 20h12M7 16a5 5 0 1 1 10 0M3 7l2 2m7-6v3m9 1-2 2"/></svg>落霞</button>
+    <button><svg viewBox="0 0 24 24"><path d="m2 14 5-9 4 12 5-13 5 8M3 20l4-7 4 7 5-8 5 6"/></svg>极光</button>
+  </nav>
+</footer>
+<div id="notice" role="status"></div>
+<button id="expand" aria-label="展开潮汐实验室"><svg viewBox="0 0 32 32"><path d="M3 21Q16 24 29 20L24 26H8ZM16 4v14H5Z" fill="currentColor"/><path d="M20 9v9l7-1Z"/></svg></button>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const {min,max,abs,sin,cos,PI}=Math, tau=2*PI;
+const clamp=(x,lo,hi)=>max(lo,min(hi,x));
+const host=ee.runtime.host, desktop=host==='desktop', floating=host==='window';
+document.body.className=host;
+const sky=$('sky').getContext('2d'), pen=$('sea').getContext('2d');
+const buttons=[...document.querySelectorAll('nav button')], slider=$('height');
+const themes=[
+  {sky:['#101e44','#305c8b','#eda995'],sun:'#ffefc3',land:'#213764',water:['#528daa','#287d96','#07708a','#06415e','#071931'],foam:'#9ff1e1'},
+  {sky:['#361e49','#cc5966','#ffc075'],sun:'#fff7b3',land:'#68395e',water:['#cf6774','#a34f75','#704270','#372758','#160f34'],foam:'#ffd59a'},
+  {sky:['#0e123d','#1c5164','#81e8c3'],sun:'#ebfff4',land:'#2c4874',water:['#527fb4','#4256ac','#333c8e','#1b2262','#090f35'],foam:'#c3b7ff'}
+];
+let theme=0, palette=themes[0], power=.45, folded=false;
+let w=0,h=0,line,unit,moonX,ocean,ship,sim;
+const N=64, wave=new Float32Array(N+1), velocity=new Float32Array(N+1);
+let t=0,carry=0,tilt=0,beat=0,volume=0;
+const foam=[], touches=new Map();
+function fade(ctx,y,end,colors){
+  const g=ctx.createLinearGradient(0,y,0,end);
+  colors.forEach((c,i)=>g.addColorStop(i/(colors.length-1),c));
+  return g;
+}
+function disk(ctx,x,y,r,color){
+  ctx.fillStyle=color;
+  ctx.beginPath();ctx.arc(x,y,r,0,tau);ctx.fill();
+}
+function shape(ctx,fill,...coords){
+  ctx.fillStyle=fill;ctx.beginPath();
+  for(let i=0;i<coords.length;i+=2)ctx.lineTo(coords[i],coords[i+1]);
+  ctx.closePath();ctx.fill();
+}
+// 天空和灯塔只在改色或尺寸变化时重绘。
+function backdrop(){
+  const {sun,land,water}=palette;
+  let seed=31459;
+  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+  const r=unit*.103, y=line-unit*.233;
+  moonX=.736*w;
+  sky.fillStyle=fade(sky,0,line,palette.sky);
+  sky.fillRect(0,0,w,h);
+  if(theme===2){
+    const aurora=fade(sky,line*.04,line*.84,['#4dfdcd00','#7cffc850','#a18aff00']);
+    sky.fillStyle=aurora;
+    for(let x=0;x<w;x+=3){
+      const k=x/w;
+      sky.globalAlpha=.55+.45*rand();
+      sky.fillRect(x,line*(.21+.16*sin(k*6)+.05*cos(k*16)),3,line*.72);
+    }
+    sky.globalAlpha=1;
+  }
+  for(let i=0;i<108;i++){
+    const x=rand()*w, yy=rand()*line*.81;
+    sky.globalAlpha=(.16+.79*rand())*(theme===1?.4:1);
+    disk(sky,x,yy,.25+.82*rand(),'#fff9e6');
+    if(i%13===0){
+      sky.fillRect(x-.5,yy-3,1,6);sky.fillRect(x-2,yy-.5,4,1);
+    }
+  }
+  sky.globalAlpha=1;
+  const halo=sky.createRadialGradient(moonX,y,r,moonX,y,3*r);
+  halo.addColorStop(0,sun+'62');halo.addColorStop(.38,sun+'24');halo.addColorStop(1,sun+'00');
+  disk(sky,moonX,y,3*r,halo);
+  for(const k of [1.21,1.6]){
+    sky.strokeStyle=sun+'47';sky.beginPath();sky.arc(moonX,y,r*k,0,tau);sky.stroke();
+  }
+  disk(sky,moonX,y,r,fade(sky,y-r,y+r,['#fffdeb',sun]));
+  // 细碎云纹和飞鸟。
+  for(let i=0;i<34;i++){
+    const x=rand()*w, yy=line-unit*(.065+.12*rand());
+    sky.fillStyle=sun+'44';
+    sky.fillRect(x,yy,unit*(.015+rand()*.14),.55+rand()*1.7);
+  }
+  for(let i=0;i<3;i++){
+    const x=w*(.30+.077*i), yy=line-unit*[.25,.292,.271][i], a=r*(.14+.07*i);
+    sky.strokeStyle=land;sky.lineWidth=1.4;
+    sky.beginPath();sky.moveTo(x-a,yy-a*.3);
+    sky.quadraticCurveTo(x-a*.52,yy-a*.4,x,yy);
+    sky.quadraticCurveTo(x+a*.52,yy-a*.57,x+a,yy-a*.44);sky.stroke();
+  }
+  for(let i=0;i<3;i++){
+    const phase=2*i;
+    sky.fillStyle=land;sky.globalAlpha=.32+.23*i;sky.beginPath();
+    sky.moveTo(0,line+.1*unit);
+    for(let j=0;j<=100;j++){
+      const u=j/100, a=abs(.58-u)*1.8;
+      const rise=.11+.04*cos(u*16+phase)+.019*sin(37*u+phase)+.012*rand()-.02*i;
+      sky.lineTo(w*u,line-unit*(rise*a+.028));
+    }
+    sky.lineTo(w,line+.1*unit);sky.fill();
+  }
+  sky.globalAlpha=1;
+  const x=w*.151, base=line-unit*.062;
+  sky.save();sky.translate(x,base);sky.scale(unit/360,unit/360);
+  const beam=sky.createLinearGradient(0,-40,138,-40);
+  beam.addColorStop(0,'#fff2ad74');beam.addColorStop(1,'#fff2ad00');
+  shape(sky,beam,0,-45,138,-63,138,-28);
+  shape(sky,land,-x*360/unit,-4,-20,-8,9,-4,15,-5,22,4,41,9,42,12,84,26,-x*360/unit,35);
+  shape(sky,'#fff0c8',-7,-5,-4,-40,4,-40,7,-4);
+  shape(sky,'#ee765e',-6,-13,-5,-23,5,-23,6,-13);
+  shape(sky,'#99576488',1,-40,4,-40,7,-4,2,-4);
+  sky.fillStyle=land;sky.fillRect(-7,-41,14,3);sky.fillRect(-5,-49,10,8);
+  shape(sky,land,-7,-48,0,-54,7,-48);
+  disk(sky,0,-45,8,'#fff6a135');disk(sky,0,-45,3.4,'#fffac1');
+  sky.restore();
+  ocean=fade(pen,line-unit*.05,h,water.slice(2));
+}
+function resize(width,height){
+  if(folded)return;
+  w=max(1,Math.round(width));h=max(1,Math.round(height));
+  unit=min(w,h*.82,550);
+  line=h*(desktop?.39:floating?.465:.464);
+  const dpr=min(window.devicePixelRatio||1,1.75,Math.sqrt(600000/(w*h)));
+  for(const ctx of [sky,pen]){
+    ctx.canvas.width=Math.ceil(w*dpr);ctx.canvas.height=Math.ceil(h*dpr);
+    ctx.setTransform(ctx.canvas.width/w,0,0,ctx.canvas.height/h,0,0);
+  }
+  backdrop();
+  touches.clear();foam.length=0;
+  sim=ee.physics();
+  ship={x:w*.45,y:line,vx:0,vy:0,r:unit*.105};
+}
+
+// 按固定步长传播水面位移。手机倾斜改变水线，开启节拍后浪花跟随低频。
+function level(u){
+  const a=clamp(u,0,1)*N, i=min(N-1,Math.floor(a));
+  return wave[i]+(wave[i+1]-wave[i])*(a-i);
+}
+function surface(u){
+  const swell=sin(u*8.3-t*1.5)+.41*sin(u*15.7+t*1.94)+.22*cos(u*27-t*2.36);
+  return line+unit*(level(u)+tilt*(u-.5)*.17+swell*(power*.041+volume*.024+beat*.01));
+}
+function move(dt){
+  carry+=dt;
+  while(carry>=1/60){
+    carry-=1/60;
+    for(let i=1;i<N;i++){
+      velocity[i]=(velocity[i]+.41*(wave[i-1]+wave[i+1]-2*wave[i])-.024*wave[i])*.959;
+    }
+    for(let i=1;i<N;i++)wave[i]=clamp(wave[i]+velocity[i],-.106,.106);
+  }
+  ship.homeX=w*(.456+.092*sin(t*.48)) + unit*.24*tilt;
+  ship.homeY=surface(ship.x/w);
+  const hit=sim.step(dt,[ship],{x:0,y:0,w,h},{spring:66,drag:6,bounce:.45});
+  if(hit&&hit.speed>130)splash(ship.x,false);
+}
+function splash(x,strong){
+  const i=clamp(Math.round(x/w*N),1,N-1);
+  for(let j=max(i-4,1);j<=min(i+4,N-1);j++){
+    velocity[j]=clamp(velocity[j]+(strong?.018:.007)*(1-abs(i-j)/5),-.035,.035);
+  }
+  for(let j=0;j<(strong?12:3)&&foam.length<66;j++){
+    foam.push({x,y:surface(x/w),vx:unit*(Math.random()-.5)*.51,
+      vy:-unit*(.16+.36*Math.random()),age:0,r:1+Math.random()*1.8});
+  }
+}
+function paintShip(y){
+  const x=ship.x, scale=unit/340;
+  const slope=Math.atan2(surface((x+22*scale)/w)-surface((x-22*scale)/w),44*scale);
+  pen.save();pen.translate(x,y);pen.rotate(clamp(slope*.84+ship.vx*.0004,-.48,.48));pen.scale(scale,scale);
+  pen.fillStyle='#14213e';pen.fillRect(-6,-77,2,80);
+  shape(pen,'#ff7351',-4,-77,16,-72,-4,-67);
+  shape(pen,'#ffe7ad',-8,-64,-8,-14,-40,-14);
+  shape(pen,'#fff8dd',-8,-64,-21,-14,-40,-14);
+  pen.beginPath();pen.moveTo(-1,-66);pen.quadraticCurveTo(15,-34,36,-14);
+  pen.lineTo(-1,-14);pen.closePath();pen.fillStyle='#ff724b';pen.fill();
+  shape(pen,'#ffd09a',-1,-66,-1,-14,17,-14);
+  shape(pen,'#ffe9b7',-25,-10,8,-10,12,-4,-29,-4);
+  shape(pen,'#1d2841',-42,-6,45,-9,28,8,-30,8);
+  shape(pen,'#f4754f',-42,-6,45,-9,42,-6,-40,-3);
+  for(let i=0;i<3;i++)disk(pen,6+8*i,-1,1.4,'#ffde88');
+  pen.restore();
+}
+function paint(dt){
+  move(dt);
+  const {water,sun,foam:light}=palette;
+  const y=ship.y;
+  pen.clearRect(0,0,w,h);
+  for(let layer=0;layer<3;layer++){
+    pen.beginPath();
+    for(let j=0;j<=N;j++){
+      const u=j/N;
+      const z=layer===2?surface(u):
+        line+unit*((layer-2)*.015+(.012+power*.014)*sin(u*13+t*(layer?1:-1)+layer)+tilt*(u-.5)*.12);
+      pen.lineTo(w*u,z);
+    }
+    pen.strokeStyle=light+(layer===2?'d0':'88');pen.lineWidth=layer===2?2:1;pen.stroke();
+    pen.lineTo(w,h);pen.lineTo(0,h);pen.closePath();
+    pen.fillStyle=layer===2?ocean:water[layer];pen.fill();
+  }
+  pen.save();pen.clip();
+  // 船影与碎光随水面伸缩，水下细线沿波峰传递。
+  for(let i=0;i<76;i++){
+    const k=i/76, dx=moonX+unit*(.047+.087*k)*sin(i*2.4+t*.34);
+    const len=unit*(.016+.036*(1+cos(i*13+t*3)))*(1-k*.64);
+    pen.fillStyle=sun;pen.globalAlpha=.62*(1-k);
+    pen.fillRect(dx-len*.5,surface(dx/w)+k*unit*.43,len,.9+1.2*cos(i*4)**2);
+  }
+  for(let i=0;i<17;i++){
+    const x=ship.x+sin(t*4+i*4)*unit*.024;
+    pen.fillStyle=i%3?'#081638':'#ffac67';pen.globalAlpha=.28*(1-i/17);
+    pen.fillRect(x-unit*.088,y+i*unit*.012,unit*.17*(1-i/18),2);
+  }
+  for(let i=0;i<9;i++){
+    const k=i/9;
+    pen.strokeStyle=light;pen.lineWidth=1;pen.globalAlpha=.22*(1-k);
+    pen.beginPath();
+    for(let j=0;j<=N;j++){
+      const u=j/N;
+      pen.lineTo(w*u,line+unit*(.025+k*.31+.018*sin(u*11+i*.36-t*1.1)+.009*cos(u*14+i*.92+t*1.42))+
+        (surface(u)-line)*(.9-.77*k));
+    }
+    pen.stroke();
+  }
+  pen.globalAlpha=1;pen.restore();
+  paintShip(y);
+  for(let i=foam.length-1;i>=0;i--){
+    const p=foam[i];p.age+=dt;p.vy+=dt*unit*1.5;
+    p.x+=p.vx*dt;p.y+=p.vy*dt;
+    if(p.age>.65||p.vy>0&&p.y>surface(p.x/w)){foam.splice(i,1);continue}
+    pen.globalAlpha=1-p.age/.66;disk(pen,p.x,p.y,p.r,'#fffbe9');
+  }
+  pen.globalAlpha=1;
+}
+let lastPop=-2;
+function down(x,y){
+  splash(x,true);
+  if(ee.sound.enabled&&t-lastPop>.12){
+    lastPop=t;
+    ee.sound.play({wave:'sine',freq:280+220*y/h,endFreq:850+400*y/h,pan:x/w*2-1,
+      duration:.082,attack:.004,decay:.036,sustain:.16,release:.09,gain:.14,reverb:.17});
+  }
+}
+function signal(x,music,dt){
+  t+=dt;
+  tilt+=(clamp(x||0,-1,1)-tilt)*(1-Math.exp(-6*dt));
+  const active=music&&(music.status==='live'||music.status==='demo');
+  beat=max(active?music.beat||0:0,beat*Math.exp(-6*dt));
+  volume+=((active?music.bass||0:0)-volume)*(1-Math.exp(-7*dt));
+}
+let timer;
+function tell(text){
+  clearTimeout(timer);
+  $('notice').textContent=text;
+  timer=setTimeout(()=>$('notice').textContent='',2400);
+}
+function configure(data){
+  if(!data)return;
+  if(Number.isInteger(data.theme)&&themes[data.theme]&&theme!==data.theme){
+    theme=data.theme;palette=themes[theme];
+    if(w&&!folded)backdrop();
+  }
+  if(Number.isFinite(data.height))power=clamp(data.height,0,100)/100;
+  document.documentElement.style.setProperty('--glow',palette.foam);
+  buttons.forEach((el,i)=>el.setAttribute('aria-pressed',theme===i));
+  slider.value=Math.round(power*100);
+  slider.style.setProperty('--fill',slider.value+'%');
+  slider.nextElementSibling.textContent=slider.value+'%';
+}
+function publish(){
+  const settings={theme,height:Math.round(power*100)};
+  ee.set('tide',settings);
+  ee.runtime.emit('tide',settings);
+}
+configure(ee.get('tide',{}));
+ee.runtime.on('tide',configure);
+
+if(desktop){
+  // 原生继续处理应用启动、翻页、长按和双指恢复，脚本只负责画面和图标位置。
+  let minute=-1,last=null;
+  ee.onDesktop(f=>{
+    if(Math.round(f.width)!==w||Math.round(f.height)!==h)resize(f.width,f.height);
+    const dt=clamp(f.dt,0,.08), p=f.touches&&f.touches[0], g=f.gesture;
+    signal(f.tiltX,f.music,dt);
+    if(g&&g.type==='down')down(g.x,g.y);
+    if(p&&last&&last.id===p.id&&Math.hypot(p.x-last.x,p.y-last.y)>3)splash(p.x,false);
+    last=p;
+    paint(dt);
+    const now=new Date();
+    if(minute!==now.getMinutes()){
+      minute=now.getMinutes();
+      const two=n=>('0'+n).slice(-2);
+      $('clock').firstElementChild.textContent=two(now.getHours())+':'+two(minute);
+      $('clock').lastElementChild.textContent=(now.getMonth()+1)+' 月 '+now.getDate()+' 日　周'+'日一二三四五六'[now.getDay()];
+    }
+    const area=f.area;
+    $('clock').style.left=(area.x+14)+'px';
+    $('clock').style.top=(area.y+8)+'px';
+    const wide=area.w>area.h*1.3;
+    const left=wide?area.w*.33:0, top=wide?0:area.h*.39;
+    const columns=max(1,wide?Math.floor((area.w-left)/72):f.columns);
+    const rows=max(1,Math.ceil(f.icons.length/columns));
+    const dx=(area.w-left)/columns,dy=min(112,(area.h-top)/rows);
+    const scene=f.icons.map((a,i)=>{
+      const x=area.x+left+(i%columns+.5)*dx;
+      const y=area.y+top+(Math.floor(i/columns)+.5)*dy;
+      const bob=clamp((surface(x/w)-line)/unit*11,-1,1);
+      const scale=min(1,dx/a.w,dy/a.h)*(.95+.045*beat);
+      return [x+tilt*dx*.04,y+dy*bob*.08,bob*5,scale];
+    });
+    return {scene,immersive:true,labels:true};
+  });
+}else{
+  let sensor={},music={},received=0,previous=0,held=null;
+  ee.onSensors(s=>{sensor=s||{}});
+  ee.onMusic(m=>{music=m||{};received=performance.now()});
+  function frame(now){
+    requestAnimationFrame(frame);
+    if(folded||document.hidden||now-previous<29)return;
+    // 宿主首次插入页面时可能尚未布局，也未必会发出 resize。
+    if(!innerWidth||!innerHeight)return;
+    if(w!==innerWidth||h!==innerHeight)fit();
+    const dt=min(.08,(now-previous)/1000);
+    previous=now;
+    const live=now-received<1500&&music.status==='live', tiltOn=sensor.tiltAvailable;
+    const state=[tiltOn?'倾斜控船':'',live?'音乐同步':'',ee.sound.enabled?'水滴音效':''].filter(Boolean).join(' · ');
+    if($('state').textContent!==state)$('state').textContent=state;
+    signal(tiltOn?sensor.tiltX:0,live?music:null,dt);
+    paint(dt);
+  }
+  function fit(){
+    if(innerWidth&&innerHeight){
+      held=null;resize(innerWidth,innerHeight);
+    }
+  }
+  fit();
+  addEventListener('resize',fit);
+  requestAnimationFrame(frame);
+  const sea=$('sea');
+  sea.onpointerdown=e=>{
+    if(!w)return;
+    const x=e.clientX,y=e.clientY;
+    sea.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId,x);
+    down(x,y);
+    if(held===null&&abs(x-ship.x)<unit*.145&&abs(y-ship.y+unit*.09)<unit*.168){
+      held=e.pointerId;
+      sim.drag(0,x,y);
+    }
+  };
+  sea.onpointermove=e=>{
+    const id=e.pointerId,x=e.clientX;
+    if(!touches.has(id))return;
+    if(id===held)sim.drag(0,x,e.clientY);
+    if(abs(x-touches.get(id))>5){splash(x,false);touches.set(id,x)}
+  };
+  sea.onpointerup=sea.onpointercancel=sea.onlostpointercapture=e=>{
+    touches.delete(e.pointerId);
+    if(held===e.pointerId){
+      held=null;sim.release();splash(ship.x,true);
+    }
+  };
+  buttons.forEach((b,i)=>b.onclick=()=>{
+    configure({theme:i});
+    publish();splash(moonX,true);
+  });
+  slider.oninput=()=>configure({height:slider.valueAsNumber});
+  slider.onchange=publish;
+  if(floating){
+    let bounds=null,drag=null;
+    ee.onWindow(b=>{bounds=b});
+    function size(compact){
+      folded=compact;
+      document.body.classList.toggle('folded',folded);
+      ee.window({anchor:'right',width:compact?54:276,height:compact?54:348,radius:compact?27:20,x:-10,y:0});
+      if(!compact)fit();
+    }
+    const grip=$('grip');
+    grip.onpointerdown=e=>{
+      if(!bounds||!e.isPrimary)return;
+      grip.setPointerCapture(e.pointerId);
+      drag={x:bounds.left-e.screenX,y:bounds.top-e.screenY,time:0};
+    };
+    grip.onpointermove=e=>{
+      if(!drag||!e.isPrimary||e.timeStamp-drag.time<25)return;
+      drag.time=e.timeStamp;
+      ee.window({anchor:'top-left',x:drag.x+e.screenX,y:drag.y+e.screenY});
+    };
+    grip.onlostpointercapture=()=>{drag=null};
+    $('close').onclick=()=>ee.closeWindow();
+    $('fold').onclick=()=>size(true);
+    $('expand').onclick=()=>size(false);
+    size(false);
+  }else{
+    $('save').onclick=async()=>{
+      const profile=Array.from({length:21},(_,i)=>((line-surface(i/20))/h*100).toFixed(2));
+      const text=['潮汐实验室 · 模拟数据',new Date().toLocaleString(),
+        '海景　'+buttons[theme].textContent,'浪高　'+slider.value+'%',
+        '水面相对静水线的高度（占屏高百分比，向上为正）',
+        '从左至右每隔 5% 屏宽采样一次',profile.join(', ')].join('\n');
+      $('save').disabled=true;
+      try{
+        await ee.runtime.call('writeText',{name:'潮汐.txt',text});
+        tell('已保存模拟数据');
+      }catch(e){tell(e.message||'未能保存模拟数据')}
+      finally{$('save').disabled=false}
+    };
+  }
+}
+</script>
+</body>
+</html>

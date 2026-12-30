@@ -38,6 +38,7 @@ def verify(apk, build_tools):
         require(not any(n.startswith("assets/speech/") for n in entries), "Test audio in preview APK")
         required = {
             "AndroidManifest.xml", "classes.dex", "assets/pinyin/dictionary.tsv",
+            "assets/pinyin/SharedChat.tsv", "assets/pinyin/chat.tsv", "assets/player/classes.dex.bin",
             "assets/pinyin/licenses/jieba-LICENSE.txt", "assets/python/eevee_bootstrap.py",
             "assets/python/LICENSE.txt", "assets/sensevoice/model.int8.onnx",
             "assets/sensevoice/tokens.txt", "assets/licenses/SenseVoiceSmall.md",

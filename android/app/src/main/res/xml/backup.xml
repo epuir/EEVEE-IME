@@ -1,9 +1,11 @@
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="database" path="."/>
         <exclude domain="root" path="."/>
         <exclude domain="sharedpref" path="."/>
     </cloud-backup>
     <device-transfer>
+        <exclude domain="database" path="."/>
         <exclude domain="root" path="."/>
         <exclude domain="sharedpref" path="."/>
     </device-transfer>

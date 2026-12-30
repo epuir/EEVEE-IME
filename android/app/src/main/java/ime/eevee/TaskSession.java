@@ -13,6 +13,37 @@ final class TaskSession {
     static Entry running, effect, finished;
     static String output = "";
     static boolean paused, desktop;
+    static int sensorMask;
+    static FilterPlan filters;
+    static boolean filtersPaused;
+
+    static boolean hasOverlay() { return desktop || filters != null; }
+
+    static void recover(Context context, OverlayCheckpoint last) {
+        filters = last.plan;
+        filtersPaused = last.filterPaused;
+        if (last.effect != null) {
+            desktop = true;
+            paused = last.effectPaused;
+            effect = last.effect.stamp(paused ? "桌面已暂停" : "桌面运行中");
+            sensorMask = SignalChoices.recoverMask(context, effect, last.mask);
+            if (EffectPrefs.installed(context)) EffectPrefs.select(context, effect, !paused);
+        }
+        update();
+    }
+
+    static void filters(FilterPlan plan, boolean pause) {
+        filters = plan;
+        filtersPaused = plan != null && pause;
+        update();
+    }
+
+    static void desktopSensors(int mask) {
+        if (desktop && sensorMask != mask) {
+            sensorMask = mask;
+            update();
+        }
+    }
     private static int pages, wallpapers;
 
     static boolean showingWallpaper() { return wallpapers > 0; }
@@ -28,7 +59,7 @@ final class TaskSession {
     static void pageVisible(boolean shown) {
         boolean before = inApp();
         pages += shown ? 1 : -1;
-        if (desktop && before != inApp()) update();
+        if (hasOverlay() && before != inApp()) update();
     }
 
     static void watch(Runnable handler) { listeners.add(handler); }
@@ -41,6 +72,11 @@ final class TaskSession {
     static void clearResult() { finished = null; output = ""; }
 
     static void play(Context context, Entry item, boolean onDesktop) {
+        play(context, item, onDesktop, 0);
+    }
+
+    static void play(Context context, Entry item, boolean onDesktop, int mask) {
+        sensorMask = onDesktop ? Signal.overlayMask(Signal.overlaySignals(item.creative, mask)) : 0;
         if (effect != null && !same(effect, item)) TaskBook.save(context, false, effect.stamp("已关闭"));
         if ((onDesktop || desktop) && EffectPrefs.installed(context)) {
             if (onDesktop) EffectPrefs.select(context, item, true);
@@ -67,6 +103,7 @@ final class TaskSession {
         if (desktop && EffectPrefs.installed(context)) EffectPrefs.select(context, effect, false);
         effect = null;
         desktop = false;
+        sensorMask = 0;
         paused = false;
         update();
     }

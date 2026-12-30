@@ -1,5 +1,28 @@
 <resources>
+    <string name="typing_choice">%1$s  ›</string>
+    <string name="typing_learned">已记住 %1$d 个词</string>
+    <string name="voice_seconds_left">%1$d 秒</string>
+    <bool name="keyboard_screenshot_available">false</bool>
+    <string name="keyboard_screenshot_label">伊布 · 单次截图</string>
+    <string name="keyboard_screenshot_description">在伊布键盘预览截图或点「＋截图」时，键盘会暂时收成一行。服务截取一次屏幕，裁掉键盘和状态栏，作为本次 AI 指令的附图。不监听操作，不启动屏幕共享，不读写相册。只有点「发送图文」才会发给所选模型。可随时在系统无障碍设置里停用。</string>
+    <string name="web_provider">搜索仅发送查询词给%1$s，可能计费。官网直达在本机匹配。</string>
+    <string name="web_count">已选 %1$d / %2$d</string>
+    <string name="home_full">已排满 12 页，其余应用可从所有应用打开。</string>
+    <string name="home_sync_status">%1$s%2$s</string>
+    <string name="home_sync_adb">允许按需重连已配对的本机 ADB，只读布局</string>
+    <string name="home_matches">匹配到 %1$d 个图标。请逐页检查，点按可更正。</string>
     <string name="wallpaper_name">伊布 · 跟手壁纸</string>
+    <string name="creative_stopped">绘制已停止\n%1$s</string>
+    <string name="creative_repair">请修复绘制问题，保留原来的画面和交互。以下是画布报错\n%1$s</string>
     <string name="wallpaper_description">在主屏滑动手指接雨、移动光源、绘制星轨或扫雪。可在伊布的特效页切换场景。</string>
     <string name="include_turns">附带最近 %1$d 轮问答</string>
+    <string name="ice_install">先安装 Shizuku，按教程通过无线调试启动服务，再回到这里。</string>
+    <string name="ice_connect">尚未连接。在 Shizuku 里通过无线调试启动服务，再回来重新检测。</string>
+    <string name="ice_update">需要 Shizuku 13 或更新版本，请更新后重新启动服务。</string>
+    <string name="ice_wireless">仅支持 ADB 模式。请停止当前服务，通过无线调试重新启动，不使用 Root。</string>
+    <string name="ice_grant">在 Shizuku 的「应用管理」中允许伊布输入法，再回到这里。</string>
+    <string name="ice_request">Shizuku 授予的是 ADB 权限，范围比跟手功能更广。试用需手动开始，用完可在 Shizuku 里撤销授权。</string>
+    <string name="ice_disconnected">连接中断，请检查 Shizuku 是否已启动，再点「重新检测」。</string>
+    <string name="aioa_catalog_hint">点「刷新列表」获取可用的 GPT 等模型，不发起问答。也可以直接使用默认模型。</string>
+    <string name="synth_level">合成总音量  %1$d%%</string>
 </resources>

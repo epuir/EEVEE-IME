@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>长按光环</title>
+<style>
+html,body,canvas{margin:0;width:100%;height:100%;display:block;background:transparent;overflow:hidden;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="halo"></canvas>
+<script>
+'use strict';
+const canvas=document.getElementById('halo'),c=canvas.getContext('2d');
+const {PI,sin,cos,max,min,hypot}=Math,tau=2*PI;
+const clamp=(x,l,h)=>max(l,min(h,x));
+const buttons={
+    app:['应用菜单','M-8 -9H8Q10 -9 10 -7V7Q10 9 8 9H-8Q-10 9 -10 7V-7Q-10 -9 -8 -9ZM-5 -3H5M-5 3H1'],
+    open:['打开','M-2 -8H-7Q-10 -8 -10 -5V7Q-10 10 -7 10H5Q8 10 8 7V2M-2 2L10 -10H2M10 -10V-2'],
+    terminal:['终端','M-11 -6Q-11 -9 -8 -9H8Q11 -9 11 -6V6Q11 9 8 9H-8Q-11 9 -11 6ZM-6 -3L-3 0L-6 3M1 3H6'],
+    drawer:['所有应用','M-9 -9H-2V-2H-9ZM2 -9H9V-2H2ZM-9 2H-2V9H-9ZM2 2H9V9H2Z'],
+    manage:['桌面管理','M-10 -5H-6M0 -5H10M-10 5H0M6 5H10M-6 -5A3 3 0 1 1 0 -5A3 3 0 1 1 -6 -5M0 5A3 3 0 1 1 6 5A3 3 0 1 1 0 5'],
+    chat:['和伊布聊','M-7 -9H7Q11 -9 11 -5V3Q11 7 7 7H-1L-7 11V7Q-11 7 -11 3V-5Q-11 -9 -7 -9ZM-5 -3H5M-5 1H1'],
+    home:['回到首页','M-11 -1L0 -10L11 -1M-8 -3V9H-3V3H3V9H8V-3']
+};
+for(const b of Object.values(buttons))b[1]=new Path2D(b[1]);
+let menu=null;
+
+function show(f,g) {
+    const a=f.area,scale=min(1.2,min(a.w,a.h)/320);
+    const margin=155*scale;
+    const x=clamp(g.x,a.x+margin,a.x+a.w-margin);
+    const y=clamp(g.y,a.y+margin,a.y+a.h-margin);
+    const icon=g.index>=0;
+    const keys=icon?['app','open','terminal','drawer','chat','manage']:['drawer','terminal','chat','home','manage'];
+    const sector=tau/keys.length;
+    return {x,y,scale,keys,sector,icon,start:f.time};
+}
+function hit(point) {
+    if(!point)return '';
+    const dx=(point.x-menu.x)/menu.scale,dy=(point.y-menu.y)/menu.scale;
+    const r=hypot(dx,dy);
+    if(r<54||r>145)return '';
+    const angle=(Math.atan2(dx,-dy)+tau+menu.sector/2)%tau;
+    return menu.keys[Math.floor(angle/menu.sector)];
+}
+function circle(r) {
+    c.beginPath();c.arc(0,0,r,0,tau);
+}
+function text(label,x,y,color,size,weight) {
+    c.font=weight+' '+size+'px sans-serif';
+    c.fillStyle=color;c.textAlign='center';c.textBaseline='middle';
+    c.fillText(label,x,y);
+}
+function paint(f) {
+    const {x,y,scale,keys,sector,icon,start}=menu;
+    const active=hit(f.touches[0]);
+    const fade=1-(1-clamp((f.time-start)/.18,0,1))**3;
+    c.save();
+    c.globalAlpha=.6+.4*fade;
+    c.fillStyle='#050e22a8';c.fillRect(0,0,f.width,f.height);
+    c.translate(x,y);c.scale(scale,scale);
+    const shade=c.createRadialGradient(0,0,10,0,0,155);
+    shade.addColorStop(0,'#17394b');shade.addColorStop(.94,'#0e1f34');shade.addColorStop(1,'#162e40');
+    circle(152);c.fillStyle=shade;c.fill();
+    c.lineWidth=1;c.strokeStyle='#acebdd70';c.stroke();
+
+    c.lineJoin=c.lineCap='round';
+    const half=sector/2-.017;
+    keys.forEach((id,i)=>{
+        const angle=i*sector-PI/2,hot=active===id;
+        const accent=hot?'#0c3342':i===0?'#ffdca5':'#95f3db';
+        c.beginPath();c.arc(0,0,143,angle-half,angle+half);
+        c.arc(0,0,55,angle+half,angle-half,true);c.closePath();
+        c.fillStyle=hot?'#a2ffe1':i===0?'#4b4346':'#203c51';c.fill();
+        c.strokeStyle=hot?'#fff':i===0?'#ffd7a887':'#8edbd934';c.lineWidth=1;c.stroke();
+        c.beginPath();c.arc(0,0,147,angle-.13,angle+.13);
+        c.strokeStyle=hot?'#fff':i===0?'#ffdca5':'#83e7d7';c.lineWidth=2;c.stroke();
+
+        const [label,glyph]=buttons[id];
+        const distance=93+fade*6;
+        c.save();c.translate(cos(angle)*distance,sin(angle)*distance-10);
+        c.strokeStyle=accent;c.lineWidth=1.85;c.stroke(glyph);
+        text(label,0,26,hot?'#0c3342':'#f7fffc',13,500);
+        c.restore();
+    });
+    circle(48);c.lineWidth=1;c.strokeStyle='#92ded962';c.stroke();
+    text(icon?'应用':'桌面',0,-9,'#ffdda8',17,600);
+    text('轻点关闭',0,14,'#cfe6ed',11,400);
+    c.restore();
+}
+ee.onDesktop(f=>{
+    const g=f.gesture;
+    let action='';
+    if(g){
+        if(g.type==='cancel'||g.type==='page'||g.type==='back'||g.type==='swipe')menu=null;
+        else if(!menu&&g.type==='hold')menu=show(f,g);
+        else if(menu&&g.type==='empty'){
+            action=hit(g);
+            menu=null;
+        }
+    }
+    if(menu){
+        const d=min(2.5,devicePixelRatio,2000/max(f.width,f.height));
+        const w=Math.ceil(f.width*d),h=Math.ceil(f.height*d);
+        if(canvas.width!==w||canvas.height!==h){
+            canvas.width=w;canvas.height=h;
+            c.setTransform(w/f.width,0,0,h/f.height,0,0);
+        }
+        c.clearRect(0,0,f.width,f.height);
+        paint(f);
+    }else if(canvas.width!==1){
+        canvas.width=canvas.height=1;
+    }
+    return {scene:f.icons.map(a=>[a.x,a.y,0,1]),controls:{hold:true,overlay:!!menu},action,visual:!!menu,idle:!menu};
+});
+</script>
+</body>
+</html>

@@ -38,7 +38,9 @@ public final class EffectView extends View {
     }
 
     private final int mode;
-    private final boolean overlay, wallpaper;
+    private final EffectPainter painter;
+    private float elapsed;
+    private final boolean overlay, wallpaper, local;
     private final float trayScale;
     private final Runnable nextFrame = this::invalidate;
     private int insetLeft, insetTop, insetRight, insetBottom;
@@ -74,17 +76,40 @@ public final class EffectView extends View {
     }
 
     private EffectView(Context context, int effectIndex, boolean overlay, boolean wallpaper) {
+        this(context, effectIndex, overlay, wallpaper, null, false);
+    }
+
+    // Both the terminal and the standalone player supply a scene, never a task store.
+    interface Scene {
+        int sample();
+        EffectProgram program();
+        String hint();
+    }
+
+    EffectView(Context context, Scene task, boolean overlay, boolean wallpaper) {
+        this(context, task.sample(), overlay, wallpaper, task.program(), false);
+        if (!overlay && !wallpaper && task.program() != null) setContentDescription(task.hint());
+    }
+
+    static EffectView local(Context context, Scene task) {
+        return new EffectView(context, task.sample(), true, false, task.program(), true);
+    }
+
+    private EffectView(Context context, int effectIndex, boolean overlay, boolean wallpaper,
+                       EffectProgram design, boolean local) {
         super(context);
         this.overlay = overlay;
         this.wallpaper = wallpaper;
+        this.local = local;
         trayScale = overlay ? .68f : 1;
-        if (effectIndex < RAIN || effectIndex > SNOW) throw new IllegalArgumentException("effectIndex");
+        if (design == null && (effectIndex < RAIN || effectIndex > SNOW)) throw new IllegalArgumentException("effectIndex");
+        painter = design == null ? null : new EffectPainter(design, overlay, wallpaper, local);
         mode = effectIndex;
         // Reserve the maximum once. Slider changes never rebuild a scene or allocate particles.
         int maxWeather = mode == RAIN ? 220 : mode == SNOW ? 296 : 0;
         weather = pool(overlay ? maxWeather * 3 / 4 : maxWeather);
         weatherCount = weather.length / 2;
-        sparks = pool(mode == STARS ? 600 : mode == LIGHT ? 0 : 116);
+        sparks = pool(mode == STARS ? 600 : mode == LIGHT || painter != null ? 0 : 116);
         if (overlay || wallpaper) {
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             setFocusable(false);
@@ -93,7 +118,7 @@ public final class EffectView extends View {
         }
         setClickable(true);
         setFocusable(true);
-        setContentDescription(switch (mode) {
+        if (design == null) setContentDescription(switch (mode) {
             case RAIN -> "拖动木槽接雨";
             case LIGHT -> "移动光球改变松树投影";
             case STARS -> "轻点绽放，拖动绘制彩色星轨";
@@ -161,7 +186,7 @@ public final class EffectView extends View {
 
     @SuppressWarnings("deprecation") // Android 8–10 expose only the legacy system-window accessors.
     @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-        if (!overlay) return super.onApplyWindowInsets(insets);
+        if (!overlay || local) return super.onApplyWindowInsets(insets);
         int left, top, right, bottom;
         if (Build.VERSION.SDK_INT >= 30) {
             android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
@@ -204,6 +229,13 @@ public final class EffectView extends View {
         w = width / scale;
         h = height / scale;
         viewport.set(0, 0, w, h);
+        if (painter != null) {
+            painter.resize(w, h);
+            frameTime = -1;
+            elapsed = 0;
+            release();
+            return;
+        }
         sky = overlay ? null : EffectLandscape.create(mode, w, h, scale);
         if (wallpaper) {
             finishWallpaper();
@@ -283,17 +315,19 @@ public final class EffectView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (scale == 0) return;
-        if (visible && !paused && !wallpaper) {
-            stepFrame(getDrawingTime());
+        boolean playing = visible && !paused && !wallpaper;
+        if (playing) stepFrame(getDrawingTime());
+        render(canvas, true);
+        if (playing) {
             if (overlay) {
                 // Cap the passive window near 30 fps. At most one frame request survives a slider update.
                 removeCallbacks(nextFrame);
-                postOnAnimationDelayed(nextFrame, 26);
+                if (painter == null || painter.needsFrame()) postOnAnimationDelayed(nextFrame, 26);
+                else frameTime = -1;
             } else {
                 postInvalidateOnAnimation();
             }
         }
-        render(canvas, true);
     }
 
     // The Engine owns frame scheduling. No attachment, measure/layout or View invalidation is needed.
@@ -308,14 +342,21 @@ public final class EffectView extends View {
             stepFrame(uptimeMs);
         } else {
             frameTime = -1;
-            dragging = false;
+            release();
         }
         render(canvas, animate);
+        if (!needsWallpaperFrame()) frameTime = -1;
     }
+
+    boolean needsWallpaperFrame() { return painter == null || painter.needsFrame(); }
 
     private void stepFrame(long now) {
         float dt = frameTime < 0 ? 0 : clamp((now - frameTime) * .001f, 0, .05f) * speed;
         frameTime = now;
+        if (painter != null) {
+            elapsed = dt;
+            return;
+        }
         // Small substeps keep impacts stable at 2x and after a slow frame.
         while (dt > 0) {
             float step = Math.min(dt, 1f / 60);
@@ -331,6 +372,13 @@ public final class EffectView extends View {
             canvas.translate(insetLeft, insetTop);
         }
         canvas.scale(scale, scale);
+        if (painter != null) {
+            if (subjects) painter.draw(canvas, elapsed, intensity, wind);
+            else painter.background(canvas);
+            elapsed = 0;
+            canvas.restoreToCount(saved);
+            return;
+        }
         paint.setColor(0xffffffff);
         if (sky != null) canvas.drawBitmap(sky, null, viewport, paint);
         if (!subjects) {
@@ -372,7 +420,7 @@ public final class EffectView extends View {
         seconds += dt;
         quiet += dt;
         flash = Math.max(0, flash - dt * 1.8f);
-        boolean automatic = overlay || (wallpaper && !dragging && quiet > .65f);
+        boolean automatic = (local || wallpaper) ? !dragging && quiet > .65f : overlay;
         if (automatic) {
             floatAt(seconds);
         } else if (mode == STARS && !wallpaper && !dragging && quiet > 1) {
@@ -380,7 +428,7 @@ public final class EffectView extends View {
             aimY = h * (.44f + .19f * sin(seconds * 1.92f));
         }
         // Ease back into the autonomous path after the finger lifts.
-        float response = wallpaper && automatic ? 3.5f : 17;
+        float response = (wallpaper || local) && automatic ? 3.5f : 17;
         float dx = (aimX - x) * Math.min(1, dt * response);
         float dy = (aimY - y) * Math.min(1, dt * response);
         x += dx;
@@ -694,6 +742,11 @@ public final class EffectView extends View {
     }
 
     private void target(float px, float py, boolean tap) {
+        if (painter != null) {
+            painter.touch(px, py, tap);
+            if (!wallpaper) invalidate();
+            return;
+        }
         quiet = 0;
         if (mode == SNOW) {
             int steps = tap ? 1 : Math.max(1, (int) (Math.hypot(aimX - px, aimY - py) / 6));
@@ -713,10 +766,25 @@ public final class EffectView extends View {
 
     /** Coordinates are local surface pixels from WallpaperService.Engine. */
     public void wallpaperTouch(int action, float px, float py) {
-        if (!wallpaper || paused || scale == 0) return;
+        if (wallpaper) surfaceTouch(action, px, py);
+    }
+
+    // Only a local layer can mirror its host's gesture. Never intercept the original event.
+    void localTouch(int action, float px, float py) {
+        if (local) surfaceTouch(action, px, py);
+    }
+
+    void localPoint(float px, float py, boolean down) {
+        if (!local || (!down && !dragging)) return;
+        surfaceTouch(!down ? MotionEvent.ACTION_CANCEL :
+                dragging ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_DOWN, px, py);
+    }
+
+    private void surfaceTouch(int action, float px, float py) {
+        if (paused || scale == 0) return;
         int event = action & MotionEvent.ACTION_MASK;
         if (event == MotionEvent.ACTION_CANCEL) {
-            dragging = false;
+            release();
             quiet = 0;
             return;
         }
@@ -739,12 +807,21 @@ public final class EffectView extends View {
                 // STARS already fired a burst in target().
             }
         }
-        if (event == MotionEvent.ACTION_UP) dragging = false;
+        if (event == MotionEvent.ACTION_UP) release();
+    }
+
+    void waitForPulse() {
+        if (painter != null) painter.waitForPulse();
     }
 
     /** The passive overlay gets a pulse only. It never receives another app's touch positions. */
     public void reactToTap() {
         if (!overlay || paused || scale == 0) return;
+        if (painter != null) {
+            painter.pulse();
+            invalidate();
+            return;
+        }
         switch (mode) {
             case RAIN -> splash(x, y);
             case LIGHT -> flash = 1;
@@ -793,7 +870,7 @@ public final class EffectView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (overlay || wallpaper || paused || sky == null || !isEnabled()) return false;
+        if (overlay || wallpaper || paused || scale == 0 || !isEnabled()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             dragging = true;
@@ -815,14 +892,15 @@ public final class EffectView extends View {
     @Override public boolean performClick() {
         if (overlay || wallpaper) return false;
         super.performClick();
-        if (!dragging && !paused && sky != null) {
+        if (!dragging && !paused && scale > 0) {
             target(w * (aimX < w * .5f ? .65f : .35f), h * (mode == SNOW ? .94f : .62f), true);
         }
         return true;
     }
 
     private void release() {
-        if (dragging && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        if (painter != null) painter.release();
+        if (dragging && !local && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
         dragging = false;
     }
 

@@ -1,0 +1,213 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; script-src 'nonce-eeveeStage'; worker-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body,canvas{display:block;margin:0;width:100%;height:100%;overflow:hidden;background:transparent}</style>
+<canvas></canvas>
+<script nonce="eeveeStage">
+'use strict';
+// Only the trusted page receives the optional sound port. Generated code stays in the Worker.
+function renderThread(createDraw) {
+    'use strict';
+    const listen = self.addEventListener.bind(self);
+    const send = MessagePort.prototype.postMessage;
+    // Remove extra execution, communication and persistence APIs before running any effect.
+    // Network and script fetches are independently disabled by CSP and the host WebSettings.
+    for (const key of ['Worker','SharedWorker','importScripts','fetch','WebSocket','WebTransport',
+            'XMLHttpRequest','EventSource','BroadcastChannel','postMessage','indexedDB','caches',
+            'setInterval','setTimeout','requestAnimationFrame','RTCPeerConnection']) {
+        for (let obj = self; obj; obj = Object.getPrototypeOf(obj)) {
+            if (Object.prototype.hasOwnProperty.call(obj, key)) {
+                try { Object.defineProperty(obj, key, {value: undefined, configurable: false}); } catch (_) {}
+            }
+        }
+    }
+    listen('message', ({data:{canvas,webgl,port}}) => {
+        const report = send.bind(port);
+        const fail = err => report(String(err && err.message || err || '绘制失败').slice(0,180));
+        listen('unhandledrejection', e => fail(e.reason));
+        try {
+            const gl = webgl ? canvas.getContext('webgl', {
+                alpha:true, antialias:false, premultipliedAlpha:true, preserveDrawingBuffer:false
+            }) : null;
+            // Avoid the emulator's unstable accelerated paths for complex 2D gradients.
+            const ctx = webgl ? null : canvas.getContext('2d', {alpha:true, willReadFrequently:__CPU_CANVAS__});
+            if (!gl && !ctx) throw Error(webgl ? '设备未提供 WebGL，请尝试 Canvas 2D' : '当前系统不支持离屏画布');
+            // Collect bounded requests during draw only. A throwing or stalled frame produces no sound.
+            let batch = null, enabled = false;
+            function submit(command) {
+                if (!batch || batch.length >= 12) return false;
+                try {
+                    const text = JSON.stringify(command);
+                    if (typeof text !== 'string' || text.length > 4096) return false;
+                    batch.push(text);
+                    return enabled;
+                } catch (_) { return false; }
+            }
+            const sound = Object.freeze({
+                get enabled() { return enabled; },
+                play: opts => submit({...opts, op:'play'}),
+                set: (id, opts) => submit({...opts, id, op:'set'}),
+                stop: id => submit({id, op:'stop'})
+            });
+            const draw = createDraw();
+            port.onmessage = ({data:f}) => {
+                try {
+                    if (canvas.width !== f.w || canvas.height !== f.h) {
+                        canvas.width = f.w;
+                        canvas.height = f.h;
+                        if (gl) gl.viewport(0, 0, f.w, f.h);
+                    }
+                    if (gl && gl.isContextLost()) throw Error('图形上下文已丢失，请重新打开预览');
+                    enabled = f.audible;
+                    delete f.audible;
+                    batch = [];
+                    draw({...f, canvas, ctx, gl, sound});
+                    if (batch.length) report({sounds:batch});
+                    batch = null;
+                    if (ctx && __CPU_CANVAS__) {
+                        const pixels = ctx.getImageData(0,0,f.w,f.h);
+                        report(pixels, [pixels.data.buffer]);
+                    } else report(null);
+                } catch (err) { fail(err); }
+            };
+        } catch (err) { fail(err); }
+    }, {once:true});
+}
+
+(() => {
+    const canvas = document.querySelector('canvas');
+    const webgl = __WEBGL__;
+    const software = !webgl && __CPU_CANVAS__;
+    const overlay = __OVERLAY__;
+    let worker, port, blob, timeout, raf;
+    let stopped = false, waiting = false, initial = true, paused = true;
+    let last = 0, t = 0, x = .5, y = .5, down = false, tap = false;
+    const noSignals = __SENSOR_DEFAULTS__;
+    let path = [], readings = {};
+    let speed = 1, intensity = 1, wind = 0;
+    let output, soundEpoch = 0, frameEpoch = 0, audible = false;
+    const sent = [];
+    window.addEventListener('message', event => {
+        if (!stopped && !output && event.data === 'fx-sound' && event.ports.length === 1)
+            output = event.ports[0];
+    });
+    function forwardSounds(batch) {
+        if (!output || paused || stopped || !waiting || frameEpoch !== soundEpoch || !soundEpoch) return;
+        const now = performance.now();
+        while (sent.length && now - sent[0] >= 1000) sent.shift();
+        for (const text of batch.slice(0, 12)) {
+            if (sent.length >= 60) break;
+            if (typeof text !== 'string' || text.length > 4096 || text[0] !== '{') continue;
+            sent.push(now);
+            output.postMessage(frameEpoch + ':' + text);
+        }
+    }
+    function stop(error) {
+        if (stopped) return;
+        stopped = true;
+        cancelAnimationFrame(raf);
+        clearTimeout(timeout);
+        if (worker) worker.terminate();
+        if (port) port.close();
+        if (output) output.close();
+        if (blob) URL.revokeObjectURL(blob);
+        if (error) document.title = 'fx-error ' + String(error).slice(0,180);
+    }
+    function guard() {
+        timeout = setTimeout(() => stop('绘制超时，已停止。请简化循环或减少粒子数量。'), initial ? 6000 : 2200);
+    }
+    function schedule() {
+        if (!raf && !waiting && !paused && !stopped) raf = requestAnimationFrame(frame);
+    }
+    function frame(now) {
+        raf = 0;
+        if (paused || stopped) return;
+        if (last && now - last < (overlay || software ? 32 : 15)) return schedule();
+        const ow = innerWidth * devicePixelRatio, oh = innerHeight * devicePixelRatio;
+        if (!ow || !oh) return schedule();
+        const budget = webgl ? (overlay ? 245000 : 410000) : (software ? 410000 : overlay ? 510000 : 920000);
+        const scale = Math.min(1, Math.sqrt(budget / (ow*oh)), 1600 / Math.max(ow,oh));
+        const w = Math.max(1,Math.round(ow*scale)), h = Math.max(1,Math.round(oh*scale));
+        const dt = (last ? Math.min(.066, (now-last)/1000) : 1/60) * speed;
+        last = now;
+        t += dt;
+        waiting = true;
+        frameEpoch = soundEpoch;
+        guard();
+        const stroke = path.map(p => ({x:p.x*w, y:p.y*h, phase:p.phase}));
+        path = [];
+        port.postMessage({...noSignals,...readings,w,h,t,dt,x:x*w,y:y*h,down,tap,stroke,
+                          speed,intensity,wind,overlay,audible});
+        tap = false;
+    }
+    window.control = (pause, rate, amount, breeze, epoch, enabled) => {
+        soundEpoch = epoch;
+        audible = !!enabled;
+        speed = rate; intensity = amount; wind = breeze;
+        if (paused !== pause) {
+            if (down) path = [{x,y,phase:'cancel'}];
+            else if (pause) path = [];
+            last = 0;
+            down = tap = false;
+        }
+        paused = pause;
+        schedule();
+    };
+    function point(px, py, phase) {
+        x = px; y = py;
+        if (phase === 'start') tap = true;
+        down = phase === 'start' || phase === 'move';
+        // Coalesce the interior of long curves when a heavy frame falls behind.
+        if (path.length >= 128) {
+            path = path.filter((p,i) => p.phase !== 'move' || !(i%2));
+            if (path.length >= 128) path = path.slice(-64);
+        }
+        path.push({x,y,phase});
+    }
+    window.pointer = (px, py, pressed, hit) => {
+        if (paused || stopped) return;
+        if (hit) point(px,py,'start');
+        if (!hit || !pressed) point(px,py,pressed ? 'move' : 'end');
+    };
+    window.trace = (coords, phase) => {
+        if (paused || stopped || overlay) return;
+        for (let i=0; i<coords.length; i+=2) {
+            point(coords[i],coords[i+1],i+2 === coords.length ? phase : 'move');
+        }
+    };
+    window.sensorFrame = sample => { readings = sample; };
+    window.addEventListener('pagehide', () => stop());
+    try {
+        if (!canvas.transferControlToOffscreen) throw Error('请更新 Android 系统 WebView 后重试');
+        // The Android emulator may not present software-backed transferred surfaces.
+        const screen = software ? new OffscreenCanvas(1,1) : canvas.transferControlToOffscreen();
+        const display = software ? canvas.getContext('2d') : null;
+        const code = new TextDecoder().decode(Uint8Array.from(atob('__SOURCE64__'), c => c.charCodeAt(0)));
+        blob = URL.createObjectURL(new Blob(['(',renderThread.toString(),')(function(){\n',code,
+                '\nreturn draw;\n});'], {type:'text/javascript'}));
+        worker = new Worker(blob);
+        worker.onerror = e => stop(e.message || '绘图代码编译失败，请检查语法');
+        const channel = new MessageChannel();
+        port = channel.port1;
+        port.onmessage = e => {
+            if (e.data && Array.isArray(e.data.sounds)) return forwardSounds(e.data.sounds);
+            if (display && e.data instanceof ImageData) {
+                if (canvas.width !== e.data.width) canvas.width = e.data.width;
+                if (canvas.height !== e.data.height) canvas.height = e.data.height;
+                display.putImageData(e.data, 0, 0);
+            } else if (e.data !== null) return stop(e.data || '绘图失败');
+            clearTimeout(timeout);
+            waiting = false;
+            if (initial) {
+                URL.revokeObjectURL(blob);
+                blob = null;
+                initial = false;
+                document.title = 'fx-ready';
+            }
+            schedule();
+        };
+        worker.postMessage({canvas:screen,webgl,port:channel.port2}, [screen,channel.port2]);
+    } catch (err) { stop(err.message); }
+})();
+</script>

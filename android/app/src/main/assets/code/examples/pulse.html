@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>节拍弹跳</title>
+<style>html,body{margin:0;background:transparent;overflow:hidden}</style>
+</head>
+<body>
+<script>
+'use strict';
+const {min,max}=Math;
+const history=[];
+let lift=0, speed=0, previous=0, source='';
+
+// 只模拟一根弹簧，沿对角线取稍早的样本，形成从左上到右下的节拍波。
+function sample(t) {
+    if(!history.length||t<history[0].t)return 0;
+    let i=history.length-1;
+    while(i>0&&history[i].t>t)i--;
+    const a=history[i],b=history[i+1];
+    return b?a.h+(b.h-a.h)*(t-a.t)/(b.t-a.t):a.h;
+}
+
+ee.onDesktop(f=>{
+    const {status,beat,bass,mid,treble}=f.music;
+    if(source!==status){
+        history.length=0;
+        lift=speed=previous=0;
+        source=status;
+    }
+    if(status!=='live'&&status!=='demo')return {scene:f.icons.map(a=>[a.x,a.y,0,1]),visual:false};
+
+    // 瞬态冲量发起跳跃，低音持续牵引。分步积分可避免偶尔的慢帧让弹簧发散。
+    speed+=33*max(0,beat-previous);
+    previous=beat;
+    const rest=.38*bass+.16*mid;
+    const steps=max(1,Math.ceil(f.dt*120)),dt=f.dt/steps;
+    for(let i=0;i<steps;i++){
+        speed+=((rest-lift)*340-speed*15)*dt;
+        lift+=speed*dt;
+    }
+    history.push({t:f.time,h:max(-.45,min(1.2,lift))});
+    while(history.length>2&&history[1].t<f.time-.35)history.shift();
+    const scene=f.icons.map(a=>{
+        const delay=.24*(a.row+a.col)/max(1,f.rows+f.columns-2);
+        const h=sample(f.time-delay);
+        const sign=(a.col+a.row)%2?1:-1;
+        // 边缘两排向屏幕中心弹，窄行程下减少相邻图标的相对位移。
+        const direction=f.rows===1?1:Math.cos(Math.PI*a.row/(f.rows-1));
+        const bounce=h*min(10,a.h*.12,3*f.rows)*direction;
+        const lean=sign*(h*8+treble*2);
+        const scale=1+.065*h-.026*beat;
+        return [a.x+sign*h*3,a.y+bounce,lean,scale];
+    });
+    return {scene,visual:false};
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>重力弹珠</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#d8e7e5;color:#102d35;font:14px system-ui,sans-serif}main{max-width:510px;padding:16px;margin:auto}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:8px}h1{margin:0;font-size:22px}span{color:#406068;font-size:12px}
+canvas{display:block;touch-action:none;box-shadow:0 2px 0 #fff,0 8px 18px #1938361f;border-radius:22px;width:100%;height:clamp(260px,60vh,510px);margin:14px 0 18px;background:#142e3c}
+button{flex:1;min-height:44px;border:none;border-radius:13px;color:inherit;font:600 14px system-ui;background:#f7fcf6}button:first-child{background:#176052;color:white}button:active{transform:translateY(2px)}
+p{color:#335359;font-size:13px;line-height:1.7;margin:13px 2px}
+@media (max-height:570px) {
+ main{padding:12px 14px}h1{font-size:18px}
+ canvas{height:clamp(170px,calc(100vh - 168px),330px);margin:9px 0 12px}
+ p{font-size:12px;line-height:1.45;margin:10px 2px 0}p span{display:none}
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1>重力弹珠</h1><span id="state">向下重力</span></header>
+<canvas id="box" aria-label="拖动弹珠再松手抛出，点空白处发出冲击波"></canvas>
+<nav><button id="burst">弹起</button><button id="mode">失重</button><button id="reset">重新排列</button></nav>
+<p>按住弹珠抛出，轻点空白处震开。<span>到「设备」打开重力感应和加速度，倾斜手机改变方向，摇一摇让弹珠跳起来。</span></p>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),box=$('box'),c=box.getContext('2d');
+const colors=['#ff924c','#47d6b6','#f1cc5e','#849dff','#ed6679','#bd92ec'];
+let w,h,r,balls=[],rings=[],held=null,free=false,last=0,cool=0,s={},gx=0,gy=0;
+function reset(){
+ held=null;balls=[];rings=[];
+ let cols=5;
+ for(let i=0;i<25;i++){
+   const x=w/2+(i%cols-2)*r*2.2,y=h*.44+(Math.floor(i/cols)-2)*r*2.16;
+   const shade=c.createRadialGradient(-.41*r,-.46*r,0,0,0,r);
+   shade.addColorStop(0,'#fff');shade.addColorStop(.16,colors[i%6]);shade.addColorStop(.6,colors[i%6]);shade.addColorStop(1,'#0d1f33');
+   balls.push({x,y,vx:Math.random()*66-33,vy:0,shade});
+ }
+}
+function size(){
+ const d=Math.min(2,window.devicePixelRatio||1);
+ w=box.clientWidth;h=box.clientHeight;r=Math.min(w,h)/15;
+ box.width=Math.round(w*d);box.height=Math.round(h*d);
+ c.setTransform(d,0,0,d,0,0);reset();
+}
+function wave(x,y){
+ rings.push({x,y,t:0});
+ for(const a of balls){
+   let dx=a.x-x,dy=a.y-y,l=Math.max(2,Math.hypot(dx,dy)),k=8400/(l+12);
+   a.vx+=k*dx/l*5;a.vy+=k*dy/l*5;
+ }
+}
+function burst(){
+ for(const a of balls){
+   a.vx=Math.random()*600-300-gx*430;
+   a.vy=Math.random()*340-300-gy*520;
+ }
+}
+function within(x,max){return Math.min(max-r,Math.max(r,x))}
+function physics(dt){
+ for(let a of balls){
+   if(a===held)continue;
+   a.vx=(a.vx+gx*1150*dt)*.998;a.vy=(a.vy+gy*1150*dt)*.998;
+   let cap=Math.max(1,Math.hypot(a.vx,a.vy)/1000);
+   a.vx/=cap;a.vy/=cap;a.x+=a.vx*dt;a.y+=a.vy*dt;
+ }
+ for(let pass=0;pass<3;pass++){
+   for(let i=0;i<balls.length;i++)for(let j=i+1;j<balls.length;j++){
+     let a=balls[i],b=balls[j],dx=b.x-a.x,dy=b.y-a.y;
+     if(Math.abs(dx)>=2*r||Math.abs(dy)>=2*r)continue;
+     let d=Math.sqrt(dx*dx+dy*dy);if(d>=2*r)continue;
+     let nx=d?dx/d:1,ny=d?dy/d:0,wa=a===held?0:1,wb=b===held?0:1;
+     let shift=(2*r-d)/(wa+wb);
+     a.x-=nx*shift*wa;a.y-=ny*shift*wa;b.x+=nx*shift*wb;b.y+=ny*shift*wb;
+     let speed=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;
+     if(speed<=0)continue;
+     let impulse=(speed>45?1.81:1.06)*speed/(wa+wb);
+     a.vx-=impulse*nx*wa;a.vy-=impulse*ny*wa;
+     b.vx+=impulse*nx*wb;b.vy+=impulse*ny*wb;
+   }
+   for(let a of balls){
+     if(a===held)continue;
+     if(a.x<r||a.x>w-r){a.x=within(a.x,w);a.vx*=Math.abs(a.vx)<28?0:-.78;a.vy*=.976}
+     if(a.y<r||a.y>h-r){a.y=within(a.y,h);a.vy*=Math.abs(a.vy)<28?0:-.78;a.vx*=.976}
+   }
+ }
+}
+function frame(t){
+ let dt=Math.min(.034,(t-last)/1000);last=t;
+ gx+=((free?0:s.tiltAvailable?s.tiltX:0)-gx)*.19;
+ gy+=((free?0:s.tiltAvailable?s.tiltY:1)-gy)*.19;
+ let steps=Math.ceil(dt*135);for(let k=0;k<steps;k++)physics(dt/steps);
+ c.fillStyle='#132f3a';c.fillRect(0,0,w,h);
+ c.fillStyle='#33505c';
+ for(let x=13;x<w;x+=22)for(let y=13;y<h;y+=22)c.fillRect(x,y,1.5,1.5);
+ c.save();c.translate(w/2,h/2);c.strokeStyle='#66979a55';c.lineWidth=2;
+ for(let i=0;i<3;i++){c.beginPath();c.arc(0,0,r*(1+i*1.9),0,Math.PI*2);c.stroke()}
+ c.fillStyle='#81d9bf';c.beginPath();c.arc(gx*4.7*r,gy*4.7*r,5,0,Math.PI*2);c.fill();c.restore();
+ rings=rings.filter(a=>a.t<.45);
+ for(let a of rings){a.t+=dt;c.strokeStyle='rgba(205,247,248,'+(1-a.t/.5)+')';c.beginPath();c.arc(a.x,a.y,a.t*400,0,Math.PI*2);c.stroke()}
+ for(let a of balls){
+   c.save();c.translate(a.x,a.y);
+   c.fillStyle=a.shade;c.beginPath();c.arc(0,0,r-.6,0,Math.PI*2);c.fill();
+   if(a===held){c.strokeStyle='#fff';c.stroke()}
+   c.fillStyle='#fff9';c.beginPath();c.ellipse(-.32*r,-.53*r,.24*r,.09*r,-.47,0,Math.PI*2);c.fill();c.restore();
+ }
+ requestAnimationFrame(frame);
+}
+let time=0;
+box.onpointerdown=e=>{
+ if(held)return;let x=e.offsetX,y=e.offsetY;
+ held=balls.find(a=>Math.hypot(x-a.x,y-a.y)<r*1.2);
+ if(!held){wave(x,y);return}
+ held.vx=held.vy=0;time=e.timeStamp;box.setPointerCapture(e.pointerId);
+};
+box.onpointermove=e=>{
+ if(!held||!box.hasPointerCapture(e.pointerId))return;
+ let x=within(e.offsetX,w),y=within(e.offsetY,h),dt=Math.max(8,e.timeStamp-time)*.001;
+ held.vx=Math.max(-820,Math.min(820,(x-held.x)/dt));held.vy=Math.max(-820,Math.min(820,(y-held.y)/dt));
+ held.x=x;held.y=y;time=e.timeStamp;
+};
+box.onlostpointercapture=e=>{if(held&&e.timeStamp-time>75)held.vx=held.vy=0;held=null};
+function status(){$('state').textContent=free?'失重模式':s.tiltAvailable?'跟随倾斜':'向下重力'}
+$('reset').onclick=reset;$('burst').onclick=burst;
+$('mode').onclick=()=>{free=!free;$('mode').textContent=free?'恢复重力':'失重';if(free)burst();status()};
+size();window.addEventListener('resize',size);requestAnimationFrame(frame);
+ee.onSensors(v=>{s=v||{};status();if(s.accelAvailable&&s.shake>.53&&performance.now()>cool){cool=performance.now()+650;burst()}});
+})();
+</script>
+</body>
+</html>

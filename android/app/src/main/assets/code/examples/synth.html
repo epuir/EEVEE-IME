@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>指尖合成器</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+:root{--mint:#8ff1cd;--hot:#ffc478;--soft:#afc0cc}
+body{margin:0;background:linear-gradient(155deg,#203342,#0e1723 80%);color:#edf3f7;font:14px system-ui,sans-serif}
+main{max-width:620px;height:100vh;min-height:470px;margin:auto;padding:clamp(10px,2.2vh,20px) clamp(10px,4vw,22px);
+ display:grid;grid-template-rows:auto minmax(94px,1fr) auto auto auto minmax(135px,1.32fr) auto;gap:clamp(8px,1.8vh,16px)}
+header,h1,nav,.tools,label,footer,.octave{display:flex;align-items:center}
+header,.tools{justify-content:space-between}
+h1{font-size:19px;gap:9px;letter-spacing:1px;margin:0}
+h1 svg{color:var(--mint);width:24px}
+#state{color:var(--hot);font-size:13px}
+#state::before{content:"";display:inline-block;border-radius:100%;width:7px;height:7px;background:currentColor;box-shadow:0 0 9px currentColor;vertical-align:2px;margin-right:7px}
+#state.on{color:var(--mint)}
+#scope{position:relative;border-radius:16px;overflow:hidden;box-shadow:0 1px #516273,inset 0 2px 9px #0009;
+ background:linear-gradient(#56758021 1px,transparent 1px),linear-gradient(90deg,#56758021 1px,transparent 1px),#0a1620;background-size:20px 20px}
+canvas{width:100%;height:100%;position:absolute}
+#readout{position:absolute;inset:12px 15px auto;display:flex;align-items:baseline;justify-content:space-between;font:14px monospace;color:var(--mint)}
+#note{font-size:18px;letter-spacing:.5px;color:#effff8}
+#hz{font-size:13px}
+nav{gap:6px}
+button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulation;padding:0}
+nav button,.octave button{border:1px solid #ffffff14;background:linear-gradient(#344557,#273645);border-radius:10px;box-shadow:0 3px 0 #0c141f,0 6px 7px #04081038}
+nav button{height:clamp(48px,8.7vh,69px);flex:1;font-size:13px;letter-spacing:.5px;color:#d3dfe9}
+nav button svg{display:block;width:28px;height:18px;margin:0 auto 4px;color:#aec1d6}
+nav button[aria-pressed=true]{color:#102a2d;background:linear-gradient(#acffdd,#77d5b3);box-shadow:0 3px #42977d;font-weight:650}
+nav button[aria-pressed=true] svg{color:#1d4e40}
+nav button:active,.octave button:active{transform:translateY(2px)}
+#rack{padding:3px 0}
+label{height:clamp(31px,5.5vh,46px);gap:13px}
+output{width:48px;text-align:right;color:var(--mint);font:14px monospace}
+input{touch-action:pan-y;margin:0;flex:1;min-width:0;height:28px;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+input::-webkit-slider-runnable-track{height:5px;border-radius:6px;background:linear-gradient(to right,#76dbbb var(--amount),#09121c var(--amount));box-shadow:0 1px #ffffff1a}
+input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;margin-top:-8px;width:21px;height:21px;border:2px solid #101d26;box-shadow:0 2px 4px #07101899,inset 0 1px #fff;background:linear-gradient(#e9f2f1,#a8bec6);border-radius:50%}
+.tools{font-size:12px;color:var(--soft);gap:5px}
+.octave{gap:9px}
+.octave button{font-size:21px;width:37px;height:34px;line-height:1;color:white}
+.octave button:disabled{opacity:.4}
+#range{font:14px monospace;color:#e5f3ff}
+#keys{display:flex;position:relative;background:#080d14;box-shadow:0 0 0 4px #080d14,0 2px 0 4px #334153;border-radius:7px;touch-action:none;margin:3px}
+#keys button{flex:1;position:relative;touch-action:none;height:100%;margin:0 1.3px;border-radius:4px 4px 7px 7px;
+ background:linear-gradient(#b5c4cf,#e9f1f4 19%,#fffdf6);color:#44586c;font:bold 13px monospace;box-shadow:inset 0 -6px #acbcca}
+#keys button i{display:block;font-style:normal;position:absolute;bottom:10%;width:100%;text-align:center}
+#keys button.black{position:absolute;z-index:1;width:8%;height:59%;margin:0;transform:translateX(-50%);
+ background:linear-gradient(95deg,#314051,#1d2b38 12%,#101b24 88%,#384353);box-shadow:inset 0 0 0 2px #10161e,inset 0 -9px #3d515d,0 5px 7px #07101888}
+#keys button.pressed{background:linear-gradient(#489c93,#8ff1cd 74%);color:#114235;box-shadow:inset 0 -3px #45997b}
+#keys button.black.pressed{background:linear-gradient(#479888,#92f3ce);box-shadow:inset 0 -6px #3d7e72,0 4px 6px #08101955}
+footer{justify-content:center;text-align:center;color:var(--soft);font-size:12px;line-height:1.5}
+#meter{width:84px;background:#364755;border-radius:5px;height:5px;margin-left:13px;position:relative}
+#meter i{position:absolute;top:-3px;width:11px;height:11px;border-radius:100%;background:var(--mint);transform:translateX(-50%)}
+[hidden]{display:none}
+@media(max-height:565px){
+ main{padding-block:9px;gap:7px}h1{font-size:16px}
+ #rack{padding:0}#readout{inset:6px 10px auto}#note{font-size:15px}
+ label{height:29px}.octave button{height:30px}
+}
+@media(max-width:340px){
+ h1{font-size:16px;gap:4px;letter-spacing:0}#state{font-size:12px}nav{gap:4px}.tools,footer{font-size:11px}.octave{gap:5px}
+ .octave button{width:30px}.tools span{max-width:46%;text-align:right}
+}
+@media(max-height:469px) and (min-width:580px){
+ main{grid-template-columns:40% auto;grid-template-rows:auto 1fr auto auto auto;max-width:950px;min-height:300px;column-gap:16px}
+ header,footer{grid-column:1/3}#scope,nav,#rack{grid-column:1}
+ .tools{grid-column:2;grid-row:2;align-self:end}#keys{grid-column:2;grid-row:3/5}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <h1><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.6"/></svg>指尖合成器</h1>
+ <span id="state" role="status">点「声音」开启</span>
+</header>
+<div id="scope">
+ <canvas aria-label="合成波形预览"></canvas>
+ <div id="readout"><b id="note">C4</b><span id="hz">261.6 Hz</span></div>
+</div>
+<nav id="tones" aria-label="选择音色"></nav>
+<section id="rack">
+ <label>明亮度<input type="range" id="filter" value="60"><output for="filter"></output></label>
+ <label>回　声<input type="range" id="echo" value="16"><output for="echo"></output></label>
+ <label>混　响<input type="range" id="space" value="32"><output for="space"></output></label>
+</section>
+<div class="tools">
+ <div class="octave"><button id="lower" aria-label="降低八度">−</button><b id="range"></b><button id="higher" aria-label="升高八度">+</button></div>
+ <span>横滑换音 · 下滑增强</span>
+</div>
+<div id="keys" role="group" aria-label="触摸琴键，最多四指和弦"></div>
+<footer><span id="help">在「设备」打开重力感应，倾斜可改变左右声像</span><span id="meter" hidden><i></i></span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), tau=Math.PI*2;
+const pitch=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B','C'];
+const timbres=[
+    ['晶铃','custom',.32,'M1 10Q5 -3 7 8T13 9T18 13T22 10T27 7T31 10'],
+    ['正弦','sine',.34,'M1 10C6 -1 11 -1 16 10S26 21 31 10'],
+    ['三角','triangle',.23,'M1 10L8 2L24 18L31 10'],
+    ['方波','square',.13,'M1 10V3H16V17H31V10'],
+    ['锯齿','saw',.17,'M1 16L15 2V17L30 2V17']
+];
+// 合成一周期的波表，加入衰减的二、三、五次谐波。
+const bell=t=>.63*Math.sin(t)+.18*Math.sin(2*t)+.13*Math.sin(3*t)+.06*Math.sin(5*t);
+const table=Array.from({length:64},(_,i)=>+bell(tau*i/64).toFixed(4));
+const settings=ee.get('knobs',{})||{};
+let revision=0;
+const controls=[...document.querySelectorAll('#rack input')];
+const held=new Map(), keys=[];
+let tone=clamp(settings.tone|0,0,4), octave=clamp(settings.octave|0||4,2,5), tilt=0;
+let enabled=false, current=0, flashUntil=0, changed=true, pulse=0, currentPan=0;
+const nameOf=i=>pitch[i]+(octave+(i===12?1:0));
+const hz=i=>440 * 2**((12*(octave-4)+i-9)/12);
+const val=id=>$(id).valueAsNumber/100;
+function remember() {
+    ee.set('knobs',{tone,octave,filter:val('filter'),echo:val('echo'),space:val('space')});
+}
+function renderKnobs(){
+    $('range').textContent='C'+octave+' – C'+(octave+1);
+    $('lower').disabled=octave===2;
+    $('higher').disabled=octave===5;
+    keys.forEach((key,i)=>key.setAttribute('aria-label',nameOf(i)));
+    [...$('tones').children].forEach((button,i)=>button.setAttribute('aria-pressed',i===tone));
+    changed=true;
+}
+timbres.forEach(([name,wave,level,shape],i)=>{
+    const button=document.createElement('button');
+    button.innerHTML='<svg viewBox="0 0 32 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="'+shape+'"/></svg>'+name;
+    button.onclick=()=>{tone=i;renderKnobs();remember()};
+    $('tones').appendChild(button);
+});
+for(const control of controls){
+    if(Number.isFinite(settings[control.id]))control.value=settings[control.id]*100;
+    control.oninput=()=>{
+        const percent=control.value+'%';
+        control.style.setProperty('--amount',percent);
+        control.nextElementSibling.textContent=percent;
+    };
+    control.oninput();
+    control.onchange=()=>{revision++;remember()};
+}
+$('lower').onclick=()=>{if(octave>2)octave--;renderKnobs();remember()};
+$('higher').onclick=()=>{if(octave<5)octave++;renderKnobs();remember()};
+
+const board=$('keys');
+let white=0;
+pitch.forEach((note,i)=>{
+    const key=document.createElement('button');
+    key.dataset.index=i;
+    if(note.length>1){
+        key.className='black';key.style.left=white*12.5+'%';
+    }else{
+        key.innerHTML='<i>'+note+'</i>';white++;
+    }
+    keys.push(key);
+    board.appendChild(key);
+});
+renderKnobs();
+ee.onSensors(s=>{
+    const available=!!s.tiltAvailable;
+    if($('meter').hidden===available){
+        $('meter').hidden=!available;
+        $('help').textContent=available?'左右倾斜改变声像':'在「设备」打开重力感应，倾斜可改变左右声像';
+    }
+    tilt=available ? clamp(s.tiltX||0,-1,1) : 0;
+    $('meter').firstElementChild.style.left=50+50*tilt+'%';
+});
+
+function position(event){
+    const r=board.getBoundingClientRect();
+    const x=clamp(event.clientX-r.left,2,r.width-2), y=clamp(event.clientY-r.top,1,r.height-1);
+    let i=[0,2,4,5,7,9,11,12][Math.floor(x*8/r.width)];
+    if(y<r.height*.59)for(const black of [1,3,6,8,10]){
+        if(Math.abs(x/r.width-parseFloat(keys[black].style.left)/100)<.04){i=black;break}
+    }
+    return {i,y:y/r.height};
+}
+function highlight(){
+    keys.forEach((key,i)=>key.classList.toggle('pressed',[...held.values()].some(v=>v.i===i)));
+    changed=true;
+}
+function slide(event){
+    const v=held.get(event.pointerId);
+    if(!v)return;
+    const next=position(event);
+    if(next.i!==v.i){v.i=current=next.i;highlight()}
+    v.y=next.y;
+}
+function lift(pointer){
+    const v=held.get(pointer);
+    if(!v)return;
+    if(v.sent){ee.sound.stop(v.id);sends.push(performance.now())}
+    held.delete(pointer);
+    for(const other of held.values())current=other.i;
+    highlight();
+}
+function release(){
+    if(held.size)ee.sound.stop();
+    held.clear();
+    highlight();
+}
+function updateState(){
+    const on=!!ee.sound.enabled;
+    const text=on?'可以演奏':performance.now()<flashUntil?'先点「声音」允许发声':'点「声音」开启';
+    if(on!==enabled){
+        enabled=on;
+        release();
+        $('state').classList.toggle('on',on);
+    }
+    if($('state').textContent!==text)$('state').textContent=text;
+}
+board.onpointerdown=e=>{
+    if(e.button!==0||held.size>=4)return;
+    e.preventDefault();
+    flashUntil=performance.now()+1800;
+    updateState();
+    board.setPointerCapture(e.pointerId);
+    const v={id:'key'+e.pointerId,...position(e)};
+    held.set(e.pointerId,v);
+    current=v.i;
+    highlight();
+    play(v,performance.now());
+};
+board.onpointermove=slide;
+board.onpointerup=board.onpointercancel=board.onlostpointercapture=e=>lift(e.pointerId);
+window.addEventListener('blur',release);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
+
+// 多指滑奏合并连续动作，给松手指令保留带宽。短时续音避免意外失焦时一直发声。
+const sends=[];
+function play(v,time){
+    if(!enabled || v.sent && time-v.sent<26*held.size)return;
+    const [label,wave,level]=timbres[tone];
+    const freq=hz(v.i), gain=level*(.42+.58*v.y), pan=clamp((v.i-6)*.035+.85*tilt,-1,1);
+    const changedKey=!v.sent || v.freq!==freq || v.tone!==tone || v.revision!==revision;
+    if(!changedKey&&Math.abs(v.pan-pan)<.022&&Math.abs(v.gain-gain)<.008&&time-v.sent<340)return;
+    while(sends.length&&time-sends[0]>=1000)sends.shift();
+    if(sends.length>=52 || (sends.length>=10 && time-sends[sends.length-10]<165))return;
+    sends.push(time);
+    const opts={freq,gain,pan,duration:.88};
+    if(changedKey){
+        ee.sound.play({...opts,id:v.id,wave,table:tone===0?table:undefined,
+            attack:.009,decay:.22,sustain:tone===0 ? .45:.75,release:tone===0 ? .36:.14,
+            lowpass:390*30**val('filter'),echo:val('echo')*.65,delay:.255,reverb:val('space')*.7});
+        pulse=1;
+    }else ee.sound.set(v.id,opts);
+    v.sent=time;v.pan=pan;v.freq=freq;v.gain=gain;v.tone=tone;
+    v.revision=revision;
+    currentPan=pan;
+}
+const c=document.querySelector('canvas'), pen=c.getContext('2d');
+let w,h,stroke,lastFrame=0;
+function resize(){
+    const scale=Math.min(2,window.devicePixelRatio||1);
+    w=c.clientWidth;h=c.clientHeight;
+    c.width=Math.round(w*scale);c.height=Math.round(h*scale);
+    pen.setTransform(scale,0,0,scale,0,0);
+    stroke=pen.createLinearGradient(0,0,w,0);
+    stroke.addColorStop(0,'#45bff7');
+    stroke.addColorStop(.5,'#81f6d1');
+    stroke.addColorStop(1,'#f9e38b');
+    changed=true;
+}
+function signal(t){
+    switch(tone){
+        case 0:return bell(t);
+        case 1:return Math.sin(t);
+        case 2:return Math.asin(Math.sin(t))*2/Math.PI;
+        case 3:return Math.tanh(10*Math.sin(t))*.8;
+        default:return 2*(t/tau-Math.floor(t/tau+.5));
+    }
+}
+function draw(time){
+    const notes=[...new Set([...held.values()].map(v=>v.i))];
+    if(!notes.length)notes.push(current);
+    if(changed){
+        $('note').textContent=notes.map(nameOf).join(' ');
+        $('hz').textContent=notes.length===1?hz(current).toFixed(1)+' Hz':notes.length+' 音';
+    }
+    const amp=(h-34)*(.34+.09*pulse), origin=h*.5+13;
+    pen.clearRect(0,0,w,h);
+    pen.lineCap='round';pen.lineJoin='round';pen.strokeStyle=stroke;
+    for(let layer=0;layer<9;layer++){
+        const shift=layer*.15, phase=held.size?time*.004+currentPan:0;
+        pen.beginPath();
+        for(let i=0;i<=192;i++){
+            const u=i/192;
+            let voltage=0;
+            for(const n of notes)voltage+=signal(tau*u*(2**(n/12)*2.45)+phase-shift);
+            const y=origin-(voltage/notes.length)*amp*Math.sin(Math.PI*u)**.52;
+            pen.lineTo(w*u,y);
+        }
+        pen.lineWidth=layer===0?2.2:1.1;
+        pen.globalAlpha=layer===0?1:(9-layer)*.028;
+        pen.stroke();
+    }
+    pen.globalAlpha=1;
+}
+function frame(time){
+    requestAnimationFrame(frame);
+    if(time-lastFrame<24)return;
+    lastFrame=time;
+    updateState();
+    for(const v of held.values())play(v,time);
+    if(changed||held.size||pulse>.01){
+        draw(time);changed=false;pulse*=.78;
+    }
+}
+resize();
+window.addEventListener('resize',resize);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

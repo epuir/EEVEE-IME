@@ -1,10 +1,17 @@
 package ime.eevee;
 
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.service.wallpaper.WallpaperService;
 import android.view.MotionEvent;
@@ -20,8 +27,7 @@ public final class EeveeWallpaper extends WallpaperService {
     static boolean bound() { return engines > 0; }
 
     static void preview(Entry item) {
-        preview = item == null || !item.visual() ? null
-                : TaskBook.sample(item.sample).tune(item.speed, item.intensity, item.wind);
+        preview = item != null && item.visual() ? EffectPrefs.wallpaperScene(item) : null;
     }
 
     @Override public Engine onCreateEngine() { return new SceneEngine(); }
@@ -31,14 +37,33 @@ public final class EeveeWallpaper extends WallpaperService {
         private final Runnable frame = this::render;
         private final Runnable changed = this::configure;
         private final SharedPreferences.OnSharedPreferenceChangeListener preferences = (p, k) -> configure();
+        private final BroadcastReceiver screen = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                unlocked = !Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && canPlay();
+                if (!unlocked) cancelGesture();
+                schedule();
+            }
+        };
         private EffectView scene;
-        private boolean shown, surfaceReady, animate, reported, dragging, closed;
-        private int sample = -1;
+        private CreativeWallpaper creative;
+        private boolean shown, surfaceReady, animate, reported, dragging, closed, unlocked;
+        private Entry selected;
+
+        private boolean canPlay() {
+            return getSystemService(PowerManager.class).isInteractive()
+                    && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+        }
 
         @Override public void onCreate(SurfaceHolder holder) {
             super.onCreate(holder);
             setOffsetNotificationsEnabled(false);
             setTouchEventsEnabled(true);
+            unlocked = canPlay();
+            IntentFilter events = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            events.addAction(Intent.ACTION_SCREEN_ON);
+            events.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, events, RECEIVER_NOT_EXPORTED);
+            else registerReceiver(screen, events);
             if (!isPreview()) engines++;
             TaskSession.watch(changed);
             EffectPrefs.store(EeveeWallpaper.this).registerOnSharedPreferenceChangeListener(preferences);
@@ -47,15 +72,25 @@ public final class EeveeWallpaper extends WallpaperService {
 
         private void configure() {
             if (closed) return;
-            boolean live = !isPreview() && TaskSession.desktop && TaskSession.effect != null;
+            boolean live = !isPreview() && TaskSession.desktop && TaskSession.effect != null
+                    && TaskSession.effect.visual();
             Entry task = live ? TaskSession.effect : isPreview() && preview != null
                     ? preview : EffectPrefs.selected(EeveeWallpaper.this);
             animate = isPreview() || (live ? !TaskSession.paused : EffectPrefs.playing(EeveeWallpaper.this));
-            if (sample != task.sample) {
-                sample = task.sample;
-                scene = EffectView.wallpaper(EeveeWallpaper.this, sample);
-                dragging = false;
+            if (task.creative != null) {
+                if (creative == null || !creative.matches(task)) {
+                    clearScene();
+                    creative = new CreativeWallpaper(EeveeWallpaper.this, handler, task, this::schedule);
+                    // Static backdrop while the first frame loads, and on devices without this renderer.
+                    scene = EffectView.wallpaper(EeveeWallpaper.this, 2);
+                } else creative.tune(task);
+            } else if (creative != null || selected == null || task.sample != selected.sample
+                    || !java.util.Objects.equals(task.program == null ? null : task.program.source,
+                            selected.program == null ? null : selected.program.source)) {
+                clearScene();
+                scene = new EffectView(EeveeWallpaper.this, task, false, true);
             }
+            selected = task;
             scene.setSpeed(task.speed);
             scene.setIntensity(task.intensity);
             scene.setWind(task.wind);
@@ -65,7 +100,16 @@ public final class EeveeWallpaper extends WallpaperService {
 
         private void schedule() {
             handler.removeCallbacks(frame);
+            if (creative != null && (!surfaceReady || !shown || !unlocked || !animate)) creative.stop();
             if (!closed && surfaceReady && shown) handler.post(frame);
+        }
+
+        private void clearScene() {
+            cancelGesture();
+            if (creative != null) creative.release();
+            creative = null;
+            scene = null;
+            selected = null;
         }
 
         private void reportVisibility() {
@@ -77,6 +121,7 @@ public final class EeveeWallpaper extends WallpaperService {
 
         @Override public void onVisibilityChanged(boolean visible) {
             shown = visible;
+            unlocked = canPlay();
             if (!visible) cancelGesture();
             reportVisibility();
             schedule();
@@ -98,7 +143,7 @@ public final class EeveeWallpaper extends WallpaperService {
             surfaceReady = false;
             reportVisibility();
             cancelGesture();
-            handler.removeCallbacks(frame);
+            schedule();
         }
 
         private void render() {
@@ -106,13 +151,17 @@ public final class EeveeWallpaper extends WallpaperService {
             if (closed || !surfaceReady || scene == null) return;
             SurfaceHolder holder = getSurfaceHolder();
             if (!holder.getSurface().isValid()) return;
-            boolean playing = animate && shown;
+            boolean playing = animate && shown && unlocked;
+            if (creative != null && playing) {
+                Rect size = holder.getSurfaceFrame();
+                creative.start(size.width(), size.height());
+            }
             Canvas canvas = null;
             try {
                 canvas = holder.lockCanvas();
-                if (canvas != null) {
+                if (canvas != null && (creative == null || !creative.draw(canvas))) {
                     scene.drawWallpaper(canvas, canvas.getWidth(), canvas.getHeight(),
-                            SystemClock.uptimeMillis(), playing);
+                            SystemClock.uptimeMillis(), playing && creative == null);
                 }
             } catch (IllegalStateException | IllegalArgumentException | Surface.OutOfResourcesException lost) {
                 // A preview may be dismissed between the surface check and acquiring the canvas.
@@ -122,11 +171,14 @@ public final class EeveeWallpaper extends WallpaperService {
                     catch (IllegalArgumentException | IllegalStateException lost) { /* Surface was replaced. */ }
                 }
             }
-            if (playing && !closed && surfaceReady && shown) handler.postDelayed(frame, dragging ? 16 : 33);
+            if (creative == null && playing && !closed && surfaceReady && shown
+                    && (dragging || scene.needsWallpaperFrame())) {
+                handler.postDelayed(frame, dragging ? 16 : 33);
+            }
         }
 
         @Override public void onTouchEvent(MotionEvent event) {
-            if (!animate || !shown || !surfaceReady || closed || scene == null
+            if (!animate || !shown || !surfaceReady || !unlocked || closed || scene == null
                     || getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
@@ -135,23 +187,37 @@ public final class EeveeWallpaper extends WallpaperService {
             }
             if (action == MotionEvent.ACTION_DOWN) dragging = true;
             if (!dragging || event.getPointerCount() != 1) return;
-            scene.wallpaperTouch(action, event.getX(), event.getY());
+            if (creative != null) {
+                Rect size = getSurfaceHolder().getSurfaceFrame();
+                if (!size.isEmpty()) {
+                    creative.touch(unit(event.getX() / size.width()), unit(event.getY() / size.height()),
+                            action != MotionEvent.ACTION_UP, action == MotionEvent.ACTION_DOWN);
+                }
+            } else {
+                scene.wallpaperTouch(action, event.getX(), event.getY());
+                // Touch-only wallpaper has no idle frame loop. Wake it immediately.
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) schedule();
+            }
             if (action == MotionEvent.ACTION_UP) dragging = false;
         }
 
+        private float unit(float value) { return Math.max(0, Math.min(1, value)); }
+
         private void cancelGesture() {
-            if (dragging && scene != null) scene.wallpaperTouch(MotionEvent.ACTION_CANCEL, 0, 0);
+            if (dragging && creative != null) creative.touch(.5f, .5f, false, false);
+            else if (dragging && scene != null) scene.wallpaperTouch(MotionEvent.ACTION_CANCEL, 0, 0);
             dragging = false;
         }
 
         @Override public void onDestroy() {
             closed = true;
             TaskSession.unwatch(changed);
+            unregisterReceiver(screen);
             EffectPrefs.store(EeveeWallpaper.this).unregisterOnSharedPreferenceChangeListener(preferences);
             handler.removeCallbacks(frame);
             if (!isPreview()) engines--;
             reportVisibility();
-            scene = null;
+            clearScene();
             super.onDestroy();
         }
     }

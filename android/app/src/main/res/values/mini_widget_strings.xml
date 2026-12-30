@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="code_unsupported">%1$s · 不支持</string>
+    <string name="code_stop_inputs">●  %1$s　　点此全部关闭</string>
+    <string name="mini_widget_title">伊布小应用</string>
+    <string name="mini_widget_change">切换</string>
+    <string name="mini_widget_reload">刷新</string>
+    <string name="mini_widget_example">今日喝水　5 / 8 杯</string>
+    <string name="mini_widget_add">喝一杯</string>
+    <string name="mini_widget_undo">撤销</string>
+    <style name="MiniWidgetKey">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">@drawable/mini_widget_key</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+</resources>

@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/mini_surface"
+    android:orientation="vertical"
+    android:background="@drawable/mini_widget_card"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:paddingTop="3dp"
+    android:paddingBottom="9dp"
+    android:paddingHorizontal="13dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:gravity="center_vertical">
+        <TextView
+            android:id="@+id/mini_title"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="@string/mini_widget_title"
+            android:textColor="#A0E5FF"
+            android:textStyle="bold"
+            android:textSize="14sp" />
+        <TextView
+            android:id="@+id/mini_reload"
+            android:layout_width="42dp"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="@string/mini_widget_reload"
+            android:textSize="12sp"
+            android:textColor="#D9E3FF" />
+        <TextView
+            android:id="@+id/mini_change"
+            android:layout_width="42dp"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="@string/mini_widget_change"
+            android:textSize="12sp"
+            android:textColor="#D9E3FF" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginBottom="5dp">
+        <ImageView
+            android:id="@+id/mini_art"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/mini_art_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="#A0102540"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/mini_readings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:gravity="center_vertical">
+            <TextClock
+                android:id="@+id/mini_clock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:textColor="#FFFFFF"
+                android:textSize="21sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/mini_summary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:text="@string/mini_widget_example"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <ProgressBar
+        android:id="@+id/mini_progress"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="5dp"
+        android:layout_marginBottom="5dp"
+        android:progress="5"
+        android:max="8"
+        android:progressTint="#78DECF"
+        android:progressBackgroundTint="#34FFFFFF" />
+
+    <LinearLayout
+        android:id="@+id/mini_keys"
+        android:layout_width="match_parent"
+        android:layout_height="34dp">
+        <TextView
+            android:id="@+id/mini_first"
+            style="@style/MiniWidgetKey"
+            android:text="@string/mini_widget_add" />
+        <TextView
+            android:id="@+id/mini_second"
+            style="@style/MiniWidgetKey"
+            android:layout_marginStart="6dp"
+            android:text="@string/mini_widget_undo" />
+        <TextView
+            android:id="@+id/mini_third"
+            style="@style/MiniWidgetKey"
+            android:layout_marginStart="6dp"
+            android:visibility="gone" />
+    </LinearLayout>
+</LinearLayout>

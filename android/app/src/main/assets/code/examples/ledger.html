@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>随手账本</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f4ef;color:#243932;font:14px system-ui,sans-serif}main{margin:auto;max-width:520px;padding:17px 15px}
+header,.row,article,.entry,section{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1,h2{margin:0;font-size:21px}h2{font-size:16px}small,#month{font-size:12px;color:#657168}
+article{border-radius:21px;padding:16px 16px 13px;background:#183f37;color:#e7f7e9;margin:14px 0 12px}
+#sum{font:600 clamp(21px,7vw,31px) system-ui;margin:4px 0 10px;overflow-wrap:anywhere;letter-spacing:-1px}
+canvas{flex:none;width:106px;height:106px}#legend{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;color:#c9e5da;font-size:12px}
+i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+#form{padding:13px;background:white;border-radius:17px;box-shadow:0 3px 15px #294e3510;margin-bottom:18px}
+input,button{font:inherit;color:inherit;min-width:0;border:0;background:#f2f2ed;padding:10px;border-radius:11px;min-height:42px}
+input{flex:1;width:100%;font-size:16px}button{cursor:pointer;touch-action:manipulation}button:active{opacity:.74}button[aria-pressed=true]{background:#214e43;color:white}
+#types{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}#types button{padding:7px 3px;min-height:36px;font-size:13px}
+#add{background:#e8ad47;color:#392907;font-weight:700;width:100%}#msg{display:block;color:#a14a32;line-height:2;font-size:13px}
+.entry{padding:10px 0;border-bottom:1px solid #dfe2d9}.entry div{flex:1;overflow-wrap:anywhere}
+.entry small{display:block;margin-top:3px}.entry button{padding:6px;color:#975242;background:none;font-size:13px}
+.entry b{font-variant-numeric:tabular-nums}p{font-size:13px;line-height:1.65;color:#63716c}
+</style>
+</head>
+<body>
+<main>
+<header><h1>随手账本</h1><span id="month"></span></header>
+<article>
+<div><div>本月支出</div><div id="sum"></div><div id="legend"></div></div>
+<canvas width="260" height="260" aria-label="按类别统计本月支出"></canvas>
+</article>
+<div id="form">
+<div class="row">
+<input id="cost" type="text" inputmode="decimal" placeholder="金额 ¥" aria-label="金额（元）" maxlength="9" autocomplete="off">
+<input id="memo" placeholder="备注（可选）" aria-label="备注" maxlength="20" autocomplete="off">
+</div>
+<div id="types"></div>
+<button id="add" type="button">记一笔</button>
+<span role="status" id="msg"></span>
+</div>
+<section><h2>支出明细</h2><small id="count"></small></section>
+<div id="list"></div>
+<p>记录只保存在这个作品中，最多保留 80 笔。请勿填写银行卡号、密码等敏感内容。</p>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),names=['餐饮','交通','购物','娱乐','居家','其他'],
+ colors=['#ffc86a','#7bdbbf','#ee9378','#b6a8ed','#7db6df','#c1d678'];
+let selected=0,confirming=null,rows=ee.get('ledger',[]);
+if(!Array.isArray(rows))rows=[];
+rows=rows.filter(r=>Array.isArray(r)&&Number.isInteger(r[0])&&r[0]>0&&r[0]<1e8&&Number.isInteger(r[1])&&!!names[r[1]]&&typeof r[2]==='string'&&Number.isFinite(r[3])).slice(0,80);
+function money(n){return (n/100).toFixed(2)}
+function node(tag,value){const el=document.createElement(tag);el.textContent=value;return el}
+function dot(i){let el=node('i','');el.style.background=colors[i];return el}
+function select(i){selected=i;Array.from($('types').children).forEach((b,j)=>b.setAttribute('aria-pressed',j===i))}
+names.forEach((name,i)=>{
+ let b=node('button',name);b.prepend(dot(i));b.type='button';b.onclick=()=>select(i);$('types').append(b)
+});
+function commit(next){
+ try{ee.set('ledger',next)}catch(e){$('msg').textContent='保存失败，请删去部分记录后重试';return false}
+ rows=next;confirming=null;$('msg').textContent='';render();return true;
+}
+function render(){
+ const now=new Date(),totals=names.map(()=>0);
+ $('month').textContent=now.getFullYear()+' 年 '+(now.getMonth()+1)+' 月';
+ const list=$('list');list.textContent='';
+ rows.forEach((r,i)=>{
+   const [n,k,m,t]=r,d=new Date(t);
+   if(d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear())totals[k]+=n;
+   let item=node('div','');item.className='entry';
+   let title=node('div',m||names[k]);title.append(node('small',(d.getMonth()+1)+' 月 '+d.getDate()+' 日 · '+names[k]));
+   let b=node('button',confirming===i?'确认删除':'删除');
+   b.onclick=()=>{
+     if(confirming===i){commit(rows.filter((_,j)=>j!==i));return}
+     confirming=i;render();setTimeout(()=>{if(confirming===i){confirming=null;render()}},3500);
+   };
+   item.append(dot(k),title,node('b','¥ '+money(n)),b);list.append(item);
+ });
+ if(!rows.length)list.append(node('p','先输入金额，选个分类，记下今天的第一笔开销。'));
+ $('count').textContent=rows.length+' / 80 笔';
+ const sum=totals.reduce((x,y)=>x+y,0),c=document.querySelector('canvas').getContext('2d');
+ $('sum').textContent='¥ '+money(sum);$('legend').textContent='';c.clearRect(0,0,260,260);
+ let a=-Math.PI/2;
+ function ring(end,color){c.beginPath();c.strokeStyle=color;c.lineWidth=33;c.arc(130,130,109,a,end);c.stroke();a=end}
+ if(!sum)ring(a+2*Math.PI,'#366457');
+ names.forEach((name,i)=>{
+   let p=totals[i]/(sum||1),label=node('span',name+' '+Math.round(p*100)+'%');
+   label.prepend(dot(i));$('legend').append(label);
+   if(p)ring(a+2*Math.PI*p,colors[i]);
+ });
+ c.textAlign='center';c.fillStyle='#d2e9df';c.font='27px sans-serif';c.fillText(sum?'占比最高':'本月',130,114);
+ c.fillStyle='#fff1c5';c.font='bold 40px sans-serif';c.fillText(sum?names[totals.indexOf(Math.max(...totals))]:'待记录',130,165);
+}
+$('add').onclick=()=>{
+ const value=$('cost').value.trim();
+ if(!/^\d{1,6}(\.\d{1,2})?$/.test(value)||+value<=0){$('msg').textContent='金额须大于 0，最多六位整数和两位小数';return}
+ if(rows.length>=80){$('msg').textContent='账本已满，请先删除不需要的记录';return}
+ if(commit([[Math.round(+value*100),selected,$('memo').value.trim(),Date.now()],...rows])){
+   $('cost').value=$('memo').value='';document.activeElement.blur();
+ }
+};
+$('memo').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('add').click()};
+select(0);render();
+})();
+</script>
+</body>
+</html>

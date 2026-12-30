@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-desktop">
+<title>浮力实验室</title>
+<style>
+html,body,canvas { display:block; overflow:hidden; margin:0; width:100%; height:100%; background:#062844; pointer-events:none }
+</style>
+</head>
+<body>
+<canvas id="reef" aria-hidden="true"></canvas>
+<script>
+'use strict';
+
+// 调大回弹系数，让气泡碰撞得更活泼。调小弹簧刚度，让倾斜的影响更明显。
+const material = {bounce:.82, drag:2.65, spring:9};
+const screenCanvas = document.getElementById('reef');
+const c = screenCanvas.getContext('2d', {alpha:false});
+const tau = Math.PI*2;
+const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
+const textures = ['#90fbf4','#7bdcff','#bbaaff','#ffcfac','#96ffc3'];
+let sim, world, balls, decor, surface, lastLayout, arcs=[];
+let held=-1, dx=0, dy=0, lastPop=-1, lastShake=-1, activeUntil=0;
+
+function disc(ctx,x,y,r) {
+    ctx.beginPath();
+    ctx.arc(x,y,r,0,tau);
+}
+function layer(w,h,scale) {
+    const image = document.createElement('canvas');
+    image.width = Math.ceil(w*scale);
+    image.height = Math.ceil(h*scale);
+    const g = image.getContext('2d');
+    g.scale(scale,scale);
+    return g;
+}
+function tint(gradient,stops) {
+    for(const [p,color] of stops) gradient.addColorStop(p,color);
+    return gradient;
+}
+
+// 将玻璃厚边、柔光、反射高光预绘成小贴图。
+function sphere(color) {
+    const g = layer(120,120,2);
+    g.translate(60,60);
+    g.fillStyle = tint(g.createRadialGradient(0,3,37,0,5,54),[
+        [0,'#001f4060'],[.34,color+'36'],[1,color+'00']]);
+    g.fillRect(-60,-60,120,120);
+    disc(g,0,0,47.6);
+    g.fillStyle = tint(g.createRadialGradient(1,-2,3,0,0,48),[
+        [0,'#00364c20'],[.56,'#09285032'],[.83,color+'46'],[.94,color+'a5'],[1,'#06234690']]);
+    g.fill();
+    g.strokeStyle = tint(g.createLinearGradient(-31,-31,31,31),[
+        [0,'#f9fffe'],[.34,color+'8c'],[.69,'#baffff65'],[1,color]]);
+    g.lineWidth = 1.4;
+    g.stroke();
+    g.clip();
+    g.fillStyle = tint(g.createLinearGradient(0,-48,0,48),[
+        [0,'#ffffff80'],[.31,'#ffffff00'],[.7,color+'00'],[1,color+'a0']]);
+    g.fillRect(-50,-50,100,100);
+    g.lineCap='round';
+    for (const [a,b,r,w,ink] of [[3.87,4.37,42,4,'#ffffffed'],[4.55,4.67,42,3,'#ffffffcb'],
+            [.12,1.04,42,2.5,color],[1.04,1.46,45,1.7,'#ffffffc9'],[2.31,2.94,43,1.3,color]]) {
+        g.beginPath();
+        g.arc(0,0,r,a,b);
+        g.lineWidth=w;
+        g.strokeStyle=ink;
+        g.stroke();
+    }
+    return g.canvas;
+}
+const shells = textures.map(sphere);
+
+function reef(w,h,top,scale) {
+    const g = layer(w,h,Math.min(1.5,scale));
+    g.fillStyle = tint(g.createLinearGradient(0,0,0,h),[
+        [0,'#09223e'],[clamp(top/h,0,1),'#124665'],[.56,'#064461'],[1,'#07182f']]);
+    g.fillRect(0,0,w,h);
+    g.save();
+    // 即使重力使水面斜过来，光束边缘也要留在水面上方。
+    g.translate(0,top-12-.036*w);
+    const light = g.createRadialGradient(w*.32,0,2,w*.32,0,h*.86);
+    g.fillStyle = tint(light,[[0,'#59ffdbac'],[.29,'#14cbd779'],[.76,'#0299bd1c'],[1,'#027eb500']]);
+    g.fillRect(0,0,w,h);
+    for(let i=0;i<16;i++) {
+        const x = (.04+.68*(.5+.5*Math.cos(7*i)))*w;
+        const run = h*(.05+.5*(x/w));
+        const r = 3+Math.abs(Math.sin(i))*13;
+        g.beginPath();
+        g.moveTo(x,0);
+        g.lineTo(x+r,0);
+        g.lineTo(x+run+r*3,h*.74);
+        g.lineTo(x+run-r*2,h*.74);
+        g.fillStyle = tint(g.createLinearGradient(x,0,x+run,h*.74),[[0,'#afffff1b'],[1,'#6ff5ff00']]);
+        g.fill();
+    }
+    g.restore();
+    // 深水里两层远礁和海草。
+    for(let side=0;side<2;side++) {
+        g.save();
+        if(side) {g.translate(w,0);g.scale(-1,1);}
+        for(let i=0;i<21;i++) {
+            const x=.39*w*i/21, y=h-58;
+            const l=(.16+.25*Math.abs(Math.sin(i*28+side)))*h*(1-i/23);
+            const bend=14*Math.cos(17*i+side);
+            g.beginPath();
+            g.moveTo(x-12,y);
+            g.bezierCurveTo(x+12,y-.43*l,x-24,y-.52*l,x+bend,y-l);
+            g.bezierCurveTo(x-2,y-.64*l,x+33,y-.46*l,x+8,y);
+            g.fillStyle=i%3 ? '#031b3766' : '#0d737535';
+            g.fill();
+        }
+        g.restore();
+    }
+    g.fillStyle=tint(g.createLinearGradient(0,h*.68,0,h),[[0,'#081e3600'],[1,'#061833']]);
+    g.fillRect(0,h*.68,w,h*.32);
+    return g.canvas;
+}
+
+function build(f) {
+    const {x,y,w,h}=f.area;
+    const scale=clamp(devicePixelRatio,1,2);
+    screenCanvas.width=Math.ceil(f.width*scale);
+    screenCanvas.height=Math.ceil(f.height*scale);
+    c.setTransform(scale,0,0,scale,0,0);
+    surface = y+Math.min(112,h*.17);
+    world = {x:x+5,y:surface+12,w:Math.max(2,w-10),h:Math.max(2,y+h-surface-14)};
+    decor=reef(f.width,f.height,surface,scale);
+    const n=f.icons.length;
+    let columns=1, size=0;
+    for(let k=1;k<=Math.min(10,n);k++) {
+        const fit=Math.min(world.w/k,world.h/Math.ceil(n/k));
+        if(fit>size) {size=fit;columns=k;}
+    }
+    const rows=Math.ceil(n/columns);
+    const cellW=Math.min(131,world.w/columns);
+    const cellH=Math.min(139,world.h/Math.max(1,rows));
+    const r=clamp(size*.432,10,44);
+    sim=ee.physics();
+    held=-1;
+    arcs=[];
+    balls=f.icons.map((icon,i)=>{
+        const row=Math.floor(i/columns);
+        const count=Math.min(n-row*columns,columns);
+        const x0=world.x+world.w/2 + (i%columns-(count-1)/2)*cellW;
+        const y0=world.y+world.h/2 + (row-(rows-1)/2)*cellH;
+        return {x:x0,y:y0,r:r*(.96+.04*Math.cos(i*5)),mass:1+.17*Math.sin(i*7),
+            x0,y0,vx:5*Math.cos(i),vy:-16,glow:0};
+    });
+}
+
+function pulse(x,y,strength) {
+    arcs.push({x,y,life:1});
+    if(arcs.length>8) arcs.shift();
+    if(ee.sound.enabled) ee.sound.play({wave:'sine', freq:280+100*strength,
+        endFreq:730+330*strength,attack:.004,decay:.046,sustain:.25,
+        gain:.07+.05*strength,pan:clamp(2*(x-world.x)/world.w-1,-1,1),duration:.065,release:.085,reverb:.19});
+}
+
+function interact(f) {
+    const g=f.gesture, t=f.time, points=f.touches;
+    if(g && g.type==='down') {
+        activeUntil=t+1.25;
+        let choice=g.index;
+        if(choice<0) choice=balls.findIndex(p=>Math.hypot(p.x-g.x,p.y-g.y)<p.r);
+        if(balls[choice]) {
+            held=choice;
+            const p=balls[held];
+            dx=p.x-g.x;
+            dy=p.y-g.y;
+            p.glow=1;
+        } else {
+            for(const p of balls) {
+                const ax=p.x-g.x, ay=p.y-g.y, d=Math.hypot(ax,ay);
+                const impulse=Math.max(0,1-d/175)*400/(d+1);
+                p.vx+=ax*impulse;
+                p.vy+=ay*impulse;
+            }
+        }
+        pulse(g.x,g.y,.7);
+        lastPop=t;
+    }
+    if(points.length!==1 || (g && ['up','cancel','page'].includes(g.type))) {
+        held=-1;
+        sim.release();
+    } else if(held>=0) {
+        const finger=points[0];
+        sim.drag(held,finger.x+dx,finger.y+dy);
+        activeUntil=t+1.25;
+    }
+    const shake=(f.sensors.shake||0)>.35 && t-lastShake>.65;
+    if(shake) { lastShake=t; activeUntil=t+1.25; }
+    balls.forEach((p,i)=>{
+        if(shake) {
+            p.vx+=Math.sin(i*4+t)*430;
+            p.vy-=300+165*Math.cos(i*7+t);
+        }
+        p.homeX=p.x0+Math.sin(i*11+t*.92)*p.r*.18;
+        p.homeY=p.y0+Math.cos(i*13+t*1.24)*p.r*.21;
+        p.glow=i===held ? 1 : Math.max(0,p.glow-f.dt*3.1);
+    });
+    material.gx=clamp(f.tiltX,-1,1)*540;
+    material.gy=clamp(f.tiltY,-1,1)*480-22;
+    const hit=sim.step(f.dt,balls,world,material);
+    if(hit && hit.speed>95 && t-lastPop>.15 && t<activeUntil) {
+        const p=balls[hit.i];
+        p.glow=1;
+        if(hit.j>=0) balls[hit.j].glow=1;
+        pulse(p.x,p.y,Math.min(1,hit.speed/620));
+        lastPop=t;
+    }
+}
+
+function water(f) {
+    const w=f.width, h=f.height, t=f.time;
+    c.drawImage(decor,0,0,w,h);
+    const swell=1.7+f.music.beat*2.8;
+    for(let row=0;row<5;row++) {
+        c.beginPath();
+        for(let x=0;x<=w+6;x+=6) {
+            const y=surface+row*1.35+swell*Math.sin(x*.036-t*1.1+row*.31)
+                +3*Math.cos(x*.024+t*.77+row*.13)+f.tiltX*(x-w/2)*.07;
+            c.lineTo(x,y);
+        }
+        c.lineWidth=row===0?1.45:1;
+        c.strokeStyle=row===0?'#affffd':'#56ecd876';
+        c.stroke();
+        if(!row) {
+            c.lineTo(w,0);c.lineTo(0,0);c.closePath();
+            c.fillStyle=tint(c.createLinearGradient(0,0,0,surface),[[0,'#071e36'],[1,'#0a465e']]);
+            c.fill();
+        }
+    }
+    for(let i=1;i<=65;i++) {
+        const z=(i*13%23)/23;
+        const x=(.5+.49*Math.sin(i*43))*w+7*Math.cos(t+i);
+        const y=h-((i*.6177*h+t*(7+12*z))%Math.max(1,h-surface-7));
+        disc(c,x,y,.65+z*z*2.65);
+        c.fillStyle='#c2ffff26';
+        c.fill();
+        c.strokeStyle='#c2ffff73';
+        c.lineWidth=.65;
+        c.stroke();
+    }
+    for(const a of arcs) {
+        a.life-=f.dt*1.9;
+        if(a.life<=0) continue;
+        c.globalAlpha=a.life*.69;
+        c.strokeStyle='#bbffff';
+        c.lineWidth=1.7*a.life;
+        disc(c,a.x,a.y,7+78*(1-a.life));
+        c.stroke();
+    }
+    c.globalAlpha=1;
+    arcs=arcs.filter(a=>a.life>0);
+    const now=new Date();
+    const two=n=>('0'+n).slice(-2);
+    c.save();
+    c.translate(f.area.x,f.area.y);
+    const factor=Math.min(1,(surface-f.area.y)/108,f.area.w/344);
+    c.scale(factor,factor);
+    const right=f.area.w/factor-22;
+    c.font='300 49px sans-serif';
+    c.fillStyle='#edffff';
+    c.fillText(two(now.getHours())+':'+two(now.getMinutes()),19,59);
+    c.font='14px sans-serif';
+    c.fillStyle='#b4f2fa';
+    c.fillText((now.getMonth()+1)+'月'+now.getDate()+'日  星期'+'日一二三四五六'[now.getDay()],23,85);
+    c.textAlign='right';
+    c.fillStyle='#e3ffff';
+    c.font='bold 17px sans-serif';
+    c.fillText('浮力实验室',right,55);
+    c.font='13px sans-serif';
+    c.fillStyle='#9ff5df';
+    const item=held>=0 && f.art && f.art[held];
+    c.fillText(held<0?'轻点打开 · 拖动抛出':item && item.label || '松开手指，看看碰撞',right,83,147);
+    c.strokeStyle='#84ffdc';
+    c.lineWidth=1.55;
+    for(const [x,y,r] of [[102,49,6],[96,39,2.8],[110,38,1.4]]) {
+        disc(c,right-x,y,r);
+        c.stroke();
+    }
+    c.restore();
+}
+
+ee.onDesktop(f=>{
+    const key=[f.width,f.height,f.area.x,f.area.y,f.area.w,f.area.h,f.page,f.revision,f.icons.length].join(',');
+    if(lastLayout!==key) {lastLayout=key;build(f);}
+    interact(f);
+    water(f);
+    const painted=!!f.art && f.art.length===balls.length && f.art.every(a=>a && a.image && a.image.naturalWidth>0);
+    const scene=balls.map((p,i)=>{
+        const r=p.r*(1+.038*p.glow+.012*f.music.beat);
+        const angle=clamp(p.vx*.014,-12,12);
+        const d=r*2.5;
+        c.drawImage(shells[i%shells.length],p.x-d/2,p.y-d/2,d,d);
+        if(painted) {
+            // 自绘模式用圆形折射窗口显示应用图像。
+            c.save();
+            c.translate(p.x,p.y);
+            c.rotate(angle*Math.PI/180);
+            disc(c,0,0,.658*r);
+            c.clip();
+            c.drawImage(f.art[i].image,-.69*r,-.69*r,r*1.38,r*1.38);
+            c.fillStyle=tint(c.createLinearGradient(0,-r*.66,0,r*.66),[[0,'#edfffe70'],[.4,'#ffffff00'],[1,'#3abfdb37']]);
+            c.fillRect(-r,-r,2*r,2*r);
+            c.restore();
+        }
+        return [p.x,p.y,angle,clamp(r*1.19/55,.35,1.1),0,0,i===held?99:0,1];
+    });
+    return {scene,capture:true,labels:false,immersive:true,painted};
+});
+</script>
+</body>
+</html>
