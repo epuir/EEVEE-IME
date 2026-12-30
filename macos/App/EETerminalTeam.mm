@@ -120,8 +120,8 @@ NSString *stage(Phase phase) {
 - (BOOL)current {
     if (EEVaultOffline()) return _fixture && _valid && _valid();
     return _valid && _valid() && [_service isEqual:EERecipient()] && [_routing isEqual:EEModel.collaborationIdentity] &&
-        (!_automatic || [NSUserDefaults.standardUserDefaults boolForKey:@"EEAutoTerminalTeam"]) &&
-        (![EEModel usesAPI] || EEContextEnabled());
+        (_automatic ? [NSUserDefaults.standardUserDefaults boolForKey:@"EEAutoTerminalTeam"] :
+            (![EEModel usesAPI] || EEContextEnabled()));
 }
 - (void)cancel {
     ++_serial;

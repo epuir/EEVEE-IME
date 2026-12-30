@@ -637,7 +637,9 @@ static NSMutableArray<EETerminalEditor *> *editors;
     if (_service && ![_service isEqual:recipient]) { [self notice:@"服务已切换，请回原服务继续，或结束本次讨论。"]; return; }
     BOOL output = !_desktop && !team && !repair && _includeOutput.state==NSControlStateValueOn;
     BOOL history = !_desktop && !team && !repair && _includeHistory.state==NSControlStateValueOn;
-    BOOL permission = output || team;
+    // Automatic planning only receives the explicitly previewed task. It
+    // never attaches app context, history or job output.
+    BOOL permission = output || manual;
     if (permission && [EEModel usesAPI] && !EEContextEnabled()) {
         [self notice:@"协作或附加输出需先允许当前 API 使用应用上下文。"]; return;
     }

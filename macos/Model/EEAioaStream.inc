@@ -49,7 +49,7 @@ static NSUInteger partNumber(id value) {
 - (NSString *)joined:(NSString *)separator {
     if (!_size) return @"";
     NSArray *keys=[_parts.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    return [[_parts objectsForKeys:keys notFoundMarker:@""] componentsJoinedByString:separator];
+    return [[_parts objectsForKeys:keys notFoundMarker:[NSMutableString string]] componentsJoinedByString:separator];
 }
 @end
 
