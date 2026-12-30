@@ -199,7 +199,7 @@ Windows 需要开启「参考前文」。Mac 需要辅助功能权限来确认�
 | 系统 | 本轮更新 | 详细记录 |
 | --- | --- | --- |
 | Windows | 指令中心多标签、跨平台导出、学习中心与聊天脱敏 | [Windows 更新日志](https://github.com/epuir/EEVEE-IME/blob/windows/CHANGELOG.md) |
-| macOS | 根据前文调整排序、连续联想和本机组词 | [macOS 更新日志](https://github.com/epuir/EEVEE-IME/blob/macos/macos/CHANGELOG.md) |
+| macOS | 自由绘图与跨平台导出、表情包、聊天脱敏与自动查证、控制中心和 WPS 增强 | [macOS 更新日志](https://github.com/epuir/EEVEE-IME/blob/macos/macos/CHANGELOG.md) |
 | Android | 本机词库、离线听写、网页中心、桌面特效和独立 APK 导出 | [Android 更新日志](https://github.com/epuir/EEVEE-IME/blob/android/android/CHANGELOG.md) |
 
 [全部发行版与 SHA-256 校验文件](https://github.com/epuir/EEVEE-IME/releases)
