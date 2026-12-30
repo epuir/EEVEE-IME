@@ -12,6 +12,8 @@ namespace EeveeIme {
     internal const string Prefix="i~L\t";
     internal const string PagedMarker=@"Local\EEVEE.PagedChoices.";
     internal const string PagedPrefix="i~P\t";
+    internal const string ToolMarker=@"Local\EEVEE.ToolCards.";
+    internal const string ToolPrefix="i~K\t";
     // A 2.88 reader can page ordinary choices but still rejects a sixth
     // script. Negotiate the script format separately during a live upgrade.
     internal const string ScriptMarker=@"Local\EEVEE.ScriptChoices.";
@@ -22,15 +24,21 @@ namespace EeveeIme {
     internal static bool HasPrefix(string wire,int offset)=>wire.Length>=offset+Prefix.Length&&
       (string.CompareOrdinal(wire,offset,Prefix,0,Prefix.Length)==0||
        string.CompareOrdinal(wire,offset,PagedPrefix,0,PagedPrefix.Length)==0||
+       string.CompareOrdinal(wire,offset,ToolPrefix,0,ToolPrefix.Length)==0||
        string.CompareOrdinal(wire,offset,ScriptPrefix,0,ScriptPrefix.Length)==0);
     internal static bool Unwrap(ref string wire,out bool enabled)=>Unwrap(ref wire,out enabled,out _);
     internal static bool Unwrap(ref string wire,out bool enabled,out bool paged)=>Unwrap(ref wire,out enabled,out paged,out _);
-    internal static bool Unwrap(ref string wire,out bool enabled,out bool paged,out bool scripts){
+    internal static bool Unwrap(ref string wire,out bool enabled,out bool paged,out bool scripts)=>
+      Unwrap(ref wire,out enabled,out paged,out scripts,out bool cards)&&!cards;
+    internal static bool Unwrap(ref string wire,out bool enabled,out bool paged,out bool scripts,out bool cards){
       scripts=wire.StartsWith(ScriptPrefix,StringComparison.Ordinal);
-      paged=scripts||wire.StartsWith(PagedPrefix,StringComparison.Ordinal);
+      cards=wire.StartsWith(ToolPrefix,StringComparison.Ordinal);
+      paged=cards||scripts||wire.StartsWith(PagedPrefix,StringComparison.Ordinal);
       enabled=HasPrefix(wire,0);
       if(enabled){
         wire=wire.Substring(Prefix.Length);
+        if(cards)return wire.Length<=Writing.PacketLimit&&
+          (wire.StartsWith("i~k\t",StringComparison.Ordinal)||wire.StartsWith("i~m\t",StringComparison.Ordinal));
         // Script packets are atomic. This wrapper never enables ~L text
         // segmentation, changes the host, or authorizes a launch.
         if(scripts){

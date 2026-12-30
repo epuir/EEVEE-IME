@@ -201,7 +201,10 @@ inline bool scriptRequest(const wstring& request,bool configured){
 
 // Look at the original request before adding effort or negotiating X/Y
 // or F/G. Cocos also sends resource searches over the z/y channel.
-inline wchar_t choiceEnvelope(const wstring& request,DWORD pid,bool longText){
+inline bool toolCardRequest(const wstring& request){
+  return request.rfind(L"i~k\t",0)==0||request.rfind(L"i~m\t",0)==0;
+}
+inline wchar_t choiceEnvelope(const wstring& request,DWORD pid,bool longText,bool unified=false){
   const bool console=request.rfind(L"i~z\t",0)==0||request.rfind(L"i~y\t",0)==0;
   auto supported=[&](const wchar_t* marker){
     auto name=marker+to_wstring(pid);
@@ -210,11 +213,50 @@ inline wchar_t choiceEnvelope(const wstring& request,DWORD pid,bool longText){
     CloseHandle(event);return true;
   };
   if((console||(TerminalWire::extended(request)&&request[1]==L'~'))&&supported(L"Local\\EEVEE.ScriptChoices."))return L'Q';
-  if((longText||console)&&supported(L"Local\\EEVEE.PagedChoices."))return L'P';
+  if((longText||console)&&supported(L"Local\\EEVEE.PagedChoices.")){
+    if(unified&&longText&&toolCardRequest(request)&&supported(L"Local\\EEVEE.ToolCards."))return L'K';
+    return L'P';
+  }
   return longText?L'L':0;
 }
 
-enum class ReplyKind { Ordinary,Console,Terminal,TerminalEdit,TerminalTask,TerminalTaskEdit,ExtendedTask,ExtendedTaskEdit };
+namespace StickerWire {
+constexpr int count=6,side=96;
+constexpr size_t pixels=side*side,limitBytes=count*pixels*sizeof(DWORD)+1024;
+inline bool request(const wstring& wire){return wire.rfind(L"iB\t",0)==0;}
+inline bool suggest(const wstring& wire){
+  if(!request(wire))return false;
+  auto fg=wire.find(L'\t',3);
+  auto focus=fg==wstring::npos?wstring::npos:wire.find(L'\t',fg+1);
+  return focus!=wstring::npos&&wire.compare(focus+1,8,L"suggest\t")==0;
+}
+// Inspect a complete message before exposing it to the UI. This is also
+// the parser for dedicated iB replies, so both paths enforce one format.
+struct Page {
+  wstring_view token,mode,number,keyword,status,flags,data;
+  bool read(wstring_view wire){
+    if(wire.substr(0,3)!=L"~B\t")return false;
+    wire.remove_prefix(3);
+    for(auto field:{&token,&mode,&number,&keyword,&status,&flags}){
+      auto tab=wire.find(L'\t');
+      if(tab==wstring_view::npos||tab>64)return false;
+      *field=wire.substr(0,tab);
+      if(!WireText::plain(*field))return false;
+      wire.remove_prefix(tab+1);
+    }
+    data=wire;
+    return token.size()==32&&token.find_first_not_of(L"0123456789abcdef")==wstring_view::npos&&
+      (mode==L"s"||mode==L"f")&&!number.empty()&&number.size()<=9&&number[0]!=L'0'&&
+      number.find_first_not_of(L"0123456789")==wstring_view::npos&&
+      keyword.size()<=32&&(mode==L"f"||!keyword.empty())&&flags.size()<=count&&
+      flags.find_first_not_of(L"0123")==wstring_view::npos&&
+      data.size()*sizeof(wchar_t)==flags.size()*pixels*sizeof(DWORD);
+  }
+};
+}
+enum class ReplyKind { Ordinary,Console,Terminal,TerminalEdit,TerminalTask,TerminalTaskEdit,ExtendedTask,ExtendedTaskEdit,Stickers,ToolCards };
+// Distinct from a final text reply (1) and partial text/progress (2).
+constexpr int toolCardReady=3;
 // Keep an idle pipe distinct from a failed read. Only a confirmed exit of
 // the verified peer is reported as a process exit.
 enum class ReplyIssue { None,ConnectTimeout,Timeout,Disconnected,Exited,Read,Send,Invalid,Empty };
@@ -239,6 +281,7 @@ inline const wchar_t* replyProblem(ReplyIssue issue){
   }
 }
 inline ReplyKind replyKind(const wstring& message){
+  if(StickerWire::request(message))return ReplyKind::Stickers;
   if(ConsoleWire::enabled(message))return ReplyKind::Console;
   if(TerminalWire::extended(message))return TerminalWire::editing(message)?ReplyKind::ExtendedTaskEdit:ReplyKind::ExtendedTask;
   if(TerminalWire::managed(message))return TerminalWire::editing(message)?ReplyKind::TerminalTaskEdit:ReplyKind::TerminalTask;
@@ -264,7 +307,9 @@ static int readReply(HANDLE pipe,bool streaming,wstring& result,ReplyKind kind=R
   bool edit=kind==ReplyKind::TerminalEdit||kind==ReplyKind::TerminalTaskEdit||kind==ReplyKind::ExtendedTaskEdit;
   bool terminal=managed||kind==ReplyKind::Terminal||edit;
   const auto consoleLimit=pagedScripts?ConsoleWire::pagedPacketLimit:ConsoleWire::packetLimit;
-  const DWORD maxBytes=DWORD((console?consoleLimit:extended?TerminalWire::extendedTaskPacketLimit:managed?TerminalWire::taskPacketLimit:
+  const bool tools=kind==ReplyKind::ToolCards&&streaming&&chunks&&!chunks->active();
+  const DWORD maxBytes=kind==ReplyKind::Stickers?DWORD(StickerWire::limitBytes):
+                       DWORD((console?consoleLimit:extended?TerminalWire::extendedTaskPacketLimit:managed?TerminalWire::taskPacketLimit:
                              terminal?TerminalWire::packetLimit:8192)*sizeof(wchar_t));
   DWORD available=0,first=0,got=0;
   if(!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,&first))return failed(GetLastError());
@@ -273,13 +318,35 @@ static int readReply(HANDLE pipe,bool streaming,wstring& result,ReplyKind kind=R
   // The server is a message pipe, including when the client uses byte
   // reads. In streaming mode several complete messages may be queued.
   DWORD bytes=streaming?first:available;
-  if(!bytes||bytes>maxBytes||bytes%sizeof(wchar_t)||bytes>available)return -1;
+  if(!bytes||bytes%sizeof(wchar_t)||bytes>available)return -1;
+  if(bytes>maxBytes){
+    // Keep the ordinary 8192-unit ceiling even for negotiated requests.
+    // Inspect the tag before allocating a larger binary-only buffer.
+    wchar_t tag[3];DWORD peeked=0;
+    if(!tools||bytes>StickerWire::limitBytes||!PeekNamedPipe(pipe,tag,sizeof(tag),&peeked,nullptr,nullptr)||
+       peeked!=sizeof(tag)||wstring_view(tag,3)!=L"~B\t")return -1;
+  }
   wstring frame(bytes/sizeof(wchar_t),L'\0');
   if(!ReadFile(pipe,frame.data(),bytes,&got,nullptr))return failed(GetLastError());
   if(got!=bytes)return -1;
+  // A sticker page is binary after its short UTF-16 header. It must never
+  // reach a text/command consumer, even when the payload contains no tiles.
+  if(frame.rfind(L"~B",0)==0){
+    if((!tools&&kind!=ReplyKind::Stickers)||bytes!=available||!StickerWire::Page{}.read(frame))return -1;
+    result.swap(frame);
+    if(issue)*issue=ReplyIssue::None;
+    return tools?toolCardReady:1;
+  }
+  if(kind==ReplyKind::Stickers){
+    if(frame.rfind(L"!\t",0)!=0||frame.size()>514)return -1;
+    result.swap(frame);
+    if(issue)*issue=ReplyIssue::None;
+    return 1;
+  }
+  if(frame.rfind(L"~\t~B",0)==0)return -1;
   if(frame.rfind(L"~V\t",0)==0)return -1;
   if(frame.rfind(L"~L",0)==0||(chunks&&chunks->active())){
-    if(!chunks||!streaming||kind!=ReplyKind::Ordinary)return -1;
+    if(!chunks||!streaming||(kind!=ReplyKind::Ordinary&&kind!=ReplyKind::ToolCards))return -1;
     int status=chunks->consume(frame,result);
     if(status>=0&&issue)*issue=ReplyIssue::None;
     if(status==0&&receivedSlice)*receivedSlice=true;

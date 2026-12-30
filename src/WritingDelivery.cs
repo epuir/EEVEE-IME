@@ -32,6 +32,11 @@ namespace EeveeIme {
       string Finish(string response,string evidence=null,bool asking=false){
         ct.ThrowIfCancellationRequested();
         if(hostApp.profile!=writer||task!=null&&!task.Current()||linked!=null&&!linked.Current)throw new InvalidOperationException(ModelFailure.Changed);
+        if(previewOnly){
+          if(!asking)return "!\t未收到可核对的终端脚本，未执行。";
+          draft.Question=response;
+          return TerminalOption.Previewed;
+        }
         if(ValueOnly){
           if(picks!=null&&!asking){
             chat.Options=picks;
@@ -56,10 +61,12 @@ namespace EeveeIme {
         page=address&&field==FieldKind.Address&&nested==null&&CommandField.Browser(appName)&&
           (allowSites||chat?.Following==true&&log.PageQuestion(parent,appName,owner)!=null);
         var linksShown=page&&!asking?picks??new[]{new CommandChoice(response)}:null;
+        var room=discuss?chat:explanation!=null&&!asking?(chat.Explanation=new Discussion{Alongside=true,Anchor=chat.Anchor}):null;
+        var conversation=field==FieldKind.Address?null:room;
         string id=detach?log.Complete(null,appName,owner,"",original,record,null,ct,asking):
           task!=null||owner!=null?log.Complete(task,appName,owner,parent,original,record,evidence,ct,asking,visit,contact?.Linked==true,
             page,!automatic||continued==true,linksShown==null?null:PageRows(linksShown),
-            pageBatch:changingSites):"";
+            pageBatch:changingSites,conversation:conversation):"";
         if(site!=null&&!asking&&site.Recall==null)
           hostApp.sites.Offer(site,id,search,picks??new[]{new CommandChoice(response)});
         if(!detach&&!asking){
@@ -67,7 +74,7 @@ namespace EeveeIme {
           if(matchedTopic!=null&&id.Length>0)book.LearnProjects(appName,matchedTopic,inspectedProjects);
         }
         if(!asking&&field!=FieldKind.Address)preference?.Complete();
-        if(useWork&&!asking&&field!=FieldKind.Address&&id.Length>0&&contact?.Linked!=true&&contact?.Restored!=true)
+        if(useWork&&!asking&&field!=FieldKind.Address&&id.Length>0&&contact?.Linked!=true&&contact?.Restored!=true&&conversation?.Redacted!=true)
           book.RememberWorkCommand(task,appName,prompt,workTicket);
         if(field!=FieldKind.Address)book.RememberTurn(id,task);
         if(chat!=null){chat.Options=picks;chat.ChoosingLink=links;}
@@ -80,11 +87,12 @@ namespace EeveeIme {
         // Native responses reserve at most 64 UTF-16 units for the status.
         if(context.Length>64)context=context.Substring(0,char.IsHighSurrogate(context[62])?62:63).TrimEnd(' ','·')+"…";
         firstId=id;firstRecord=record;firstContext=context;
-        if(nativeText&&chat?.Summary!=null&&id?.Length==32)
+        if(nativeText&&chat?.Summary!=null&&id?.Length==32&&conversation?.Redacted!=true)
           hostApp.RememberSummary(writer,id,chat.Summary);
-        if(discuss||explanation!=null&&!asking){
-          var room=discuss?chat:(chat.Explanation=new Discussion{Alongside=true,Anchor=chat.Anchor});
-          room.Recipient=writer;room.App=appName;room.Owner=owner;room.Question=original;room.Answer=discuss?response:explanation;room.Id=id;
+        if(room!=null){
+          room.Recipient=writer;room.App=appName;room.Owner=owner;room.Id=id;
+          room.Question=conversation?.Question??room.SafeText(original);
+          if(!discuss||record!=response||room.Answer==null)room.Answer=room.SafeText(discuss?response:explanation);
           room.Navigation=field==FieldKind.Address;
           if(links)room.Answer="选一个网址查看或复制";
           room.TaskId=detach?null:task?.Id;room.Title=detach?null:task?.Title;room.FieldKey=detach?null:fieldKey;
@@ -92,7 +100,8 @@ namespace EeveeIme {
           if(terminalSource!=null)room.Status=terminalSource;
           if(level>0&&writer.HasCommandPicker&&!chat.Following)
             room.Status=(room.Status==null?"":room.Status+" · ")+(writer.SupportsEffortPicker?ReasoningPolicy.Display(writer,level):ReasoningPolicy.TextDisplay(writer,thinking))+" · "+requestTime.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
-          if(!room.Navigation&&string.IsNullOrEmpty(id))room.Status="本轮含敏感信息或未保存，无法继续引用";
+          if(!room.Navigation&&string.IsNullOrEmpty(id)&&room.MemoryIssue==null)room.MemoryIssue="本轮未保存";
+          if(room.MemoryNote.Length>0)room.Status=string.IsNullOrEmpty(room.Status)?room.MemoryNote:room.Status+" · "+room.MemoryNote;
           room.Image=shot!=null&&!address;room.Open=true;
           if(!room.Navigation)room.Pictures=pictures;
           if(discuss)return Discussion.Opened;

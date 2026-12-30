@@ -96,6 +96,8 @@ namespace EeveeIme {
     internal FocusBox VisionFocus;
     internal AttachedPicture[] Pictures;
     internal bool Navigation,Long,ConfirmedVision,AutomaticScreenshot,Business,Review,UsedTool;
+    // An independently cancellable job must not queue behind a shared, single-turn transport.
+    internal bool Independent;
     internal string ReviewPrompt;
     internal Action<string> Lines,Stream,Summary;
     internal Action<int> Progress;

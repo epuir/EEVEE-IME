@@ -26,7 +26,8 @@ namespace EeveeIme {
       return row;
     }
     internal bool ValidProgram()=>Script&&Source==""&&Track==null&&FavoriteId==null&&
-      (Origin=="CMD"||Origin=="Windows PowerShell"||Origin=="PowerShell 7")&&
+      (Origin=="CMD"||Origin=="Windows PowerShell"||Origin=="PowerShell 7"||
+        Origin==SceneProgram.Host&&SavedBody==null&&SceneProgram.Valid(Command))&&
       TerminalCommand.SingleLine(ScriptName,64)&&TerminalCommand.SingleLine(Command,TerminalCommand.DirectLimit(Origin,TerminalCommand.Limit))&&
       (DirectoryPath==null||LocalDirectory(DirectoryPath))&&
       (SavedBody==null||Origin=="Windows PowerShell"&&TerminalPayload.ValidScript(SavedBody)&&
@@ -56,20 +57,20 @@ namespace EeveeIme {
     internal EffectState[] EffectSnapshot()=>tasks.Where(t=>!t.State.Script).Select(t=>t.State).ToArray();
     internal string RecordPrograms(EffectRecord[] rows)=>library.AddBatch(rows);
     internal string LaunchReceipt(EffectRecord original,string directory)=>LaunchReceipt(original,directory,null);
-    string LaunchReceipt(EffectRecord original,string directory,string desktopRunId){
+    string LaunchReceipt(EffectRecord original,string directory,DesktopRunStatus receipt){
       // Forget/clear/expiry invalidates unused launchers, even though a
       // previously started task continues to own its process tree.
       var row=library.Current(original);
       if(row==null||!row.Script||!row.Same(original))return Missing;
-      return RunProgram(row,directory,desktopRunId);
+      return RunProgram(row,directory,receipt);
     }
-    string RunProgram(EffectRecord row,string directory,string desktopRunId=null){
+    string RunProgram(EffectRecord row,string directory,DesktopRunStatus receipt=null){
       if(closed||!row.Script)return Missing;
       var spec=row.Copy();
       spec.FavoriteName=null; // Resolve the latest title in the UI, not in the process snapshot.
       spec.DirectoryPath=directory??EffectRecord.DefaultDirectory;
       TerminalJob job;
-      try{job=spec.Launch(programFolder,desktopRunId!=null);}
+      try{job=spec.Launch(programFolder,receipt!=null);}
       catch(InvalidOperationException ex){return ex.Message;}
       catch(Exception ex)when(ex is IOException||ex is UnauthorizedAccessException||ex is ArgumentException||
           ex is NotSupportedException||ex is System.Security.SecurityException){
@@ -78,7 +79,8 @@ namespace EeveeIme {
       spec.Executed=true;
       var state=new EffectState{Id="s"+Guid.NewGuid().ToString("N").Substring(0,12),Kind="script",
         Program=spec,Origin=spec.Origin,Started=DateTime.Now};
-      tasks.Add(new Active{State=state,Job=job,DesktopRunId=desktopRunId});
+      if(receipt!=null)receipt.TaskId=state.Id;
+      tasks.Add(new Active{State=state,Job=job,DesktopRunId=receipt?.Id});
       library.Executed(row.Id,null,spec.DirectoryPath);
       Refresh();
       return null;

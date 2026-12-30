@@ -4,7 +4,6 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Forms=System.Windows.Forms;
 
 namespace EeveeIme {
   internal static class ChoiceKeys {
@@ -22,12 +21,11 @@ namespace EeveeIme {
   }
 
   internal partial class PanelApp {
-    Forms.ToolStripItem taskMenuItem;
     bool panelCommand,panelSubmitting;
     const int HotId=0x493,TaskHot=0x495,TerminalHot=0x496,DesktopHot=0x497,DesktopOpener=0x498;
     DesktopShortcut desktopOpener;
     static readonly Dictionary<string,(int HotId,string Title)> globalShortcuts=new Dictionary<string,(int,string)>{
-      {"Panel",(HotId,"唤起面板")},{"Tasks",(TaskHot,"工作空间")},{"Terminal",(TerminalHot,"终端任务中心")},
+      {"Panel",(HotId,"唤起面板")},{"Tasks",(TaskHot,"工作空间")},{"Terminal",(TerminalHot,"指令中心的当前任务")},
       {"DesktopCommand",(DesktopHot,"桌面 AI 指令")}
     };
     readonly HashSet<string> registeredHotkeys=new HashSet<string>();
@@ -108,7 +106,16 @@ namespace EeveeIme {
 
     void KeyPress(object s,KeyEventArgs e){
       if(RecordShortcut(e)||e.Key==Key.ImeProcessed||e.Key==Key.DeadCharProcessed)return;
+      if(learning!=null){
+        if(Hit("PanelCancel")&&learning.CloseTip()){e.Handled=true;return;}
+        if(currentPage=="LearningPage"){
+          if(Hit("PanelCancel")){e.Handled=true;if(!e.IsRepeat)learning.Back();}
+          else if(Hit("Help")){e.Handled=true;if(!e.IsRepeat)ToggleHelp();}
+          return;
+        }
+      }
       if(currentPage=="TerminalPage"){
+        if(deskView.Composing&&!terminalTalk.Active&&desktopCommand?.Choosing==true)return;
         if(!terminalTalk.Active&&Hit("PanelCancel")){
           e.Handled=true;
           if(!e.IsRepeat)deskView.Back();
@@ -141,6 +148,7 @@ namespace EeveeIme {
         }
       }
       if(currentPage=="Compose"&&WritingMode&&!context.IsKeyboardFocusWithin){
+        if(panelStickers!=null&&StickerKey(e))return;
         if(embeddedDraft&&Hit("PanelSpace")){
           e.Handled=true;if(!e.IsRepeat)Confirm(false);return;
         }
@@ -243,9 +251,9 @@ namespace EeveeIme {
       shortcut=GlobalHint("Panel");
       refreshTerminalHints?.Invoke();
       RefreshDesktopCommandMenu();
-      if(taskMenuItem!=null)taskMenuItem.Text="工作空间    "+GlobalHint("Tasks");
       if(tray!=null)tray.Text="EEVEE输入法   "+shortcut;
       B("Help").ToolTip="使用帮助  "+KeyHint("Help");
+      B("QuickCompose").ToolTip="打开独立输入面板   "+shortcut;
       B("Hide").ToolTip="隐藏到托盘  "+KeyHint("PanelCancel");
       B("PreviousPage").ToolTip="查看上一页  "+KeyHint("PanelPrevious");
       B("NextPage").ToolTip="生成不同的候选  "+KeyHint("PanelNext");
@@ -273,8 +281,8 @@ namespace EeveeIme {
         "按 "+K("Confirm")+" 或 "+ChoiceKeys.Labels("Pick",7)+" 上屏（6、7 为模型原句），"+K("Raw")+" 保留字母，"+K("Cancel")+" 取消。\n"+
         "按 "+K("Language")+" 或点击「中 / 英」切换。Caps Lock 临时直输大写。按 "+K("Command")+" 打开 AI 指令。\n"+
         "选字后按 "+K("Generate")+" 开始创作。"+K("DraftEnter")+" 确认结果，"+K("Cancel")+" 取消。\n"+
-        "桌面 AI 指令  ·  单击桌面空白处后按 "+K("Command")+"。全局快捷键  "+GlobalHint("DesktopCommand")+"。\n"+
-        "终端任务中心  ·  "+GlobalHint("Terminal")+" 在控制中心打开任务列表。\n"+
+        "桌面 AI 指令  ·  单击桌面空白处后按 "+K("Command")+"，或按 "+GlobalHint("DesktopCommand")+" 打开任务中心的「AI 指令」。\n"+
+        "指令中心  ·  "+GlobalHint("Terminal")+" 打开当前任务列表。\n"+
         GlobalHint("Tasks")+" 打开工作空间，直接添加项目文件或文件夹，无需固定任务。\n"+
         "需要翻译时，在 AI 指令中写明目标语言和原文，例如「把明天见翻译成英文」。提交前请检查截图开关。\n"+
         K("PreviousPage")+" / "+K("NextPage")+" 翻页，系统候选框也可用 "+K("PreviousAlt")+" 和 "+K("NextAlt")+"。\n"+

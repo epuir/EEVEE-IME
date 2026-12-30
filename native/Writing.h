@@ -3,6 +3,7 @@
 #include "BuddySpeech.h"
 #include "CommandEffort.h"
 #include "DraftPictures.h"
+#include "StickerCard.h"
 #include <optional>
 
 namespace WritingWindows {
@@ -238,6 +239,9 @@ struct WritingDraft:ModelBinding {
   bool nested()const{return depth>1;}
   static constexpr auto tooLong=L"指令超过 200,000 字，请缩短后再试";
   bool active=false,omitWindow=false,attach=false;
+  bool stickerHost=false;
+  StickerCard stickers;
+  wstring stickerScreenPrompt;
   const wchar_t* connectionNotice()const{
     if(apiConfigured&&!modelSession)
       return active?L"模型连接未就绪，请重新打开指令":L"模型连接未就绪，请重新输入";
@@ -248,6 +252,7 @@ struct WritingDraft:ModelBinding {
   bool wrapApi(wstring& packet)const{
     if(codex||!configured()||!sameProvider()||packet.empty()||packet.size()>wireLimit-apiHeaderLimit||
        packet.rfind(L"i~A\t",0)==0||packet.rfind(L"i~M\t",0)==0)return false;
+    if(StickerWire::request(packet)&&(!StickerWire::suggest(packet)||!stickerScreenEnabled()))return false;
     if(unified){
       if((packet.rfind(L"i~E",0)==0&&!levelPicker)||(packet.rfind(L"i~T",0)==0&&!textPicker)||
          (packet.rfind(L"i~R",0)==0&&!effortPicker()))return false;
@@ -285,7 +290,7 @@ struct WritingDraft:ModelBinding {
   DraftPictures pictures;
   bool choosingPictures=false;
   bool acceptsPictures()const{
-    return active&&configured()&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
+    return active&&!stickers.active&&configured()&&!nested()&&field!=L'u'&&!navigation&&!editPending&&!childPending&&answer.empty();
   }
   RECT addPicture={},removePicture[DraftPictures::limit]={};
   // The AI settings own both preferences. Only the broker reads the terminal.
@@ -461,6 +466,22 @@ struct WritingDraft:ModelBinding {
     return active&&!nested()&&!childPending&&!editPending&&!chatOnly&&!asking&&
            !answer.empty()&&!unverifiedAddress()&&picks.rows.size()>1;
   }
+  // Keep the hint on this answer, including repaints and page changes.
+  // The normal off-screen rendering path never opens the settings key.
+  struct PinGuide {
+    bool checked=false,active=false,drawn=false,recorded=false;
+    void prepare(){
+      if(checked)return;
+      checked=true;
+      active=!ModelBinding::setting(L"GuideTipsOff")&&!ModelBinding::setting(L"GuidePinSeen");
+    }
+    void presented(){
+      if(!active||!drawn||recorded)return;
+      recorded=true;
+      DWORD seen=1;
+      RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\EEVEE-IME",L"GuidePinSeen",REG_DWORD,&seen,sizeof(seen));
+    }
+  } pinGuide;
   bool passesTyping()const{return pinned&&pinnedInput&&canPin();}
   static bool choiceButton(int button){return button>=10&&button<10+CommandChoices::perPage;}
   // Some address bars report a generic text/search scope. Match the browser
@@ -620,6 +641,27 @@ struct WritingDraft:ModelBinding {
   RECT follow={},chatBox={},rejectBox={};
   bool chatOnly=false;
   bool following()const{return !previous.answer.empty();}
+  bool acceptsToolCard()const{
+    return active&&stickerHost&&!nested()&&!following()&&parent.empty()&&!chatOnly&&!navigation&&
+      (field==L'd'||field==L'c')&&pictures.empty()&&!editPending&&!childPending&&!stickers.active&&answer.empty();
+  }
+  StickerCard::Intent stickerIntent(wstring_view prompt)const{
+    return acceptsToolCard()&&spelling.empty()?StickerCard::intent(prompt):StickerCard::Intent::None;
+  }
+  bool stickerScreenEnabled()const{
+    return unified&&attach&&canAttachWindow()&&!previewMode()&&writingShotEnabled();
+  }
+  // Only the same visible prompt can authorize a contextual suggestion.
+  // Turning screenshots on after the previous paint must not upgrade a search.
+  bool suggestSticker(bool learnable){
+    return !stickerScreenPrompt.empty()&&stickerScreenPrompt==body&&
+      stickerIntent(body)==StickerCard::Intent::Context&&unified&&captureForSubmit(learnable);
+  }
+  static const wchar_t* stickerNotice(StickerCard::Intent intent,bool screen){
+    if(intent==StickerCard::Intent::Saved)return L"仅查看本机收藏";
+    if(intent==StickerCard::Intent::Context)return screen?L"看整窗截图 · 仅搜通用词":L"不截图 · 推荐常用表情";
+    return L"仅联网搜索关键词 · 不截图";
+  }
   int offset=0,maxOffset=0,step=0,pressed=0;
   static constexpr int settingsButton=225,pinButton=226;
   RECT action={},back={},settingsBox={},pinBox={},closeBox={},copyBox={};
@@ -705,6 +747,7 @@ struct WritingDraft:ModelBinding {
   void eraseForward(){erase(true);}
   int hit(LPARAM coords)const{
     POINT pt={short(LOWORD(coords)),short(HIWORD(coords))};
+    if(stickers.active)return stickers.hit(pt);
     if(childPending)return PtInRect(&childCreateBox,pt)?createChild:
       PtInRect(&childCancelBox,pt)||PtInRect(&childCloseBox,pt)?cancelChild:
       PtInRect(&childLessBox,pt)?literalLess:0;
@@ -971,6 +1014,7 @@ struct WritingDraft:ModelBinding {
   // window, no resize under the pointer, and no extra hit target.
   static constexpr int introHeight=86, companionHeight=56;
   int height(HWND window,int width,int dpi,bool talk)const{
+    if(stickers.active)return stickers.height();
     if(childPending)return 154;
     if(editPending){
       if(editReplacement.size()>512)return 362;
@@ -1206,6 +1250,8 @@ struct WritingDraft:ModelBinding {
             const wstring& notice,const BuddySpeech& voice,RECT& art,const ShortcutMap& shortcuts){
     HDC dc=canvas.dc;
     const bool ready=!answer.empty(),typing=passesTyping();
+    stickerScreenPrompt.clear();
+    pinGuide.drawn=false;
     const bool enteringDraft=IsRectEmpty(&draftView);
     draftView=generateBox=joinBox=clearSitesBox=addPicture=settingsBox=pinBox={};
     prevChoiceBox=nextChoiceBox=choiceArea={};
@@ -1219,6 +1265,7 @@ struct WritingDraft:ModelBinding {
     RECT inner=rect;InflateRect(&inner,-max(1,px(1)),-max(1,px(1)));
     canvas.panel(inner,px(12),skin.paper(),skin.wash());
     SetBkMode(dc,TRANSPARENT);
+    if(stickers.active){art={};stickers.draw(canvas,text,px,width,height,waiting,notice);return;}
     if(childPending){art={};drawChildPrompt(canvas,text,px,width,height,shortcuts);return;}
     if(editPending){art={};drawEdit(canvas,text,font,px,width,height,notice);return;}
     const bool chooseEffort=effortPicker()&&!waiting&&!ready&&!floating;
@@ -1238,6 +1285,8 @@ struct WritingDraft:ModelBinding {
     const int shift=showPin&&titleEnd-buttonsEnd<50?34:0;
     const int pinWidth=showPin?min(70,titleEnd-buttonsEnd+shift-6):0;
     const int pinLeft=titleEnd-pinWidth;
+    const bool guidePin=pinGuide.active&&pinWidth>=24&&!pinned&&!floating&&!failed()&&notice.empty();
+    const auto pinTip=pinWidth>=44?L"点「固定」就能连续选答案":L"点图钉就能连续选答案";
     if(nested()){
       // Keep the destination visible in draft, preview and candidate states.
       auto level=L"第 "+to_wstring(depth)+L" 层";
@@ -1264,11 +1313,16 @@ struct WritingDraft:ModelBinding {
     }
     if(pinWidth>=24){
       pinBox={px(pinLeft),px(8),px(titleEnd),px(34)};
-      canvas.panel(pinBox,px(9),pinned?skin.accent(0x9D471F):pressed==pinButton?skin.selected(0xFCE4BA):skin.soft(0xF6E9D6));
+      canvas.panel(pinBox,px(9),pinned?skin.accent(0x9D471F):pressed==pinButton||guidePin?skin.selected(0xFCE4BA):skin.soft(0xF6E9D6));
       const auto color=pinned?skin.onAccent():accent;
       const bool caption=pinWidth>=44,icon=!caption||pinWidth>=68;
-      if(icon)text(pinned?L"\xE840":L"\xE718",pinLeft+(caption?3:0),8,caption?pinLeft+23:titleEnd,26,14,color,400,true,L"Segoe MDL2 Assets");
-      if(caption)text(pinned?L"已固定":L"固定",pinLeft+(icon?22:0),8,titleEnd-(icon?3:0),26,12,color,600,true);
+      if(guidePin&&!voice.enabled&&pinWidth>=54){
+        text(L"固定连选",pinLeft,8,titleEnd,26,12,color,600,true);
+        pinGuide.drawn=true;
+      }else{
+        if(icon)text(pinned?L"\xE840":L"\xE718",pinLeft+(caption?3:0),8,caption?pinLeft+23:titleEnd,26,14,color,400,true,L"Segoe MDL2 Assets");
+        if(caption)text(pinned?L"已固定":L"固定",pinLeft+(icon?22:0),8,titleEnd-(icon?3:0),26,12,color,600,true);
+      }
     }
     closeBox={px(width-38),px(5),px(width-6),px(36)};
     text(L"×",width-38,4,width-6,32,22,muted,500,true,L"Segoe UI");
@@ -1487,7 +1541,10 @@ struct WritingDraft:ModelBinding {
       bubble(84,y,width-12,h);
       canvas.panel({px(95),px(y+6),px(154),px(y+28)},px(7),skin.soft(0xFCEBD1));
       text(to_wstring(picks.slot()+1)+L"  简介",95,y+6,154,22,13,accent,600,true);
-      if(voice.enabled&&!failed())text(voice.line,164,y+5,width-22,24,13,muted,400);
+      if(voice.enabled&&!failed()){
+        pinGuide.drawn=guidePin&&width>=346;
+        text(pinGuide.drawn?pinTip:voice.line,164,y+5,width-22,24,13,pinGuide.drawn?accent:muted,pinGuide.drawn?600:400);
+      }
       auto face=font(14,400);auto old=SelectObject(dc,face);
       SetTextColor(dc,ink);
       const auto& description=!row.intro.empty()?row.intro:!row.label.empty()?row.label:picks.scripts&&!nested()?wstring(L"仅填入 Console，不会自动执行。"):row.value;
@@ -1501,9 +1558,11 @@ struct WritingDraft:ModelBinding {
     }else if(!failed()&&!picks.described()&&voice.enabled&&base-top>=companionHeight-5+(picks.rows.empty()||picks.preview()?48:0)){
       base-=companionHeight;
       companion(15,base+6,46);
-      int right=min(width-12,98+14*int(wcslen(voice.line)));
+      pinGuide.drawn=guidePin&&width>=280;
+      auto words=pinGuide.drawn?pinTip:voice.line;
+      int right=min(width-12,98+14*int(wcslen(words)));
       bubble(72,base+12,right,34);
-      text(voice.line,84,base+12,right-9,34,14,ink,400);
+      text(words,84,base+12,right-9,34,14,pinGuide.drawn?accent:ink,pinGuide.drawn?600:400);
     }
     bool empty=body.empty()&&spelling.empty();
     if(picks.rows.empty()||(picks.preview()&&((!pages&&!picks.paged()&&!picks.effects)||base-top>=42))){
@@ -1620,6 +1679,7 @@ struct WritingDraft:ModelBinding {
     copyBox=back=action={};
     auto key=[&](Shortcut id){return shortcuts.label(id);};
     auto esc=key(Shortcut::Cancel),generate=key(Shortcut::Generate),enter=key(Shortcut::DraftEnter);
+    auto sticker=waiting?StickerCard::Intent::None:stickerIntent(body);
     wstring hint=key(Shortcut::Confirm)+L"选字   ";
     hint+=key(Shortcut::Complete)+L" 文字补全   ";
     hint+=key(Shortcut::Paste)+L" 粘贴";
@@ -1678,7 +1738,9 @@ struct WritingDraft:ModelBinding {
       action={px(width-122),px(y),px(width-12),px(y+33)};
       canvas.panel(action,px(9),skin.selected(0xFFE1A4),skin.highlight(0xFFD18C));
       auto binding=ready?enter:generate;
-      auto verb=nested()&&ready?L"填回上层":asking?L"回答":picks.managed()?L"填入":copyAddressAnswer()?L"复制":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
+      auto verb=sticker==StickerCard::Intent::Context?L"推荐表情":sticker==StickerCard::Intent::Find?L"搜表情":
+        sticker==StickerCard::Intent::Saved?L"看收藏":
+        nested()&&ready?L"填回上层":asking?L"回答":picks.managed()?L"填入":copyAddressAnswer()?L"复制":ready?L"上屏":chatOnly?L"发到聊天":previous.asking?L"继续":following()?L"追问":L"生成";
       text(floating?L"回原窗口":(typing||binding.size()>(nested()&&ready?3u:5u)?wstring():binding+L"  ")+verb,width-122,y,width-12,33,14,skin.ink(accent),600,true);
     }
     if((ready&&!floating)||waiting){
@@ -1703,6 +1765,12 @@ struct WritingDraft:ModelBinding {
     }
     if(failed()&&!waiting){
       text(!notice.empty()?notice:floating?L"回原窗口后可重试":ready?L"已保留原结果":L"可修改指令后重试",start,y,left,33,12,muted);
+    }else if(sticker!=StickerCard::Intent::None&&!floating){
+      if(sticker==StickerCard::Intent::Context&&notice.empty()&&stickerScreenEnabled()){
+        stickerScreenPrompt=body;
+        text(stickerNotice(sticker,true),start,y-1,left,18,12,accent,600);
+        text(hasVisionStage()?visionNotice():L"由当前模型选词",start,y+17,left,16,11,muted,500);
+      }else text(!notice.empty()?notice:stickerNotice(sticker,false),start,y,left,33,12,accent,600);
     }else if(waiting&&!effort.running&&!effort.progress.empty()){
       text(effort.progress,start,y,left,33,12,accent,600);
     }else if(hasVisionStage()&&((attach&&!previewMode())||(!pictures.empty()&&(!previewMode()||terminalReady()||waiting)))&&

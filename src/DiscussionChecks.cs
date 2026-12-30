@@ -92,7 +92,8 @@ namespace EeveeIme {
           answer=Discussion.Tag+"密码不可分享";
           var privateChat=new Discussion();
           await panel.RouteTest(privateChat,"如何保护密码");
-          Assert(privateChat.Open&&privateChat.Id==""&&book.Dialogues.Transfer(null,"354","cocoscreator.exe","")==null,"Chat: sensitive answers leave no resumable record");
+          Assert(privateChat.Open&&privateChat.Id?.Length==32&&book.Dialogues.Transfer(null,"354","cocoscreator.exe",privateChat.Id)?.Answer=="密码不可分享",
+            "Chat: ordinary advice about passwords keeps its context");
           before=count;
           Assert((await panel.RouteTest(new Discussion{Force=true},"你好",FieldKind.Protected)).StartsWith("!")&&count==before,"Chat: protected fields stay blocked");
           model.TestCodex=async (r,t,img,c,p)=>{await Task.Delay(9000,c);return "太晚了";};

@@ -8,7 +8,7 @@ $work=Join-Path $root 'tmp\tsf'
 $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=(Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1).FullName
 $zip=Join-Path $work 'Files.zip'
-$exe=Join-Path $root 'outputs\EEVEE-Setup-2.99.22.exe'
+$exe=Join-Path $root 'outputs\EEVEE-Setup-2.99.36.exe'
 $license=Join-Path $root 'LICENSE.md'
 $digest=(Get-FileHash -Algorithm SHA256 -LiteralPath $license).Hash
 [IO.File]::WriteAllText("$work\LicenseHash.cs","[assembly:System.Reflection.AssemblyMetadata(""LicenseSHA256"",""$digest"")]")

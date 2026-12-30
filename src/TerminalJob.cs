@@ -12,10 +12,11 @@ namespace EeveeIme {
   // Each confirmed launch owns a new, unnamed job. Windows puts the shell
   // into that job at creation, before it can start a child. No PID lookup,
   // attachment to the user's console or system-wide keyboard handling.
-  internal sealed class TerminalJob : IDisposable {
+  internal sealed partial class TerminalJob : IDisposable {
     readonly SafeFileHandle job,process;
     readonly object gate=new object();
     readonly TerminalJobOutput stdout,stderr;
+    FreeRenderer.Package freePackage;
     internal string OutputText=>stdout?.Text??"";
     internal string ErrorText=>stderr?.Text??"";
     internal bool OutputComplete=>stdout==null||stdout.Complete&&stderr.Complete;
@@ -48,9 +49,18 @@ namespace EeveeIme {
         }
       }
     }
+    partial void ReleaseSnapshot();
     public void Dispose(){
       lock(gate){
         job.Dispose(); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE covers only this launch.
+        if(freePackage!=null){
+          // Forced stops bypass finally in the renderer. Let Windows release
+          // its mapped image before the owner removes this launch's files.
+          WaitForSingleObject(process,1000);
+          freePackage.Dispose();
+          freePackage=null;
+        }
+        ReleaseSnapshot();
         process.Dispose();
         Panel?.Dispose();
       }
@@ -59,6 +69,7 @@ namespace EeveeIme {
     static string Executable(string shell){
       var system=Environment.SystemDirectory;
       switch(shell){
+        case SceneProgram.Host:return typeof(TerminalJob).Assembly.Location;
         case "CMD":return Path.Combine(system,"cmd.exe");
         case "Windows PowerShell":return Path.Combine(system,@"WindowsPowerShell\v1.0\powershell.exe");
         case "PowerShell 7":
@@ -91,14 +102,18 @@ namespace EeveeIme {
       }
       return text.Append('\\',slashes*2).Append('"').ToString();
     }
-    internal static TerminalJob Start(string shell,string command,string directory,bool capture=false){
+    internal static TerminalJob Start(string shell,string command,string directory,bool capture=false,double[] values=null){
+      if(shell==SceneProgram.Host){
+        var scene=SceneProgram.Parse(command);
+        return StartHost(shell," "+SceneProgram.Argument,directory,savedBody:command,capture:true,values:values,free:scene.JavaScript!=null);
+      }
       if(string.IsNullOrWhiteSpace(command)||command.IndexOf('\0')>=0||command.Length>TerminalCommand.Limit)
         throw new InvalidOperationException("任务命令为空、过长或含有无效字符");
       if(shell=="CMD"&&(command.Length>TerminalCommand.CmdLine||command.IndexOfAny(new[]{'\r','\n'})>=0))
         throw new InvalidOperationException("CMD 任务需要 8191 字符以内的单行命令");
       string args=shell=="CMD"?" /D /S /C \""+command+"\"":
         (capture?" -NoProfile -NonInteractive -Command ":" -NoProfile -Command ")+Quote(command);
-      return StartHost(shell,args,directory,shell=="CMD"?null:command,capture:capture);
+      return StartHost(shell,args,directory,shell=="CMD"?null:command,capture:capture,values:values);
     }
     // The caller has checked the managed destination and reviewed contents.
     // Keep -File semantics and the machine's PowerShell execution policy.
@@ -114,7 +129,7 @@ namespace EeveeIme {
       var args=(capture?" -NoProfile -NonInteractive -File ":" -NoProfile -File ")+Quote(fullPath);
       return StartHost("Windows PowerShell",args,directory,savedBody:verifiedBody,capture:capture);
     }
-    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null,bool capture=false){
+    static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null,bool capture=false,double[] values=null,bool free=false){
       if(string.IsNullOrWhiteSpace(directory)||!Directory.Exists(directory))
         throw new InvalidOperationException("任务工作目录不可用，请检查原文件夹");
       string exe=Executable(shell);
@@ -126,20 +141,28 @@ namespace EeveeIme {
       // any length. Keep multiline commands and -File semantics intact.
       pipe|=capture&&TerminalCommand.SingleLine(powerShellBody);
       var panel=ScriptPanel.Parse(powerShellBody??savedBody);
+      if(values!=null){
+        if(panel==null||values.Length!=panel.Items.Length)throw new InvalidOperationException("任务的调节参数与脚本不匹配");
+        for(int i=0;i<values.Length;i++)panel.Set(i,values[i]);
+      }
       var owner=CreateJobObjectW(IntPtr.Zero,null);
       TerminalJobOutput stdout=null,stderr=null;
+      FreeRenderer.Package package=null;
       try{
         if(owner.IsInvalid)throw new Win32Exception();
         var limits=new Limits{LimitFlags=KillOnClose};
         if(!SetInformationJobObject(owner,ExtendedLimit,ref limits,Marshal.SizeOf<Limits>()))throw new Win32Exception();
         var map=panel?.Open();
+        if(free)package=new FreeRenderer.Package(map);
         if(capture){
-          var encoding=pipe?Encoding.UTF8:Encoding.GetEncoding((int)GetOEMCP());
+          var encoding=pipe||shell==SceneProgram.Host?Encoding.UTF8:Encoding.GetEncoding((int)GetOEMCP());
           stdout=new TerminalJobOutput(encoding);
           stderr=new TerminalJobOutput(encoding);
         }
         ProcessInfo info;
-        if(pipe)info=LaunchPiped(owner,shell,exe,powerShellBody,directory,map,stdout,stderr);
+        if(shell==SceneProgram.Host)
+          info=LaunchInput(owner,shell,exe,line,Encoding.UTF8.GetBytes(savedBody),directory,map,stdout,stderr);
+        else if(pipe)info=LaunchPiped(owner,shell,exe,powerShellBody,directory,map,stdout,stderr);
         else if(capture){
           using(var input=CreateFileW("NUL",GenericRead,ShareReadWrite,IntPtr.Zero,OpenExisting,0,IntPtr.Zero)){
             if(input.IsInvalid)throw new Win32Exception();
@@ -147,14 +170,15 @@ namespace EeveeIme {
           }
         }else info=Launch(owner,shell,exe,line,directory,map);
         CloseHandle(info.Thread);
-        var result=new TerminalJob(owner,info,panel,stdout,stderr);
+        var result=new TerminalJob(owner,info,panel,stdout,stderr){freePackage=package};
+        package=null;
         owner=null;panel=null;
         return result;
       }catch(Win32Exception e){
         throw new InvalidOperationException("无法启动独立终端任务（Windows "+e.NativeErrorCode+"）",e);
       }finally{
         stdout?.CloseWriter();stderr?.CloseWriter();
-        owner?.Dispose();panel?.Dispose();
+        owner?.Dispose();panel?.Dispose();package?.Dispose();
       }
     }
     static ProcessInfo LaunchPiped(SafeFileHandle owner,string shell,string exe,string command,string directory,string map,
@@ -170,6 +194,10 @@ namespace EeveeIme {
       byte[] bytes;
       try{bytes=new UTF8Encoding(false,true).GetBytes(command+"\r\n");}
       catch(EncoderFallbackException){throw new InvalidOperationException("命令包含不完整的 Unicode 字符，未启动");}
+      return LaunchInput(owner,shell,cmd,line,bytes,directory,map,stdout,stderr);
+    }
+    static ProcessInfo LaunchInput(SafeFileHandle owner,string shell,string exe,StringBuilder line,byte[] bytes,
+        string directory,string map,TerminalJobOutput stdout,TerminalJobOutput stderr){
       using(var pipe=new AnonymousPipeServerStream(PipeDirection.Out,HandleInheritability.None,bytes.Length))
       using(var output=stdout==null?CreateFileW("NUL",GenericWrite,ShareReadWrite,IntPtr.Zero,OpenExisting,0,IntPtr.Zero):null){
         try{
@@ -178,8 +206,8 @@ namespace EeveeIme {
           uint mode=PipeNowait;
           if(output?.IsInvalid==true||!SetNamedPipeHandleState(pipe.SafePipeHandle,ref mode,IntPtr.Zero,IntPtr.Zero)||
              !WriteFile(pipe.SafePipeHandle,bytes,bytes.Length,out int written,IntPtr.Zero))throw new Win32Exception();
-          if(written!=bytes.Length)throw new InvalidOperationException("无法完整传递 PowerShell 命令，未启动");
-          return Launch(owner,shell,cmd,line,directory,map,pipe.ClientSafePipeHandle,stdout?.Writer??output,stderr?.Writer);
+          if(written!=bytes.Length)throw new InvalidOperationException("无法完整传递任务正文，未启动");
+          return Launch(owner,shell,exe,line,directory,map,pipe.ClientSafePipeHandle,stdout?.Writer??output,stderr?.Writer);
         }finally{
           pipe.DisposeLocalCopyOfClientHandle();
           Array.Clear(bytes,0,bytes.Length);

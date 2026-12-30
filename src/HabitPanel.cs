@@ -10,6 +10,7 @@ namespace EeveeIme {
     int habitView;
     List<HabitStore.Entry> shownHabits;
     void InitHabits(){
+      InitPredictionControls();
       var toggle=Get<CheckBox>("LearnHabits");
       toggle.Click+=(s,e)=>{
         bool saved=habits.SetEnabled(toggle.IsChecked==true);

@@ -49,6 +49,10 @@ namespace EeveeIme {
     static async Task CheckHub(){
       bool Shown(string id)=>panel.Get<FrameworkElement>(id).IsVisible;
       void Go(string button,string page){
+        if(!Shown(button)&&new[]{"NavAI","NavSkin","NavGeneral","NavInput"}.Contains(button)){
+          if(!Shown("HubSettings"))throw new Exception("Missing settings entry");
+          Click("HubSettings");panel.Window.UpdateLayout();
+        }
         if(!Shown(button)||!panel.Get<Button>(button).IsEnabled)throw new Exception("Unavailable route "+button);
         Click(button);panel.Window.UpdateLayout();
         Assert(Shown(page),"Center: "+button+" opens "+page);
@@ -59,6 +63,14 @@ namespace EeveeIme {
         panel.Window.UpdateLayout();
       }
       Assert(Shown("HomePage")&&!Shown("Compose")&&Shown("HubSidebar"),"Center: launch on Home with a visible navigation rail");
+      panel.CheckTrayMenu(Assert);
+      Assert(panel.Get<StackPanel>("HubNav").Children.OfType<Button>().Select(b=>b.Name).SequenceEqual(
+        new[]{"NavHome","NavChat","NavTerminal","NavTasks","NavWebsites"})&&Shown("HubSettings")&&!Shown("SettingsGroup"),
+        "Center: five main destinations and one collapsed settings group");
+      Go("Help","HelpPage");
+      Assert(Shown("HelpLearn")&&Shown("HelpSamples")&&Shown("HelpKeys"),"Center: help unifies lessons, samples and shortcuts");
+      Go("HelpKeys","ShortcutPage");Go("ShortcutBack","HelpPage");
+      Go("HelpBack","HomePage");
       var old=panel.taskBook;
       var testProfile=ModelProfile.Preset(4);
       testProfile.Auto=false;
@@ -201,7 +213,8 @@ namespace EeveeIme {
           await book.Update(true);
           Go("NavAI","SettingsPage");Snap("hub-ai");
           Assert(Shown("Provider")&&!Shown("SiteMemoryCard")&&!Shown("ImeHints"),"Center: AI settings have their own scope");
-          Go("NavMemory","MemoryPage");Snap("hub-memory");
+          Go("NavTasks","TasksPage");Go("NavMemory","MemoryPage");Snap("hub-memory");
+          Go("MemoryWorkspace","TasksPage");Go("NavMemory","MemoryPage");
           Go("WorkingSettings","WorkingPage");Go("WorkingBack","MemoryPage");
           Go("NavHome","HomePage");await Task.Delay(60);Snap("hub-home");
           var hub=panel.TestHub;
@@ -216,6 +229,9 @@ namespace EeveeIme {
             Assert(panel.TestHotkey("Terminal"),"Center: dedicated hotkey is recognized");
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var list=(Grid)panel.Get<ContentControl>("DeskContent").Content;
+            Go("Help","HelpPage");Go("HelpSamples","TerminalPage");
+            Assert(((FrameworkElement)list.FindName("SampleList")).IsVisible,"Center: task samples accessible from the help button");
+            Press(list,"SamplesBack");
             Assert(NoPopups()&&Shown("TerminalPage")&&!hub.HasTasks&&
               ((TextBlock)list.FindName("CenterShortcut")).Text==Shortcuts.Label("Terminal"),
               "Center: hotkey reuses the control center without launching a command");
@@ -239,6 +255,8 @@ namespace EeveeIme {
               b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));panel.Window.UpdateLayout();
             }
             Snap("hub-terminal");
+            Assert(!((Button)list.FindName("ExportCurrent")).IsVisible,
+              "Center: native effects do not advertise script export");
             Press(list,"DiscussCurrent");
             var talk=(Grid)panel.Get<ContentControl>("DeskConversation").Content;
             Assert(Shown("DeskConversation")&&!Shown("TerminalList")&&NoPopups()&&Window.GetWindow(talk)==panel.Window,

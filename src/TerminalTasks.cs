@@ -12,6 +12,19 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace EeveeIme {
+  // An in-memory destination for an editor without a terminal to fill. It
+  // cannot issue launch tickets, execute a script or open a secondary window.
+  internal sealed class TerminalDraft {
+    internal TerminalOption[] Items=Array.Empty<TerminalOption>();
+    internal string Question;
+    internal string Show(params TerminalOption[] options){
+      if(options.Length==0||options.Any(o=>o.Host!=DesktopCommands.Host))
+        throw new InvalidOperationException("没有符合当前 PowerShell 环境的方案。");
+      Items=options.OrderByDescending(o=>o.Ready).ToArray();
+      return TerminalOption.Previewed;
+    }
+  }
+
   // A separate channel for the confirmation text. Preview, copy and model
   // context use only the validated originals, never a redeemable ticket.
   internal sealed class TerminalSubmission {
@@ -23,6 +36,7 @@ namespace EeveeIme {
     // A desktop client that can hand off to the local script chooser.
     // Background and older callers keep their original single-result contract.
     internal bool Interactive;
+    internal TerminalDraft Draft;
     // Capability belongs to this request. Only a checked visual batch may
     // opt in to single-click insertion; ordinary programs still need confirmation.
     internal bool EffectChoices,EffectPacket;
@@ -122,7 +136,7 @@ namespace EeveeIme {
       RefreshTerminal();
     }
     void ShowEffectError(string message){
-      desktopNotice=false;
+      desktopNotice=null;
       if(tray!=null)tray.ShowBalloonTip(3500,"EEVEE · 终端任务中心",message,System.Windows.Forms.ToolTipIcon.Warning);
     }
     internal static string TaskLauncher(string terminal,string text){

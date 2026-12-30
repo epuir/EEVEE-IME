@@ -10,19 +10,45 @@ namespace EeveeIme {
     TerminalCenterView deskView;
     EmbeddedDiscussions terminalTalk;
     string terminalOrigin="HomePage";
-    void OpenTerminalPage()=>GoHub("TerminalPage");
+    void OpenCommandHub(){
+      // Resume a draft or discussion. A first visit with nothing running
+      // goes straight to the editor. Ctrl+Alt+T still opens the task list.
+      if(terminalTalk?.Active==true||deskView!=null&&!deskView.Composing||deskView==null&&effects.RunningCount>0)
+        GoHub("TerminalPage");
+      else OpenDesktopCommand();
+    }
+    void ToggleCommandFocus(){
+      if(currentPage!="TerminalPage"||closing)return;
+      CommandFocus=!CommandFocus;
+      Show("HubSidebar",!CommandFocus);
+      TerminalTitle();
+      desktopCommand?.RefreshLayoutMode();
+#if !CHECK
+      if(system)try{
+        using(var options=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ImeOptions))
+          options.SetValue("CommandFocus",CommandFocus?1:0);
+      }catch(Exception e)when(e is UnauthorizedAccessException||e is System.IO.IOException||e is System.Security.SecurityException){
+        B("CommandFocusToggle").ToolTip="无法保存布局，本次切换仍然有效。";
+      }
+#endif
+    }
+    void OpenTerminalPage(){
+      GoHub("TerminalPage");
+      if(deskView?.Composing==true&&!terminalTalk.Active)deskView.ShowCurrent(desktopCommand?.RunningTask);
+    }
     // External entry points always reveal the list. Leave keeps unfinished
     // discussions accessible via Resume, including pending model requests.
     internal void RevealTerminal(){
       if(closing||transferring)return;
       terminalTalk?.Leave();
       OpenCenter("TerminalPage");
+      if(deskView.Composing)deskView.ShowCurrent(desktopCommand?.RunningTask);
     }
     void InitTerminalPage(){
+      MacScriptConversion.Attach(Window,service,()=>closing?null:profile);
       var page=Get<Grid>("TerminalPage");
       page.IsVisibleChanged+=(s,e)=>WatchTerminalPage();
       Window.StateChanged+=(s,e)=>WatchTerminalPage();
-      On("DeskRetry",WatchTerminalPage);
     }
     void CreateTerminalPage(){
       if(terminalDesk!=null)return;
@@ -61,16 +87,16 @@ namespace EeveeIme {
       Window.RegisterName(resume.Name,resume);
       Get<StackPanel>("DeskActions").Children.Insert(0,resume);
       deskView=new TerminalCenterView(terminalDesk,Window);
+      deskView.ConnectCommands(OpenDesktopCommand,WatchTerminalPage);
+      deskView.SetCommandShortcut(GlobalHint("DesktopCommand"));
+      deskView.CommandTask=()=>desktopCommand?.RunningTask;
+      deskView.HasOutput=id=>OutputCard(id)!=null;
+      deskView.OpenOutput=OpenDesktopOutput;
       deskView.ReturnRequested+=()=>GoHub(terminalOrigin);
       terminalDesk.Notice=message=>deskView.Notice(message);
       terminalDesk.ParametersChanged=deskView.RefreshValues;
       Get<ContentControl>("DeskContent").Content=deskView.EmbeddedView;
-      terminalDesk.Availability=message=>{
-        Show("DeskWaiting",message!=null);Show("DeskContent",message==null);
-        Label("DeskWaitTitle").Text=message==""?"正在连接任务中心":"等待任务后台连接";
-        Label("DeskWaitMessage").Text=message??"";
-        Show("DeskRetry",!string.IsNullOrEmpty(message));
-      };
+      terminalDesk.Availability=deskView.Availability;
       terminalDesk.Availability(terminalDesk.Ready?null:"");
     }
     void DisplayDiscussion(Grid view){
@@ -82,7 +108,26 @@ namespace EeveeIme {
     }
     void TerminalTitle(){
       bool talk=terminalTalk.Active;
-      Label("HubTitle").Text=talk?"任务讨论":"终端任务中心";
+      Label("HubTitle").Text=talk?"任务讨论":"指令中心";
+      Label("FocusCaption").Text=CommandFocus?"显示侧栏":"专注";
+      Label("FocusGlyph").Text=CommandFocus?"\uE700":"\uE8A7";
+      string name=CommandFocus?"退出专注模式，显示侧栏":"专注模式，隐藏侧栏";
+      B("CommandFocusToggle").ToolTip=name;
+      AutomationProperties.SetName(B("CommandFocusToggle"),name);
+      AutomationProperties.SetItemStatus(B("CommandFocusToggle"),CommandFocus?"已开启":"已关闭");
+      CommandHeader(!talk);
+    }
+    void CommandHeader(bool shared){
+      // Leave the left part of the title row to the existing task tabs.
+      // The remaining strip can still drag the window in either layout.
+      var page=Get<Grid>("TerminalPage");
+      Grid.SetRow(page,shared?0:1);Grid.SetRowSpan(page,shared?2:1);
+      page.Margin=new Thickness(24,shared?16:0,24,18);
+      Get<Grid>("TitleArea").Margin=new Thickness(shared?294:24,0,16,0);
+      Show("HubTitle",!shared);Show("ComposeCaption",!shared);
+      Label("ComposeGlyph").Margin=new Thickness(0,0,shared?0:7,0);
+      B("QuickCompose").Padding=new Thickness(shared?8:12,6,shared?8:12,6);
+      AutomationProperties.SetName(B("QuickCompose"),"输入面板");
     }
     void WatchTerminalPage(){
       if(closing||terminalDesk==null)return;
@@ -93,7 +138,7 @@ namespace EeveeIme {
       if(active){
         if(from!=to&&from!="HelpPage")terminalOrigin=from=="SettingsPage"||from=="Compose"?from:"HomePage";
         CreateTerminalPage();TerminalTitle();
-      }
+      }else if(from=="TerminalPage")CommandHeader(false);
       var nav=B("NavTerminal");
       if(active)nav.SetResourceReference(Control.BackgroundProperty,"Selected");
       else nav.Background=Brushes.Transparent;

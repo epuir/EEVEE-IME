@@ -28,6 +28,8 @@ namespace EeveeIme {
       readonly bool? terminalMode;
       readonly string terminalSnapshot;
       readonly TerminalSubmission submission;
+      TerminalDraft draft=>submission?.Draft;
+      bool previewOnly=>draft!=null;
       readonly NestedCommand nested;
       readonly AttachedPicture[] pictures;
       WindowShot shot;
@@ -79,15 +81,20 @@ namespace EeveeIme {
         try{
           ct.ThrowIfCancellationRequested();
           if(hostApp.profile!=writer||book.ModelEpoch!=workspaceEpoch)return "!\t模型已切换，请重新发送指令";
-          var error=BindConversation();
-          if(error!=null)return error;
-          error=await hostApp.PreparePrompt(request,ct).ConfigureAwait(false);
-          if(error!=null)return error;
-          prompt=request.prompt;material=request.Material;originalPrompt=material?.Original??prompt;
-          var early=await RouteRequest().ConfigureAwait(false)
-            ??await PrepareTarget().ConfigureAwait(false)
-            ??await ReadContext().ConfigureAwait(false)
-            ??await BindProjects().ConfigureAwait(false);
+          // The isolated desktop editor has no foreground document, screenshot,
+          // terminal transcript, chat, history or task context to bind.
+          if(previewOnly){
+            originalPrompt=content=prompt;
+            instruction=TerminalCommand.DesktopContext;
+          }else{
+            var error=BindConversation()??await hostApp.PreparePrompt(request,ct).ConfigureAwait(false);
+            if(error!=null)return error;
+            prompt=request.prompt;material=request.Material;originalPrompt=material?.Original??prompt;
+            var routed=await RouteRequest().ConfigureAwait(false);
+            if(routed!=null)return routed;
+          }
+          var early=await PrepareTarget().ConfigureAwait(false);
+          if(early==null&&!previewOnly)early=await ReadContext().ConfigureAwait(false)??await BindProjects().ConfigureAwait(false);
           if(early!=null)return early;
           if(nested!=null)return await GenerateNested().ConfigureAwait(false);
           var question=await ReadHistoryAndIntent().ConfigureAwait(false)??await AssemblePrompt().ConfigureAwait(false);

@@ -235,7 +235,12 @@ namespace EeveeIme {
     // Reproduce two rejected integration reviews, then a single PowerShell
     // solution containing a high-precision constant. No shell is started.
     static async Task CheckNumericFallback(){
-      const string command="$phase=3.141592653589793; Write-Output $phase";
+      const string phase="$phase=3.141592653589793; Write-Output $phase";
+      const string overlay="Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$f=New-Object Windows.Forms.Form;"+
+        "$f.FormBorderStyle='None';$f.TopMost=$true;$f.BackColor=[Drawing.Color]::Magenta;$f.TransparencyKey=$f.BackColor;"+
+        "$l=New-Object Windows.Forms.Label;$l.Text='波纹';$l.ForeColor=[Drawing.Color]::Cyan;$l.BackColor=$f.BackColor;"+
+        "$f.Controls.Add($l);$f.Add_MouseMove({$l.Location=$_.Location});[void]$f.ShowDialog()";
+      string command=phase;
       string plan=TerminalTeamPlan.Tag+"\n"+new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new{
         kind="ps",goal="水下交互效果",contract="通过共享表传递参数",
         parts=new[]{new{id="Render",job="绘制",api="调用 Wave 和 Pointer"},
@@ -256,12 +261,20 @@ namespace EeveeIme {
         }
         return Task.FromResult(modules[i]);
       };
-      var delivery=new TerminalSubmission{LargePreview=true,TeamProgress=s=>{}};
-      int count=panel.TestHub.Recent().Length;
-      var response=await panel.ScriptProbe("powershell.exe","创建水下桌面特效，移动鼠标时产生波纹。",plan,delivery);
-      Assert(reviews==2&&solos==1&&delivery.Launchers?.Length==1&&response.EndsWith(command,StringComparison.Ordinal)&&
-        panel.TestHub.Recent().Length==count+1&&!panel.TestHub.Recent()[0].Executed&&!panel.TestHub.HasTasks,
-        "Team: high-precision fallback after two three-module reviews reaches a complete preview without execution");
+      async Task Probe(string prompt,string body,bool accepted,string label){
+        reviews=solos=0;command=body;
+        var delivery=new TerminalSubmission{LargePreview=true,TeamProgress=s=>{}};
+        int count=panel.TestHub.Recent().Length;
+        var response=await panel.ScriptProbe("powershell.exe",prompt,plan,delivery);
+        bool preview=accepted?delivery.Launchers?.Length==1&&response.EndsWith(command,StringComparison.Ordinal)&&
+          !panel.TestHub.Recent()[0].Executed:delivery.Launchers==null&&response.StartsWith("!\t",StringComparison.Ordinal);
+        Assert(reviews==2&&solos==1&&preview&&panel.TestHub.Recent().Length==count+(accepted?1:0)&&!panel.TestHub.HasTasks,
+          "Team: "+label+" after two integration reviews and a single fallback");
+      }
+      const string effect="创建水下桌面特效，移动鼠标时产生波纹。";
+      await Probe("在终端中输出高精度相位值",phase,true,"preserve high precision console output");
+      await Probe(effect,phase,false,"reject console-only output for a desktop effect");
+      await Probe(effect,phase+";"+overlay,true,"accept high precision code with a transparent surface");
     }
     static int TeamProbe(Application app,bool live){
       if(live&&Environment.GetEnvironmentVariable("EEVEE_REAL")!="1")return 4;

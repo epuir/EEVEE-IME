@@ -139,7 +139,7 @@ namespace EeveeIme {
     }
     // Only follow explicit answer pointers from the current authorized
     // history. Never search by subject, app name or file name for originals.
-    internal List<KeyValuePair<string,string>> Originals(TaskHint task,string owner,string parent,CancellationToken ct){
+    internal List<KeyValuePair<string,string>> Originals(TaskHint task,string owner,string parent,CancellationToken ct,Discussion conversation=null){
       var result=new List<KeyValuePair<string,string>>();
       ct.ThrowIfCancellationRequested();
       if(string.IsNullOrEmpty(parent)||task==null&&string.IsNullOrEmpty(owner))return result;
@@ -160,6 +160,7 @@ namespace EeveeIme {
           foreach(bool answer in new[]{false,true}){
             string text=answer?row.Answer:row.Question;
             if(!NeedsOriginal(text)||text.Length>available)continue;
+            if(conversation!=null)text=conversation.SafeText(text);
             result.Add(new KeyValuePair<string,string>(DocumentName(row,answer),text));
             available-=text.Length;
           }

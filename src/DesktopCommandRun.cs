@@ -9,25 +9,26 @@ using System.Windows.Media;
 
 namespace EeveeIme {
   internal partial class PanelApp {
-    sealed partial class DesktopCommandWindow {
+    sealed partial class DesktopCommandView {
       void RequestStop(){
         if(!running||stopRequested)return;
         stopRequested=true;
         stop.IsEnabled=false;
+        owner.desktopTabs.Refresh();
         Status("正在停止本次任务…");
       }
       async void Launch(){
         var version=Current;
         if(Busy||quitting||!DesktopCommands.CanRun(version?.Option,owner.CommandLimit))return;
-        showOutput=false;Render();
+        showOutput=showScript=false;Render();
         bool confirmed;
 #if CHECK
         if(TestConfirm!=null)confirmed=TestConfirm(version.Option);
         else
 #endif
-        confirmed=TerminalPreviewWindow.Confirm(this,version.Option,version.Title);
+        confirmed=TerminalPreviewWindow.Confirm(owner.Window,version.Option,version.Title+"  ·  "+version.Model);
         if(!confirmed||quitting||Busy||Current!=version||!DesktopCommands.CanRun(version.Option,owner.CommandLimit))return;
-        running=true;stopRequested=false;
+        running=true;stopRequested=false;requestError=null;
         version.Result=null;
         Render();Status("正在启动独立后台任务…");
         var elapsed=Stopwatch.StartNew();
@@ -48,7 +49,7 @@ namespace EeveeIme {
             else if(seconds>=120){
               Status("已运行 "+seconds+" 秒。若任务没有响应，可点「停止任务」。",true);
               if(!warned){Notify("任务仍在运行，可返回查看或停止");warned=true;}
-            }else Status("后台运行中 · "+seconds+" 秒 · 关闭窗口后仍可从托盘返回");
+            }else Status("后台运行中 · "+seconds+" 秒 · 可在「当前」中查看或停止任务");
             await Task.Delay(400,token);
             bool stopNow=stopRequested&&!stopSent;
             stopSent|=stopNow;
@@ -60,11 +61,18 @@ namespace EeveeIme {
         }catch(OperationCanceledException)when(quitting){return;}
         catch(Exception){
           version.Result=DesktopRunStatus.Failed("没有取得运行状态。请先在任务中心核对，避免重复运行。");
-        }finally{running=false;stopRequested=false;}
+        }finally{
+          running=false;stopRequested=false;
+          if(!quitting)owner.deskView.CommandFinished();
+        }
         if(quitting)return;
-        showOutput=true;
-        Render();
+        showOutput=true;showScript=false;
         var result=version.Result;
+        if(closeAfterStop){
+          closeAfterStop=false;
+          if(result.Stopped||result.ExitCode.HasValue){owner.RemoveDesktopCard(this);return;}
+        }
+        Render();
         bool problem=DesktopCommands.Issue(result);
         Notify(problem?"运行异常":result.Stopped?"任务已停止":"任务已完成",problem);
       }
@@ -75,16 +83,16 @@ namespace EeveeIme {
         string diagnostic=DesktopCommands.Diagnostic(v.Option,v.Result);
 #if CHECK
         if(TestReview!=null){
-          var sample=DesktopCommands.RepairRequest(prompt,v.Option,diagnostic,limit);
+          var sample=DesktopCommands.RepairRequest(prompt,v.Option,diagnostic,limit,!LegacySource);
           return TestReview(sample)?sample:null;
         }
 #endif
         var area=SystemParameters.WorkArea;
         var dialog=new System.Windows.Window{
-          Owner=this,Title="EEVEE · 核对 AI 修复内容",WindowStartupLocation=WindowStartupLocation.CenterOwner,
+          Owner=owner.Window,Title="EEVEE · 核对 AI 修复内容",WindowStartupLocation=WindowStartupLocation.CenterOwner,
           Width=Math.Min(635,area.Width-16),Height=Math.Min(590,area.Height-20),ShowInTaskbar=false,
           MinWidth=Math.Min(430,area.Width-16),MinHeight=Math.Min(390,area.Height-20),
-          Background=SkinUI.Paper,Foreground=SkinUI.Ink,FontFamily=FontFamily,FontSize=14
+          Background=SkinUI.Paper,Foreground=SkinUI.Ink,FontFamily=owner.Window.FontFamily,FontSize=14
         };
         new InternalIme(dialog);
         var root=new DockPanel{Margin=new Thickness(18,16,12,14)};
@@ -120,7 +128,7 @@ namespace EeveeIme {
               preview.Text="先补充效果反馈，再核对要发送的内容。";return;
             }
             string note=effect?DesktopCommands.Summary(v.Result)+"\n用户反馈\n"+notes.Text:notes.Text;
-            preview.Text=DesktopCommands.RepairRequest(prompt,v.Option,note,limit);
+            preview.Text=DesktopCommands.RepairRequest(prompt,v.Option,note,limit,!LegacySource);
             submit.IsEnabled=true;
           }catch(InvalidOperationException e){preview.Text=e.Message;}
         }
@@ -138,21 +146,23 @@ namespace EeveeIme {
           int limit=owner.CommandLimit;
           if(choices.Items.Count>=16)throw new InvalidOperationException("已保留 16 份方案和修复版。请先收藏需要的版本，再新建指令。");
           if(!writer.Configured)throw new InvalidOperationException("请先在「AI 能力」中设置可用模型。");
+          var sceneRequest=v.Option.Host==SceneProgram.Host?SceneRequest(writer):null;
           var approved=ReviewRepair(v,writer,limit,effect);
           if(approved==null||quitting||Current!=v||Busy)return;
           if(writer!=owner.profile||limit!=owner.CommandLimit)throw new InvalidOperationException(ModelFailure.Changed);
-          operation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-          Render();
-          Status("正在用 "+DesktopCommands.Source(writer)+" 修复并检查脚本。原版本会保留。");
-          var review=EffectReview.For(prompt,TerminalVisual.From(prompt)!=null);
-          var item=await owner.RepairOption(v.Option,writer,limit,
-            ReasoningPolicy.ForRole(writer,prompt),operation.Token,review,approved);
-          operation.Token.ThrowIfCancellationRequested();
-          if(writer!=owner.profile||limit!=owner.CommandLimit)throw new InvalidOperationException(ModelFailure.Changed);
+          TerminalOption item;
+          if(sceneRequest!=null){
+            var items=await Schedule(writer,limit,true,ct=>SceneGeneration.Repair(sceneRequest,approved,limit,ct,!LegacySource));
+            item=items[0];
+          }else{
+            var review=EffectReview.For(prompt,TerminalVisual.From(prompt)!=null);
+            item=await Schedule(writer,limit,true,ct=>owner.RepairOption(v.Option,writer,limit,
+              ReasoningPolicy.ForRole(writer,prompt),ct,review,approved,independent:true));
+          }
           Add(item,writer,repaired:true);
           choices.SelectedIndex=choices.Items.Count-1;
           EndRequest();
-          if(item.Ready)Status("修复已通过静态检查，尚未运行。请核对新脚本，再点「运行…」。");
+          if(item.Ready)Status("修复版已通过静态检查，尚未运行。");
           Notify(item.Ready?"修复版待确认":"修复未通过检查",!item.Ready);
         }catch(Exception ex){FailedRequest(ex);}
       }

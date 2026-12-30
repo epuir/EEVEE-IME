@@ -46,7 +46,7 @@ EEVEE_KEY(Pick7, 0x16, 0x37, 0x37) // 候选与编辑|选择第7项
 
 EEVEE_KEY(Panel, 0x1FFF, 0x34A, 0x34A) // 全局快捷键|显示或隐藏面板
 EEVEE_KEY(Tasks, 0x1FFF, 0x34D, 0x34D) // 全局快捷键|打开工作空间（对话任务）
-EEVEE_KEY(Terminal, 0x1FFF, 0x354, 0x354) // 全局快捷键|打开终端任务中心
+EEVEE_KEY(Terminal, 0x1FFF, 0x354, 0x354) // 全局快捷键|打开指令中心的当前任务
 EEVEE_KEY(DesktopCommand, 0x1FFF, 0x34B, 0x34B) // 全局快捷键|打开桌面 AI 指令
 
 EEVEE_KEY(PanelCancel, 0x740, 0x1B, 0x1B) // 独立面板|返回或收起面板

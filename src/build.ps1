@@ -55,6 +55,10 @@ foreach($ref in @('System.dll','System.Core.dll','System.Security.dll','System.N
 foreach($ref in (Get-ChildItem -LiteralPath "$dir\runtime" -Filter '*.dll' | Where-Object {$_.Name -match '^(Microsoft|System|Esprima\.)'})) {
  $opts+="/r:$($ref.FullName)"
 }
+$sharedDir=Join-Path (Split-Path $PSScriptRoot -Parent) 'tmp\pinyin'
+& python -B "$PSScriptRoot\..\portable\pinyin\prepare.py" --shared-only $sharedDir
+if($LASTEXITCODE -ne 0){throw 'Shared pinyin dictionary generation failed'}
+$opts+="/resource:$sharedDir\SharedChat.tsv,SharedChat.tsv"
 $opts+="/resource:$PSScriptRoot\phrases.tsv,phrases.tsv"
 $opts+="/resource:$PSScriptRoot\everyday.txt,everyday.txt"
 $opts+="/resource:$PSScriptRoot\grammar.txt,grammar.txt"
@@ -85,6 +89,18 @@ if($Bench){
  $opts+="/win32icon:$(Split-Path $PSScriptRoot -Parent)\tmp\theme\Face.ico"
  $opts+="/resource:$PSScriptRoot\Main.xaml,Main.xaml"
  $opts+="/resource:$PSScriptRoot\Discussion.xaml,Discussion.xaml"
+ # Compile only these fixed sources when exporting. The selected script is a
+ # separate, readable resource, never a C# expression or a compiler argument.
+ foreach($part in 'TerminalLine','TerminalJob','TerminalJobOutput','ScriptPanel','SceneProgram','SceneRenderer','FreeRenderer','EeveeArt','Evolutions','SkinCatalog','Standalone\PortableTask','Standalone\Player'){
+  $name=Split-Path $part -Leaf
+  $opts+="/resource:$PSScriptRoot\$part.cs,Export.$name.cs"
+ }
+ $opts+="/resource:$PSScriptRoot\Standalone\Player.xaml,Player.xaml"
+ $opts+="/resource:$PSScriptRoot\Standalone\Free\Free.x64.bin,Export.Free.dll"
+ $opts+="/resource:$PSScriptRoot\Standalone\Free\QuickJS-LICENSE.txt,QuickJS-LICENSE.txt"
+ # Fixed universal Mac player. Only maintainers editing it need Standalone/Mac/build.py.
+ $opts+="/resource:$PSScriptRoot\Standalone\Mac\EyeComfort.universal,Export.Mac.EyeComfort"
+ $opts+="/resource:$PSScriptRoot\Standalone\Mac\Scene.universal,Export.Mac.Scene"
   $opts+="/resource:$PSScriptRoot\TerminalCenter.xaml,TerminalCenter.xaml"
   $opts+="/resource:$PSScriptRoot\TerminalDiscussion.xaml,TerminalDiscussion.xaml"
  foreach($sample in 'Rain','Light','Dust','Pixel','Dance','Snow'){
@@ -94,7 +110,7 @@ if($Bench){
 }
 $opts+="/out:$exe"
 # Keep the compiler command below the Windows limit on nested build agents.
-$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -notin $exclude -and $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs','MixedPinyin.cs','PinyinSuggestions.cs')) } | ForEach-Object { $_.Name })
+$opts+=(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Where-Object { $_.Name -notin $exclude -and $_.Name -ne 'Bench.cs' -and (!$Bench -or $_.Name -in @('Language.cs','Lexicon.cs','Grammar.cs','ReverseLexicon.cs','MixedPinyin.cs','PinyinSuggestions.cs','SharedChat.cs')) } | ForEach-Object { $_.Name })
 Push-Location -LiteralPath $PSScriptRoot
 try {
  & $csc @opts

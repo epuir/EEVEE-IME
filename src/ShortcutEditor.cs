@@ -65,6 +65,7 @@ namespace EeveeIme{
         if(filter.SelectedIndex>0&&a.Group!=(string)filter.SelectedItem)continue;
         string description=a.Group+" "+a.Title+" "+Shortcuts.Display(shortcutDraft[a.Id])+" "+Shortcuts.Display(a.Default);
         description+=" "+Shortcuts.Display(shortcutDraft[a.Id]).Replace("空格","Space").Replace("回车","Enter").Replace("退格","Backspace");
+        if(a.Id=="Terminal")description+=" 终端任务中心";
         if(description.IndexOf(query,StringComparison.OrdinalIgnoreCase)<0)continue;
         if(last!=a.Group){
           last=a.Group;

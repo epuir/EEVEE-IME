@@ -47,30 +47,47 @@ namespace EeveeIme {
       if(!primary)b.Background=SkinUI.Soft;
       return b;
     }
-    internal static bool Confirm(Window owner,TerminalOption item,string title){
+    internal static bool Confirm(Window owner,TerminalOption item,string title)=>
+      Confirmation(owner,item,title).ShowDialog()==true;
+    internal static Window Confirmation(Window owner,TerminalOption item,string title){
+      var area=SystemParameters.WorkArea;
       var prompt=new Window{
         Owner=owner,Title="EEVEE · 确认运行",WindowStartupLocation=WindowStartupLocation.CenterOwner,
-        Width=Math.Min(460,SystemParameters.WorkArea.Width-20),SizeToContent=SizeToContent.Height,
-        ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,UseLayoutRounding=true,Background=SkinUI.Paper,
+        Width=Math.Min(655,area.Width-20),Height=Math.Min(540,area.Height-20),
+        MinWidth=Math.Min(420,area.Width-20),MinHeight=Math.Min(410,area.Height-20),
+        ResizeMode=ResizeMode.CanResize,ShowInTaskbar=false,UseLayoutRounding=true,Background=SkinUI.Paper,
         Foreground=SkinUI.Ink,FontFamily=owner.FontFamily,FontSize=14
       };
-      var panel=new StackPanel{Margin=new Thickness(20,16,20,16)};
+      var panel=new DockPanel{Margin=new Thickness(20,16,20,16)};
       DesktopWindowFrame.Mount(prompt,panel,"确认运行");
-      var heading=Label("运行所选版本的完整脚本？",18,SkinUI.Ink);
-      heading.FontWeight=FontWeights.SemiBold;panel.Children.Add(heading);
-      var summary=Label(title+"\n"+item.Host+"  ·  "+item.Text.Length.ToString("N0")+" 个字符",14,SkinUI.Accent);
-      summary.Margin=new Thickness(0,10,0,8);summary.TextWrapping=TextWrapping.Wrap;panel.Children.Add(summary);
-      var details=Label("工作目录为用户主目录 "+EffectRecord.DefaultDirectory+
-        "。脚本可能修改文件或系统设置。请确认已检查全部内容。",13,SkinUI.Muted);
-      details.TextWrapping=TextWrapping.Wrap;panel.Children.Add(details);
       var actions=new WrapPanel{Margin=new Thickness(0,15,0,0),HorizontalAlignment=HorizontalAlignment.Right};
-      panel.Children.Add(actions);
+      DockPanel.SetDock(actions,Dock.Bottom);panel.Children.Add(actions);
       var cancel=ButtonFor("取消");var accept=ButtonFor("确认运行",true);
       cancel.IsCancel=true;actions.Children.Add(cancel);actions.Children.Add(accept);
+      var heading=Label(title,16,SkinUI.Ink);
+      heading.FontWeight=FontWeights.SemiBold;heading.ToolTip=title;
+      DockPanel.SetDock(heading,Dock.Top);panel.Children.Add(heading);
+      var summary=Label(item.Host+"  ·  "+item.Text.Length.ToString("N0")+" 个字符",13,SkinUI.Accent);
+      summary.Margin=new Thickness(0,5,0,12);
+      DockPanel.SetDock(summary,Dock.Top);panel.Children.Add(summary);
+      var details=Label(item.Host==SceneProgram.Host?
+        "将用跨平台引擎在屏幕上绘制，鼠标可穿透。可在「当前」调节效果或停止任务。":
+        "请核对完整脚本。它将以当前用户权限运行，可能修改文件或系统设置。\n工作目录  "+EffectRecord.DefaultDirectory,13,SkinUI.Muted);
+      details.Margin=new Thickness(0,10,0,0);details.TextWrapping=TextWrapping.Wrap;
+      DockPanel.SetDock(details,Dock.Bottom);panel.Children.Add(details);
+      // This view never supplies the command. The caller retains the selected
+      // immutable version and rechecks it after the modal confirmation.
+      var script=new TextBox{Name="ConfirmScript",Style=owner.TryFindResource("field") as Style,Text=item.Text,IsReadOnly=true,
+        FontSize=14,FontFamily=new FontFamily("Consolas, Microsoft YaHei UI"),TextWrapping=TextWrapping.Wrap,
+        VerticalContentAlignment=VerticalAlignment.Top,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+        Foreground=SkinUI.Ink,Background=SkinUI.Card,BorderBrush=SkinUI.Border,Padding=new Thickness(10,8,10,8)};
+      InputMethod.SetIsInputMethodEnabled(script,false);
+      AutomationProperties.SetName(script,"即将运行的完整脚本");
+      panel.Children.Add(script);
       prompt.Loaded+=(s,e)=>cancel.Focus();
       prompt.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Return)e.Handled=true;};
       accept.Click+=(s,e)=>prompt.DialogResult=true;
-      return prompt.ShowDialog()==true;
+      return prompt;
     }
 
     internal static Window Create(IReadOnlyList<TerminalOption> choices,

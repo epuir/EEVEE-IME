@@ -171,6 +171,7 @@ namespace EeveeIme {
           var preview=SheetPreview.Create(grid,destination?.Sheet??"",row,column,
             destination?.Occupied??-1,destination?.Apply,placement.Dispose,picker,reason,
             labels:variants.Labels.ToArray(),select:placement.Switch,applyArt:destination?.ApplyArt);
+          learning?.HintPreview(preview,"office","核对表名和选区，点击单元格查看公式。确认写入后请保存工作簿。");
 #if CHECK
           if(TestSheetPreview!=null)TestSheetPreview(preview);
           else

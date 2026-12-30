@@ -19,7 +19,7 @@ namespace EeveeIme {
       bool ReviewedOrAutomatic()=>hostApp.terminalContext&&(!hostApp.terminalPreview||terminalSnapshot!=null);
 
       async Task<string> PrepareTarget(){
-        terminal=nested==null&&!discuss?TerminalCommand.Host(appName,field):null;
+        terminal=previewOnly?DesktopCommands.Host:nested==null&&!discuss?TerminalCommand.Host(appName,field):null;
         typed=writer.ContextEnabled&&editorOrigin!=null&&!discuss&&nested==null&&chat?.Following!=true&&
           field==FieldKind.Text&&terminal==null;
         blender=typed&&BlenderCommand.Host(appName)&&BlenderCommand.Host(editorOrigin.EditorTarget.App);
@@ -44,8 +44,8 @@ namespace EeveeIme {
         terminalReader=terminal!=null&&(!nativeText||terminalClient);
         // Decide from this turn before mixing in screenshots, history, or
         // model output. Even an explicit request still needs the save click.
-        saveScript=terminalReader&&TerminalSaveIntent.Requested(material?.Original??prompt);
-        terminalChoices=terminalReader&&!saveScript&&chat?.CanChoose==true;
+        saveScript=!previewOnly&&terminalReader&&TerminalSaveIntent.Requested(material?.Original??prompt);
+        terminalChoices=terminalReader&&!saveScript&&(previewOnly||chat?.CanChoose==true);
         reviewPrograms=largeProgram&&submission.Interactive&&!saveScript;
         consoleFocus=consoleFocus??shot?.CocosConsole;
         js=jsClient&&!discuss&&chat?.CanChoose==true&&
@@ -88,7 +88,7 @@ namespace EeveeIme {
           reportEffort?.Invoke(level);
           reportEffort=null;
         }
-        if(!inspecting&&!manual&&nested==null&&material==null&&!discuss&&RecentPagePolicy.Requested(appName,field,prompt))
+        if(!previewOnly&&!inspecting&&!manual&&nested==null&&material==null&&!discuss&&RecentPagePolicy.Requested(appName,field,prompt))
           return await hostApp.DraftRecentPage(writer,prompt,ct,level,thinking).ConfigureAwait(false);
         return null;
       }
@@ -154,7 +154,7 @@ namespace EeveeIme {
           else{
             // This is an explicit follow-up, before field auto-resume or
             // contact matching can substitute an unrelated previous turn.
-            var originals=await Task.Run(()=>log.Originals(task,owner,parent,ct),ct).ConfigureAwait(false);
+            var originals=await Task.Run(()=>log.Originals(task,owner,parent,ct,discuss?chat:null),ct).ConfigureAwait(false);
             if(originals.Count>0){
               if(material==null)material=new LongText(prompt);
               material.Include(originals);

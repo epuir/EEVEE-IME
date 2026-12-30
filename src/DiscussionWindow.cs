@@ -289,14 +289,16 @@ namespace EeveeIme {
       reportWindow=new System.Windows.Interop.WindowInteropHelper(View).Handle;
       WindowShot.PrivateScreen(reportWindow,true);
     }
-    bool CanContinue=>last.LocalProfile||last.ExternalQuery||last.Answer==null||!string.IsNullOrEmpty(last.Id);
+    // A storage id authorizes a historical lookup, not the text editor.
+    // Only navigation needs a verified list before referring to its entries.
+    bool CanRefer=>!last.Navigation||last.Answer==null||!string.IsNullOrEmpty(last.Id);
     string OptionHint()=>ChoiceKeys.Labels("ChatPick",Math.Min(CommandChoice.PageSize,last.Options.Length))+(last.ChoosingLink?
       " 复制网址   ·   不会自动打开":" 选择   ·   可修改，"+Shortcuts.Label("ChatSend")+" 发送");
     internal void RefreshShortcutHints(){
       var label=Find<TextBlock>("ChatKeyHint");
       label.Text=Shortcuts.Label("ChatSend")+" 发送    "+Shortcuts.Label("ChatNewline")+" 换行";
-      if(activeOptions!=null&&CanContinue){
-        if(pending==null&&draftParent==null&&!last.RejectNext)notice.Text=OptionHint();
+      if(activeOptions!=null&&CanRefer){
+        if(pending==null&&draftParent==null&&!last.RejectNext&&last.MemoryNote.Length==0)notice.Text=OptionHint();
         if(activeOptions.Children.Count>last.Options.Length)
           LabelReject((Button)activeOptions.Children[last.Options.Length]);
       }
@@ -309,22 +311,23 @@ namespace EeveeIme {
     void Ready(){
       var model=last.Recipient?.DisplayModel;
       string ready=string.IsNullOrEmpty(model)?idle:idle+"   ·   "+model;
-      notice.Text=CanContinue?(last.Navigation?"补充要求可继续找网址   ·   仅聊天，不上屏":ready):"本轮未保存，无法继续引用。你仍可复制回答。";
-      if(last.Alongside&&CanContinue)notice.Text="在原输入框选词上屏   ·   在这里继续追问";
-      if(activeOptions!=null&&CanContinue)notice.Text=OptionHint();
+      notice.Text=CanRefer?(last.Navigation?"补充要求可继续找网址   ·   仅聊天，不上屏":ready):"网址列表未保存，可在这里重新查找。";
+      if(last.Alongside&&CanRefer)notice.Text="在原输入框选词上屏   ·   在这里继续追问";
+      if(activeOptions!=null&&CanRefer)notice.Text=OptionHint();
+      if(last.MemoryNote.Length>0)notice.Text=last.MemoryNote;
       if(draftParent!=null)notice.Text=ReplyHint();
       RefreshAttachmentHints();
-      input.IsEnabled=CanContinue;Update();
+      Update();
     }
     void Update(){
       var total=input.Text.Length+files.Sum(f=>f.Text.Length);
       var over=total>LongText.MaxChars;
       if(pending==null)usage.Text=(pictures.Count>0?pictures.Count+" 张图片 · ":"")+total.ToString("N0")+" 字符"+(over?" · 超出单次上限":files.Count>0?
         " · "+files.Count+" 份附件":total>LongText.InlineChars?" · 长文按需读取":"");
-      send.IsEnabled=pending!=null||CanContinue&&!reading&&!over&&(HasFiles||!string.IsNullOrWhiteSpace(input.Text));
+      send.IsEnabled=pending!=null||!reading&&!over&&(HasFiles||!string.IsNullOrWhiteSpace(input.Text));
       if(activeOptions!=null)activeOptions.IsEnabled=pending==null&&draftParent==null;
       if(activePages!=null)activePages.IsEnabled=pending==null&&!reading;
-      attach.IsEnabled=CanContinue&&!last.Navigation&&!reading&&pending==null;
+      attach.IsEnabled=!last.Navigation&&!reading&&pending==null;
       fileList.IsEnabled=attach.IsEnabled;
       send.Content=pending==null?"发送":"停止";
       send.ToolTip=pending==null?over?ChatAttachment.TooLarge:Shortcuts.Label("ChatSend")+" 发送":Shortcuts.Label("ChatCancel")+" 停止";
@@ -514,7 +517,7 @@ namespace EeveeIme {
     void OfferChoices(StackPanel card,Discussion turn){
       if(activeOptions!=null)activeOptions.IsEnabled=false;
       activeOptions=null;
-      if(turn.Options==null||!CanContinue&&!turn.ChoosingLink)return;
+      if(turn.Options==null||!CanRefer&&!turn.ChoosingLink)return;
       var list=activeOptions=new StackPanel{Margin=new Thickness(0,6,0,0)};
       card.Children.Add(list);
       var detail=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,Foreground=SkinUI.Ink};
@@ -559,7 +562,7 @@ namespace EeveeIme {
         };
         list.Children.Add(button);
       }
-      if(!CanContinue)return;
+      if(!CanRefer)return;
       var reject=new Button{Margin=new Thickness(0,5,0,0),
         HorizontalContentAlignment=HorizontalAlignment.Left,Background=SkinUI.Soft,Foreground=SkinUI.Accent,
         Padding=new Thickness(12,7,9,7)};
@@ -664,7 +667,7 @@ namespace EeveeIme {
             await Task.Delay(1500);copy.Content=caption;
           };
         }
-        if(!mine&&CanContinue&&!last.Navigation&&last.Pictures?.Length>0)OfferPictures(heading,last);
+        if(!mine&&!last.Navigation&&last.Pictures?.Length>0)OfferPictures(heading,last);
         heading.Children.Add(label);stack.Children.Add(heading);
       }
       if(!mine&&ShowsSummary(last)&&!string.IsNullOrWhiteSpace(last.Summary)){
@@ -718,7 +721,7 @@ namespace EeveeIme {
       return card;
     }
     async Task Send(){
-      if(closed||pending!=null||!CanContinue||reading||editor.Visibility==Visibility.Visible||ViewingPicture)return;
+      if(closed||pending!=null||reading||editor.Visibility==Visibility.Visible||ViewingPicture)return;
       string draft=input.Text;
       if(string.IsNullOrWhiteSpace(draft)&&!HasFiles)return;
       if(draft.Length+files.Sum(f=>f.Text.Length)>LongText.MaxChars){notice.Text=ChatAttachment.TooLarge;return;}
@@ -730,7 +733,7 @@ namespace EeveeIme {
       var previous=parent.ForSubmit();
       previous.Pictures=pictures.Count>0?pictures.ToArray():null;
       if(last.Answer==null)turns.Children.Clear();
-      var bubble=Message(question,true,docs==null?null:"附件 · "+string.Join("、",docs.Select(f=>f.Name)),images:previous.Pictures);
+      var bubble=Message(ChatRedaction.Mask(question),true,docs==null?null:"附件 · "+string.Join("、",docs.Select(f=>ChatRedaction.Mask(f.Name))),images:previous.Pictures);
       using(var request=new CancellationTokenSource()){
         pending=request;pendingQuestion=bubble;draftParent=null;
         input.Clear();input.IsReadOnly=true;Update();

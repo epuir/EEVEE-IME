@@ -27,6 +27,10 @@ namespace EeveeIme {
           return Finish(Discussion.CleanReply(answer,prompt),agent?.Evidence);
         }
         if(identifyShell)runShell=TerminalSubmission.ReadShell(ref answer);
+        else if(terminalReader&&answer.StartsWith("[[SHELL:",StringComparison.OrdinalIgnoreCase)){
+          var shell=TerminalSubmission.ReadShell(ref answer);
+          if(shell=="终端"||shell!=runShell)return "!\t模型返回的脚本解释器与 "+runShell+" 不匹配";
+        }
         if(runShell=="终端"&&excerpt?.Shell!=null)runShell=excerpt.Shell=="CMD"?"CMD":"Windows PowerShell";
         if(terminal!=null&&!(terminalChoices&&answer.TrimStart().StartsWith(CommandChoice.Tag,StringComparison.Ordinal))&&
            TerminalCommand.Question(answer) is string terminalQuestion){
@@ -36,8 +40,18 @@ namespace EeveeIme {
         return null;
       }
 
-      Task<string> Repair(string role,string input,CancellationToken token)=>
-        hostApp.service.Chat(writer,role,input,700,token,effort:thinking,canSend:beforeSend,longCommand:terminal!=null,reasoningLevel:level);
+      bool ManagedPowerShell=>reviewPrograms&&(runShell=="Windows PowerShell"||runShell=="PowerShell 7");
+      Task<string> Repair(string role,string input,CancellationToken token){
+        // Check the entire outbound repair request, including the diagnostic.
+        if(terminal!=null)RequireShareableScript(input);
+        return hostApp.service.Chat(writer,role,input,700,token,effort:thinking,canSend:beforeSend,longCommand:terminal!=null,reasoningLevel:level,independent:previewOnly);
+      }
+      void RequireShareableScript(string text){
+        // Managed scripts can originate from terminal context or a desktop
+        // draft. Keep the legacy, standalone inline formatter unchanged.
+        if(largeProgram&&TerminalRequestPrivacy.IsSensitive(text))
+          throw new InvalidOperationException("脚本或诊断可能含敏感信息，已跳过自动修复和转换。");
+      }
       async Task<string> ValidateCommand(string command,bool script=false){
         string host=script?"Windows PowerShell":runShell??CocosConsole.Host;
         string label=script&&terminal=="终端"&&!saveScript?"仅 PowerShell":host;
@@ -45,7 +59,7 @@ namespace EeveeIme {
         if(standalone)unverified=command;
         var checkedText=await TerminalValidation.Preview(host,command,beforeSend,Repair,
           status=>purpose=label+" · "+status,TerminalValidation.CheckMs,ct,terminal==null?limit:shellLimit,
-          requireCheck:script||reviewPrograms&&command.Length>TerminalOption.InlineLimit,
+          requireCheck:script||ManagedPowerShell||reviewPrograms&&command.Length>TerminalOption.InlineLimit,
           repairBudget:TerminalValidation.RepairTime(ReasoningPolicy.Budget(writer,thinking)),remainingMs:submission?.RemainingMs,
           progress:submission?.TeamProgress,effect:effectReview).ConfigureAwait(false);
         if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
@@ -56,16 +70,18 @@ namespace EeveeIme {
       async Task<string> RewriteInline(string original){
         ct.ThrowIfCancellationRequested();
         if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
+        RequireShareableScript(original);
         string host=runShell=="终端"?"Windows PowerShell 5.1":runShell;
         string converted=await hostApp.service.Chat(writer,TerminalCommand.InlineRules+
           (ScriptPanel.Marked(original)?"保留开头的 <#EeveePanel:...#> 注释和完整的 ReadDouble 控件绑定。":""),
           "目标："+host+"，上限 "+TerminalCommand.DirectLimit(runShell,shellLimit)+" 字符。原命令如下。\n"+original,
-          1152,ct,effort:thinking,canSend:beforeSend,longCommand:longCommand,reasoningLevel:level).ConfigureAwait(false);
+          1152,ct,effort:thinking,canSend:beforeSend,longCommand:longCommand,reasoningLevel:level,independent:previewOnly).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
         return converted;
       }
       async Task RegisterCommands(params CommandChoice[] commands){
+        if(previewOnly)throw new InvalidOperationException("桌面预览不能直接注册命令。");
         if(submission==null||!terminalReader)return;
         if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
         var records=commands.Select(x=>EffectRecord.Program(runShell,x.Value,
@@ -77,14 +93,17 @@ namespace EeveeIme {
       async Task<string> PrepareTerminal(string raw,string[] rows,TerminalPayload parsed=null){
         if(!terminalReader)return await ValidateCommand(TerminalCommand.Parse(raw,rows,shellLimit)).ConfigureAwait(false);
         var payload=parsed??TerminalPayload.Read(raw,rows,shellLimit);
+        if(ManagedPowerShell&&!payload.PowerShell&&!TerminalChoiceRows.Recognized(payload.Text))
+          throw new InvalidOperationException("无法识别独立命令，请核对原文。");
         unverified=payload.Text;
         // A visual may have arrived as a legacy Form with its own
         // settings. Convert once, before validation and registration.
         if(largeProgram&&!saveScript&&!inspecting&&ScriptPanelPolicy.NeedsConversion(prompt,payload.Text)){
           if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
+          RequireShareableScript(payload.Text);
           string migrated=await hostApp.service.Chat(writer,ScriptPanelPolicy.Convert,
             "目标："+(runShell=="PowerShell 7"?runShell:"Windows PowerShell 5.1")+"，最多 "+shellLimit+" 字符。\n原命令：\n"+payload.Text,
-            1152,ct,effort:thinking,canSend:beforeSend,longCommand:true,reasoningLevel:level).ConfigureAwait(false);
+            1152,ct,effort:thinking,canSend:beforeSend,longCommand:true,reasoningLevel:level,independent:previewOnly).ConfigureAwait(false);
           ct.ThrowIfCancellationRequested();
           if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
           var next=TerminalPayload.Read(migrated,null,shellLimit,conversion:true);
@@ -119,6 +138,7 @@ namespace EeveeIme {
           if(TerminalShell.TryScriptBody(line,out var inner))line=inner;
           else{
             if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
+            RequireShareableScript(line);
             string converted=await hostApp.service.Chat(writer,TerminalScript.ConvertRules,
               "上限 "+shellLimit+" 字符，原终端为 "+terminal+"。\n"+line,1152,ct,effort:thinking,canSend:beforeSend,longCommand:true,reasoningLevel:level).ConfigureAwait(false);
             line=TerminalPayload.Read(converted,null,shellLimit,conversion:true).Text;
@@ -140,14 +160,15 @@ namespace EeveeIme {
           bool preview=reviewPrograms&&TerminalOption.NeedsWindow(rows,scriptPages);
           // Each candidate owns its validation and repair. A failed row
           // must never enter the single-command fallback or receive a ticket.
-          var variants=await TerminalOption.ParseChoices(runShell,rows,shellLimit,preview,beforeSend,ct,
+          var variants=await TerminalOption.ParseChoices(runShell,rows,shellLimit,preview||ManagedPowerShell,beforeSend,ct,
             (text,ps)=>CheckOption(ps?"Windows PowerShell":runShell,text,ps),
             (host,text)=>CheckOption(host,text,true),RewriteInline).ConfigureAwait(false);
+          if(previewOnly)return draft.Show(variants);
           var commands=variants.Where(x=>x.Ready).Select(x=>new CommandChoice(x.Text,x.Name)).ToArray();
           if(reviewPrograms&&(preview||commands.Length<variants.Length||TerminalOption.NeedsWindow(commands,scriptPages))){
             // A repair can outgrow the small packet. Retain the checked
             // versions and recheck inline rows against the preview's shell.
-            if(!preview)for(int i=0;i<variants.Length;i++){
+            if(!preview&&!ManagedPowerShell)for(int i=0;i<variants.Length;i++){
               if(!beforeSend())throw new InvalidOperationException(ModelFailure.Changed);
               var item=variants[i];
               if(item.Ready)variants[i]=await TerminalOption.Inspect(runShell,item.Text,item.Name,shellLimit,ct,effect:effectReview).ConfigureAwait(false);
@@ -166,9 +187,10 @@ namespace EeveeIme {
         // the screenshot, project tools or the conversation history.
         string command;
         try{command=await PrepareTerminal(answer,choiceLines).ConfigureAwait(false);}
-        catch(OversizedCommand ex)when(largeProgram&&unverified==null){
+        catch(OversizedCommand ex)when(!previewOnly&&largeProgram&&unverified==null){
           return await hostApp.KeepLongResult(ex.Body,"超过本次命令长度上限，未注册为任务，也未执行。",ct,beforeSend).ConfigureAwait(false);
         }
+        if(previewOnly)return draft.Show(TerminalOption.Validated(runShell,command,prompt));
         if(reviewPrograms&&command.Length>TerminalOption.InlineLimit){
           var option=TerminalOption.Validated(runShell,command,prompt);
           return await hostApp.ReviewPrograms(new[]{option},writer,shellLimit,level,ct,beforeSend,effectReview,thinking).ConfigureAwait(false);

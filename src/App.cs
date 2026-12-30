@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 
 [assembly: AssemblyTitle("EEVEE输入法")]
 [assembly: AssemblyDescription("本地拼音与首字母输入助手")]
-[assembly: AssemblyVersion("2.99.22.0")]
+[assembly: AssemblyVersion("2.99.36.0")]
 namespace EeveeIme{
   internal static class Program{
     [STAThread]static int Main(string[] args){
@@ -24,6 +24,7 @@ namespace EeveeIme{
       bool started=false;
 #endif
       try{
+        if(args.Length==1&&args[0]==SceneProgram.Argument)return SceneProgram.Worker();
         if(args.Length>0&&args[0]=="--task")return PanelApp.RequestTask(args);
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
         if(args.Length==1&&args[0]=="--task-host"){
@@ -101,6 +102,7 @@ namespace EeveeIme{
             }catch(IOException){}catch(UnauthorizedAccessException){}catch(BadImageFormatException){}
           };
           if(terminal)root.RevealTerminal();
+          else if(!login&&!args.Contains("--recover")&&root.WelcomePending)root.Welcome();
           else if(!background)root.Window.Show();
           code=app.Run();
           BrokerLog.Write("loop-end");
@@ -169,6 +171,7 @@ namespace EeveeIme{
     readonly PanelMotion buddy;
     public PanelApp(string folder,bool enable){
       system=enable;
+      stickerRoot=folder;stickerFavorites=new StickerFavorites(folder);
 #if CHECK
       // Existing isolated panel tests use a local non-rendering fixture.
       effects=new EffectHub(preview:true,folder:folder);
@@ -235,6 +238,10 @@ namespace EeveeIme{
       clearNote.Tick+=(s,e)=>{clearNote.Stop();Footer();};
       Window.Loaded+=(s,e)=>{FocusKeys();if(memory.Problem!=null)Note(memory.Problem);};
       InitPanelPictures();
+      On("StickerEntry",OpenPanelStickers);
+      On("StickerSaved",()=>StickerClick(panelStickers?.Local==true?"back":"saved"));
+      On("StickerPrev",()=>StickerClick("prev"));
+      On("StickerNext",()=>StickerClick("next"));
       Window.PreviewKeyDown+=(s,e)=>{CancelChoicePress();KeyPress(s,e);};
       On("Quit",Window.Close);On("Hide",Dismiss);On("Help",ToggleHelp);
       On("Book",()=>{if(currentPage=="DictionaryPage")Page("Compose");else OpenBook(false);});
@@ -298,34 +305,10 @@ namespace EeveeIme{
         return IntPtr.Zero;
       });
       RegisterStartupShortcuts();
-      var menu=new Forms.ContextMenuStrip();
-      menu.Items.Add("打开伊布小屋",null,(s,e)=>OpenCenter("HomePage"));
-      desktopMenu=menu.Items.Add("桌面 AI 指令",null,(s,e)=>OpenDesktopCommand());
-      var terminal=menu.Items.Add("终端任务中心",null,(s,e)=>RevealTerminal());
-      menu.Opening+=(s,e)=>{
-        int count=effects.RunningCount;
-        terminal.Text=(count>0?"终端任务中心  ·  "+count+" 项运行中":"终端任务中心")+"    "+GlobalHint("Terminal");
-      };
-      menu.Items.Add("输入面板",null,(s,e)=>{if(!Window.IsVisible)target=commandTarget=null;compactInput=true;Display();});
-      menu.Items.Add("新建 AI 聊天",null,(s,e)=>NewDiscussion());
-      menu.Items.Add("网站管理器",null,(s,e)=>OpenWebsites());
-      menu.Items.Add("继续最近的任务问答",null,(s,e)=>ResumeLatest());
-      taskMenuItem=menu.Items.Add("对话任务",null,(s,e)=>OpenTasks());
-      menu.Items.Add("伊布记忆",null,(s,e)=>OpenCenter("MemoryPage"));
-      menu.Items.Add("AI 能力",null,(s,e)=>OpenSettings());
-      menu.Items.Add("外观",null,(s,e)=>OpenCenter("SkinPage"));
-      menu.Items.Add("个人词库",null,(s,e)=>OpenCenter("DictionaryPage"));
-      menu.Items.Add("使用帮助",null,(s,e)=>OpenCenter("HelpPage"));
-      menu.Items.Add("退出",null,(s,e)=>{
-        if(LongResultWindow.InUse){
-          desktopNotice=false;
-          tray.ShowBalloonTip(3500,"EEVEE 仍在运行","长结果仅保留在预览窗口中，请先复制所需内容并关闭预览。",Forms.ToolTipIcon.Info);
-          return;
-        }
-        QuitPanel();
-      });
+      var menu=new TrayMenu(this);
       tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="EEVEE输入法",ContextMenuStrip=menu,Visible=true};
-      tray.BalloonTipClicked+=(s,e)=>{if(desktopNotice)OpenDesktopCommand();};
+      tray.Disposed+=(s,e)=>menu.Dispose();
+      tray.BalloonTipClicked+=(s,e)=>{if(desktopNotice!=null)SelectDesktopCommand(desktopNotice);};
       tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
       RefreshShortcutHints();
     }
@@ -365,7 +348,10 @@ namespace EeveeIme{
       Display();
       if(target==null)Note("未检测到可用的目标窗口，可以复制所选文字。");
     }
-    public void Reveal(){OpenCenter(LandingPage);}
+    public void Reveal(){
+      if(WelcomePending)Welcome();
+      else OpenCenter(LandingPage);
+    }
     internal bool Transferring=>transferring;
     internal void OpenSettings(){
       OpenCenter("SettingsPage");
@@ -414,7 +400,7 @@ namespace EeveeIme{
         case "Compose":buddy.Say("回来啦！","开工啦！");break;
         }
       }
-      if(name!="Compose"){CancelChoicePress();clickList=null;pending?.Cancel();CancelExpand();ClearPanelPictures();}
+      if(name!="Compose"){CancelChoicePress();clickList=null;pending?.Cancel();CancelExpand();ClearPanelPictures();ClosePanelStickers();}
       if(currentPage=="ShortcutPage"&&name!="ShortcutPage")StopRecording();
       if(currentPage=="SettingsPage"&&name!=currentPage){
         StopProviderCatalog();
@@ -466,11 +452,15 @@ namespace EeveeIme{
       pending?.Cancel();
       if(currentPage!="Compose")return;
       ResetPager();
+      ClosePanelStickers();
       var source=new CancellationTokenSource();
       pending=source;var token=source.Token;
       string raw=keys.Text.Trim(),ctx=context.Text;
       bool empty=raw.Length==0,isFull=Lexicon.UsesSyllables(raw,full);
       bool embedded=target?.Embedded!=null;
+      Show("StickerEntry",!embedded&&!WritingMode&&CommandToolSession.Allowed(target?.App,target?.Field??FieldKind.Text));
+      B("StickerEntry").Content=empty?"表情收藏":"搜表情";
+      B("StickerEntry").ToolTip=empty?"打开本机收藏的表情包":"将选中的词发送至慕名搜索表情，失败时使用 ITAPI";
       embeddedDraft=false;
       Show("TaskButton",!embedded);Show("ContextButton",!embedded);
       B("Confirm").IsEnabled=B("Copy").IsEnabled=false;
@@ -516,6 +506,8 @@ namespace EeveeIme{
         for(int i=0;i<result.Count;i++)result[i].Number=(i+1).ToString();
       }
       result=habits.Rank(raw,isFull,result,CurrentApp,ctx.Length==0?term:null);
+      if(!embedded&&target?.Field!=FieldKind.Address&&target?.Field!=FieldKind.Protected)
+        result=habits.ApplyPairs(raw,isFull,result,CurrentApp,ctx);
       choices.ItemsSource=result;busy=false;choices.IsHitTestVisible=true;
       choices.SelectedIndex=result.Count==0?-1:0;
       if(result.Count>0)choices.ScrollIntoView(result[0]);

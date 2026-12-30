@@ -18,7 +18,7 @@ namespace EeveeIme {
     Native.Target pictureTarget;
     CheckBox PictureShot=>Get<CheckBox>("PanelPictureShot");
     StackPanel PictureList=>Get<StackPanel>("PanelPictures");
-    bool VisualCommand=>!closing&&!transferring&&currentPage=="Compose"&&WritingMode&&
+    bool VisualCommand=>!closing&&!transferring&&currentPage=="Compose"&&WritingMode&&panelStickers==null&&
       target?.Embedded==null&&target?.Field!=FieldKind.Address&&target?.Field!=FieldKind.Protected;
     bool CanAttachPictures=>VisualCommand&&profile.SupportsPictures;
     bool PanelWithShot=>target!=null&&VisualCommand&&ShotEnabled(profile)&&(!manualPictures||PictureShot.IsChecked==true);

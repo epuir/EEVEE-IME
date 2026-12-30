@@ -38,8 +38,13 @@ namespace EeveeIme {
       }
     }
     static async Task CheckPanelRouting(){
-      string command=ControlHeader+ReadControls+"$x=$v.ReadDouble(0);$y=$v.ReadDouble(8);$c=$v.ReadDouble(16);$z=$v.ReadDouble(24)";
-      const string form="Add-Type -AssemblyName System.Windows.Forms;$f=New-Object Windows.Forms.Form;$s=New-Object Windows.Forms.TrackBar";
+      const string window="Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$f=New-Object Windows.Forms.Form;"+
+        "$f.FormBorderStyle='None';$f.TopMost=$true;$f.BackColor=[Drawing.Color]::Magenta;$f.TransparencyKey=$f.BackColor;"+
+        "$l=New-Object Windows.Forms.Label;$l.Text='描边';$l.ForeColor=[Drawing.Color]::Cyan;$l.BackColor=$f.BackColor;$f.Controls.Add($l);";
+      const string show="[void]$f.ShowDialog()";
+      string command=ControlHeader+ReadControls+"$x=$v.ReadDouble(0);$y=$v.ReadDouble(8);$c=$v.ReadDouble(16);$z=$v.ReadDouble(24);"+
+        window+"$l.Left=[int]$x;"+show;
+      const string form=window+"$s=New-Object Windows.Forms.TrackBar;$f.Controls.Add($s);"+show;
       Assert(ScriptPanelPolicy.NeedsConversion("实时桌面描边效果",form)&&
         !ScriptPanelPolicy.NeedsConversion("描边效果，单独弹出设置窗",form)&&
         !ScriptPanelPolicy.NeedsConversion("设计一个数据库表单",form)&&
@@ -58,7 +63,7 @@ namespace EeveeIme {
           ++calls;
           if(role==ScriptPanelPolicy.Convert)return Task.FromResult(command);
           receivedRules=role.Contains(ScriptPanelPolicy.Rules);
-          return Task.FromResult(form);
+          return Task.FromResult(TerminalReply(role,form));
         };
         var launch=new TerminalSubmission();
         var reply=await panel.TerminalTurn("powershell.exe","实时桌面描边效果","",launch,new Discussion(),CancellationToken.None);
@@ -70,6 +75,9 @@ namespace EeveeIme {
         launch=new TerminalSubmission();
         reply=await panel.TerminalTurn("powershell.exe","描边特效，使用独立设置窗","",launch,new Discussion(),CancellationToken.None);
         Assert(calls==3&&reply.Contains(form)&&launch.Launchers?.Length==1,"Panel jobs: explicit pop-out stays unmodified");
+        var desktop=await panel.GenerateDesktop("只给一个实时桌面描边效果",CancellationToken.None);
+        Assert(calls==5&&receivedRules&&desktop.Items.Length==1&&desktop.Items[0].Ready&&desktop.Items[0].Text==command&&
+          !panel.TestHub.HasTasks,"Panel jobs: desktop uses the same single conversion and no launch");
         foreach(string host in new[]{"cmd.exe","WindowsTerminal.exe","pwsh.exe"}){
           var delivery=new TerminalSubmission();
           var wire=await panel.ScriptProbe(host,"给我一个有参数的视觉效果",

@@ -17,15 +17,16 @@ namespace EeveeIme {
       async Task<string> ReadHistoryAndIntent(){
         effectCard=terminalChoices&&reviewPrograms&&submission.EffectChoices&&!inspecting&&
           chat?.Following!=true&&material==null;
+        if(previewOnly)return TerminalIntent(null);
         string pendingVisual=null;
-        if(writer.ContextEnabled&&material==null&&!inspecting)preference=hostApp.owner.Begin(prompt,field,terminal!=null,!tools);
+        if(writer.ContextEnabled&&material==null&&!inspecting&&chat?.Redacted!=true)preference=hostApp.owner.Begin(prompt,field,terminal!=null,!tools);
         if(preference!=null){
           instruction+=preference.Hint;
           var previousGuard=beforeSend;
           beforeSend=()=>preference.Current&&(previousGuard==null||previousGuard());
         }
         {
-          if(writer.ContextEnabled&&material==null&&!DialogueBook.IsSensitive(prompt))visit=log.BeginField(task,owner,fieldKey);
+          if(writer.ContextEnabled&&material==null&&chat?.Tail==null&&chat?.Redacted!=true&&!DialogueBook.IsSensitive(prompt))visit=log.BeginField(task,owner,fieldKey);
           // A standalone, recognized destination does not need the previous
           // field's query. Keep explicit follow-ups and rejections intact.
           if(address&&parent.Length==0&&!discuss)directHome=SiteNavigation.Direct(prompt);
@@ -41,7 +42,8 @@ namespace EeveeIme {
             if(changingSites)search.ExcludeDisplayed(log.PreviousPageUrls(parent,appName,owner));
           }
           string ReadHistory()=>log.Read(task,owner,parent,prompt,n=>referenced=n,q=>search?.IncludePrior(q),automatic,terminal!=null||inspecting,chainOnly:inspecting,selectedChoice:chat?.ParentChoice??0,
-            pending:effectCard?q=>pendingVisual=q+(pendingVisual==null?"":"\n"+pendingVisual):null);
+            pending:effectCard?q=>pendingVisual=q+(pendingVisual==null?"":"\n"+pendingVisual):null,
+            conversation:discuss&&!address?chat:null);
           string history;
           try{history=await Task.Run(ReadHistory,ct).ConfigureAwait(false);}
           catch(InvalidOperationException ex)when(automatic&&ex.Message==DialogueBook.Expired){
@@ -60,8 +62,23 @@ namespace EeveeIme {
             historyChars=history.Length;
           }
           var priorCheck=beforeSend;
-          beforeSend=()=>hostApp.profile==writer&&log.FieldValid(visit)&&(task==null||task.Current())&&(priorCheck==null||priorCheck());
+          beforeSend=()=>hostApp.profile==writer&&log.FieldValid(visit)&&log.CanUseTail(chat?.Tail,task,appName,owner)&&
+            (task==null||task.Current())&&(priorCheck==null||priorCheck());
         }
+        var missing=TerminalIntent(pendingVisual);
+        if(missing!=null)return missing;
+        if(writer.Has(ModelFeatures.LinkedThreads)&&!inspecting&&!address&&!discuss&&chat?.Following!=true&&task!=null&&!DialogueBook.IsSensitive(prompt)){
+          linked=book.LinkedContext(appName,task);
+          if(linked!=null){
+            linked.Attach(ref instruction,ref content);
+            var guard=beforeSend;
+            beforeSend=()=>!hostApp.closing&&hostApp.profile==writer&&linked.Current&&(guard==null||guard());
+          }
+        }
+        return null;
+      }
+
+      string TerminalIntent(string pendingVisual){
         visual=effectCard?TerminalVisual.From(originalPrompt,pendingVisual):null;
         effectReview=terminal!=null&&!inspecting?EffectReview.For(visual?.Request??originalPrompt,visual!=null):null;
         if(visual==null&&effectReview!=null&&effectReview.Requested)instruction+=effectReview.Guidance;
@@ -76,25 +93,17 @@ namespace EeveeIme {
             return Finish(visual.Missing,asking:true);
           }
         }
-        if(writer.Has(ModelFeatures.LinkedThreads)&&!inspecting&&!address&&!discuss&&chat?.Following!=true&&task!=null&&!DialogueBook.IsSensitive(prompt)){
-          linked=book.LinkedContext(appName,task);
-          if(linked!=null){
-            linked.Attach(ref instruction,ref content);
-            var guard=beforeSend;
-            beforeSend=()=>!hostApp.closing&&hostApp.profile==writer&&linked.Current&&(guard==null||guard());
-          }
-        }
         return null;
       }
 
       async Task<string> AssemblePrompt(){
-        if(!tools)
+        if(!tools&&!previewOnly)
           instruction+=" 本次没有附带项目资料，不能说已读过仓库。若需要文件依据请提示到工作空间的项目资料库绑定来源，并检查项目开关和当前软件的使用权限。";
         if(terminal==null&&!knownConsole&&(!discuss||address))instruction+=CommandField.Rules(field,appName,jpeg!=null);
         if(visual==null&&chat!=null&&!ValueOnly&&!address&&!knownConsole)instruction+=discuss?Discussion.ChatRules:Discussion.Route;
         if(terminal!=null){
-          if(visual==null)instruction+=TerminalCommand.Rules(terminal,jpeg!=null,shellLimit,saveScript,terminalChoices,largeProgram);
-          if(largeProgram)instruction+=visual==null?ScriptPanelPolicy.Rules:ScriptPanelPolicy.VisualRules;
+          if(visual==null)instruction+=TerminalCommand.Rules(terminal,jpeg!=null,shellLimit,saveScript,terminalChoices,largeProgram,canDiscuss:chat!=null);
+          if(largeProgram&&visual==null)instruction+=ScriptPanelPolicy.Rules;
         }else if(chat?.CanChoose==true&&!knownConsole){
           if(address)instruction+=CommandChoice.Links;
           else{
@@ -130,7 +139,7 @@ namespace EeveeIme {
           content+=edit.Context();
         }else if(terminal!=null)instruction+=FieldEdit.Unavailable;
         liveTasks=null;
-        if(visual==null&&!inspecting&&terminalReader&&writer.ContextEnabled&&!saveScript&&material==null){
+        if(!previewOnly&&visual==null&&!inspecting&&terminalReader&&writer.ContextEnabled&&!saveScript&&material==null){
           liveTasks=await hostApp.Window.Dispatcher.InvokeAsync(hostApp.effects.EffectSnapshot);
           instruction+=EffectPlan.Rules(liveTasks);
         }
@@ -170,6 +179,10 @@ namespace EeveeIme {
           var valid=beforeSend;
           beforeSend=()=>configuredLimit==hostApp.CommandLimit&&hostApp.profile==writer&&(valid==null||valid());
         }
+        if(request.ToolSession!=null&&directChoices&&!ValueOnly&&!discuss&&!previewOnly&&!address&&
+           !js&&!blender&&!sheetHost&&terminal==null&&nested==null&&!manual&&material==null&&
+           request.Parent.Length==0&&chat?.Following!=true&&(field==FieldKind.Text||field==FieldKind.Chat))
+          instruction+=request.ToolSession.Offer(originalPrompt,CanReanswer);
         return null;
       }
     }

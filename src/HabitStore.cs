@@ -76,6 +76,7 @@ namespace EeveeIme {
         Transaction(()=>{
           Run("CREATE TABLE IF NOT EXISTS prefs(name TEXT PRIMARY KEY, value BLOB NOT NULL)");
           Run("CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY, tag BLOB UNIQUE NOT NULL, data BLOB NOT NULL)");
+          Run("CREATE TABLE IF NOT EXISTS word_pairs(id INTEGER PRIMARY KEY, tag BLOB UNIQUE NOT NULL, data BLOB NOT NULL)");
           byte[] seed=Run("SELECT value FROM prefs WHERE name='index'").SingleOrDefault();
           if(seed==null){
             secret=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(secret);
@@ -90,6 +91,7 @@ namespace EeveeIme {
     }
     public void Dispose(){
       lock(sync){
+        recentGroup=null;
         if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}
         if(secret!=null){Array.Clear(secret,0,secret.Length);secret=null;}
       }
@@ -103,11 +105,12 @@ namespace EeveeIme {
       }
     }
     public class Entry {
+      internal bool Combined;
       public string App{get;set;}
       [ScriptIgnore] public string AppName=>AppScope.Name(App);
       public string Code{get;set;}
       public bool Full{get;set;}
-      [ScriptIgnore] public string Spelling=>(Full?"混拼  ":"简拼  ")+Code;
+      [ScriptIgnore] public string Spelling=>(Combined?"组词  ":Full?"混拼  ":"简拼  ")+Code;
       public string Text{get;set;}
       public int Count{get;set;}
       public long Last{get;set;}
@@ -196,19 +199,29 @@ namespace EeveeIme {
       return result;
     }
     public List<Entry> All(){
-      List<byte[]> rows;
-      lock(sync)rows=Run("SELECT data FROM habits ORDER BY id DESC");
+      List<byte[]> rows,pairs;
+      lock(sync){
+        rows=Run("SELECT data FROM habits ORDER BY id DESC");
+        pairs=Run("SELECT data FROM word_pairs ORDER BY id DESC");
+      }
       var all=new List<Entry>();
       foreach(var row in rows)all.AddRange(Decode(row));
+      foreach(var group in pairs)all.AddRange(PairEntries(group));
       return all.OrderByDescending(e=>e.Last).ToList();
     }
     public void Remove(Entry item){
       lock(sync)Transaction(()=>{
+        if(item.Combined){RemovePair(item.App,item.Text,false);return;}
         var tag=Index(item.Code,item.Full,item.App);
         var items=Read(tag);items.RemoveAll(e=>e.Text==item.Text);
         Write(tag,items);
       });
     }
-    public void Clear(){lock(sync)Run("DELETE FROM habits");}
+    public void Clear(){
+      lock(sync){
+        recentGroup=null;
+        Transaction(()=>{Run("DELETE FROM habits");Run("DELETE FROM word_pairs");});
+      }
+    }
   }
 }

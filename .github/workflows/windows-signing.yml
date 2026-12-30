@@ -1,0 +1,99 @@
+name: Windows installer · SignPath
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_signature:
+        description: Submit to SignPath for manual approval after building
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.setup.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check the source branch
+        shell: powershell
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/windows') { throw 'Select the windows branch.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Build the installer and verify the package
+        id: setup
+        shell: powershell
+        run: |
+          python .\src\prepare.py
+          if ($LASTEXITCODE) { throw 'Resource preparation failed.' }
+          .\native\package.ps1
+          $files = @(Get-ChildItem -LiteralPath outputs -File -Filter 'EEVEE-Setup-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected a single installer.' }
+          $info = .\native\signpath\Test-Installer.ps1 -Path $files[0].FullName -UnsignedBuild
+          "version=$($info.Version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "Unsigned $($info.FileName) SHA-256 $($info.SHA256)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - name: Save the unsigned installer as a ZIP
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-${{ steps.setup.outputs.version }}
+          path: outputs/EEVEE-Setup-${{ steps.setup.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  sign:
+    needs: build
+    if: inputs.request_signature && github.ref == 'refs/heads/windows' && github.repository == 'epuir/EEVEE-IME'
+    runs-on: windows-2022
+    timeout-minutes: 75
+    environment: signpath-production
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: native/signpath
+      - name: Request signing of this run's installer
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signed
+      - name: Require a trusted signed installer before saving it
+        shell: powershell
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP "signed\EEVEE-Setup-$env:VERSION.exe"
+          $info = .\native\signpath\Test-Installer.ps1 -Path $file -ExpectedVersion $env:VERSION
+          "Signed $($info.FileName) SHA-256 $($info.SHA256)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - name: Save the verified installer for release review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/signed/EEVEE-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

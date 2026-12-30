@@ -9,6 +9,7 @@
 #include "Reply.h"
 #include "FieldEdit.h"
 #include "PinyinAhead.h"
+#include "TypingTrail.h"
 #include <cstdio>
 #include <initializer_list>
 #include <stdexcept>
@@ -319,6 +320,169 @@ void fieldEditChecks(ITfContext* ctx,TfClientId id,Store* store,Check check){
   check(TerminalWire::launcher(session->to)&&session->request(id,true)&&store->text==longTicket,
         "only the launch ticket reaches the private store after confirmation");
   store->replace(L"",0,0);
+}
+
+template<class Check>
+static void stickerProviderChecks(Check check);
+template<class Check>
+static void toolCardNegotiationChecks(Check check){
+  const auto pid=GetCurrentProcessId();
+  auto tools=CreateEventW(nullptr,TRUE,FALSE,(L"Local\\EEVEE.ToolCards."+to_wstring(pid)).c_str());
+  check(tools&&choiceEnvelope(L"i~k\t",pid,true,true)==L'L',
+        "tool cards require paged choices in addition to long text and the tool marker");
+  auto paged=CreateEventW(nullptr,TRUE,FALSE,(L"Local\\EEVEE.PagedChoices."+to_wstring(pid)).c_str());
+  check(tools&&paged&&choiceEnvelope(L"i~k\t",pid,true,true)==L'K'&&choiceEnvelope(L"i~m\t",pid,true,true)==L'K'&&
+        choiceEnvelope(L"i~k\t",pid,true,false)==L'P'&&!choiceEnvelope(L"i~m\t",pid,false,true)&&
+        choiceEnvelope(L"i~n\t",pid,true,true)==L'P'&&choiceEnvelope(L"i3\t",pid,true,true)==L'P'&&
+        choiceEnvelope(L"i~z\t",pid,false,true)==L'P'&&!choiceEnvelope(L"i~U\t",pid,false,true)&&
+        !choiceEnvelope(L"i~V\t",pid,false,true)&&!choiceEnvelope(L"if\t",pid,false,true)&&
+        !choiceEnvelope(L"iB\t",pid,false,true),
+        "K only replaces P for eligible unified writing and editing requests");
+  if(tools)CloseHandle(tools);
+  check(paged&&choiceEnvelope(L"i~m\t",pid,true,true)==L'P',"old brokers keep ordinary paged text");
+  if(paged)CloseHandle(paged);
+}
+template<class Check>
+static void stickerChecks(Check check){
+  using Intent=StickerCard::Intent;
+  WritingDraft draft;draft.active=draft.stickerHost=true;
+  bool valid=true;
+  for(auto prompt:{L"表情 无语",L"表情包：无语",L"搜表情 无语",L"找个无语的表情包",L"帮我找个无语的表情！",L"请推荐一个猫猫表情包。",
+                   L"给一个开心的表情包哦",L"帮我找个猫猫的表情包呗",L"来张小猫搓手的动图吧",L"给我一个无语的表情",
+                   L"表情 哈哈",L"表情包：应景",L"搜表情 聊天"})
+    valid=valid&&draft.stickerIntent(prompt)==Intent::Find;
+  for(auto prompt:{L"我的表情收藏",L"收藏的表情包",L"表情收藏",L"我的收藏表情包",L"表情包收藏"})
+    valid=valid&&draft.stickerIntent(prompt)==Intent::Saved;
+  for(auto prompt:{L"表情包怎么做",L"帮我制作表情包",L"怎么搜索表情",L"给我生成无语表情",L"表情\t无语",
+                   L"给我讲讲什么是表情包",L"给我做个无语的表情包",L"推荐如何制作表情包",L"推荐一个表情包教程",
+                   L"帮我设计应景的表情包",L"帮我写一个应景的表情包文案",L"给我解释这个表情包",
+                   L"给我一个带文案的表情包",L"找个文件名是开心的表情包",L"给我写一个有趣的表情包"})
+    valid=valid&&draft.stickerIntent(prompt)==Intent::None;
+  check(valid,"sticker commands are explicit and independent of model configuration");
+  valid=true;
+  for(auto prompt:{L"给一个应景的表情包哦",L"来张适合这段对话的表情包吧",L"根据聊天内容帮我选张表情包",
+                   L"用表情包回复他",L"配个表情包",L"给我来个应景的表情",L"用什么表情包回他",
+                   L"有没有适合这段对话的表情包",L"能不能给我来张应景的表情包呀",L"再来个应景的表情包",
+                   L"麻烦帮我选点表情包",L"能否再帮我选一张合适的表情包",L"可以来点表情包吗？",
+                   L"来一张表情包",L"给个表情包呀！",L"帮我找表情包",L"表情包",L"配个表情包吧",L"斗图"})
+    valid=valid&&draft.stickerIntent(prompt)==Intent::Context;
+  check(valid,"sticker recommendations recognize conversational requests and missing subjects");
+  stickerProviderChecks(check);
+  toolCardNegotiationChecks(check);
+  draft.body=L"表情 无语";
+  auto skip=[&](){return draft.stickerIntent(draft.body)==Intent::None;};
+  draft.field=L'c';valid=!skip();
+  draft.field=L'u';valid=valid&&skip();
+  draft.field=L'd';draft.depth=2;valid=valid&&skip();
+  draft.depth=1;draft.previous.answer=L"上一次";valid=valid&&skip();
+  draft.previous={};draft.chatOnly=true;valid=valid&&skip();
+  draft.chatOnly=false;draft.stickerHost=false;
+  check(valid&&skip()&&!draft.acceptsToolCard(),"sticker route excludes other fields, terminal hosts, chat-only prompts and followups");
+  draft.stickerHost=true;
+  draft.body=L"什么能表达我现在的心情";draft.attach=draft.editContext=true;
+  valid=skip()&&draft.acceptsToolCard();
+  draft.pictures.items.emplace_back();valid=valid&&!draft.acceptsToolCard();draft.pictures={};
+  draft.previous.answer=L"上次回复";valid=valid&&!draft.acceptsToolCard();draft.previous={};
+  check(valid,"tool cards allow general writing with edit or window context but exclude pictures and followups");
+  const wstring token(32,L'c'),second(32,L'a');
+  const auto prefix=L"~B\t"+token+L"\ts\t2\t无语\t慕名 · 点击图片复制\t";
+  const auto empty=L"~B\t"+second+L"\tf\t1\t\t还没有收藏\t\t";
+  auto wire=prefix+L"012301\t"+wstring(StickerWire::pixels*StickerWire::count*2,L'\0');
+  // The first tile has a red top half and a blue bottom half. The other
+  // five contain NULs which must survive the binary message boundary.
+  size_t start=prefix.size()+7;
+  for(size_t i=0;i<StickerWire::pixels;++i){
+    wire[start+i*2]=i<StickerWire::pixels/2?0:255;
+    wire[start+i*2+1]=i<StickerWire::pixels/2?0xffff:0xff00;
+  }
+  auto& card=draft.stickers;
+  if(!card.read(wire)){check(false,"read six sticker previews");return;}
+  check(card.action(StickerCard::copy+5)==L"copy5"&&card.action(StickerCard::star)==L"star0"&&
+        card.action(StickerCard::copy+6).empty()&&!card.read(wire+L"x")&&!card.read(wire.substr(0,wire.size()-1))&&
+        !card.read(prefix+L"4\t")&&!card.read(L"~B\tbad\tf\t1\t\t\t\t")&&card.token==token&&!card.saved,
+        "sticker commands address the displayed slots, and malformed pages cannot replace them");
+  auto name=L"\\\\.\\pipe\\Eevee.Check.Stickers."+to_wstring(GetCurrentProcessId());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_OUTBOUND|FILE_FLAG_FIRST_PIPE_INSTANCE,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_REJECT_REMOTE_CLIENTS,1,DWORD(StickerWire::limitBytes+4096),4096,0,nullptr);
+  if(server==INVALID_HANDLE_VALUE){check(false,"create sticker reply fixture");return;}
+  HANDLE reader=CreateFileW(name.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+  auto pass=[&](const wstring& packet,ReplyKind kind,bool accept,bool streaming=false){
+    wstring result=L"unchanged";DWORD sent=0,bytes=DWORD(packet.size()*sizeof(wchar_t));
+    if(reader==INVALID_HANDLE_VALUE||!WriteFile(server,packet.data(),bytes,&sent,nullptr)||sent!=bytes)return false;
+    int status=readReply(reader,streaming,result,kind);
+    return accept?status==1&&result==packet:status<0&&result==L"unchanged";
+  };
+  const auto kind=replyKind(L"iB\t1\t2\tfind\t表情 无语");
+  check(kind==ReplyKind::Stickers&&pass(wire,kind,true)&&pass(wire,kind,true,true)&&pass(empty,kind,true)&&pass(L"!\t请重试",kind,true)&&
+        pass(empty,ReplyKind::Ordinary,false)&&pass(L"+\ttext",kind,false),
+        "sticker pipe reads all six BGRA tiles in one message and isolates the binary reply from insertion");
+  LongReplyReader chunks;
+  auto tool=[&](const wstring& packet,int expected,ReplyKind route=ReplyKind::ToolCards,bool streaming=true,bool bound=true){
+    DWORD bytes=DWORD(packet.size()*sizeof(wchar_t)),sent=0;
+    if(reader==INVALID_HANDLE_VALUE||!WriteFile(server,packet.data(),bytes,&sent,nullptr)||sent!=bytes)return false;
+    wstring result=L"untouched";ReplyIssue issue=ReplyIssue::None;
+    int status=readReply(reader,streaming,result,route,nullptr,bound?&chunks:nullptr,false,false,&issue);
+    // A rejected size or header may remain unread. Dispose of any bytes
+    // before using the same isolated pipe for the next negative case.
+    DWORD remaining=0;
+    if(!PeekNamedPipe(reader,nullptr,0,nullptr,&remaining,nullptr))return false;
+    if(remaining){
+      vector<BYTE> discard(remaining);DWORD got=0;
+      if(expected>=0||!ReadFile(reader,discard.data(),remaining,&got,nullptr)||got!=remaining)return false;
+    }
+    return status==expected&&result==(status>0?packet:L"untouched")&&issue==(status<0?ReplyIssue::Invalid:ReplyIssue::None);
+  };
+  const auto negotiated=ReplyKind::ToolCards;
+  check(tool(L"~\teffort\t4",2)&&tool(wire,toolCardReady)&&tool(empty,toolCardReady)&&
+        tool(L"+\t文字",1)&&tool(L"+\t"+wstring(8190,L'a'),1)&&tool(L"!\t请重试",1),
+        "negotiated tool cards have a distinct final status and preserve ordinary text and progress");
+  check(tool(empty,-1,ReplyKind::Ordinary)&&tool(wire,-1,ReplyKind::Ordinary)&&tool(empty,-1,ReplyKind::Terminal)&&
+        tool(empty,-1,negotiated,false)&&tool(empty,-1,negotiated,true,false)&&tool(L"~\t"+empty,-1)&&tool(L"~B",-1)&&
+        tool(wire.substr(0,wire.size()-1),-1)&&tool(wire+L"x",-1)&&tool(prefix+L"5\t",-1)&&
+        tool(prefix+wstring(StickerWire::limitBytes/2,L'x'),-1)&&tool(L"+\t"+wstring(8191,L'a'),-1)&&
+        tool(L"!E\tR\told\t"+wstring(8192,L'a'),-1),
+        "unnegotiated, partial, malformed and oversized messages cannot become tool cards or extend text limits");
+  const auto first=L"~L\t0\t8200\t+\t"+wstring(7998,L'a');
+  const auto last=L"~L\t8000\t8200\t"+wstring(200,L'b');
+  valid=tool(first,0)&&chunks.active()&&tool(empty,-1);
+  chunks.reset();
+  DWORD sent=0;wstring assembled;
+  check(valid&&tool(first,0)&&WriteFile(server,last.data(),DWORD(last.size()*sizeof(wchar_t)),&sent,nullptr)&&
+        readReply(reader,true,assembled,negotiated,nullptr,&chunks)==1&&!chunks.active()&&
+        assembled==L"+\t"+wstring(7998,L'a')+wstring(200,L'b'),
+        "long text still assembles atomically and cannot be interrupted by a tool card");
+  if(reader!=INVALID_HANDLE_VALUE)CloseHandle(reader);
+  CloseHandle(server);
+  for(int dpi:{96,144}){
+    int width=dpi==96?480:375;
+    auto px=[&](int v){return MulDiv(v,dpi,96);};
+    SkinBuffer canvas(nullptr,px(width),px(420));
+    if(!canvas.dc){check(false,"create sticker surface");return;}
+    BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
+    auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
+    auto font=[&](int size,int weight){return CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+    auto paint=[&](){
+      labels.clear();int h=draft.height(nullptr,px(width),dpi,voice.enabled);
+      draft.draw(canvas,{0,0,px(width),px(h)},text,font,px,width,h,false,L"",voice,art,keys);
+    };
+    auto hit=[&](RECT r){return draft.hit(MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2));};
+    card.read(wire);paint();
+    int x=(card.tile[0].left+card.tile[0].right)/2;
+    check(GetPixel(canvas.dc,x,card.tile[0].top+px(16))==RGB(255,0,0)&&
+          GetPixel(canvas.dc,x,card.tile[0].top+px(78))==RGB(0,0,255)&&
+          hit(card.tile[5])==StickerCard::copy+5&&hit(card.favorite[5])==StickerCard::star+5&&
+          hit(card.more)==StickerCard::next&&hit(card.list)==StickerCard::toggle&&
+          hit(card.edit)==2&&hit(card.close)==4&&labels.find(L"★ 已收藏")!=wstring::npos&&labels.find(L"GIF")!=wstring::npos,
+          "sticker tiles draw top-down with distinct copy, star, next, saved and close buttons");
+    valid=card.read(L"~B\t"+second+L"\tf\t2\t无语\t本机收藏\t1\t"+wstring(StickerWire::pixels*2,0));paint();
+    check(valid&&card.token==second&&card.action(hit(card.list))==L"back"&&card.action(hit(card.prev))==L"prev"&&
+          card.action(hit(card.more))==L"next"&&card.action(StickerCard::star+1).empty(),
+          "sticker favourites rotate the token, retain a search link and page independently");
+    valid=card.read(empty);paint();
+    check(valid&&card.saved&&card.images.empty()&&IsRectEmpty(&card.list)&&IsRectEmpty(&card.more)&&
+          IsRectEmpty(&card.prev)&&hit(card.close)==4&&labels.find(L"还没有收藏")!=wstring::npos,
+          "empty local sticker collection has no stale search or paging actions");
+  }
 }
 
 // Send each slice through a fresh local message boundary. Only the last
@@ -807,6 +971,67 @@ public:
     return cleaned;
   }
 };
+template<class Check>
+static void stickerProviderChecks(Check check){
+  TestShortcutHive hive;
+  if(!hive.start(false)){check(false,"create isolated sticker profile");return;}
+  auto flag=[&](const wchar_t* key,DWORD value){return hive.setting(key,REG_DWORD,&value,sizeof(value));};
+  auto setString=[&](const wchar_t* key,const wstring& value){
+    return hive.setting(key,REG_SZ,value.c_str(),DWORD((value.size()+1)*sizeof(wchar_t)));
+  };
+  const wstring session(32,L'a'),context=L"给一个应景的表情包哦",request=L"iB\t123\t456\tsuggest\t"+context;
+  check(replyKind(request)==ReplyKind::Stickers&&StickerWire::suggest(request)&&
+        !StickerWire::suggest(L"iB\t123\t456\tfind\t"+context)&&!StickerWire::suggest(L"iB\t123\t456\tsaved\t"+session),
+        "only the sticker suggest action needs the model session");
+  SkinBuffer canvas(nullptr,375,420);
+  if(!canvas.dc){check(false,"create sticker draft surface");return;}
+  auto px=[](int v){return v;};
+  BuddySpeech voice;ShortcutMap keys;RECT art={};wstring labels;
+  auto text=[&](const wstring& s,auto...){labels+=s+L"\n";};
+  auto font=[](int size,int weight){return CreateFontW(-size,0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");};
+  for(auto label:{L"Codex",L"OpenAI"}){
+    bool desktop=wstring(label)==L"Codex";
+    bool setup=flag(L"UseCodex",desktop)&&flag(L"ModelProtocol",2)&&flag(L"ModelConfigured",1)&&
+      flag(L"ModelReasoning",desktop?1:2)&&flag(L"ModelWritingShot",1)&&setString(L"ModelVisionLabel",L"视觉服务")&&
+      setString(L"ModelSession",session)&&setString(L"ModelLabel",label);
+    WritingDraft draft;draft.active=draft.stickerHost=true;draft.bindProvider();
+    auto paint=[&](const wstring& prompt){
+      labels.clear();draft.body=prompt;
+      int h=draft.height(nullptr,375,96,voice.enabled);
+      draft.draw(canvas,{0,0,375,h},text,font,px,375,h,false,L"",voice,art,keys);
+    };
+    paint(context);
+    check(setup&&!draft.suggestSticker(true)&&labels.find(L"不截图")!=wstring::npos,
+          "a screenshot enabled after the sticker draft opened is not automatically advertised or attached");
+    draft.applyInputSettings(true,0);paint(context);
+    auto packet=request;
+    check(draft.suggestSticker(true)&&labels.find(L"看整窗截图")!=wstring::npos&&
+          labels.find(L"辅助识图 · 视觉服务")!=wstring::npos&&draft.wrapApi(packet)&&
+          packet==L"i~M\t"+session+L"\t"+request,desktop?
+          "Codex sticker suggestion has only the unified session envelope":"API sticker suggestion has only the unified session envelope");
+    draft.effort.thinking=draft.textPicker;
+    packet=draft.effort.frame(L"i~K\ti~m\ti3\t普通指令");
+    check(draft.wrapApi(packet)&&packet==L"i~M\t"+session+(desktop?L"\ti~E0\t":L"\ti~T0\t")+L"i~K\ti~m\ti3\t普通指令",
+          "ordinary tool-card envelope remains inside both effort and session binding");
+    draft.body=L"配个表情包吧";
+    check(!draft.suggestSticker(true),"a stale sticker disclosure is not valid for another prompt");
+    paint(L"表情 应景");packet=L"iB\t123\t456\tfind\t表情 应景";
+    bool safe=!draft.suggestSticker(true)&&!draft.wrapApi(packet)&&labels.find(L"不截图")!=wstring::npos;
+    paint(L"我的表情收藏");
+    check(safe&&!draft.suggestSticker(true)&&labels.find(L"仅查看本机收藏")!=wstring::npos,
+          "direct sticker searches and favourites never use the model or capture");
+    paint(context);draft.depth=2;safe=!draft.suggestSticker(true);draft.depth=1;
+    draft.previous.answer=L"上一轮";safe=safe&&!draft.suggestSticker(true);draft.previous={};
+    draft.pictures.items.emplace_back();safe=safe&&!draft.suggestSticker(true);draft.pictures={};
+    check(safe&&!draft.suggestSticker(false)&&!draft.attach,"sticker context cannot bypass nesting, followup, picture or field restrictions");
+    draft.applyInputSettings(true,0);paint(context);packet=request;
+    check(flag(L"ModelWritingShot",0)&&!draft.suggestSticker(true)&&!draft.wrapApi(packet)&&
+          flag(L"ModelWritingShot",1)&&!draft.suggestSticker(true),"disabling screenshots revokes sticker capture without silently re-enabling it");
+    draft.applyInputSettings(true,0);paint(context);packet=request;
+    check(setString(L"ModelSession",wstring(32,L'b'))&&!draft.suggestSticker(true)&&!draft.wrapApi(packet),
+          "a changed model session cannot receive a sticker screenshot");
+  }
+}
 // A standalone check: no input service, application windows or installed
 // settings. Exercise the same DPAPI and registry path as a fresh command card.
 int ownerBuddyChecks(){
@@ -893,7 +1118,7 @@ static bool saveCard(const wchar_t* path,HDC dc,int height){
   CloseHandle(file);return ok;
 }
 template<class Check>
-void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int previewCount){
+void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int previewCount,TestShortcutHive& hive){
   const int dpi=skin.id()?144:96,width=skin.id()?375:480;
   auto px=[&](int v){return MulDiv(v,dpi,96);};
   SkinBuffer canvas(nullptr,px(width),px(520),skin);
@@ -1132,7 +1357,38 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     auto pin=draft.pinBox;
     check(pinTargets()&&!draft.pinned&&!draft.passesTyping()&&(width<480||labels.find(L"固定\n")!=wstring::npos),
       "pin fits beside follow-up, chat, model and settings");
+    auto guideFlag=[&](const wchar_t* key,DWORD value){return hive.setting(key,REG_DWORD,&value,sizeof(value));};
+    check(guideFlag(L"GuidePinSeen",0)&&guideFlag(L"GuideTipsOff",1),"disable tips in isolated profile");
+    draft.pinGuide.prepare();
+    const int baseline=paint();
+    auto slot=rows.rows[7].hit;
+    draft.pinGuide.presented();
+    check(!draft.pinGuide.active&&!ModelBinding::setting(L"GuidePinSeen"),"disabled guide leaves tip unread");
+    check(guideFlag(L"GuideTipsOff",0),"enable tips in isolated profile");
+    draft.pinGuide={};draft.pinGuide.prepare();
+    notice=L"已复制";paint();draft.pinGuide.presented();
+    check(!draft.pinGuide.drawn&&labels.find(notice)!=wstring::npos&&!ModelBinding::setting(L"GuidePinSeen"),
+      "pin tip never replaces a notice");
+    notice.clear();draft.floating=true;paint();
+    check(!draft.pinGuide.drawn,"parked card defers pin tip");
+    draft.floating=false;draft.failure=L"请重试";paint();
+    check(!draft.pinGuide.drawn,"pin tip never replaces an error");
+    draft.failure.clear();
+    check(paint()==baseline&&pinTargets()&&EqualRect(&pin,&draft.pinBox)&&EqualRect(&slot,&rows.rows[7].hit)&&
+      draft.pinGuide.drawn&&labels.find(L"就能连续选答案")!=wstring::npos&&!ModelBinding::setting(L"GuidePinSeen"),
+      "pin tip uses the existing description row and preserves targets");
+    draft.pinGuide.presented();paint();
+    check(ModelBinding::setting(L"GuidePinSeen")&&draft.pinGuide.drawn,"keep tip readable on repaint");
+    draft.pinGuide={};draft.pinGuide.prepare();paint();
+    check(!draft.pinGuide.active&&!draft.pinGuide.drawn,"do not repeat the tip on the next result");
+    check(guideFlag(L"GuidePinSeen",0),"reset tip in isolated profile");
+    draft.pinGuide={};draft.pinGuide.prepare();paint();
+    check(draft.pinGuide.drawn,"reset allows another pin tip");
+    voice.enabled=false;paint();
+    check(pinTargets()&&(width<480||labels.find(L"固定连选")!=wstring::npos),"quiet mode uses a wide pin caption only");
+    voice.enabled=true;
     draft.pinned=true;paint();
+    check(!draft.pinGuide.drawn,"pinned cards stop teaching the pin");
     const auto enter=keys.label(Shortcut::DraftEnter)+L"  上屏";
     check(pinTargets()&&EqualRect(&pin,&draft.pinBox)&&!draft.passesTyping()&&labels.find(enter)!=wstring::npos,
       "pin keeps the keyboard shortcuts until a successful insertion");
@@ -1421,7 +1677,7 @@ int skinChecks(const wchar_t* core,const wchar_t* preview,int previewCount,DWORD
     check(badge==skin.onAccent()&&GetPixel(canvas.dc,30,60)==rgb(skin.accent(0xA64B20))&&
           GetPixel(canvas.dc,80,60)==rgb(skin.selected(0xFFDF9F))&&
           draft.hit(MAKELPARAM(80,60))==10&&draft.answer==L"one","command badge, selection and hit target");
-    pageCardChecks(skin,check,palette==previewPalette?preview:nullptr,previewCount);
+    pageCardChecks(skin,check,palette==previewPalette?preview:nullptr,previewCount,hive);
   }
   check(choose(MAXDWORD)&&!skin.id()&&skin.dark(),"out-of-range skin preserves dark mode");
   check(setDark(0)&&!skin.dark()&&!skin.id()&&portrait({})==rendered[0],"return to original");
@@ -2159,6 +2415,31 @@ void draftCaretChecks(Check check){
 }
 // No server, real editor, key events or sleeps: delay page 1 until the
 // entire subsequent burst has been recorded, then consume one word per reply.
+template<class Check> static void typingTrailChecks(Check check){
+  TypingTrail trail;
+  check(trail.advance(false,false,L"mt",L"明天")==L"l+\tmt\t明天\t\t\t\t"&&
+        trail.advance(true,false,L"",L"早上")==L"l+\t\t早上\tmt\t明天\t\t"&&
+        trail.advance(true,true,L"jidian",L"几点")==L"L+\tjidian\t几点\t\t早上\tmt\t明天"&&
+        trail.prefix==L"明天早上几点","adjacent choices preserve the two prior words, including a clicked suggestion");
+  check(trail.advance(false,true,L"wo",L"我")==L"L+\two\t我\t\t\t\t"&&trail.prefix==L"我",
+        "caret or editor change starts a fresh trail");
+  trail.advance(true,false,L"jtwszyq",L"今天晚上在一起");
+  check(trail.advance(true,false,L"cf",L"吃饭")==L"l+\tcf\t吃饭\t\t\t\t"&&
+        trail.prefix==L"我今天晚上在一起吃饭","long previous choices cannot invalidate the next receipt");
+  check(trail.advance(true,false,L"n",L"你，").empty()&&trail.prefix.empty()&&
+        trail.advance(true,false,L"a\tb",L"早").empty()&&trail.previous.text.empty()&&
+        trail.advance(true,false,L"a",L"abc123").empty(),"punctuation, identifiers and malformed input cannot join adjacent choices");
+  for(int i=0;i<10;++i)trail.advance(true,true,L"xi'an",L"西安");
+  check(trail.advance(true,false,L"d",L"的")==L"l+\td\t的\txi'an\t西安\txi'an\t西安"&&
+        trail.prefix.size()==20&&trail.prefix.front()==L'安'&&trail.prefix.back()==L'的',
+        "prediction text is bounded and keeps only the recent suffix");
+  const auto words=TypingTrail::suggestions(L"+\t联想\t一\t二\t三\t四\t五");
+  check(words.size()==5&&words[0]==L"一"&&words[4]==L"五","suggestions preserve order and support five entries");
+  check(TypingTrail::suggestions(L"-\t").empty()&&TypingTrail::suggestions(L"+\t候选\t你好").empty()&&
+        TypingTrail::suggestions(L"+\t联想\t你\t你").empty()&&TypingTrail::suggestions(L"+\t联想\t你\t").empty()&&
+        TypingTrail::suggestions(L"+\t联想\tA").empty()&&TypingTrail::suggestions(L"+\t联想\t一\t二\t三\t四\t五\t六").empty(),
+        "legacy, duplicate, malformed and oversized prediction replies stay hidden");
+}
 static int pinyinAheadChecks(){
   using Result=PinyinAhead::Result;
   int errors=0;
@@ -2166,6 +2447,7 @@ static int pinyinAheadChecks(){
     if(!ok)++errors;
     printf("%s %s\n",ok?"OK":"FAIL",name);
   };
+  typingTrailChecks(check);
   PinyinAhead pending;
   auto hold=[&](WPARAM key){return pending.press(key,true,true)==Result::Held;};
   auto spell=[&](const wstring& spelling){
@@ -2213,10 +2495,17 @@ int run(int argc,wchar_t** argv){
     effortChecks([&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);});
     return errors?1:0;
   }
+  if(argc==2&&!wcscmp(argv[1],L"--stickers")){
+    int errors=0;
+    stickerChecks([&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);});
+    return errors?1:0;
+  }
   if(argc==2&&!wcscmp(argv[1],L"--long-draft")){
     int errors=0;
     auto check=[&](bool pass,const char* name){if(!pass)++errors;printf("%s %s\n",pass?"OK":"FAILED",name);};
+    typingTrailChecks(check);
     longReplyChecks(check);
+    stickerChecks(check);
     for(int depth=1;depth<=WritingDraft::maxDepth;++depth){
       WritingDraft layer;layer.depth=depth;layer.active=true;
       wstring text=wstring(7997,L'x')+L"🌊\n"+wstring(191999,L'水')+L"尾";

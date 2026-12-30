@@ -8,6 +8,7 @@ namespace EeveeIme {
     // Single-use request. Input sources describe their capabilities here.
     // The model adapter never sees raw window handles or this mutable object.
     sealed class WritingRequest {
+      internal CommandToolSession ToolSession;
       internal string Message;
       internal WindowShot Shot=null;
       internal Native.Target PanelOrigin=null;
@@ -94,6 +95,13 @@ namespace EeveeIme {
           if(string.IsNullOrEmpty(word))return "!\t请先用 "+Shortcuts.Label("Confirm")+" 选定拼音，再按 "+Shortcuts.Label("Generate");
           if(prompt.Length+word.Length>Writing.Limit)return "!\t指令超过 200,000 个字符，请用独立聊天";
           prompt=prompt.Insert(insertion,word);
+        }
+        if(!address&&chat?.Force==true){
+          // Mask the actual text before building any provider's payload or
+          // attachment index. Do not mutate the draft used for cancel/retry.
+          prompt=chat.SafeText(prompt);
+          if(chat.Documents!=null)chat.Documents=chat.Documents.Select(d=>d==null?null:
+            new ChatAttachment(chat.SafeText(d.Name),chat.SafeText(d.Text),d.FromPaste)).ToArray();
         }
         if(address&&(prompt.Length>LongText.InlineChars||chat?.Documents?.Length>0))
           return "!\t地址栏只用于导航，长文和附件请在独立聊天中发送";

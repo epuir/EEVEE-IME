@@ -175,7 +175,7 @@ namespace EeveeIme {
         }
       }catch{return 6;}
     }
-    EventWaitHandle effectCapability,teamCapability,longReplyCapability,pagedCapability,scriptCapability;
+    EventWaitHandle effectCapability,teamCapability,longReplyCapability,pagedCapability,scriptCapability,toolCardCapability;
     internal void StartIme(){
       // The marker advertises only the wire format for this broker PID.
       // Older clients keep V/W, and a new client can still use an old broker.
@@ -199,13 +199,17 @@ namespace EeveeIme {
       catch(UnauthorizedAccessException){}
       catch(WaitHandleCannotBeOpenedException){}
       catch(IOException){}
+      try{toolCardCapability=new EventWaitHandle(false,EventResetMode.ManualReset,LongReply.ToolMarker+Process.GetCurrentProcess().Id);}
+      catch(UnauthorizedAccessException){}
+      catch(WaitHandleCannotBeOpenedException){}
+      catch(IOException){}
       pipeName="EeveeIme.2.2.1."+Process.GetCurrentProcess().SessionId;
 #if CHECK
       pipeName+=".test";
 #endif
       Task.Run(()=>AcceptRequests(stopPipes.Token));
     }
-    void StopIme(){stopPipes.Cancel();effectCapability?.Dispose();teamCapability?.Dispose();longReplyCapability?.Dispose();pagedCapability?.Dispose();scriptCapability?.Dispose();}
+    void StopIme(){stopPipes.Cancel();effectCapability?.Dispose();teamCapability?.Dispose();longReplyCapability?.Dispose();pagedCapability?.Dispose();scriptCapability?.Dispose();toolCardCapability?.Dispose();}
     async Task AcceptRequests(CancellationToken stop){
       var access=new PipeSecurity();
       using(var identity=WindowsIdentity.GetCurrent()){
@@ -284,6 +288,17 @@ namespace EeveeIme {
           if(!Writing.UnwrapProvider(ref message,recipient,out var api,out var bound)){
             var warning=Encoding.Unicode.GetBytes("!\t模型已切换，请重新打开指令");
             await channel.WriteAsync(warning,0,warning.Length,timeout.Token).ConfigureAwait(false);
+            return;
+          }
+          // Only a session-bound suggestion can use the approved image reader.
+          // Direct searches and subsequent clicks never enter the model path.
+          if(message.StartsWith("iB\t",StringComparison.Ordinal)){
+            using var lease=Commands.Enter();
+            if(lease==null)return;
+            timeout.CancelAfter(bound?49000:23000);
+            _=ObserveClose(channel,timeout);
+            var card=await StickerRequest(AppScope.CallerId(channel),message,bound?recipient:null,timeout.Token).ConfigureAwait(false);
+            await channel.WriteAsync(card,0,card.Length,timeout.Token).ConfigureAwait(false);
             return;
           }
           if(message.Length>Writing.PacketLimit&&!LongReply.HasPrefix(message,0)&&
@@ -379,7 +394,7 @@ namespace EeveeIme {
              !ReasoningPolicy.UnwrapCatalog(ref message,recipient,bound,ref requestedThinking,ref requestedEffort)){
             Invalid("effort","思考强度设置无效，请重新选择");return;
           }
-          if(!LongReply.Unwrap(ref message,out var longText,out var paged,out var scriptChoices)){
+          if(!LongReply.Unwrap(ref message,out var longText,out var paged,out var scriptChoices,out var toolCards)||toolCards&&!bound){
             Invalid("choices","候选格式与后台不兼容或指令过长，请检查输入法版本和指令长度");return;
           }
           if(!NestedCommand.Unwrap(ref message,out var nested)){
@@ -540,13 +555,16 @@ namespace EeveeIme {
             }
             if(chat!=null&&!chat.Force)chat.Anchor=origin?.Placement();
             message="i\t"+string.Join("\t",fields,1,3);
+            bool ToolCurrent()=>!closing&&profile==recipient&&origin!=null&&origin.CurrentForWriting();
+            var toolSession=toolCards&&interactive&&wideStream&&!manual&&!jsClient&&parent.Length==0&&
+              CommandToolSession.Allowed(appName,kind)?CreateToolSession(ToolCurrent):null;
             string result;
             stage=BrokerFailure.Stage.Generate;
             try{
               result=scoped&&origin==null?"!\t提交前未能核对原窗口，请回到原输入框重试":
                 kind==FieldKind.Protected?"!\t输入框已变化或受保护，未发送":
                 illustrated&&(profile!=recipient||!(bound?apiShot&&recipient.SupportsPictures:Writing.ShotRecipient(recipient,deepShot,apiShot)))?"!\t截图服务已切换，请重新打开指令":
-                await GenerateCommand(new WritingRequest{Message=message,Shot=illustrated?origin:null,AppName=appName,ExpectedProvider=recipient,
+                await GenerateCommand(new WritingRequest{Message=message,Shot=illustrated?origin:null,AppName=appName,ExpectedProvider=recipient,ToolSession=toolSession,
                   Parent=parent,Owner=dialogue?caller.ToString():null,Field=kind,FieldKey=scoped?origin?.DialogueField:null,Chat=chat,
                   JsClient=jsClient,ConsoleFocus=origin?.CocosConsole,NativeText=true,Nested=nested,TerminalClient=terminalClient,Submission=submission,LongText=longText,
                   TerminalOrigin=interactive&&recipient.ContextEnabled&&terminalHost?origin:null,TerminalMode=terminalMode,TerminalSnapshot=terminalSnapshot,
@@ -557,6 +575,14 @@ namespace EeveeIme {
             }finally{endProgress?.Invoke();}
             stage=BrokerFailure.Stage.Preview;
             if(chat!=null)chat.EffortStatus=null;
+            if(result==CommandToolSession.ImagesReady&&toolSession?.Images!=null){
+              var owner=caller+"/"+fields[at]+"/"+fields[at+1];
+              var frame=await StickerAction(owner,"find",null,toolSession.Images,toolSession.Current,timeout.Token).ConfigureAwait(false);
+              stage=BrokerFailure.Stage.Reply;
+              sent=true; // A second, scalar diagnostic must never follow a binary frame.
+              await channel.WriteAsync(frame,0,frame.Length,timeout.Token).ConfigureAwait(false);
+              return;
+            }
             if(nested==null)result=await DeliverChat(chat,result,timeout.Token,supportsChat).ConfigureAwait(false);
             stage=BrokerFailure.Stage.Reply;
             if(streamCommand&&chat?.Refill!=null&&result.Length<=(chat.PagedChoices?CommandChoice.PacketUnits:CommandChoice.LegacyUnits)){
@@ -595,6 +621,14 @@ namespace EeveeIme {
           }
           string app=AppScope.Caller(channel);
           var parts=message.Split('\t');
+          if(parts[0]=="n+"||parts[0]=="f+"||parts[0]=="l+"||parts[0]=="L+"){
+            string typingReply=await TypingAction(parts,app,AppScope.CallerId(channel)).ConfigureAwait(false);
+            if(typingReply!=null){
+              var typingBytes=Encoding.Unicode.GetBytes(typingReply);
+              await channel.WriteAsync(typingBytes,0,typingBytes.Length,timeout.Token).ConfigureAwait(false);
+            }
+            return;
+          }
           if(parts.Length==3&&(parts[0]=="l"||parts[0]=="L")){
             // A commit notification contains only the spelling and chosen candidate.
             await RecordTopic(app,parts[2],AppScope.CallerId(channel)).ConfigureAwait(false);
@@ -604,6 +638,8 @@ namespace EeveeIme {
           if(parts.Length<5||parts[0].Length==0||parts[1].Length<1||parts[1].Length>78||parts[2].Length>260||parts[3].Length>2000||parts[4].Length>3000)return;
           if(parts[1].Any(c=>!(c>='a'&&c<='z'||c=='\'')))return;
           char op=parts[0][0];
+          bool anonymous=parts[0].Length>=2&&parts[0][1]=='!'&&"qQpP".Contains(op);
+          if(anonymous)parts[0]=parts[0].Remove(1,1);
           // Older text services read exactly one response. Only send a second
           // message when the client has explicitly opted into streaming.
           bool stream=parts[0].Length>=2&&parts[0][1]=='~'&&"aAgGrRvV".Contains(op);
@@ -650,7 +686,7 @@ namespace EeveeIme {
 #endif
           };
           try{response=await Candidates(op,full,parts[1],parts[2],timeout.Token,parts[3],parts[4],page?parts.Skip(5).ToArray():null,app,pins,shot,progress,
-              parts[2].StartsWith("<",StringComparison.Ordinal)&&CommandField.Browser(app)?AppScope.CallerId(channel):0,recipient).ConfigureAwait(false);}
+              parts[2].StartsWith("<",StringComparison.Ordinal)&&CommandField.Browser(app)?AppScope.CallerId(channel):0,recipient,anonymous).ConfigureAwait(false);}
           catch(OperationCanceledException){return;}
           catch{response="!\t请求失败，请打开 EEVEE 检查模型设置";}
           var reply=Encoding.Unicode.GetBytes(response);
@@ -698,7 +734,7 @@ namespace EeveeIme {
       if(ctx.Length==0)return "";
       return caret.Length>0?" · 前文"+caret.Length+"字":" · 上屏"+ctx.Length+"字";
     }
-    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last="",string[] history=null,string app=null,string pins=null,WindowShot shot=null,Action<string> progress=null,uint caller=0,ModelProfile recipient=null){
+    async Task<string> Candidates(char op,bool full,string raw,string selected,CancellationToken ct,string before="",string last="",string[] history=null,string app=null,string pins=null,WindowShot shot=null,Action<string> progress=null,uint caller=0,ModelProfile recipient=null,bool anonymous=false){
       // Reject retired requests before reading the editor, memory or model.
       if(op=='t'||op=='T')return "!\t请在 AI 指令里输入翻译要求";
 #if CHECK
@@ -719,7 +755,7 @@ namespace EeveeIme {
 #endif
       // A cold start can receive its first key before ONNX finishes loading.
       for(int i=0;i<80&&!await Window.Dispatcher.InvokeAsync(()=>ready);i++)await Task.Delay(20,ct).ConfigureAwait(false);
-      var snapshot=await Window.Dispatcher.InvokeAsync(()=>new{Words=memory.Snapshot(),Profile=profile,Quick=engine,UseContext=imeContext,Auto=imeAuto,ProThinking=(Thinking)TypingLevel(profile)});
+      var snapshot=await Window.Dispatcher.InvokeAsync(()=>new{Words=anonymous?new Dictionary<string,string>():memory.Snapshot(),Profile=profile,Quick=engine,UseContext=!anonymous&&imeContext,Auto=!anonymous&&imeAuto,ProThinking=(Thinking)TypingLevel(profile)});
       if(recipient!=null&&recipient!=snapshot.Profile)return "!\t模型已切换，请重试";
       if(pins!=null&&(full||snapshot.Quick==null||!snapshot.Quick.ValidPins(raw,pins)))return "!\t锁定位置与拼音不符";
       // "<" identifies draft composition, including refreshes and manual
@@ -754,7 +790,7 @@ namespace EeveeIme {
         address=target==null||target.Process!=caller||target.App!=app||!await CommandField.PageEditor(target).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
       }
-      var task=shot==null&&model.ContextEnabled&&!privateDraft&&!address?taskBook.TypingHint(app,near):null;
+      var task=!anonymous&&shot==null&&model.ContextEnabled&&!privateDraft&&!address?taskBook.TypingHint(app,near):null;
       var textEffort=shot==null&&op=='g'&&model.Has(ModelFeatures.TextThinking)
         ?snapshot.ProThinking:Thinking.Off;
       var route=VisionMode.Cancel;
@@ -902,9 +938,11 @@ namespace EeveeIme {
           if(op=='a'&&snapshot.Words.ContainsKey(raw))pageWords.Insert(0,snapshot.Words[raw]);
         }
         ct.ThrowIfCancellationRequested();
-        if(op=='q'||op=='a'){
+        if(!anonymous&&(op=='q'||op=='a')){
           var initial=pageWords.Where(s=>ReverseLexicon.Accept(pins,s)).Select(t=>new Candidate{Text=t,Kind=label}).ToList();
           var ranked=habits.Rank(raw,full,priority.Concat(initial).ToList(),app,contextual??taskTerm);
+          if(op=='q'&&!draft&&!address&&pins==null)
+            ranked=habits.ApplyPairs(raw,full,ranked,app,near);
           if(ranked.Count>0&&ranked[0].Kind==HabitStore.Label&&op=='q')label="个人习惯";
           pageWords=ranked.Select(c=>c.Text).Where(s=>ReverseLexicon.Accept(pins,s))
             .Concat(initial.Select(c=>c.Text)).ToList();

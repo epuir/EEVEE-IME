@@ -65,6 +65,7 @@ namespace EeveeIme {
     }
 #if CHECK
     internal Func<string,string,byte[],CancellationToken,Action<string>,Task<string>> TestCodex;
+    internal Action<CodexText> TestCodexWorker;
     internal ProjectContext.Agent TestAgent;
     internal ILinkedContext TestLinked;
     internal LongText TestDocuments;
@@ -115,7 +116,7 @@ namespace EeveeIme {
         CodexText worker;
         lock(sync){
           if(closing)throw new OperationCanceledException();
-          if(codex?.Recipient!=r.Model)worker=null;
+          if(r.Independent||codex?.Recipient!=r.Model)worker=null;
           else if((useNavigationWorker||search?.LinkOnly==true)&&codex!=null){
             if(navigationWorker==null)navigationWorker=new CodexText(r.Model);
             worker=navigationWorker;
@@ -127,10 +128,14 @@ namespace EeveeIme {
             worker=projectWorker;
           }else worker=codex;
         }
-        if(worker!=null)return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,reasoningLevel,teamProgress,pictures,linked).ConfigureAwait(false);
-        // Tests and auxiliary roles must never borrow another profile's transport.
-        using(var test=new CodexText(r.Model))
-          return await test.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,reasoningLevel,teamProgress,pictures,linked).ConfigureAwait(false);
+        // Each job owns its stdin/stdout reader. Resident workers keep their one-turn lock.
+        using(var owned=worker==null?new CodexText(r.Model):null){
+          worker=worker??owned;
+#if CHECK
+          TestCodexWorker?.Invoke(worker);
+#endif
+          return await worker.Generate(instruction,content,preview,cancellation,onLines,canSend,agent,search,detail,documents,streamText,longCommand,reasoningLevel,teamProgress,pictures,linked).ConfigureAwait(false);
+        }
       }
   }
 }

@@ -87,9 +87,10 @@ namespace EeveeIme {
           bool blocked=false;
           try{await panel.LongTurn(url,"导航");}catch(InvalidOperationException){blocked=true;}
           Assert(blocked&&count==3,"Long text: no document sent through address bar");
-          var secret=Room();secret.Documents=new[]{new ChatAttachment("notes.txt","测试验证码")};
+          var secret=Room();secret.Documents=new[]{new ChatAttachment("notes.txt","测试验证码：589264。先核对收件人。")};
           var sensitive=await panel.LongTurn(secret,"只概括");
-          Assert(sensitive.Id==""&&sensitive.Status.Contains("未保存"),"Long text: sensitive attachment is not retained for recall");
+          Assert(sensitive.Id?.Length==32&&sensitive.Status.Contains("已脱敏")&&!sensitive.Question.Contains("589264")&&
+            !sent.Contains("589264")&&sensitive.Question.Contains("先核对收件人"),"Long text: redact the value and keep safe attachment context");
           answer=new string('答',8600);
           var routed=new Discussion();
           var result=await panel.RouteTest(routed,"写一篇长文");

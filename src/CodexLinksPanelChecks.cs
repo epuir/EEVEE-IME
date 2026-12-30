@@ -31,6 +31,7 @@ namespace EeveeIme {
       bool Shown(string name)=>panel.Get<FrameworkElement>(name).IsVisible;
       bool Enabled(string name)=>panel.Get<Button>(name).IsEnabled;
       void Go(string name){
+        if(name=="NavAI"&&!Shown(name)){Click("HubSettings");panel.Window.UpdateLayout();}
         Assert(Shown(name)&&Enabled(name),"Codex links: available "+name);
         Click(name);panel.Window.UpdateLayout();
       }

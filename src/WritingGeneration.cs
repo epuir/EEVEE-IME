@@ -11,6 +11,7 @@ namespace EeveeIme {
       bool scriptProgress,shared,recover,chatQuestion,retried;
       bool timedOut,unavailable;
       string unverified;
+      const int ProgramTokens=8192;
       System.Diagnostics.Stopwatch started;
 
       // A collaborator never receives the assembled prompt, a field edit,
@@ -65,7 +66,7 @@ namespace EeveeIme {
         // Progress controls the transport clock, never permission to start a team.
         scriptProgress=(largeProgram||js)&&stream==null&&streamText==null&&
           search?.PageTopic==null&&search?.LinkOnly!=true&&search?.NavigationQuery==null;
-        shared=!scriptProgress&&level<=1&&agent==null&&search==null&&material==null&&streamText==null;
+        shared=!previewOnly&&!scriptProgress&&level<=1&&agent==null&&search==null&&material==null&&streamText==null;
         if(shared)await hostApp.smart.WaitAsync(ct).ConfigureAwait(false);
         // Only hold the parsed, pre-rewrite program while preparing a preview.
         // Never recover protocol frames, task tickets or intermediate patches.
@@ -74,7 +75,11 @@ namespace EeveeIme {
         recover=visual==null&&chat!=null&&!ValueOnly&&!address;
         chatQuestion=recover&&(discuss||Writing.Analyze(prompt));
         try{
-          var error=await AskModel().ConfigureAwait(false)??ResolveProject();
+          var error=await AskModel().ConfigureAwait(false);
+          if(error!=null)return error;
+          if(answer?.Contains(CommandToolSession.Marker)==true)
+            return request.ToolSession?.Select(answer,automatic||contact?.Previous!=null&&!contact.Explicit)??CommandToolSession.Invalid;
+          error=ResolveProject();
           if(error!=null)return error;
           if(typed){
             var handled=await ReadTypedAnswer().ConfigureAwait(false);
@@ -84,6 +89,8 @@ namespace EeveeIme {
           if(terminal!=null){
             var clarification=ReadTerminalHeader();
             if(clarification!=null)return clarification;
+            if(previewOnly&&(FieldEdit.Proposed(answer)||answer.Contains(CocosConsole.Tag)||answer.Contains(EffectPlan.Tag)))
+              return "!\t收到非脚本操作，未运行或修改任何任务。请重新生成";
             if(answer.Contains(TerminalTeamPlan.Tag))return await GenerateTeam().ConfigureAwait(false);
             if(liveTasks!=null&&answer.Contains(EffectPlan.Tag))return await ScheduleTask().ConfigureAwait(false);
           }
@@ -108,8 +115,10 @@ namespace EeveeIme {
             if(e is InvalidOperationException&&e.Message.StartsWith("命令未通过校验，未填入。",StringComparison.Ordinal))
               reason=e.Message;
             var failed=TerminalOption.Failed(runShell,unverified,"原始脚本",reason);
+            if(previewOnly)return draft.Show(failed);
             return await hostApp.ReviewPrograms(new[]{failed},writer,shellLimit,level,ct,beforeSend,effectReview,thinking).ConfigureAwait(false);
           }
+          if(previewOnly)return "!\t"+reason;
           return await hostApp.KeepLongResult(unverified,reason+"。以下是原始代码，仅供检查和复制，请勿直接运行。",ct,
             ()=>!hostApp.closing&&beforeSend(),unverifiedCommand:true).ConfigureAwait(false);
         }finally{if(shared)hostApp.smart.Release();}
@@ -124,7 +133,7 @@ namespace EeveeIme {
             first?.CancelAfter(ExtendedLookup?180000:ReasoningPolicy.Priority(writer,level)==3?90000:28000);
             Action<int> report=scriptProgress?n=>submission?.TeamProgress?.Invoke("生成中 · "+n+" 字"):null;
             if(address)answer=await Navigate(instruction,content,1152,first.Token).ConfigureAwait(false);
-            else answer=await hostApp.service.Chat(writer,instruction,content,1152,ct,jpeg,effort:thinking,
+            else answer=await hostApp.service.Chat(writer,instruction,content,largeProgram?ProgramTokens:1152,ct,jpeg,effort:thinking,independent:previewOnly,
               onLines:stream,canSend:beforeSend,agent:agent,search:search,detail:detail,documents:material,
               streamText:streamText,longCommand:longCommand||plainLong||typed||scriptProgress,reasoningLevel:level,
               teamProgress:report,pictures:pictures,linked:linked,summary:UpdateSummary,visionPrompt:material==null?prompt:null,
@@ -133,7 +142,7 @@ namespace EeveeIme {
           }
         }catch(Exception e)when(chatQuestion&&ModelFailure.EmptyCompletion(e)){
           throw new ChatFormatError();
-        }catch(Exception e)when(scriptProgress&&(ModelFailure.GenerationTimedOut(e)||ModelFailure.GenerationInterrupted(e))){
+        }catch(Exception e)when(!previewOnly&&scriptProgress&&(ModelFailure.GenerationTimedOut(e)||ModelFailure.GenerationInterrupted(e))){
           ct.ThrowIfCancellationRequested();
           var fragment=ModelFailure.Unfinished(e);
           if(string.IsNullOrWhiteSpace(fragment))return "!\t"+e.Message;

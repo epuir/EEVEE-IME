@@ -94,14 +94,14 @@ namespace EeveeIme {
         }
         if(directChoices&&explanation==null)
           choiceLines=CommandChoice.DirectLines(ref answer,prompt,field,appName);
-        if(chat!=null&&!address&&(!ValueOnly||terminal!=null)){
-          if(terminalChoices&&answer.Contains(CommandChoice.Tag)){
-            string terminalBody=TerminalCommand.Content(answer,null);
-            if(terminalBody.StartsWith(CommandChoice.Tag,StringComparison.Ordinal)){
-              answer=terminalBody;
-              choiceLines=TerminalChoiceRows.Split(ref answer);
-            }
+        if(terminalChoices&&answer.Contains(CommandChoice.Tag)){
+          string terminalBody=TerminalCommand.Content(answer,null);
+          if(terminalBody.StartsWith(CommandChoice.Tag,StringComparison.Ordinal)){
+            answer=terminalBody;
+            choiceLines=TerminalChoiceRows.Split(ref answer);
           }
+        }
+        if(chat!=null&&!address&&(!ValueOnly||terminal!=null)){
           if(chat.CanChoose&&choiceLines==null&&(!directChoices||explanation!=null))
             choiceLines=CommandChoice.Split(ref answer,programs:reviewPrograms);
           bool routed=Discussion.Extract(ref answer);

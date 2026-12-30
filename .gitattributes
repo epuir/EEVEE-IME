@@ -9,6 +9,8 @@
 *.png binary
 *.sh text eol=lf
 *.icns binary
+*.universal binary
+src/Standalone/Free/*.bin binary
 *.tiff binary
 *.mm text eol=lf
 *.m text eol=lf

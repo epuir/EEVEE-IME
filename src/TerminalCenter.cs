@@ -48,7 +48,7 @@ namespace EeveeIme {
 #endif
 
   internal sealed partial class TerminalCenterView : Forms.IWin32Window {
-    enum Page { Current, Recent, Favorites }
+    enum Page { Current, Recent, Favorites, Command }
     readonly TerminalDesk hub;
     readonly Window parent;
     internal Grid EmbeddedView{get;}
@@ -61,18 +61,106 @@ namespace EeveeIme {
     EffectState selected;
     EffectRecord record;
     Page page;
-    string activeCount;
+    internal bool Composing=>page==Page.Command;
+    internal bool CanNavigate=>!closed&&loginTarget==null&&renaming==null;
+    internal Func<string> CommandTask;
+    string commandCount;
+    internal void SetCommandCount(string count){
+      commandCount=count;
+      if(Composing)Label("Count").Text=count;
+      UpdateTabHints();
+    }
+    internal Func<string,bool> HasOutput;
+    internal Action<string> OpenOutput;
+    string waiting,pendingTask,commandShortcut,taskShortcut;
+    string activeCount,activeScripts;
     Slider dragging;
-    bool updating,examples,closed,loadingRecords,libraryBusy,confirmClear;
+    bool updating,examples,closed,loadingRecords,libraryBusy,confirmClear,embedded;
     bool Visible=>EmbeddedView.IsVisible&&parent.WindowState!=WindowState.Minimized;
     IntPtr Forms.IWin32Window.Handle=>new WindowInteropHelper(parent).Handle;
     T Get<T>(string name) where T:FrameworkElement=>(T)EmbeddedView.FindName(name);
     TextBlock Label(string name)=>Get<TextBlock>(name);
 
     internal void SetShortcut(string binding){
+      taskShortcut=binding;
+      UpdateTabHints();
+      if(Composing)return;
       var hint=Label("CenterShortcut");
       hint.Text=binding;
-      hint.ToolTip="打开终端任务中心  ·  "+binding+"\n在「输入设置 → 快捷键 → 全局快捷键」中修改";
+      hint.ToolTip="打开指令中心  ·  "+binding+"\n在「设置 → 输入设置 → 快捷键」中修改";
+    }
+    void UpdateTabHints(){
+      var current=Get<Button>("CurrentTab");
+      current.ToolTip="当前任务  ·  "+taskShortcut+(activeCount==null?"":"\n"+activeCount)+
+        (activeScripts==null?"":"\n"+activeScripts);
+      Get<Button>("CommandTab").ToolTip="桌面 AI 指令  ·  "+commandShortcut+
+        (string.IsNullOrEmpty(commandCount)?"":"\n"+commandCount);
+    }
+    internal void SetCommandShortcut(string binding){
+      commandShortcut=binding;
+      var button=Get<Button>("CommandTab");
+      button.Visibility=Visibility.Visible;
+      UpdateTabHints();
+      if(!Composing)return;
+      var hint=Label("CenterShortcut");
+      hint.Text=binding;
+      hint.ToolTip=button.ToolTip;
+    }
+    internal void ConnectCommands(Action compose,Action retry){
+      embedded=true;
+      Get<DockPanel>("StandaloneSummary").Visibility=Visibility.Collapsed;
+      Get<Button>("CommandTab").Click+=(s,e)=>compose();
+      Get<Button>("GoCommand").Click+=(s,e)=>compose();
+      Get<Button>("SeeSamples").Click+=(s,e)=>OpenSamples();
+      Get<Button>("SamplesBack").Click+=(s,e)=>ShowCurrent();
+      Get<Button>("SamplesBack").Visibility=Visibility.Visible;
+      Get<Button>("DeskRetry").Click+=(s,e)=>retry();
+      Get<Button>("TaskOutput").Click+=(s,e)=>{
+        if(CanCloseTasks()&&HasOutput?.Invoke(selected.Id)==true)OpenOutput?.Invoke(selected.Id);
+      };
+      // A local desk can already have a selected script before the editor
+      // host connects. Use the same initial disclosure as for a new task.
+      ResetCommandDisclosure();
+      ShowPage();
+    }
+    void ResetCommandDisclosure(){
+      if(!embedded||selected?.Script!=true)return;
+      Get<Button>("ToggleCommand").Visibility=Visibility.Visible;
+      ExpandCommand(false);
+    }
+    internal void OpenSamples(){
+      if(!CanNavigate)return;
+      SwitchTo(Page.Current);
+      examples=true;
+      ShowPage();
+      Get<ScrollViewer>("Guide").ScrollToTop();
+    }
+    internal void ShowCommand(FrameworkElement view){
+      if(!CanNavigate)return;
+      Get<ContentControl>("CommandPane").Content=view;
+      SwitchTo(Page.Command);
+      // Attach the new editor before focus or output is routed to it.
+      EmbeddedView.UpdateLayout();
+    }
+    internal void ShowCurrent(string taskId=null){
+      if(!CanNavigate)return;
+      SwitchTo(Page.Current);
+      // The host can return a receipt before the next task list poll. Only
+      // select its public ID, never a similarly named or replayed script.
+      pendingTask=taskId;
+      RefreshTasks();
+    }
+    internal void CommandFinished(){
+      if(closed)return;
+      bool missed=pendingTask!=null&&pendingTask!=CommandTask?.Invoke();
+      if(missed)pendingTask=null;
+      RefreshTasks();
+      if(missed)Notice("本次任务已结束，可在「AI 指令」中查看运行结果。");
+    }
+    internal void Availability(string message){
+      if(closed||waiting==message)return;
+      waiting=message;
+      ShowPage();
     }
     internal TerminalCenterView(TerminalDesk hub,Window parent){
       this.hub=hub;
@@ -86,7 +174,7 @@ namespace EeveeIme {
       InternalIme.Allow(Get<TextBox>("FavoriteName"));
       SetShortcut(hub.CenterShortcut);
       tasks=Get<ListBox>("Tasks");audio=Get<ComboBox>("Audio");pile=Get<CheckBox>("Pile");
-      tasks.SelectionChanged+=(s,e)=>{if(!updating)RefreshTasks();};
+      tasks.SelectionChanged+=(s,e)=>{if(!updating){pendingTask=null;RefreshTasks();}};
       records=Get<ListBox>("Records");
       InitRename();
       InitLogin();
@@ -99,7 +187,7 @@ namespace EeveeIme {
           Replay(item);
         }
       }));
-      Get<Button>("CurrentTab").Click+=(s,e)=>SwitchTo(Page.Current);
+      Get<Button>("CurrentTab").Click+=(s,e)=>ShowCurrent(Composing?CommandTask?.Invoke():null);
       Get<Button>("RecentTab").Click+=(s,e)=>SwitchTo(Page.Recent);
       Get<Button>("FavoritesTab").Click+=(s,e)=>SwitchTo(Page.Favorites);
       Get<Button>("Star").Click+=(s,e)=>{
@@ -117,6 +205,19 @@ namespace EeveeIme {
       };
       Get<Button>("CopyRecord").Click+=(s,e)=>CopyCommand(record?.Command);
       Get<Button>("CopyCurrent").Click+=(s,e)=>CopyCommand(selected?.Command);
+      Get<Button>("ExportCurrent").Click+=(s,e)=>{
+        if(!CanNavigate||!CanCloseTasks()||selected.Program?.Script!=true)return;
+        var panel=hub.PanelFor(selected);
+        var values=panel==null||panel.Closed?null:Enumerable.Range(0,panel.Items.Length).Select(panel.Value).ToArray();
+        TaskExportDialog.Show(parent,selected.Program.Copy(),values);
+      };
+      Get<Button>("ExportRecord").Click+=(s,e)=>{
+        if(!CanNavigate||!Visible||loadingRecords||libraryBusy||!records.IsVisible||record?.Script!=true||
+           (page!=Page.Favorites&&page!=Page.Recent)||record.IsFavorite!=(page==Page.Favorites))return;
+        // Export the reviewed snapshot, including any saved PS1 body, never
+        // the text control or an external file that may since have changed.
+        TaskExportDialog.Show(parent,record.Copy());
+      };
       Get<Button>("ResetParameters").Click+=(s,e)=>ResetParameters();
       Get<Button>("ToggleCommand").Click+=(s,e)=>ExpandCommand(!Get<TextBox>("CurrentCommand").IsVisible);
       Get<Button>("Forget").Click+=(s,e)=>{
@@ -134,7 +235,7 @@ namespace EeveeIme {
       clear.LostKeyboardFocus+=(s,e)=>CancelClear();
       // A second click must not launch another copy or operate on the next row.
       EmbeddedView.PreviewMouseLeftButtonDown+=(s,e)=>{
-        if(renaming!=null||loginTarget!=null)return;
+        if(Composing||renaming!=null||loginTarget!=null)return;
         if(e.ClickCount==2&&e.OriginalSource is TextBlock title&&
            (title.Name=="RowTitle"||title.Name=="TaskTitle"||title.Name=="RecordTitle")){
           e.Handled=true;
@@ -192,7 +293,7 @@ namespace EeveeIme {
       EndRename();
     }
     internal void HandleKey(object sender,KeyEventArgs e){
-      if(closed||Keyboard.Modifiers!=ModifierKeys.None)return;
+      if(closed||Composing||Keyboard.Modifiers!=ModifierKeys.None)return;
       if(e.Key==Key.F2&&loginTarget==null&&renaming==null&&!examples){
         e.Handled=true;BeginRename();return;
       }
@@ -204,12 +305,13 @@ namespace EeveeIme {
       if(closed)return;
       if(loginTarget!=null)EndLogin();
       else if(renaming!=null)EndRename();
+      else if(Composing)ShowCurrent(CommandTask?.Invoke());
       else if(confirmClear)CancelClear();
       else if(audio.IsDropDownOpen)audio.IsDropDownOpen=false;
       else if(examples){examples=false;ShowPage();}
       else ReturnRequested?.Invoke();
     }
-    bool CanCloseTasks()=>!closed&&!updating&&page==Page.Current&&!examples&&selected!=null&&Visible;
+    bool CanCloseTasks()=>!closed&&!updating&&waiting==null&&pendingTask==null&&page==Page.Current&&!examples&&selected!=null&&Visible;
 
     void Run(EffectState target,string action){
       if(closed||updating||target==null||target.Script)return;
@@ -298,16 +400,26 @@ namespace EeveeIme {
           }
           string status=!string.IsNullOrEmpty(state.PlaybackStatus)?state.PlaybackStatus:state.Paused?"已暂停":"运行中";
           var content=new{Title=DisplayTitle(state),state.Id,Glyph=Glyph(state.Kind),
-            State=state.Script&&status.Length>5?"已结束":status};
+            State=status+"  ·  "+state.Started.ToString("HH:mm:ss")};
           if(!content.Equals(item.Content)){
             item.Content=content;
+            item.ToolTip=content.Title+"\n"+status+"  ·  "+state.Id;
             System.Windows.Automation.AutomationProperties.SetName(item,content.Title+" "+state.Id+" "+status);
           }
           item.Tag=state;
         }
+        if(pendingTask!=null){
+          var match=tasks.Items.Cast<ListBoxItem>().FirstOrDefault(i=>((EffectState)i.Tag).Id==pendingTask);
+          if(match!=null){
+            pendingTask=null;
+            tasks.SelectedItem=match;
+            tasks.ScrollIntoView(match);
+          }else if(CommandTask?.Invoke()!=pendingTask)pendingTask=null;
+        }
         if(tasks.SelectedIndex<0&&live.Length>0)tasks.SelectedIndex=Math.Min(index,live.Length-1);
         var next=(tasks.SelectedItem as ListBoxItem)?.Tag as EffectState;
-        if(next?.Id!=selected?.Id){
+        bool changed=next?.Id!=selected?.Id;
+        if(changed){
           // Do not let a pending mouse release act on an automatic replacement.
           var detail=Get<ScrollViewer>("Detail");
           if(detail.IsMouseCaptureWithin)Mouse.Capture(null);
@@ -318,18 +430,27 @@ namespace EeveeIme {
         selected=next;
         int scripts=live.Count(t=>t.Script&&t.Running);
         int running=hub.RunningCount;
-        activeCount=live.Length==0?"暂无活动任务":"共 "+live.Length+" 项  ·  运行中 "+running+
-          (scripts>0?" 项（含 "+scripts+" 个脚本）":" 项");
+        activeCount=live.Length==0?"暂无活动任务":"共 "+live.Length+" 项  ·  运行中 "+running+" 项";
+        activeScripts=scripts>0?"运行中的任务含 "+scripts+" 个脚本":null;
+        UpdateTabHints();
+        Get<Ellipse>("CurrentDot").Visibility=running>0?Visibility.Visible:Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetItemStatus(Get<Button>("CurrentTab"),activeCount);
         if(selected!=null)ShowDetails(selected,live);
         else ShowScript("Current",null,null);
-        ShowParameters(hub.PanelFor(selected));
-        if(page==Page.Current)ShowPage();
+        var panel=hub.PanelFor(selected);
+        bool changedPanel=currentPanel!=panel;
+        ShowParameters(panel);
+        if(changed||changedPanel)ResetCommandDisclosure();
+        if(page==Page.Current||Composing)ShowPage();
       }finally{updating=false;}
     }
     void ShowDetails(EffectState state,EffectState[] live){
+      Get<Button>("TaskOutput").Visibility=state.Script&&HasOutput?.Invoke(state.Id)==true?Visibility.Visible:Visibility.Collapsed;
       Label("TaskTitle").Text=DisplayTitle(state);
-      Label("TaskTitle").ToolTip=Label("TaskTitle").Text;
-      Label("Origin").Text=state.Origin+"  ·  "+state.Started.ToString("HH:mm:ss")+" 启动";
+      Label("TaskTitle").ToolTip=Label("TaskTitle").Text+"\n任务 ID  "+state.Id;
+      Label("Origin").Text=state.Origin;
+      Label("Origin").ToolTip=state.Started.ToString("yyyy-MM-dd HH:mm:ss")+" 启动  ·  "+state.Id;
+      Get<Button>("Stop").ToolTip=state.Script?"结束此脚本及其受管理的子进程":"只关闭选中的任务";
       Get<Button>("Pause").Visibility=state.Script?Visibility.Collapsed:Visibility.Visible;
       Get<Button>("Pause").Content=state.PlaybackStatus=="已播完"?"重播":
         state.PlaybackStatus=="播放失败"?"重试":state.Paused?"继续":"暂停";
@@ -398,6 +519,7 @@ namespace EeveeIme {
       System.Windows.Automation.AutomationProperties.SetName(button,hint);
     }
     void SwitchTo(Page next){
+      pendingTask=null;
       CancelClear();
       examples=false;
       if(page!=next){
@@ -410,11 +532,14 @@ namespace EeveeIme {
       }
       foreach(Page tab in Enum.GetValues(typeof(Page))){
         var button=Get<Button>(tab+"Tab");
-        button.Background=tab==page?SkinUI.Card:Brushes.Transparent;
-        button.Foreground=tab==page?SkinUI.Accent:SkinUI.Muted;
+        button.Background=Brushes.Transparent;
+        button.SetResourceReference(Control.ForegroundProperty,tab==page?"Accent":"Muted");
         button.FontWeight=tab==page?FontWeights.SemiBold:FontWeights.Normal;
+        Get<Border>(tab+"Line").Visibility=tab==page?Visibility.Visible:Visibility.Collapsed;
       }
-      if(page==Page.Current)ShowPage();
+      if(Composing)SetCommandShortcut(commandShortcut);
+      else SetShortcut(hub.CenterShortcut);
+      if(page==Page.Current||Composing)ShowPage();
       else RefreshLibrary();
     }
     internal void SelectRevision(string id){
@@ -459,7 +584,7 @@ namespace EeveeIme {
       if(closed)return;
       CancelClear();
       RefreshTasks();
-      if(page==Page.Current)return;
+      if(page==Page.Current||Composing)return;
       bool favorites=page==Page.Favorites;
       var rows=favorites?hub.Favorites():hub.Recent();
       // Library updates are independent of live tasks. Keep the same selected
@@ -526,11 +651,12 @@ namespace EeveeIme {
       var track=Label("TrackName");
       track.Visibility=string.IsNullOrEmpty(record.TrackName)?Visibility.Collapsed:Visibility.Visible;
       track.Text=record.TrackName;track.ToolTip=record.TrackName;
-      Label("RecordHint").Text=record.Script?"将在独立终端执行原命令，请先核对内容。":
+      Label("RecordHint").Text=record.Script?"运行前请核对原命令和工作目录。":
         record.NeedsFile?"选择本机音乐后即可运行。收藏音乐会在本机加密记住选曲。":
         record.Source=="output"?"特效会跟随系统正在播放的声音。":
         record.Music||record.Source=="player"?"若音乐文件不可用，运行时会提示重新选曲。":
-        "按上面的参数启动独立副本，运行后可以继续调整。";
+        "";
+      Label("RecordHint").Visibility=Label("RecordHint").Text.Length>0?Visibility.Visible:Visibility.Collapsed;
       ShowStar("RecordStar",record.Starred,record.Music||record.Source=="player",record.Script);
       Get<Button>("Replay").Content=record.Script?"运行原命令":favorites?"一键运行":record.NeedsFile?"选择文件":"启动副本";
       Get<Button>("Forget").Visibility=Get<Button>("ClearRecent").Visibility=favorites?Visibility.Collapsed:Visibility.Visible;
@@ -540,35 +666,53 @@ namespace EeveeIme {
       if(closed)return;
       if(string.IsNullOrEmpty(message))message=hub.LibraryError;
       bool alert=!string.IsNullOrEmpty(message);
-      Label("Notice").Foreground=alert?SkinUI.Accent:SkinUI.Muted;
-      Label("Notice").Text=alert?message:
-        page==Page.Favorites&&record?.AtLogin==true?"下次登录 Windows 时自动运行。取消勾选或取消收藏即可关闭自启。":
-        page!=Page.Current&&record?.Script==true?"原命令和工作目录在本机加密保存。收藏后可直接运行。":
-        page==Page.Favorites?"收藏的任务可以一键运行。收藏音乐会在本机加密记住选曲。":
-        page==Page.Recent?"选择任务查看详情。切换选项不会执行命令。":
-        currentPanel!=null?"参数只影响当前运行的脚本。关闭控制中心后脚本会继续运行。":
-        selected?.Script==true?"离开本页后脚本会继续运行。点「关闭任务」会结束脚本和受管理的子进程。":
-        selected==null?"任务启动后，列表会自动更新。":"离开本页或关闭控制中心不会中断任务。点「关闭任务」即可停止。";
+      var notice=Label("Notice");
+      notice.SetResourceReference(TextBlock.ForegroundProperty,alert?"Accent":"Muted");
+      notice.Text=alert?message:
+        page==Page.Favorites&&record?.AtLogin==true?"登录 Windows 后自动运行。取消勾选或取消收藏可关闭自启。":
+        page==Page.Current&&!examples&&selected?.Running==true?"关闭窗口后任务仍会运行。":"";
+      notice.Visibility=!Composing&&waiting==null&&pendingTask==null&&notice.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
     }
     void ShowPage(){
-      if(selected==null)examples=false;
-      bool current=page==Page.Current,guide=examples||selected==null;
+      bool loading=waiting!=null||pendingTask!=null;
+      bool ready=!Composing&&!loading;
+      Get<ContentControl>("CommandPane").Visibility=Composing?Visibility.Visible:Visibility.Collapsed;
+      Get<Border>("DeskWaiting").Visibility=!Composing&&loading?Visibility.Visible:Visibility.Collapsed;
+      if(loading){
+        Label("DeskWaitTitle").Text=waiting==null?"正在定位本次任务":waiting==""?"正在连接任务中心":"等待任务后台连接";
+        Label("DeskWaitMessage").Text=waiting??"";
+        Get<Button>("DeskRetry").Visibility=string.IsNullOrEmpty(waiting)?Visibility.Collapsed:Visibility.Visible;
+      }
+      Get<Border>("TaskPane").Visibility=ready?Visibility.Visible:Visibility.Collapsed;
+      Label("Notice").Visibility=ready?Visibility.Visible:Visibility.Collapsed;
+      if(!ready){
+        Label("Count").Text=Composing&&commandCount!=null?commandCount:waiting!=null?"正在连接任务后台":activeCount;
+        Label("Count").ToolTip=Composing?"桌面指令的生成进度。运行的脚本可在「当前」中查看。":waiting==null?activeScripts:null;
+        Get<Button>("Examples").Visibility=Visibility.Collapsed;
+        meter.Stop();
+        return;
+      }
+      if(!embedded&&selected==null)examples=false;
+      bool current=page==Page.Current,guide=examples||!embedded&&selected==null;
       if(current)ShowCurrentStar();
       int automatic=page==Page.Favorites?records.Items.Cast<ListBoxItem>().Count(i=>((EffectRecord)i.Tag).AtLogin):0;
       Label("Count").Text=current?activeCount:page==Page.Favorites?"已收藏 "+records.Items.Count+" 项"+
         (automatic>0?"  ·  "+automatic+" 项自启":""):"最近生成  "+records.Items.Count+" / 20";
-      Get<Grid>("Workspace").Visibility=current&&!guide?Visibility.Visible:Visibility.Collapsed;
+      if(!current)Get<Button>(page+"Tab").ToolTip=Label("Count").Text;
+      Get<Grid>("Workspace").Visibility=current&&!guide&&selected!=null?Visibility.Visible:Visibility.Collapsed;
+      Get<StackPanel>("EmptyCurrent").Visibility=current&&!guide&&selected==null?Visibility.Visible:Visibility.Collapsed;
       Get<ScrollViewer>("Guide").Visibility=current&&guide?Visibility.Visible:Visibility.Collapsed;
       Get<Grid>("Library").Visibility=!current&&record!=null?Visibility.Visible:Visibility.Collapsed;
       Get<StackPanel>("RecordEmpty").Visibility=!current&&record==null?Visibility.Visible:Visibility.Collapsed;
       var button=Get<Button>("Examples");
-      button.Visibility=current&&selected!=null?Visibility.Visible:Visibility.Collapsed;
+      Label("Count").ToolTip=current?activeScripts:null;
+      button.Visibility=!embedded&&current&&selected!=null?Visibility.Visible:Visibility.Collapsed;
       button.Content=examples?"返回任务":"使用示例";
       Notice();
       UpdateMeter();
     }
     void UpdateMeter(){
-      if(closed||page!=Page.Current||!Visible||selected==null||examples){meter.Stop();return;}
+      if(closed||waiting!=null||page!=Page.Current||!Visible||selected==null||examples){meter.Stop();return;}
       UpdateStatus();
       if(selected.Source!=""&&!selected.Paused)meter.Start();else meter.Stop();
     }

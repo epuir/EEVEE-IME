@@ -41,6 +41,10 @@ namespace EeveeIme {
           toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
           Assert(live.Value(2)==2.5&&live.Value(4)==1&&live.Value(5)==0,
             "Script controls: fractional values and choices update the job");
+          var snapshot=CaptureTaskExport(win,()=>TapTaskButton(win,"ExportCurrent"));
+          Assert(snapshot.Record!=job.Program&&snapshot.Record.Same(job.Program)&&
+            snapshot.Values.SequenceEqual(new double[]{100,41,2.5,0x00CCFF,1,0,1})&&hub.Snapshot().Length==1,
+            "Script controls: current export captures the exact script and all live control types without restarting");
           Start("第二个效果",source);
           Assert(rows.Children.Contains(width)&&command.IsVisible,
             "Script controls: background changes preserve the active editor");
@@ -69,6 +73,9 @@ namespace EeveeIme {
           list.SelectedIndex=2;win.UpdateLayout();
           Assert(!rows.IsVisible&&command.IsVisible&&command.Text=="Start-Sleep -Seconds 30",
             "Script controls: ordinary scripts retain the expanded command");
+          var plain=CaptureTaskExport(win,()=>TapTaskButton(win,"ExportCurrent"));
+          Assert(plain.Record.Command==command.Text&&plain.Values==null&&snapshot.Values[2]==2.5,
+            "Script controls: switching to a plain script never carries settings or changes the prior snapshot");
           list.SelectedIndex=0;hub.CloseAllTasks();win.UpdateLayout();
           Assert(live.Closed&&second.Closed&&!rows.IsVisible&&rows.Children.Count==0,
             "Script controls: closing a job removes its controls");

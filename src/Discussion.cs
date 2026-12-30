@@ -93,6 +93,24 @@ namespace EeveeIme {
     internal bool Force,Following,Open,Image,Navigation,CanChoose,ChoosingLink,CanDescribe;
     internal bool LocalProfile;
     internal bool ExternalQuery;
+    internal DialogueBook.ChatTail Tail;
+    internal bool Redacted,HistoryShortened,HistoryUnavailable;
+    internal string MemoryIssue;
+    internal string SafeText(string text){
+      string safe=ChatRedaction.Mask(text);
+      Redacted|=safe!=text;
+      return safe;
+    }
+    internal string MemoryNote{
+      get{
+        var notes=new List<string>();
+        if(Redacted)notes.Add("敏感内容已脱敏");
+        if(MemoryIssue!=null)notes.Add(MemoryIssue+"，可在本窗口继续");
+        if(HistoryUnavailable)notes.Add("未读到已保存的历史");
+        if(HistoryShortened)notes.Add("历史仅引用部分内容");
+        return string.Join(" · ",notes);
+      }
+    }
     internal ExternalContact Peer;
     internal CommandChoice[] Options;
     // Deliberately excluded from Next(), the draft and dialogue records.
@@ -129,7 +147,7 @@ namespace EeveeIme {
     }
     internal string Owner,App,FieldKey,TaskId,Title,Id,Question,Answer,Status;
     internal Discussion Next()=>new Discussion{Recipient=Recipient,InteractiveApi=true,Force=true,Following=true,CanChoose=true,PagedChoices=true,ParentChoice=RejectNext?-1:0,Navigation=Navigation,TaskId=TaskId,Owner=Owner,App=App,FieldKey=FieldKey,
-      Peer=ExternalQuery?Peer:null};
+      Peer=ExternalQuery?Peer:null,Tail=Tail};
     // The prefix tells us how to dismiss the card, not whether to ask
     // the model for an answer for the operator. i3/i4 already carry field scope.
     internal static bool Unwrap(ref string message,out Discussion request){
@@ -161,8 +179,10 @@ namespace EeveeIme {
       lock(io){
         var row=Load(task.Id).LastOrDefault(t=>(id==null||id==t.Id)&&Allowed(t,task,"panel"));
         if(row==null)return null;
+        string q=row.Question,a=row.Answer,e=row.Evidence;
+        ChatRedaction.MaskTurn(ref q,ref a,ref e);
         return new Discussion{App=row.App,Owner="panel",TaskId=task.Id,Title=task.Title,Id=row.Id,
-          Question=row.Question,Answer=row.Answer,Status="已恢复问答"};
+          Question=q,Answer=a,Redacted=q!=row.Question||a!=row.Answer,Status="已恢复问答"};
       }
     }
     // Recover an existing preview from the same authorized application. The
@@ -177,7 +197,9 @@ namespace EeveeIme {
         if(turn==null||turn.PageApp!=null&&turn.PageApp!=app)return null;
         string prefix=(task?.Id??"-")+"|"+owner+"|";
         var slot=fields.FirstOrDefault(x=>x.Value.Id==id&&x.Key.StartsWith(prefix,StringComparison.Ordinal)).Key;
-        return new Discussion{App=app,Owner=owner,Question=turn.Question,Answer=turn.Answer,Id=id,
+        string q=turn.Question,a=turn.Answer,e=turn.Evidence;
+        if(turn.PageApp==null)ChatRedaction.MaskTurn(ref q,ref a,ref e);
+        return new Discussion{App=app,Owner=owner,Question=q,Answer=a,Redacted=q!=turn.Question||a!=turn.Answer,Id=id,
           Navigation=turn.PageApp==app&&turn.PageApp!=null,
           TaskId=task?.Id,Title=task?.Title,FieldKey=slot?.Substring(prefix.Length),Status="来自结果预览"};
       }
@@ -294,7 +316,7 @@ namespace EeveeIme {
       string result;
       try{
         result=await Task.Run(()=>GenerateCommand(new WritingRequest{
-          AppName=previous.App,Parent=previous.Id,Owner=previous.Owner,FieldKey=previous.FieldKey,
+          AppName=previous.App,Parent=previous.Id??"",Owner=previous.Owner,FieldKey=previous.FieldKey,
           Field=previous.Navigation?FieldKind.Address:FieldKind.Text,Chat=next,DirectText=input??""
         },ct),ct);
       }finally{

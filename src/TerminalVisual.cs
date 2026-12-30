@@ -74,7 +74,7 @@ namespace EeveeIme {
     internal string Rules(string host,int limit){
       string ps=host=="PowerShell 7"?"pwsh":"ps";
       var review=EffectReview.For(Request,true);
-      return "\n本轮是已明确的终端视觉特效创作。直接生成 "+wanted+" 个可分别运行、视觉表现不同的完整脚本候选，至少两个，最多五个。"+
+      return ScriptPanelPolicy.VisualRules+"\n本轮是已明确的终端视觉特效创作。直接生成 "+wanted+" 个可分别运行、视觉表现不同的完整脚本候选，至少两个，最多五个。"+
         "遵守用户指定的内容、时间和显示位置。屏幕、桌面默认指桌面上的可见窗口，未指定样式用不同候选体现。倒计时要实际显示逐秒变化并在结束后关闭。"+
         "任务中心独立运行 "+(ps=="ps"?"Windows PowerShell 5.1":"PowerShell 7")+"，无需确认当前标签页或询问是否要脚本。"+
         (review.ConsoleOnly?"":"优先用自带的 WinForms 或 WPF，")+"不依赖下载，不写文件，不修改系统，不阻塞用户输入，不监听全局按键，不因失焦退出。"+
@@ -120,7 +120,7 @@ namespace EeveeIme {
       return scripts;
     }
 
-    internal async Task<(TerminalOption[] Items,string Ask,string Error)> Generate(string answer,string host,int limit,
+    internal async Task<(TerminalOption[] Items,string Ask,string Error,TerminalOption[] Failed)> Generate(string answer,string host,int limit,
         Func<bool> current,CancellationToken ct,Func<string,string,Task<string>> check,Func<string,Task<string>> rewrite,
         Func<string,string,Task<string>> retry){
       var ready=new List<TerminalOption>();
@@ -144,7 +144,7 @@ namespace EeveeIme {
             if(!ready.Any(r=>r.Text==option.Text))ready.Add(option);
           }
         }
-        if(ready.Count>=2||pass!=0)break;
+        if(ready.Count>=2||pass!=0||TerminalRequestPrivacy.IsSensitive(Request))break;
         Guard();
         // Only the selected text model gets one more attempt. No new images,
         // history, generated script bodies or diagnostic data are sent here.
@@ -154,7 +154,7 @@ namespace EeveeIme {
             .Distinct().Take(4).ToArray();
           answer=await retry(Rules(host,limit)+"\n上一轮未得到足够的有效方案。请直接按格式补齐整组，不重复确认已给出的需求。"+
             (reasons.Length==0?"":"\n请修正以下问题："+string.Join(" ",reasons)),
-            "用户的特效需求如下。\n"+Request+(ready.Count==0?"":"\n已有样式："+ready[0].Name)).ConfigureAwait(false);
+            "用户的特效需求如下。\n"+Request).ConfigureAwait(false);
         }catch(Exception e)when((ready.Count>0||question!=null)&&(e is InvalidOperationException||e is System.Net.Http.HttpRequestException||
           e is TimeoutException||e is OperationCanceledException||e is System.IO.IOException)){
           Guard();
@@ -163,10 +163,10 @@ namespace EeveeIme {
         }
       }
       Guard();
-      if(ready.Count>0)return (ready.Take(5).ToArray(),null,null);
-      if(question!=null)return (Array.Empty<TerminalOption>(),question,null);
+      if(ready.Count>0)return (ready.Take(5).ToArray(),null,null,null);
+      if(question!=null)return (Array.Empty<TerminalOption>(),question,null,null);
       if(failed.Count>0)problem="特效脚本均未通过检查。"+BrokerFailure.Notice(failed[0].Error);
-      return (Array.Empty<TerminalOption>(),null,problem);
+      return (Array.Empty<TerminalOption>(),null,problem,failed.GroupBy(o=>o.Text).Select(g=>g.First()).Take(5).ToArray());
     }
   }
 }

@@ -160,6 +160,7 @@ namespace EeveeIme {
         if(TestBlenderResult!=null){TestBlenderResult(draft,fix);Remember(draft);return BlenderCommand.Previewed;}
 #endif
         var preview=BlenderPreview.Create(draft,code=>BlenderInsert.Paste(origin.EditorTarget,code),fix,Remember,initial:initial,provider:writer.Name());
+        learning?.HintPreview(preview,"creative","先检查脚本，再填入 Blender。语法检查通过也要核对操作对象。");
         LongResultWindow.Show(preview);
         Remember(draft);
         return BlenderCommand.Previewed;

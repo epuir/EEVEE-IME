@@ -19,7 +19,7 @@ namespace EeveeIme {
     internal PanelTurn[] PanelHistory(TaskHint task){
       if(task==null||!task.Current())return Array.Empty<PanelTurn>();
       string Preview(string text){
-        string s=(text??"").Trim();
+        string s=ChatRedaction.Mask(text??"").Trim();
         if(s.StartsWith("【历史-",StringComparison.Ordinal)&&s.Contains("\n"))s=s.Substring(s.IndexOf('\n')+1);
         return Cut(s,100).Replace('\r',' ').Replace('\n',' ').Replace('\t',' ').Trim();
       }

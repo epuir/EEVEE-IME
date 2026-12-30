@@ -53,11 +53,13 @@ namespace EeveeIme {
       panel.TestWebLaunch=path=>launched=path;
       panel.TestWebCopy=data=>clip=data;
       Click("NavWebsites");await Ready();
-      Assert(Shown("WebList")&&list.Items.Count==3&&panel.Get<TextBlock>("HubTitle").Text=="网站管理器",
+      Assert(Shown("WebList")&&list.Items.Count==3&&panel.Get<TextBlock>("HubTitle").Text=="网站管理",
         "Website UI: scan saved pages and links when opening the center");
-      var nav=panel.Get<Button>("NavGeneral");
-      Assert(nav.TranslatePoint(new Point(0,nav.ActualHeight),w).Y<panel.Get<Button>("ModelMenu").TranslatePoint(new Point(),w).Y,
-        "Website UI: the last sidebar button fits above the model switch");
+      var nav=panel.Get<Button>("NavWebsites");
+      Click("HubSettings");w.UpdateLayout();
+      Assert(Shown("NavGeneral")&&nav.TranslatePoint(new Point(0,nav.ActualHeight),w).Y<panel.Get<Button>("NavInput").TranslatePoint(new Point(),w).Y,
+        "Website UI: main navigation fits above expanded settings");
+      Click("HubSettings");
       Click("WebLocal");Assert(list.Items.Count==2,"Website UI: filter local pages");
       Box("WebSearch").Text="example.net";
       Assert(list.Items.Count==1,"Website UI: find a page by its source domain");

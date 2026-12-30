@@ -50,11 +50,12 @@ namespace EeveeIme {
       if(fields.Count>96)fields.Remove(fields.OrderBy(x=>x.Value.Order).First().Key);
     }
     void ForgetTaskFields(string id){
+      if(id!=null)chatGrants.Remove(id);
       ForgetContacts(id);
       foreach(var key in fields.Keys.Where(k=>k.StartsWith(id+"|",StringComparison.Ordinal)).ToArray())fields.Remove(key);
     }
     internal void ClearFields(){
-      lock(io){fieldEpoch++;fields.Clear();isolated.Clear();contacts.Clear();}
+      lock(io){fieldEpoch++;fields.Clear();isolated.Clear();contacts.Clear();chatSession=new object();chatGrants.Clear();}
     }
     internal const string ReopenRules=
       "\n用户在同一个输入框重新发起指令。历史中的「同输入框上次问答」只是可能相关的背景，不是指定的直接上文。"+

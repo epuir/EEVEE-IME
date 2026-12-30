@@ -9,7 +9,9 @@ namespace EeveeIme {
   // for this launch. Never put output or the receipt on an EffectRecord,
   // public desk snapshot, model prompt or persistent task history.
   internal sealed class DesktopRunStatus {
-    public string Id,Error,Output="",Stderr="";
+    // Id authorizes private reads and stops. TaskId only selects a row in
+    // the task center and is absent when talking to an older desktop host.
+    public string Id,TaskId,Error,Output="",Stderr="";
     public int? ExitCode;
     public bool Running,Stopped;
     internal static DesktopRunStatus Failed(string message)=>new DesktopRunStatus{Error=message};
@@ -25,23 +27,25 @@ namespace EeveeIme {
           !Guid.TryParseExact(record.Id,"N",out _)||record.UtcTicks<new DateTime(2000,1,1).Ticks||
           record.UtcTicks>DateTime.MaxValue.Ticks||record.Origin=="CMD"||
           record.DirectoryPath!=null&&!string.Equals(record.DirectoryPath,EffectRecord.DefaultDirectory,StringComparison.OrdinalIgnoreCase))
-        return DesktopRunStatus.Failed("请重新检查本次要运行的 PowerShell 脚本。");
-      // A desktop preview already passed the full static review. Recheck the
-      // shell syntax here before saving or launching even a first-time record.
-      string problem=TerminalShell.Check(record.Origin,record.SavedBody??record.Command,_=>{},out var scope);
-      if(problem!=null||scope==null)return DesktopRunStatus.Failed(problem??"无法核对 PowerShell 脚本，未运行。");
+        return DesktopRunStatus.Failed("请重新检查本次要运行的脚本。");
+      // ValidProgram has already validated the entire scene. Only shell
+      // programs go through the PowerShell parser.
+      if(record.Origin!=SceneProgram.Host){
+        string problem=TerminalShell.Check(record.Origin,record.SavedBody??record.Command,_=>{},out var scope);
+        if(problem!=null||scope==null)return DesktopRunStatus.Failed(problem??"无法核对 PowerShell 脚本，未运行。");
+      }
       var row=record.Copy();
       row.DirectoryPath=EffectRecord.DefaultDirectory;
       if(library.Current(row)==null){
         var error=RecordPrograms(new[]{row});
         if(error!=null)return DesktopRunStatus.Failed(error);
       }
-      var id=Guid.NewGuid().ToString("N");
-      string failure=LaunchReceipt(row,EffectRecord.DefaultDirectory,id);
-      return failure==null?new DesktopRunStatus{Id=id,Running=true}:DesktopRunStatus.Failed(failure);
+      var receipt=new DesktopRunStatus{Id=Guid.NewGuid().ToString("N"),Running=true};
+      string failure=LaunchReceipt(row,EffectRecord.DefaultDirectory,receipt);
+      return failure==null?receipt:DesktopRunStatus.Failed(failure);
     }
     static DesktopRunStatus DesktopSnapshot(Active item)=>new DesktopRunStatus{
-      Id=item.DesktopRunId,Running=true,Output=item.Job.OutputText,Stderr=item.Job.ErrorText
+      Id=item.DesktopRunId,TaskId=item.State.Id,Running=true,Output=item.Job.OutputText,Stderr=item.Job.ErrorText
     };
     DesktopRunStatus FinishDesktop(Active item,bool stop){
       if(item.DesktopRunId==null||item.Job==null)return null;
@@ -69,7 +73,7 @@ namespace EeveeIme {
         var result=desktopResults.FirstOrDefault(r=>r.Id==id);
         if(result!=null)return result.Copy();
       }
-      return DesktopRunStatus.Failed("本次运行记录已失效，请在终端任务中心核对状态。");
+      return DesktopRunStatus.Failed("本次运行记录已失效，请在指令中心核对状态。");
     }
     // Same API for the local test host and the out-of-process client.
     internal Task<DesktopRunStatus> StartDesktopAsync(EffectRecord record,CancellationToken ct){

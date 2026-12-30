@@ -11,7 +11,7 @@ namespace EeveeIme {
     string LandingPage=>landingPages[landing];
     void InitLanding(){
       var selector=Get<ComboBox>("LandingPage");
-      selector.ItemsSource=new[]{"伊布小屋","输入面板","AI 对话","伊布记忆","网站管理器"};
+      selector.ItemsSource=new[]{"伊布小屋","输入面板","AI 对话","伊布记忆","网站管理"};
       selector.SelectedIndex=landing;
       selector.SelectionChanged+=(s,e)=>{
         int selected=selector.SelectedIndex;
@@ -56,7 +56,7 @@ namespace EeveeIme {
         label.Text=Label("ProfileStatus").Text;
         Show(name,!string.IsNullOrWhiteSpace(label.Text));
       }
-      foreach(var id in new[]{"ImeHints","ImeContext"})
+      foreach(var id in new[]{"ImeHints","ImeContext","NextWords"})
         Get<CheckBox>(id).Click+=(s,e)=>Feedback("HubInputStatus");
       Get<CheckBox>("BuddySpeech").Click+=(s,e)=>Feedback("HubBuddyStatus");
       On("ClearRecall",()=>Feedback("HubClearStatus"));

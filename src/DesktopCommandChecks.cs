@@ -28,7 +28,7 @@ namespace EeveeIme {
               !api.body.Contains("image_url")&&api.body.Contains("example_failure")&&!api.body.Contains("private_output"),
               "desktop generation and repair stay with "+writer.Name()+" without screenshot or stdout");
             await panel.CheckDesktopTeam(Assert,body=>api.forced=body,TeamSample,TeamEntry);
-            Assert(api.calls==4&&api.body.Contains(TerminalTeamPlan.Tag)&&api.url==writer.Endpoint(),
+            Assert(api.calls==5&&api.body.Contains(TerminalTeamPlan.Tag)&&api.url==writer.Endpoint(),
               "desktop team planning uses the selected provider and no unrequested replans");
           });
         }
@@ -39,11 +39,11 @@ namespace EeveeIme {
     internal async Task TestDesktopProvider(Action<bool,string> check,Action replace){
       var ct=System.Threading.CancellationToken.None;
       const string request="提供两个显示数值的方案";
-      var window=OpenTestDesktop();
+      var window=OpenTestDesktop(powerShell:true);
       TerminalOption item;
       try{
         item=await window.CheckDesktopGeneration(check,request);
-        check(DesktopBusy&&DesktopCard==window,"one retained desktop window · "+profile.Name());
+        check(DesktopBusy&&desktopCommand==window,"one retained task center editor · "+profile.Name());
       }finally{CloseDesktopCommand();}
       check(!DesktopBusy,"desktop shutdown · "+profile.Name());
       replace();
@@ -64,7 +64,8 @@ namespace EeveeIme {
             "function CountItems { param([hashtable]$State) $State.CountValue=2 }");
         };
         bool rejected=false;
-        try{DesktopCommands.TeamPlan(sample);}catch(InvalidOperationException){rejected=true;}
+        reply(sample);
+        try{await GenerateDesktop("生成统计脚本",default);}catch(InvalidOperationException){rejected=true;}
         check(rejected,"desktop rejects a team plan outside the terminal envelope");
         reply("[[TERMINAL]]\n"+sample);
         terminalTeams=false;rejected=false;
@@ -76,40 +77,42 @@ namespace EeveeIme {
           DesktopCommands.CanRun(result.Items[0],CommandLimit),"desktop team routes two tasks, integration review and checked preview only");
       }finally{terminalTeams=old;profile.ShareContext=share;TestTeamAsk=prior;}
     }
-    DesktopCommandWindow OpenTestDesktop(){
-      var window=DesktopCard;
-      window.WindowStartupLocation=WindowStartupLocation.Manual;
-      window.ShowActivated=false;window.ShowInTaskbar=false;window.Left=-4500;window.Top=30;
-      window.PreviewGotKeyboardFocus+=(s,e)=>e.Handled=true;
-      window.Show();
-      return window;
+    DesktopCommandView OpenTestDesktop(bool powerShell=false){
+      ModelHint();
+      OpenDesktopCommand();
+      if(powerShell)desktopCommand.SelectPowerShell();
+      Window.UpdateLayout();
+      return desktopCommand;
     }
     internal async Task TestDesktopCommand(Action<bool,string> assert){
       var previous=profile;
       var model=service.TestCodex;
       try{
         profile=ModelProfile.Preset(ModelProfile.CodexId);
-        await OpenTestDesktop().CheckFlow(assert);
+        await OpenTestDesktop(powerShell:true).CheckTabs(assert);
+        CloseDesktopCommand();
+        await OpenTestDesktop(powerShell:true).CheckFlow(assert);
       }finally{
         service.TestCodex=model;
         profile=previous;
         CloseDesktopCommand();
       }
     }
-    sealed partial class DesktopCommandWindow {
-      [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="SendMessageW")]
-      static extern IntPtr FrameHitTest(IntPtr hwnd,uint message,IntPtr wParam,IntPtr position);
-      int HitAt(FrameworkElement element,double x,double y){
-        var p=element.PointToScreen(new Point(x,y));
-        int packed=(((int)p.X)&65535)|((int)p.Y<<16);
-        return FrameHitTest(new System.Windows.Interop.WindowInteropHelper(this).Handle,
-          0x84,IntPtr.Zero,(IntPtr)packed).ToInt32();
+    sealed partial class DesktopCommandView {
+      internal void SelectPowerShell()=>Mode=Engine.PowerShell;
+      System.Windows.Controls.Button CenterButton(string name)=>
+        (System.Windows.Controls.Button)owner.deskView.EmbeddedView.FindName(name);
+      void PressTab(string name){
+        var button=CenterButton(name);
+        if(!button.IsVisible)throw new Exception("Missing task center control: "+name);
+        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        owner.Window.UpdateLayout();
       }
       internal async Task<TerminalOption> CheckDesktopGeneration(Action<bool,string> check,string request){
         Provider();
         if(owner.profile.Aioa)await CheckFrame(check);
-        check(Title=="EEVEE · 桌面 AI 指令"&&mode.Text==owner.profile.Name()&&provider.Text.Contains("PowerShell")&&
-          provider.Text.Contains(owner.profile.DisplayModel)&&hint.Text.Contains("不附截图")&&
+        check(Window.GetWindow(this)==owner.Window&&mode.Text==owner.profile.Name()&&model.ToolTip.ToString().Contains("PowerShell")&&
+          model.ToolTip.ToString().Contains(owner.profile.DisplayModel)&&hint.Text.Contains("不附截图")&&model.IsVisible&&
           generate.IsEnabled&&(string)generate.Content=="生成方案","common desktop command entry · "+mode.Text);
         input.Text=request;
         Generate();
@@ -130,50 +133,58 @@ namespace EeveeIme {
       }
       async Task CheckFrame(Action<bool,string> check){
         var initial=SkinUI.Current;
-        var frame=(System.Windows.Controls.Border)Content;
-        var layout=(System.Windows.Controls.DockPanel)frame.Child;
-        var header=(System.Windows.Controls.DockPanel)((System.Windows.Controls.Border)layout.Children[0]).Child;
-        var avatar=header.Children.OfType<System.Windows.Controls.Image>().Single();
-        var controls=header.Children.OfType<System.Windows.Controls.StackPanel>().First();
-        var close=(System.Windows.Controls.Button)controls.Children[1];
-        var links=header.Children.OfType<System.Windows.Controls.WrapPanel>().Single();
         var name=owner.profile.Aioa?"aioa-desktop":"desktop";
-        check(links.Children.OfType<System.Windows.Controls.Button>().Select(b=>(string)b.Content)
-          .SequenceEqual(new[]{"独立聊天","任务中心","设置"}),name+" links to independent chat and task center");
         var model=provider.Text;
+        var center=owner.deskView.EmbeddedView;
+        int windows=Application.Current.Windows.Count;
         try{
           input.Text="保留这份草稿";
           for(int id=0;id<SkinCatalog.Count;id++)foreach(bool dark in new[]{false,true}){
-            SkinUI.Apply(id,dark);UpdateLayout();
+            SkinUI.Apply(id,dark);owner.Window.UpdateLayout();
             var theme=SkinCatalog.Get(id,dark);
             Color ColorOf(Brush b)=>((SolidColorBrush)b).Color;
-            check(WindowStyle==WindowStyle.None&&ColorOf(frame.Background)==theme.Paper&&
-              ColorOf(frame.BorderBrush)==theme.Border&&ColorOf(input.Foreground)==theme.Ink&&
-              ColorOf(generate.Background)==theme.Accent&&ColorOf(close.Foreground)==theme.Ink&&
-              ColorOf(input.Background)==(dark?theme.Wash:Colors.White)&&
-              avatar.Source==theme.Buddy&&input.Text=="保留这份草稿",name+" live frame and draft "+theme.Name+" "+dark);
+            check(Window.GetWindow(this)==owner.Window&&ColorOf(Background)==ColorOf((Brush)owner.Window.FindResource("HubCanvas"))&&
+              ColorOf(input.Foreground)==theme.Ink&&ColorOf(generate.Background)==theme.Accent&&
+              ColorOf(input.Background)==SkinUI.Card.Color&&ColorOf(mode.Foreground)==theme.Accent&&
+              ColorOf(CenterButton("CommandTab").Foreground)==theme.Accent&&input.Text=="保留这份草稿",
+              name+" single task center and retained draft "+theme.Name+" "+dark);
           }
           SkinUI.Apply(5,true);
-          input.Clear();
-          await Snapshot(name+"-night");
-          check(HitAt(avatar,12,12)==2&&HitAt(close,14,14)==1&&HitAt(links,22,16)==1&&HitAt(input,12,15)==1,
-            name+" caption drags, buttons and input receive clicks");
+          input.Clear();await Snapshot(name+"-night");input.Text="保留这份草稿";
           provider.Text=new string('M',260);
-          UpdateLayout();
-          check(provider.TranslatePoint(new Point(provider.ActualWidth,0),header).X<=links.TranslatePoint(new Point(),header).X&&
-            provider.ActualHeight<26&&close.ActualWidth>=30,name+" long model names leave caption buttons usable");
+          owner.Window.UpdateLayout();
+          check(provider.ActualHeight<26&&provider.ActualWidth<ActualWidth-155&&
+            CenterButton("FavoritesTab").ActualWidth>45,name+" long model names leave command actions and tabs usable");
           provider.Text=model;
-          input.Text="关闭后恢复草稿";
-          close.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-          check(!IsVisible&&input.Text=="关闭后恢复草稿",name+" caption close preserves the draft");
-          Show();input.Clear();
+          owner.deskView.Availability("测试重连");
+          check(IsVisible&&input.IsVisible&&input.Text=="保留这份草稿",name+" host outages leave the editor usable");
+          PressTab("CurrentTab");
+          check(!IsVisible&&CenterButton("DeskRetry").IsVisible,name+" list reports connection errors");
+          PressTab("CommandTab");
+          owner.deskView.Availability(null);
+          foreach(var tab in new[]{"RecentTab","FavoritesTab","CurrentTab"}){
+            PressTab(tab);
+            check(!IsVisible&&input.Text=="保留这份草稿"&&CenterButton("CommandTab").IsVisible,name+" draft survives "+tab);
+            PressTab("CommandTab");
+          }
+          check(owner.TestHotkey("Terminal"),name+" list shortcut recognized");
+          await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+          check(!IsVisible&&owner.currentPage=="TerminalPage",name+" list hotkey leaves the editor without losing it");
+          check(owner.TestHotkey("DesktopCommand"),name+" desktop shortcut recognized");
+          await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+          check(IsVisible&&owner.deskView.Composing&&input.Text=="保留这份草稿"&&
+            ((System.Windows.Controls.TextBlock)center.FindName("CenterShortcut")).Text==Shortcuts.Label("DesktopCommand")&&
+            Application.Current.Windows.Count==windows,name+" both hotkeys share the same window");
+          owner.GoHub("HomePage");owner.OpenDesktopCommand();
+          check(IsVisible&&input.Text=="保留这份草稿",name+" retained after leaving task center");
+          input.Clear();
         }finally{SkinUI.Apply(initial.Id,initial.Dark);provider.Text=model;}
       }
       async Task Snapshot(string name){
         string folder=Environment.GetEnvironmentVariable("EEVEE_DESKTOP_PREVIEW");
         if(string.IsNullOrEmpty(folder))return;
         await Task.Delay(100);UpdateLayout();
-        var visual=(FrameworkElement)Content;
+        var visual=(FrameworkElement)owner.Window.Content;
         var image=new RenderTargetBitmap((int)Math.Ceiling(visual.ActualWidth),(int)Math.Ceiling(visual.ActualHeight),96,96,PixelFormats.Pbgra32);
         image.Render(visual);
         var encoder=new PngBitmapEncoder();
@@ -181,6 +192,11 @@ namespace EeveeIme {
         using(var sink=File.Create(Path.Combine(folder,name+".png")))encoder.Save(sink);
       }
       internal async Task CheckFlow(Action<bool,string> check){
+        void Tap(System.Windows.Controls.Button button){
+          if(!button.IsVisible||!button.IsEnabled)throw new Exception("Missing desktop action "+button.Content);
+          button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+          owner.Window.UpdateLayout();
+        }
         async Task Idle(){
           for(int i=0;Busy&&i<400;i++)await Task.Delay(50);
           if(Busy)throw new TimeoutException(notice.Text);
@@ -192,24 +208,34 @@ namespace EeveeIme {
         string response=batch+broken+CommandChoice.InfoTag+"读取窗口状态\n"+
           sleep+CommandChoice.InfoTag+"等待窗口响应\nWrite-Output ("+CommandChoice.InfoTag+"异常方案";
         string sent=null,reviewed=null;
-        int calls=0;
+        int calls=0,repairCalls=0;
         bool attached=false;
         owner.service.TestCodex=(role,text,image,token,lines)=>{
-          attached|=image!=null;sent=text;calls++;return Task.FromResult(response);
+          attached|=image!=null;
+          if(role.StartsWith(TerminalValidation.RepairRules,StringComparison.Ordinal)){repairCalls++;return Task.FromResult("NONE");}
+          sent=text;calls++;
+          if(response==null)throw new InvalidOperationException("模拟服务不可用");
+          return Task.FromResult(response);
         };
         TestConfirm=_=>false;
         TestReview=_=>false;
         Provider();
         await CheckFrame(check);
         await Snapshot("desktop-command");
-        check(InternalIme.Eligible(this,input)&&!InternalIme.Eligible(this,body),"Chinese composition is enabled only for editable requests");
+        check(InternalIme.Eligible(owner.Window,input)&&!InternalIme.Eligible(owner.Window,body),"Chinese composition is enabled only for editable requests");
+        var sampleButton=examples.Children.OfType<System.Windows.Controls.Button>().First();
+        sampleButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        check(input.Text.Contains("倒计时")&&!examples.IsVisible&&!Busy&&calls==0,
+          "example fills the editor without requesting or running a script");
+        input.Clear();
         input.Text="Bearer synthetic_test_secret";Generate();await Idle();
-        check(calls==0&&notice.Text.Contains("未发送"),"credentials rejected locally before model generation");
+        check(calls==0&&notice.Text.Contains("未发送")&&TabInfo().Caption=="私密草稿",
+          "credentials rejected locally and kept out of tab captions");
         Clear();
         input.Text="<屏幕上出现倒计时>";Generate();await Idle();
         check(calls==0&&question!=null&&input.Text==""&&notice.Text.Contains("多久"),"missing duration asks inline before calling the model");
         var sample=response;
-        response="NONE";
+        response=null;
         input.Text="10";Generate();await Idle();
         check(calls==1&&input.Text.Contains("倒计时")&&input.Text.Contains("10 秒")&&input.Text==sent,"failed follow-up preserves the full request");
         Clear();
@@ -217,23 +243,66 @@ namespace EeveeIme {
         input.Text="<检查窗口状态>";Generate();await Idle();
         Console.WriteLine("desktop: "+notice.Text+" choices="+choices.Items.Count);
         check(calls==2&&sent=="检查窗口状态"&&!attached&&Current?.Option.Text==broken&&input.IsReadOnly,"selected model receives only the desktop prompt");
-        check(choices.Items.Count==3&&run.IsVisible&&Current.Result==null,"valid scripts survive a malformed option without running");
-        check(!InternalIme.Eligible(this,input),"script preview never intercepts typing");
+        check(repairCalls==1&&choices.Items.Count==3&&run.IsVisible&&Current.Result==null,"valid scripts survive a failed auto repair without running");
+        check(!InternalIme.Eligible(owner.Window,input),"script preview never intercepts typing");
+        check(!owner.CommandFocus&&versions.IsVisible&&!choices.IsVisible&&!body.IsVisible&&inspect.IsVisible&&
+          !fix.IsVisible&&!debug.IsVisible&&more.IsVisible,"compact sidebar starts with selectable rows and collapsed code");
         await Snapshot("desktop-options");
+        versions.SelectedIndex=1;
+        check(Current.Option.Text==sleep&&!body.IsVisible,"direct row selection does not reveal or run a script");
+        Tap(owner.B("CommandFocusToggle"));
+        check(owner.CommandFocus&&!versions.IsVisible&&choices.IsVisible&&choices.SelectedIndex==1&&
+          Current.Option.Text==sleep&&Current.Result==null,"focus mode keeps the selected script in the compact picker");
+        await Snapshot("desktop-focus");
+        async Task CheckExport(string expected){
+          Tap(more);await Task.Delay(50);
+          var copy=Checks.CaptureTaskExport(owner.Window,()=>Tap(export));
+          check(copy.Record!=Current.Option.Record&&copy.Record.Command==expected&&copy.Values==null&&
+            !extra.IsOpen&&!Busy&&calls==2,"desktop menu exports only the selected checked script without sending or running it");
+        }
+        await CheckExport(sleep);
+        check(!owner.Get<FrameworkElement>("HubSidebar").IsVisible,"focus mode hides navigation");
+        Tap(owner.B("Help"));
+        check(owner.Get<FrameworkElement>("HubSidebar").IsVisible,"navigation is accessible in help while focused");
+        Tap(owner.B("HelpKeys"));Tap(owner.B("ShortcutBack"));Tap(owner.B("HelpBack"));
+        check(owner.currentPage=="TerminalPage"&&!owner.Get<FrameworkElement>("HubSidebar").IsVisible&&choices.IsVisible&&
+          choices.SelectedIndex==1&&Current.Option.Text==sleep,"return from shortcuts restores focused command and selection");
+        Tap(inspect);
+        check(body.IsVisible&&body.IsReadOnly&&body.Text==sleep,"explicit inspection presents the entire selected script read-only");
+        Tap(owner.B("CommandFocusToggle"));
+        check(!owner.CommandFocus&&versions.IsVisible&&versions.SelectedIndex==1&&body.IsVisible&&body.Text==sleep,
+          "returning to compact mode retains expanded inspection and version");
+        Tap(inspect);
+        check(!body.IsVisible&&Current.Option.Text==sleep,"hiding source never clears the selected option");
+        var confirmation=TerminalPreviewWindow.Confirmation(owner.Window,Current.Option,Current.Title);
+        confirmation.WindowStartupLocation=WindowStartupLocation.Manual;
+        confirmation.Left=-6000;confirmation.Top=-3000;
+        bool reviewedScript=false;
+        confirmation.Loaded+=(sender,args)=>{
+          try{
+            var content=LogicalTreeHelper.FindLogicalNode(confirmation,"ConfirmScript") as System.Windows.Controls.TextBox;
+            reviewedScript=content?.IsReadOnly==true&&content.Text==sleep&&content.IsVisible&&
+              content.VerticalScrollBarVisibility==System.Windows.Controls.ScrollBarVisibility.Auto;
+          }finally{confirmation.DialogResult=false;}
+        };
+        check(confirmation.ShowDialog()!=true&&reviewedScript&&Current.Result==null,
+          "run confirmation shows the entire selected script even when the editor is collapsed");
         choices.SelectedIndex=2;
-        check(!run.IsVisible&&!Current.Option.Ready&&fix.IsVisible,"failed syntax check blocks execution but allows repair");
+        check(!run.IsVisible&&!Current.Option.Ready&&fix.IsVisible&&notice.IsVisible&&export.Visibility==Visibility.Collapsed,
+          "failed syntax check blocks execution and export but allows repair");
         choices.SelectedIndex=0;
         Launch();
         check(!Busy&&Current.Result==null,"cancel confirmation leaves the option untouched");
         TestConfirm=item=>item.Text==broken||item.Text==replacement||item.Text==sleep;
-        Launch();Close();
-        check(!IsVisible&&Busy,"closing the command window keeps the job alive");
-        await Idle();Show();
+        Launch();owner.GoHub("HomePage");
+        check(!IsVisible&&Busy,"leaving the command page keeps the job alive");
+        await Idle();owner.OpenDesktopCommand();
         var original=Current;
         Console.WriteLine("desktop result: "+notice.Text+" "+body.Text);
-        check(original.Result?.ExitCode==1&&body.Text.Contains("找不到指定的窗口对象")&&body.Text.Contains("LOCALONLY")&&
+        check(original.Result?.ExitCode==1&&body.IsVisible&&fix.IsVisible&&body.Text.Contains("找不到指定的窗口对象")&&body.Text.Contains("LOCALONLY")&&
           notice.Text.Contains("退出码 1")&&calls==2,"real PowerShell error, local stdout and exit code shown without sending diagnostics");
         await Snapshot("desktop-error");
+        await CheckExport(broken);
         TestReview=text=>{reviewed=text;return false;};
         Repair(false);await Idle();
         check(calls==2&&reviewed!=null&&reviewed.Contains("退出码 1")&&!reviewed.Contains("LOCALONLY"),"cancel repair does not send logs or stdout");
@@ -242,17 +311,81 @@ namespace EeveeIme {
         Repair(false);await Idle();
         Console.WriteLine("desktop repair: "+notice.Text);
         check(calls==3&&sent==reviewed&&!attached&&Current.Option.Text==replacement&&Current.Result==null&&
-          choices.Items[0]==original&&choices.Items.Count==4,"only approved diagnostics sent, revision checked and kept separate");
+          choices.Items[0]==original&&choices.Items.Count==4&&choices.IsVisible&&!versions.IsVisible,
+          "only approved diagnostics sent, fourth revision uses a picker and preserves the original");
         Launch();await Idle();
         check(Current.Result?.ExitCode==0&&body.Text.Contains("修复测试通过"),"manual confirmation runs the tested revision");
         await Snapshot("desktop-repaired");
-        choices.SelectedIndex=1;Launch();await Task.Delay(180);RequestStop();await Idle();
+        choices.SelectedIndex=1;Launch();await Task.Delay(180);
+        var taskId=RunningTask;
+        check(!string.IsNullOrEmpty(taskId)&&locate.IsVisible,"the running script has a public task ID");
+        owner.desktopTabs.NewTab.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        owner.Window.UpdateLayout();
+        var next=owner.desktopCommand;
+        next.SelectPowerShell();
+        check(next!=this&&next.Empty&&owner.desktopTabs.TabButton(next).IsVisible&&Busy&&RunningTask==taskId&&
+          Window.GetWindow(next)==owner.Window,"new instruction while running stays in the same window");
+        next.input.Text="另一项尚未提交的草稿";
+        owner.desktopTabs.TabButton(this).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        owner.Window.UpdateLayout();
+        check(owner.desktopCommand==this&&IsVisible&&RunningTask==taskId,"tab switch preserves the running task");
+        await Snapshot("desktop-running");
+        locate.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        owner.Window.UpdateLayout();
+        string SelectedId()=>(((System.Windows.Controls.ListBox)owner.deskView.EmbeddedView.FindName("Tasks")).SelectedItem
+          as System.Windows.Controls.ListBoxItem)?.Tag is EffectState row?row.Id:null;
+        check(!IsVisible&&SelectedId()==taskId&&CenterButton("TaskOutput").IsVisible,"locate selects this run in current tasks");
+        await Snapshot("desktop-current");
+        PressTab("TaskOutput");
+        check(IsVisible&&showOutput&&stop.IsVisible&&RunningTask==taskId,"task details return to the same private command output");
+        owner.desktopTabs.TabButton(next).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        check(next.IsVisible&&owner.desktopCommand==next&&next.input.Text=="另一项尚未提交的草稿"&&!next.showOutput,
+          "private output never replaces another draft");
+        PressTab("CurrentTab");PressTab("TaskOutput");
+        check(IsVisible&&RunningTask==taskId&&showOutput,"run ID resolves the correct editor even after switching drafts");
+        RequestStop();await Idle();
         check(Current.Result?.Stopped==true&&original.Result.ExitCode==1,"stop targets only the active run and preserves earlier errors");
+        Launch();await Task.Delay(180);
+        check(RunningTask!=null&&taskId!=RunningTask,"launching the same option produces a new task");
+        PressTab("CurrentTab");
+        check(RunningTask==SelectedId(),"switching to current selects the newest run");
+        PressTab("Stop");await Idle();PressTab("CommandTab");
+        check(!Busy&&Current.Result?.Stopped==true&&choices.Items.Count==4,"stopping from the task list preserves outputs and versions");
         response="NONE";
         Generate();await Idle();
         check(choices.Items.Count==4&&choices.Items[0]==original&&original.Result.ExitCode==1,
           "failed regeneration preserves previously reviewed scripts and diagnostics");
-        Clear();
+        // Confirm two harmless, independently tracked jobs; closing a background
+        // tab must never send the selected tab's ID to the task host.
+        response=batch+sleep+CommandChoice.InfoTag+"等待测试";
+        next.Generate();
+        for(int i=0;i<300&&next.Busy;i++)await Task.Delay(20);
+        check(next.Current?.Option.Text==sleep&&Current.Option.Text==sleep,"two independent checked script previews");
+        next.TestConfirm=TestConfirm;
+        Launch();next.Launch();
+        try{
+          for(int i=0;i<250&&(RunningTask==null||next.RunningTask==null);i++)await Task.Delay(20);
+          var kept=RunningTask;
+          check(!string.IsNullOrEmpty(kept)&&!string.IsNullOrEmpty(next.RunningTask)&&kept!=next.RunningTask&&
+            !Generating&&!next.Generating,"two running PowerShell tasks own separate receipts and consume no generation slots");
+          next.TestClose=_=>false;next.RequestClose();
+          check(next.running&&!next.stopRequested,"decline close leaves the background script running");
+          next.TestClose=message=>message.Contains("停止这个标签");
+          next.RequestClose();
+          for(int i=0;i<300&&owner.desktopCards.Contains(next);i++)await Task.Delay(20);
+          check(!owner.desktopCards.Contains(next)&&next.Current.Result.Stopped&&RunningTask==kept&&
+            owner.desktopCommand==this&&IsVisible,"closing the background tab only stops its own script");
+        }finally{
+          if(next.running)next.RequestStop();
+          if(running)RequestStop();
+          await Idle();
+        }
+        TestClose=message=>message.Contains("清空");
+        Tap(more);
+        await Task.Delay(50);
+        check(extra.IsOpen&&reset.IsVisible&&debug.IsVisible,"extra actions are reachable through the themed menu");
+        Tap(reset);
+        check(!extra.IsOpen,"clear action closes its menu");
         check(input.Text==""&&!input.IsReadOnly&&choices.Items.Count==0&&!review.IsVisible,"new request clears the previous result");
       }
     }

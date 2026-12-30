@@ -266,6 +266,8 @@ namespace EeveeIme{
       }
       if(result.Count==0&&pins==null)add(raw,"原文");
       if(plain)engine.SuggestSpellings(result,key,full,ctx.Length>0,ct);
+      if(engine!=null&&pins==null&&raw==key)
+        SharedChat.Rank(result,clean,extra,ctx,full,has);
       ct.ThrowIfCancellationRequested();
       var page=Page(result);
       pages?.Remember(pageKey,page);

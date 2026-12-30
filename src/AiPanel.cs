@@ -60,6 +60,7 @@ namespace EeveeIme{
       // A desktop login alone does not grant consent to upload typing or pixels.
       write("CodexWritingShot",0);
       write("UseCodex",0);
+      write("GuidePending",1);
     }
     internal static void InitializeDefaults(string folder){
       try{
@@ -91,6 +92,7 @@ namespace EeveeIme{
     void ReadImeOptions(Func<string,object,object> read){
       SkinUI.Apply(read("SkinId",0) is int id?id:0,read("SkinDark",0) is int dark&&dark==1);
       landing=read("LandingPage",0) is int page&&page>=0&&page<landingPages.Length?page:0;
+      CommandFocus=read("CommandFocus",0) is int focus&&focus==1;
       commandLimit=ReadCommandLimit(read("CommandLimit",DefaultCommandLimit));
       terminalTeams=read("TerminalTeams",0) is int enabled&&enabled==1;
       int mode=ReadTerminalMode(read("TerminalContext",1),read("TerminalPreview",0));
@@ -99,6 +101,7 @@ namespace EeveeIme{
       legacyEffort=ReadDefaultEffort(read("CodexEffort",0));
       PanelMotion.Talk=(int)read("BuddySpeech",1)!=0;
       imeHints=(int)read("FieldHints",1)!=0;
+      nextWords=read("NextWords",1) is int predictions&&predictions==1;
       imeContext=(int)read("ContextEpoch",1)!=0;
       bool legacyAccount=read("UseCodex",0) is int use&&use==1;
       legacyDesktopSelected=legacyAccount;

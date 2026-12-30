@@ -14,13 +14,14 @@ namespace EeveeIme {
     static readonly (string Name,string Page,string Title,string Shape)[] sections={
       ("NavHome","HomePage","伊布小屋","M3,10 L12,2.8 21,10 V19 Q21,21 19,21 H15 V14 H9 V21 H5 Q3,21 3,19 Z"),
       ("NavChat","ChatPage","AI 对话","M6,4 H18 Q22,4 22,8 V14 Q22,18 18,18 H11 L5,22 V18 Q2,18 2,14 V8 Q2,4 6,4 Z M7,9 H17 M7,13 H13"),
-      ("NavWebsites","WebsitesPage","网站管理器","M2,12 A10,10 0 1 1 22,12 A10,10 0 1 1 2,12 M2,12 H22 M12,2 C6,6 6,18 12,22 C18,18 18,6 12,2"),
-      ("NavMemory","MemoryPage","伊布记忆","M5,3 H18 Q20,3 20,5 V21 H6 Q3,21 3,18 V6 Q3,3 5,3 Z M3,18 Q3,15 6,15 H20 M9,3 V10 L12,8 15,10 V3"),
       ("NavTasks","TasksPage","工作空间","M2,7 Q2,4 5,4 H9 L12,7 H19 Q22,7 22,10 V17 Q22,20 19,20 H5 Q2,20 2,17 Z M2,10 H22"),
-      ("NavInput","InputPage","输入设置","M4,5 H20 Q22,5 22,7 V17 Q22,19 20,19 H4 Q2,19 2,17 V7 Q2,5 4,5 Z M6,9 H6.1 M10,9 H10.1 M14,9 H14.1 M18,9 H18.1 M6,12 H6.1 M10,12 H10.1 M14,12 H14.1 M18,12 H18.1 M9,15.5 H15"),
-      ("NavAI","SettingsPage","AI 能力","M10,4 Q11,12 18,13 Q11,14 10,22 Q9,14 2,13 Q9,12 10,4 Z M19,2 V8 M16,5 H22"),
-      ("NavSkin","SkinPage","外观","M7,3 Q12,9 17,3 L23,8 19,12 17.5,10.5 V21 H6.5 V10.5 L5,12 1,8 Z"),
-      ("NavGeneral","GeneralPage","通用设置","M3,5 H12 M16,5 H21 M3,12 H7 M11,12 H21 M3,19 H14 M18,19 H21 M12,5 A2,2 0 1 0 16,5 A2,2 0 1 0 12,5 M7,12 A2,2 0 1 0 11,12 A2,2 0 1 0 7,12 M14,19 A2,2 0 1 0 18,19 A2,2 0 1 0 14,19")
+      ("NavWebsites","WebsitesPage","网站管理","M2,12 A10,10 0 1 1 22,12 A10,10 0 1 1 2,12 M2,12 H22 M12,2 C6,6 6,18 12,22 C18,18 18,6 12,2"),
+      ("NavMemory","MemoryPage","伊布记忆",null),
+      ("NavLearn","LearningPage","学习中心",null),
+      ("NavInput","InputPage","输入设置",null),
+      ("NavAI","SettingsPage","AI 能力",null),
+      ("NavSkin","SkinPage","外观",null),
+      ("NavGeneral","GeneralPage","通用设置",null)
     };
     static readonly Dictionary<string,string> children=new Dictionary<string,string>{
       {"WorkingPage","短期工作记忆"},{"DictionaryPage","个人词库"},{"ShortcutPage","快捷键"},
@@ -28,27 +29,51 @@ namespace EeveeIme {
     };
     string settingsOrigin="HomePage",helperOrigin="HomePage",dictOrigin="InputPage",taskOrigin="HomePage",keysOrigin="InputPage";
     bool compactInput;
+    bool CommandFocus{get;set;}
+    static bool SettingsSection(string page)=>page=="InputPage"||page=="SettingsPage"||page=="SkinPage"||page=="GeneralPage";
+    void SettingsExpanded(bool open){
+      Show("SettingsGroup",open);
+      Label("SettingsArrow").Text=open?"\uE70D":"\uE70E";
+      AutomationProperties.SetItemStatus(B("HubSettings"),open?"已展开":"已收起");
+      B("HubSettings").ToolTip=open?"收起设置":"输入设置、AI 能力、外观与通用设置";
+    }
     void InitCenter(){
       var bar=Get<StackPanel>("HubNav");
-      void AddEntry(string name,string title,Geometry shape,Action open){
-        var glyph=new Path{Data=shape,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
-          StrokeLineJoin=PenLineJoin.Round,StrokeThickness=1.85,Width=24,Height=24,SnapsToDevicePixels=false};
+      var group=Get<StackPanel>("SettingsGroup");
+      void AddEntry(string name,string title,Geometry shape,Action open,bool setting=false){
         var content=new StackPanel{Orientation=Orientation.Horizontal};
-        content.Children.Add(new Viewbox{Child=glyph,Width=21,Height=21,Margin=new Thickness(0,0,13,0)});
-        content.Children.Add(new TextBlock{Text=title,VerticalAlignment=VerticalAlignment.Center});
-        var button=new Button{Name=name,Content=content,FontSize=15,Height=40,Margin=new Thickness(0,2,0,2),
+        var button=new Button{Name=name,Content=content,FontSize=15,Height=36,Margin=new Thickness(0,2,0,2),
           HorizontalContentAlignment=HorizontalAlignment.Left,Padding=new Thickness(16,0,0,0)};
-        glyph.SetBinding(Path.StrokeProperty,new System.Windows.Data.Binding("Foreground"){Source=button});
+        if(shape!=null){
+          var glyph=new Path{Data=shape,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
+            StrokeLineJoin=PenLineJoin.Round,StrokeThickness=1.85,Width=24,Height=24,SnapsToDevicePixels=false};
+          glyph.SetBinding(Path.StrokeProperty,new System.Windows.Data.Binding("Foreground"){Source=button});
+          content.Children.Add(new Viewbox{Child=glyph,Width=21,Height=21,Margin=new Thickness(0,0,13,0)});
+        }
+        content.Children.Add(new TextBlock{Text=title,VerticalAlignment=VerticalAlignment.Center});
         AutomationProperties.SetName(button,title);
         Window.RegisterName(name,button);
-        bar.Children.Add(button);
+        if(setting){
+          button.FontSize=14;
+          if(name=="NavInput")group.Children.Insert(0,button);
+          else group.Children.Add(button);
+        }else bar.Children.Add(button);
         button.Click+=(s,e)=>open();
       }
+      // One physical control per destination, also used by keyboard and guided navigation.
+      Window.RegisterName("NavAI",B("ModelMenu"));
+      Window.RegisterName("NavLearn",B("HelpLearn"));
       foreach(var row in sections){
-        if(row.Name=="NavInput")bar.Children.Add(new Border{Style=(Style)Window.FindResource("HubLine"),Margin=new Thickness(10,10,10,10)});
-        AddEntry(row.Name,row.Title,Geometry.Parse(row.Shape),()=>GoHub(row.Page));
-        if(row.Name=="NavChat")AddEntry("NavTerminal","终端任务中心",(Geometry)Window.FindResource("TerminalGlyph"),OpenTerminalPage);
+        if(row.Name=="NavAI"||row.Name=="NavLearn"||row.Name=="NavMemory")continue;
+        AddEntry(row.Name,row.Title,row.Shape==null?null:Geometry.Parse(row.Shape),()=>GoHub(row.Page),SettingsSection(row.Page));
+        if(row.Name=="NavChat")AddEntry("NavTerminal","指令中心",(Geometry)Window.FindResource("TerminalGlyph"),OpenCommandHub);
       }
+      On("HubSettings",()=>SettingsExpanded(!group.IsVisible));
+      On("NavMemory",()=>GoHub("MemoryPage"));
+      On("MemoryWorkspace",()=>GoHub("TasksPage"));
+      On("HelpSamples",()=>{RevealTerminal();deskView?.OpenSamples();});
+      On("HelpKeys",OpenShortcutPage);
+      On("CommandFocusToggle",ToggleCommandFocus);
       WireTerminalCenter();
       Get<Grid>("BrandArea").MouseLeftButtonDown+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Window.DragMove();};
       On("QuickCompose",()=>GoHub("Compose"));
@@ -60,6 +85,7 @@ namespace EeveeIme {
       On("HomeChat",NewDiscussion);
       On("HomeCurrent",()=>{if(taskBook.Hint(AppScope.Panel)!=null)OpenWorking();else OpenTasks();});
       InitHubSections();InitHubChat();InitHubWorkspace();InitWebsites();
+      InitLearning();
       var home=Get<Grid>("HomePage");
       var clock=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(12)};
       clock.Tick+=(s,e)=>RefreshHome();
@@ -105,14 +131,15 @@ namespace EeveeIme {
       else Page("HelpPage");
     }
     void UpdateCenter(string from,string to){
-      if(to=="SettingsPage"&&from!="CodexLinksPage")settingsOrigin=from=="Compose"||from=="ChatPage"?from:"HomePage";
+      if(to=="SettingsPage"&&from!="CodexLinksPage")settingsOrigin=from=="Compose"||from=="ChatPage"||from=="LearningPage"||from=="TerminalPage"?from:"HomePage";
       if(to=="DictionaryPage")dictOrigin=from=="Compose"?from:"InputPage";
       if(to=="TasksPage"&&from!="WorkingPage")taskOrigin=from=="Compose"||from=="ChatPage"?from:"HomePage";
-      if(to=="ShortcutPage")keysOrigin=from=="HomePage"||from=="Compose"?from:"InputPage";
-      if(to=="HelpPage")helperOrigin=from;
+      if(to=="ShortcutPage")keysOrigin=from=="HomePage"||from=="Compose"||from=="HelpPage"?from:"InputPage";
+      if(to=="HelpPage"&&from!="HelpPage"&&!(from=="ShortcutPage"&&keysOrigin=="HelpPage"))helperOrigin=from;
       if(to=="HomePage")compactInput=false;
       bool compose=to=="Compose",compact=compose&&compactInput;
-      Show("HubSidebar",!compact);Show("QuickCompose",!compose);
+      Show("HubSidebar",!compact&&!(CommandFocus&&to=="TerminalPage"));Show("QuickCompose",!compose);
+      Show("NavMemory",to=="TasksPage");Show("MemoryWorkspace",to=="MemoryPage");
       Show("Book",compose);Show("HubCenter",compact);Show("QuickTerminal",compact);
       Show("HubFooter",compose||to=="DictionaryPage");
       var surface=Get<Border>("HubSurface");
@@ -127,8 +154,10 @@ namespace EeveeIme {
         Window.Width=width;
       }
       Window.Height=Math.Floor(682*scale);
-      string selected=to=="WorkingPage"?"MemoryPage":to=="ShortcutPage"||to=="DictionaryPage"?"InputPage":
-        to=="HelpPage"?"GeneralPage":to=="CodexLinksPage"?"SettingsPage":to;
+      string selected=to=="WorkingPage"||to=="MemoryPage"?"TasksPage":to=="ShortcutPage"||to=="DictionaryPage"?"InputPage":
+        to=="CodexLinksPage"?"SettingsPage":to;
+      SettingsExpanded(SettingsSection(selected));
+      B("HubSettings").SetResourceReference(Control.ForegroundProperty,SettingsSection(selected)?"Accent":"Muted");
       foreach(var row in sections){
         Show(row.Page,row.Page==to);
         var b=B(row.Name);
@@ -143,6 +172,7 @@ namespace EeveeIme {
       foreach(var page in children)Show(page.Key,page.Key==to);
       if(children.TryGetValue(to,out var title))Label("HubTitle").Text=title;
       UpdateTerminalPage(from,to);
+      UpdateLearning(from,to);
       Show("SettingsBack",to=="SettingsPage"&&settingsOrigin!="HomePage");
       if(from!=to&&Get<FrameworkElement>(to) is ScrollViewer scroll)scroll.ScrollToTop();
       if(to=="HomePage")RefreshHome();
@@ -157,7 +187,6 @@ namespace EeveeIme {
       Label("HomeLine").Text=PanelMotion.Talk?"我是"+SkinUI.Current.Name+"，今天想一起做点什么？":"欢迎回到伊布小屋。";
       Label("HomeChatLabel").Text=profile.Configured?"和伊布聊聊":"设置对话模型";
       Label("HomeKeysHint").Text=shortcut+"   打开输入面板";
-      B("QuickCompose").ToolTip="打开独立输入面板   "+shortcut;
       var task=taskBook.Hint(AppScope.Panel);
       var work=taskBook.WorkSnapshot(task?.Id);
       bool scoped=task!=null&&task.Current()&&work.Available&&work.Id==task.Id;

@@ -66,7 +66,9 @@ namespace EeveeIme {
       var invalid=request.Validate(writer);
       if(invalid!=null)return invalid;
       var turn=new CommandTurn(this,request,writer,ct);
-      return await turn.Run().ConfigureAwait(false);
+      var result=await turn.Run().ConfigureAwait(false);
+      return result==CommandToolSession.Selected&&request.ToolSession!=null?
+        await request.ToolSession.Execute(ct).ConfigureAwait(false):result;
     }
 #if CHECK
     internal Func<string,string,CancellationToken,bool> TestTaskRead;
@@ -175,11 +177,28 @@ namespace EeveeIme {
       if(panelQuestion.Length>0)Label("ModelTip").Text=generate+(attach?"附新截图继续 · ":"继续 · ")+panelQuestion;
       if(panelPictures.Count>0)Label("ModelTip").Text=generate+"向 "+(profile.ExplicitReader?ProviderSettings.VisionLabel(profile)+" → "+profile.Name():profile.UsesDefaultReader?profile.Name()+"（"+profile.ReaderTitle+" 识图 → "+profile.DisplayModel+" 回答）":profile.Name())+" 发送 "+panelPictures.Count+" 张图片"+
         (attach?"和原窗口截图。":"，不附整窗截图。")+panelQuestion;
-      if(!raw.EndsWith(">",StringComparison.Ordinal))return;
+      bool toolField=panelPictures.Count==0&&panelParent.Length==0&&panelQuestion.Length==0&&
+        CommandToolSession.Allowed(origin?.App,origin?.Field??FieldKind.Text);
+      if(!raw.EndsWith(">",StringComparison.Ordinal)){
+        if(toolField&&raw.Length>1&&raw.Length<=97&&StickerCommand.TryParse(raw.Substring(1),out var topic)){
+          Label("ModelTip").Text=topic==null?
+            (attach?generate+"用 "+(profile.ExplicitReader?ProviderSettings.VisionLabel(profile):profile.UsesDefaultReader?profile.ReaderTitle:profile.Name())+
+              " 识别整窗截图，表情服务只收到通用词。":generate+"推荐常用表情，不截图。"):
+            topic.Length==0?generate+"查看本机收藏。":generate+"仅搜索表情关键词，不截图。";
+        }
+        return;
+      }
       if(readingPictures){Label("ModelTip").Text="图片读取完成后，请再次生成。";return;}
       if(!submitted){Label("ModelTip").Text=generate+"才会再次生成。";return;}
       string prompt=raw.Substring(1,raw.Length-2).Trim();
       if(prompt.Length==0&&panelPictures.Count==0){Label("ModelTip").Text="请在 < > 中输入一条指令。";return;}
+      if(toolField&&StickerCommand.TryParse(prompt,out var keyword)){
+        if(keyword?.Length>0&&!StickerCommand.Safe(keyword)){Label("ModelTip").Text=StickerCommand.Hint;return;}
+        var source=keyword==null&&attach&&commandTarget==origin?WindowShot.ForPanel(origin,hwnd):null;
+        panelStickers=OpenStickers(keyword);
+        await PanelStickerAction("find",ct,source,source!=null?selectedProvider:null);
+        return;
+      }
       busy=true;
       UpdatePanelPictures();
       Label("Caption").Text=origin?.Field==FieldKind.Address?profile.Name()+" 正在查证网址…":attach&&profile.UsesDefaultReader?profile.Name()+" · "+profile.ReaderTitle+" 识图 → "+profile.DisplayModel+" 回答…":profile.Name()+(attach?" 正在结合窗口截图处理…":" 正在处理指令…");
@@ -252,7 +271,10 @@ namespace EeveeIme {
           if(receiving&&!ct.IsCancellationRequested&&!closing&&currentPage=="Compose"&&target==origin&&WritingMode)
             Label("Caption").Text=status;
         }))};
+        var toolSession=toolField?CreateToolSession(()=>!closing&&!transferring&&!ct.IsCancellationRequested&&
+          currentPage=="Compose"&&target==origin&&profile==selectedProvider):null;
         var result=await GenerateCommand(new WritingRequest{
+          ToolSession=toolSession,
           Shot=shot,PanelOrigin=attach||readTerminal?origin:null,AppName=app,Parent=panelParent,Owner=owner,
           Field=origin?.Field??FieldKind.Text,FieldKey=origin==null?AppScope.Panel:origin.DialogueField,Chat=chat,
           AllowSites=origin?.Field==FieldKind.Address&&Native.SiteWindow(origin),JsClient=true,ConsoleFocus=origin?.CocosConsole,
@@ -261,6 +283,13 @@ namespace EeveeIme {
         },ct);
         receiving=false;
         if(ct.IsCancellationRequested||closing||!WritingMode||currentPage!="Compose")return;
+        if(result==CommandToolSession.ImagesReady&&toolSession?.Images!=null){
+          if(!toolSession.Current())return;
+          timer?.Stop();
+          panelStickers=toolSession.Images;
+          await PanelStickerAction("find",ct,toolCurrent:toolSession.Current);
+          return;
+        }
         if(live!=null){
           if(!ReferenceEquals(choices.ItemsSource,live)||transferring||target!=origin)return;
           string status=result.Split(new[]{'\t'},4).ElementAtOrDefault(2)??"网址";
@@ -348,7 +377,7 @@ namespace EeveeIme {
            busy=false;
            UpdatePanelPictures();
            Show("PanelEffortRun",false);
-           Show("PanelEffortPicker",profile.HasCommandPicker&&chat!=null&&choices.Items.Count==0&&WritingMode);
+           Show("PanelEffortPicker",panelStickers==null&&profile.HasCommandPicker&&chat!=null&&choices.Items.Count==0&&WritingMode);
          }
        }
     }

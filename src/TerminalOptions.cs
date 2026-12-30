@@ -89,9 +89,10 @@ namespace EeveeIme {
         try{
           var payload=TerminalPayload.Read(code,null,limit);
           code=payload.Text;
-          // Without a name, prose and fragments must not become shell input
-          // just because they also parse as an external command name.
-          if(row.Label.Length==0&&!payload.Declared&&!payload.PowerShell&&!TerminalChoiceRows.Recognized(code))
+          // A label is not proof of a runnable PowerShell script. Bare prose
+          // can also parse as a syntactically valid external command name.
+          bool requireCommand=row.Label.Length==0||preview&&(host=="Windows PowerShell"||host=="PowerShell 7");
+          if(requireCommand&&!payload.Declared&&!payload.PowerShell&&!TerminalChoiceRows.Recognized(code))
             throw new InvalidOperationException("无法识别独立命令，请核对原文。");
           if(preview){
             if(!payload.Inline){
@@ -178,7 +179,7 @@ namespace EeveeIme {
       "核对语法、引号、类型、引用、编译及可能的运行错误，保留原功能、参数、界面和任务中心的面板绑定，不增加操作，不创建中转文件，不用编码或动态执行绕过检查。"+
       "优先返回三行：首行 "+TerminalValidation.Patch+"，第二行原文唯一片段，第三行替换内容。片段各最多 1200 字。"+
       "需要多处修改时，第一行写 "+ReplacementTag+"，第二行给出修正后的完整单行命令。不能可靠修复只返回 NONE。";
-    async Task<TerminalOption> RepairOption(TerminalOption source,ModelProfile writer,int limit,int effort,CancellationToken ct,EffectReview effect=null,string reviewedInput=null,Thinking? thinking=null){
+    async Task<TerminalOption> RepairOption(TerminalOption source,ModelProfile writer,int limit,int effort,CancellationToken ct,EffectReview effect=null,string reviewedInput=null,Thinking? thinking=null,bool independent=false){
       bool Current()=>!closing&&profile==writer&&writer.Configured&&CommandLimit==limit;
       ct.ThrowIfCancellationRequested();
       if(!Current())throw new InvalidOperationException("模型或命令上限已变化，请重新生成。");
@@ -190,7 +191,7 @@ namespace EeveeIme {
           string response=await service.Chat(writer,ManualRepairRules+(effect?.Requested==true?effect.Guidance:""),
             reviewedInput??"目标 Shell："+source.Host+"，单条上限 "+TerminalCommand.DirectLimit(source.Host,limit)+" 个字符。\n静态检查："+
             (source.Error??"已通过，请检查潜在的运行问题。")+"\n原始命令：\n"+source.Text,8192,cancel.Token,
-            effort:thinking??writer.CommandThinking,canSend:Current,longCommand:true,reasoningLevel:effort).ConfigureAwait(false);
+            effort:thinking??writer.CommandThinking,canSend:Current,longCommand:true,reasoningLevel:effort,independent:independent).ConfigureAwait(false);
           cancel.Token.ThrowIfCancellationRequested();
           if(!Current())throw new InvalidOperationException(ModelFailure.Changed);
           response=(response??"").Trim();

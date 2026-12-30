@@ -2,8 +2,8 @@ using System;
 using System.Text.RegularExpressions;
 
 namespace EeveeIme {
-  // Only guard replay of the original user request after an invalid plan.
-  // Never apply these heuristics to generated plans, diagnostics or code.
+  // Guard text sent back for another model request, including script repairs.
+  // A match blocks forwarding, not local inspection or execution.
   internal static class TerminalRequestPrivacy {
     static Regex Rule(string pattern)=>new Regex(pattern,
       RegexOptions.Compiled|RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(600));

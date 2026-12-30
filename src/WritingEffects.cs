@@ -39,7 +39,7 @@ namespace EeveeIme {
         async Task<string> RefillVisual(string role,string input){
           if(submission.RemainingMs!=null&&submission.RemainingMs()<5000)return "";
           submission.TeamProgress?.Invoke("补充特效方案");
-          return await hostApp.service.Chat(writer,role,input,1152,ct,effort:thinking,canSend:CanReanswer,longCommand:true,
+          return await hostApp.service.Chat(writer,role,input,ProgramTokens,ct,effort:thinking,canSend:CanReanswer,longCommand:true,independent:previewOnly,
             reasoningLevel:level,teamProgress:n=>submission.TeamProgress?.Invoke("补充方案 · "+n+" 字")).ConfigureAwait(false);
         }
         var batch=await visual.Generate(answer,runShell,shellLimit,CanReanswer,ct,
@@ -50,7 +50,9 @@ namespace EeveeIme {
           return Finish(batch.Ask,agent?.Evidence,true);
         }
         var options=batch.Items;
+        if(previewOnly&&options.Length==0&&batch.Failed?.Length>0)return draft.Show(batch.Failed);
         if(options.Length==0)return "!\t"+(batch.Error??"当前模型未返回完整特效脚本，请重试或补充需求");
+        if(previewOnly)return draft.Show(options);
         // Do not truncate a checked batch that needs the full review window.
         if(options.Sum(o=>o.Text.Length+o.Name.Length+2)+100>TerminalSubmission.EffectLimit)
           return await hostApp.ReviewPrograms(options,writer,shellLimit,level,ct,beforeSend,effectReview,thinking).ConfigureAwait(false);
@@ -68,6 +70,7 @@ namespace EeveeIme {
       }
 
       async Task<string> GenerateTeam(){
+        if(!answer.TrimStart().StartsWith(TerminalTeamPlan.Tag,StringComparison.Ordinal))return "!\t协作计划格式不完整，请重新生成";
         if(teamStatus==null||!beforeSend())return "!\t终端协作未启用或窗口已变化，未生成任务";
         var generated=await hostApp.BuildTeam(writer,answer.Trim(),prompt,shellLimit,level,thinking,beforeSend,teamStatus,
           PlainRequest&&search?.Used!=true,requestTime.ElapsedMilliseconds,ct).ConfigureAwait(false);
@@ -75,6 +78,7 @@ namespace EeveeIme {
         if(!beforeSend())return "!\t"+ModelFailure.Changed;
         runShell="Windows PowerShell";
         var joined=await PrepareTerminal(TerminalCommand.ScriptTag+generated.Command,null).ConfigureAwait(false);
+        if(previewOnly)return draft.Show(TerminalOption.Validated(runShell,joined,generated.Parts==1?"单人生成":generated.Parts+" 个模块已合并"));
         await RegisterCommands(new CommandChoice(joined)).ConfigureAwait(false);
         purpose=(generated.Parts==1?"已转单人生成":generated.Parts+" 个模块已合并")+" · "+purpose;
         return Finish(joined,agent?.Evidence);

@@ -15,6 +15,12 @@ using System.Collections.Generic;
 namespace EeveeIme{
   internal partial class PanelApp{
     internal static Func<string,object,object> TestOptions;
+    // The isolated library suite skips CheckCodex's simulated opt-in step.
+    // Match its in-memory profile without saving settings to the user account.
+    internal void TestLibraryTyping(){
+      imeAuto=profile.SystemAuto=profile.Auto=true;
+      imeContext=profile.ShareContext=profile.Recall=true;
+    }
     internal Action<string,int> TestWriteTerminalOption;
     internal bool TestTerminalReading(bool enabled,bool preview)=>terminalContext==enabled&&terminalPreview==preview;
   }
@@ -81,6 +87,7 @@ namespace EeveeIme{
       object Read(string name)=>values.TryGetValue(name,out var value)?value:null;
       void Start(string dir)=>PanelApp.InitializeDefaults(dir,Read,(name,value)=>values[name]=value);
       Start(home);
+      Assert((int)Read("GuidePending")==1,"Fresh profile: welcome reserved for first interactive startup");
       Assert((int)Read("UseCodex")==0&&(int)Read("CodexWritingShot")==0,
         "Fresh profile: no cloud service or automatic capture by default");
       PanelApp.TestOptions=(name,fallback)=>Read(name)??fallback;
@@ -111,7 +118,9 @@ namespace EeveeIme{
         }finally{first.Window.Close();}
       }finally{PanelApp.TestOptions=null;}
       values["UseCodex"]=values["CodexWritingShot"]=0;
+      values["GuidePending"]=0;
       Start(home);
+      Assert((int)Read("GuidePending")==0,"Restart: never repeat a dismissed welcome");
       Assert((int)Read("UseCodex")==0&&(int)Read("CodexWritingShot")==0&&!new OwnerMemory(home).View().Enabled,
         "Restart: keep manual opt-outs and cleared owner memory");
       values.Clear();
@@ -227,7 +236,7 @@ namespace EeveeIme{
         "Shortcuts: desktop command cannot shadow the terminal center");
       panel.TestBinding("DesktopCommand",0x74b);
       panel.TestBinding("Terminal",defs["Tasks"]);
-      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("终端任务中心"),
+      Assert(!panel.Get<Button>("ShortcutSave").IsEnabled&&panel.Get<TextBlock>("ShortcutStatus").Text.Contains("指令中心"),
         "Shortcuts: terminal center cannot shadow the project workspace");
       panel.TestBinding("Terminal",0x754);
       panel.TestBinding("ChatSend",0x20d);
@@ -416,6 +425,32 @@ namespace EeveeIme{
         try{
           for(int i=0;i<100&&panel.Get<TextBlock>("EngineState").Text=="加载中";i++)await Task.Delay(30);
           Assert(panel.Get<TextBlock>("EngineState").Text=="本地 AI","AI loaded: "+panel.Get<TextBlock>("EngineState").ToolTip);
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="scene-engine"){
+            await CheckSceneEngine();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="desktop-routing"){
+            await CheckDesktopRouting();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="free-engine"){
+            await CheckFreeEngine();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="free-generation"){
+            await CheckFreeGeneration();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="scene-generation"){
+            await CheckSceneGeneration();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="mac-export"){
+            await CheckMacConversion();await CheckMacPackage();await CheckMacDialog();
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="export"){
+            await CheckTaskExport();w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="stickers"){
+            await CheckStickers(Environment.GetEnvironmentVariable("EEVEE_REAL")=="1");
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="manager"){
             await CheckCatalogManager();w.Close();app.Shutdown(0);return;
           }
@@ -427,7 +462,11 @@ namespace EeveeIme{
             await CheckAioaPictures();await CheckAioaChatPictures();
             await CheckAioa();w.Close();app.Shutdown(0);return;
           }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="learning"){
+            await panel.CheckLearning(Assert);w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="desktop-command"){
+            await DesktopGenerationQueueChecks.Run(Assert);await CheckIndependentRequests();
             await panel.TestDesktopCommand(Assert);await CheckDesktopProviders();CheckShortcuts();w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="external"){
@@ -495,6 +534,12 @@ namespace EeveeIme{
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="embedded-ime"){
             await CheckFieldHints();await panel.CheckEmbeddedPanel();w.Close();app.Shutdown(0);return;
           }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="chat-memory"){
+            CheckChatRedaction();
+            CheckLongHistory();
+            await CheckChatMemory();
+            w.Close();app.Shutdown(0);return;
+          }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="chat-recovery"){
             var model=panel.TestPictureService();
             await CheckChatRecovery(model);
@@ -509,6 +554,10 @@ namespace EeveeIme{
             CheckTaskBriefQueries();
             await CheckTaskBriefGeneration();
             await CheckTaskContributors(panel.TestPictureService());
+            w.Close();app.Shutdown(0);return;
+          }
+          if(Environment.GetEnvironmentVariable("EEVEE_UI")=="shared-typing"){
+            await CheckSharedTyping();
             w.Close();app.Shutdown(0);return;
           }
           if(Environment.GetEnvironmentVariable("EEVEE_UI")=="pinyin-local"){
@@ -592,6 +641,7 @@ namespace EeveeIme{
             await CheckHub();
             Click("NavHome");Click("QuickCompose");
             var service=panel.TestPictureService();
+            panel.TestLibraryTyping();
             void ToggleLibraryShot(bool active){
               var opt=panel.Get<CheckBox>("ModelWritingShot");
               opt.IsChecked=active;opt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -639,6 +689,7 @@ namespace EeveeIme{
           Assert(panel.Get<TextBlock>("Placeholder").Text.Contains("首字母"),"Initials still selectable");
           TestModelReadings(panel.TestDecoder);
           await CheckPanelChoiceClick();
+          await CheckStickers(false);
           await CheckWriting();
           var speech=panel.Get<CheckBox>("BuddySpeech");
           Assert(speech.IsChecked==true&&PanelMotion.Talk,"Buddy: local speech enabled by default");

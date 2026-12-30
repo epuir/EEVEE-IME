@@ -50,6 +50,20 @@ namespace EeveeIme {
     }
   }
   internal static partial class Checks {
+    internal static (EffectRecord Record,double[] Values) CaptureTaskExport(Window owner,Action click){
+      EffectRecord source=null;
+      double[] snapshot=null;
+      var prior=TaskExportDialog.TestShow;
+      try{
+        TaskExportDialog.TestShow=(parent,row,values)=>{
+          if(parent!=owner||source!=null||row==null)throw new Exception("Unexpected export target");
+          source=row;snapshot=values;
+        };
+        click();
+      }finally{TaskExportDialog.TestShow=prior;}
+      if(source==null)throw new Exception("Export did not present the selected script");
+      return (source,snapshot);
+    }
     static int ProgramProbe(Application app){
       app.Dispatcher.BeginInvoke(new Action(async ()=>{
         int code=1;
@@ -146,9 +160,15 @@ namespace EeveeIme {
         DrawTaskCenter(window,"script-current");
         TapTaskButton(window,"RecentTab");
         DrawTaskCenter(window,"script-recent");
+        var recent=CaptureTaskExport(window,()=>TapTaskButton(window,"ExportRecord"));
+        Assert(recent.Record.Same(hub.Recent().Single())&&recent.Values==null&&hub.Snapshot().Length==1,
+          "Programs: recent export uses the reviewed source without replay");
         TapTaskButton(window,"RecordStar");
         TapTaskButton(window,"FavoritesTab");
         DrawTaskCenter(window,"script-starred");
+        var favorite=CaptureTaskExport(window,()=>TapTaskButton(window,"ExportRecord"));
+        Assert(favorite.Record.IsFavorite&&favorite.Record.Same(hub.Favorites().Single())&&favorite.Values==null&&hub.Snapshot().Length==1,
+          "Programs: favorite export preserves the selected record and does not launch a copy");
         using(var copy=new EffectHub(folder:folder))
           Assert(copy.Favorites().Single().Command==command&&copy.Recent().Single().Starred&&!copy.HasTasks,
             "Programs: encrypted favorites and recent survive reopening without launching");
@@ -201,6 +221,13 @@ namespace EeveeIme {
         "Programs: explicit file save registered with reviewed content");
       File.AppendAllText(saved.Destination,"\r\n# edited");
       Assert(hub.Replay(hub.Recent()[0])!=null&&!hub.HasTasks,"Programs: modified saved file cannot replace approved content");
+      window=OffscreenTasks(hub);
+      try{
+        window.Show();TapTaskButton(window,"RecentTab");
+        var file=CaptureTaskExport(window,()=>TapTaskButton(window,"ExportRecord"));
+        Assert(file.Record.SavedBody==body&&file.Record.Same(hub.Recent()[0])&&!hub.HasTasks,
+          "Programs: export supplies the reviewed PS1 snapshot even when the file on disk changed");
+      }finally{window.Close();}
       panel.TestScriptFolder=null;panel.TestScriptChoice=null;
       Assert(hub.ClearRecent()==null&&hub.Favorites().Length==1&&hub.Recent().Length==0,
         "Programs: clearing recent leaves favorite intact");

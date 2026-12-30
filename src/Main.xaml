@@ -219,33 +219,48 @@
      </Grid>
      <StackPanel Grid.Row="1" Name="HubNav" KeyboardNavigation.DirectionalNavigation="Cycle" AutomationProperties.Name="控制中心导航"/>
      <StackPanel Grid.Row="2" Margin="0,0,0,18">
-      <Border Style="{StaticResource HubLine}" Margin="7,0,7,12"/>
-      <Button x:Name="ModelMenu" Padding="10,8" HorizontalContentAlignment="Stretch" ToolTip="设置当前模型">
-       <DockPanel LastChildFill="True">
-        <TextBlock DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" FontSize="11" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
-        <StackPanel>
-         <TextBlock x:Name="ActiveName" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-         <TextBlock x:Name="HubModelDetail" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
-        </StackPanel>
+      <StackPanel x:Name="SettingsGroup" Visibility="Collapsed" Margin="0,0,0,7">
+       <Button x:Name="ModelMenu" Padding="16,0,8,0" Margin="0,2" Height="36" HorizontalContentAlignment="Stretch" AutomationProperties.Name="AI 能力">
+        <DockPanel>
+         <TextBlock Text="AI 能力" FontSize="14" Margin="0,0,9,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="ActiveName" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+       </Button>
+      </StackPanel>
+      <Border Style="{StaticResource HubLine}" Margin="7,0,7,9"/>
+      <Button x:Name="HubSettings" Height="40" Padding="16,0,12,0" HorizontalContentAlignment="Stretch" AutomationProperties.Name="设置">
+       <DockPanel>
+        <TextBlock DockPanel.Dock="Right" x:Name="SettingsArrow" FontFamily="Segoe MDL2 Assets" Text="&#xE70E;" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="18" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <TextBlock Text="设置" FontSize="15" VerticalAlignment="Center"/>
        </DockPanel>
       </Button>
-      <StackPanel Visibility="Collapsed"><Ellipse x:Name="EngineDot"/><TextBlock x:Name="EngineState" Text="加载中"/></StackPanel>
+      <StackPanel Visibility="Collapsed"><Ellipse x:Name="EngineDot"/><TextBlock x:Name="EngineState" Text="加载中"/><TextBlock x:Name="HubModelDetail"/></StackPanel>
      </StackPanel>
     </Grid>
    </Border>
    <Grid Grid.Column="1">
    <Grid.RowDefinitions><RowDefinition Height="72"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Grid x:Name="TitleArea" Background="Transparent" Margin="24,0,16,0">
+   <Grid x:Name="TitleArea" Panel.ZIndex="2" Background="Transparent" Margin="24,0,16,0">
     <TextBlock Name="HubTitle" VerticalAlignment="Center" FontSize="21" FontWeight="Bold" Text="伊布小屋"/>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-     <StackPanel x:Name="DeskActions" Orientation="Horizontal" Visibility="Collapsed"/>
+     <Button x:Name="NavMemory" Content="伊布记忆" Visibility="Collapsed" Padding="12,6" Margin="0,0,8,0" Foreground="{DynamicResource Accent}" ToolTip="称呼与偏好、短期记忆和网页记录"/>
+     <Button x:Name="MemoryWorkspace" Content="返回工作空间" Visibility="Collapsed" Padding="12,6" Margin="0,0,8,0" Foreground="{DynamicResource Accent}"/>
+     <StackPanel x:Name="DeskActions" Orientation="Horizontal" Visibility="Collapsed">
+      <Button x:Name="CommandFocusToggle" Padding="10,6" Background="{DynamicResource Soft}" Margin="0,0,5,0">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock x:Name="FocusGlyph" FontFamily="Segoe MDL2 Assets" Text="&#xE8A7;" FontSize="14" VerticalAlignment="Center" Margin="0,0,6,0"/>
+        <TextBlock x:Name="FocusCaption" Text="专注" FontSize="13" VerticalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+     </StackPanel>
      <Button x:Name="QuickCompose" Padding="12,6" Margin="0,0,8,0" BorderBrush="{DynamicResource HubRule}">
-      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE765;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="输入面板" FontSize="13"/></StackPanel>
+      <StackPanel Orientation="Horizontal"><TextBlock x:Name="ComposeGlyph" FontFamily="Segoe MDL2 Assets" Text="&#xE765;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Name="ComposeCaption" Text="输入面板" FontSize="13"/></StackPanel>
      </Button>
-     <Button x:Name="QuickTerminal" Content="终端任务中心" Visibility="Collapsed" Padding="12,6" BorderBrush="{DynamicResource HubRule}" Margin="0,0,6,0"/>
+     <Button x:Name="QuickTerminal" Content="指令中心" Visibility="Collapsed" Padding="12,6" BorderBrush="{DynamicResource HubRule}" Margin="0,0,6,0"/>
      <Button x:Name="HubCenter" Content="控制中心" Visibility="Collapsed" Padding="12,6" BorderBrush="{DynamicResource HubRule}" Margin="0,0,6,0"/>
      <Button x:Name="Book" ToolTip="管理个人词库" Visibility="Collapsed" Content="词库"/>
-     <Button x:Name="Help" Style="{StaticResource icon}" ToolTip="使用帮助" Content="&#xE897;" AutomationProperties.Name="使用帮助"/>
+     <Button x:Name="Help" Style="{StaticResource icon}" ToolTip="学习中心、任务示例与使用帮助" Content="&#xE897;" AutomationProperties.Name="使用帮助和学习中心"/>
      <Rectangle Width="1" Height="14" Fill="{DynamicResource HubRule}" Margin="8,0"/>
      <Button x:Name="Hide" Style="{StaticResource icon}" ToolTip="隐藏到托盘" Content="&#xE921;" AutomationProperties.Name="隐藏到托盘"/>
      <Button x:Name="Quit" Style="{StaticResource icon}" ToolTip="退出EEVEE输入法" Content="&#xE8BB;" AutomationProperties.Name="退出EEVEE输入法"/>
@@ -400,14 +415,6 @@
    <Grid x:Name="TerminalPage" Grid.Row="1" Visibility="Collapsed" Margin="24,0,24,18">
     <Grid x:Name="TerminalList">
      <ContentControl x:Name="DeskContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-     <Border x:Name="DeskWaiting" CornerRadius="14" Background="{DynamicResource Wash}" Visibility="Collapsed">
-      <StackPanel Width="390" VerticalAlignment="Center">
-       <Path Data="{StaticResource TerminalGlyph}" Stroke="{DynamicResource Accent}" StrokeThickness="1.6" Stretch="Uniform" Width="38" Height="38" HorizontalAlignment="Center"/>
-       <TextBlock Name="DeskWaitTitle" Text="正在连接任务中心" FontWeight="Bold" FontSize="18" Margin="0,16,0,8" TextAlignment="Center"/>
-       <TextBlock Name="DeskWaitMessage" TextWrapping="Wrap" TextAlignment="Center" LineHeight="24" Foreground="{DynamicResource Muted}"/>
-       <Button Name="DeskRetry" Content="重新连接" HorizontalAlignment="Center" Margin="0,20,0,0" Padding="16,7"/>
-      </StackPanel>
-     </Border>
     </Grid>
     <ContentControl Name="DeskConversation" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
    </Grid>
@@ -438,12 +445,12 @@
        <TextBlock x:Name="HomeGreeting" Text="你好，主人" FontSize="27" FontWeight="Bold" Margin="0,7,0,6" TextTrimming="CharacterEllipsis"/>
        <TextBlock x:Name="HomeLine" FontSize="14" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
        <StackPanel Orientation="Horizontal" Margin="0,21,0,0">
-        <Button x:Name="HomeTerminal" Style="{StaticResource primary}" Padding="12,9" Margin="0,0,10,0" AutomationProperties.Name="终端任务中心">
+        <Button x:Name="HomeTerminal" Style="{StaticResource primary}" Padding="12,9" Margin="0,0,10,0" AutomationProperties.Name="指令中心">
          <StackPanel Orientation="Horizontal">
           <Viewbox Width="18" Height="18" Margin="0,0,7,0">
            <Path Data="{StaticResource TerminalGlyph}" Width="24" Height="24" Stroke="{Binding Foreground, ElementName=HomeTerminal}" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
           </Viewbox>
-          <TextBlock Text="终端任务中心" VerticalAlignment="Center"/>
+          <TextBlock Text="指令中心" VerticalAlignment="Center"/>
           <Border x:Name="HomeRunningBadge" CornerRadius="9" MinWidth="18" Height="18" Padding="4,0" Margin="7,0,0,0" Background="{DynamicResource Selected}" Visibility="Collapsed">
            <TextBlock x:Name="HomeRunningCount" FontSize="12" Foreground="{DynamicResource Ink}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
@@ -526,6 +533,7 @@
       <Image x:Name="InputBall" HorizontalAlignment="Left" Width="21" Height="21" IsHitTestVisible="False" Margin="-29,0,0,0"/>
       <TextBox x:Name="Keys" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="22" AcceptsReturn="True" MaxLines="1" InputMethod.IsInputMethodEnabled="False" AutomationProperties.Name="输入拼音、首字母或尖括号指令" SpellCheck.IsEnabled="False"/>
       <TextBlock x:Name="Placeholder" IsHitTestVisible="False" VerticalAlignment="Center" FontSize="16" Foreground="{DynamicResource Muted}" Text="全拼、简拼混着打，例如 nihaosj"/>
+      <Button x:Name="StickerEntry" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Center" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" FontSize="13" Padding="9,5" Margin="6,0,3,0" Content="表情收藏"/>
       <Button x:Name="PanelAddPicture" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Center" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" FontSize="13" Padding="9,5" Margin="6,0,3,0" ToolTip="选择图片，也可直接拖入或按 Ctrl + V 粘贴" AutomationProperties.Name="添加图片">
        <StackPanel Orientation="Horizontal">
         <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEB9F;" VerticalAlignment="Center" Margin="0,0,5,0"/>
@@ -614,6 +622,8 @@
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
      </DockPanel>
+     <UniformGrid x:Name="StickerTiles" Columns="3" Rows="2" Margin="-3,0,-3,0" Visibility="Collapsed" AutomationProperties.Name="表情包候选"/>
+     <TextBlock x:Name="StickerEmpty" Visibility="Collapsed" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </Grid>
     <Border Grid.Row="5" Background="{DynamicResource Wash}" CornerRadius="9" Margin="0,6,0,0" Padding="11,8" x:Name="ModelBar">
      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -623,7 +633,12 @@
     </Border>
     <Grid Grid.Row="6" Height="60" Margin="0,3,0,0">
      <TextBlock x:Name="Guide" Style="{StaticResource label}" TextTrimming="CharacterEllipsis" MaxWidth="265" HorizontalAlignment="Left"/>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <StackPanel x:Name="StickerTools" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+      <Button x:Name="StickerSaved" Content="我的收藏" FontSize="13" Foreground="{DynamicResource Accent}" Background="{DynamicResource Soft}" Padding="10,6"/>
+      <Button x:Name="StickerPrev" Content="上一页" Margin="6,0,0,0" FontSize="13" Padding="10,6"/>
+      <Button x:Name="StickerNext" Content="换一批" Margin="6,0,0,0" Style="{StaticResource primary}" Padding="14,7" FontSize="13"/>
+     </StackPanel>
+     <StackPanel x:Name="CompositionActions" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
       <Button x:Name="Copy" FontSize="13" Margin="0,0,7,0" Content="复制" Visibility="Collapsed" ToolTip="只复制，不切换窗口"/>
       <Button x:Name="Confirm" Style="{StaticResource primary}" Content="复制所选" IsEnabled="False"/>
      </StackPanel>
@@ -841,7 +856,7 @@
        <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" Margin="23,4,0,0" Text="默认由单个智能体生成。手动开启后，复杂任务可协作完成，会额外消耗额度。"/>
        <Border Style="{StaticResource HubLine}"/>
        <DockPanel>
-        <Button DockPanel.Dock="Right" x:Name="ShowTerminalCenter" Content="终端任务中心" Padding="12,6" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+        <Button DockPanel.Dock="Right" x:Name="ShowTerminalCenter" Content="指令中心" Padding="12,6" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/>
         <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" VerticalAlignment="Center" Text="管理 CMD 和 PowerShell 任务。查看最近生成的脚本、收藏常用命令，或一键运行和关闭。"/>
        </DockPanel>
       </StackPanel>
@@ -990,6 +1005,9 @@
        <DockPanel><TextBlock Text="修改后自动保存" DockPanel.Dock="Right" Style="{StaticResource label}"/><TextBlock Text="输入辅助" Style="{StaticResource HubCaption}"/></DockPanel>
        <CheckBox x:Name="ImeHints" Content="点击输入框时提示用途" Margin="0,14,0,0"/>
        <TextBlock Text="在本机识别，开始打字后收起。不截图，也不调用模型。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
+       <Border Style="{StaticResource HubLine}"/>
+       <CheckBox x:Name="NextWords" Content="选词上屏后显示连续联想"/>
+       <TextBlock Text="点击建议可继续输入，按 Esc 收起。只在本机参考刚选出的最多 20 个汉字，需开启下方的参考前文。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
        <Border Style="{StaticResource HubLine}"/>
        <CheckBox x:Name="ImeContext" Content="参考光标前的文字和近 2 分钟的上屏内容" ToolTip="提交 AI 指令时可附单行选区或光标前最多 512 个字符。删除和替换需单独点击确认。"/>
        <TextBlock Text="此开关独立控制系统输入法的短前文。开启后，拼音补全可发送最多 200 字前文。另行允许当前模型使用上下文时，手动补全最多参考 5,000 字，提交指令也可附上选区。关闭后补全不附前文或近期上屏内容。独立面板的上屏记忆另行设置。" Style="{StaticResource label}" Margin="23,4,0,0" TextWrapping="Wrap"/>
@@ -1358,7 +1376,7 @@
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <DockPanel>
       <Button x:Name="WorkBack" DockPanel.Dock="Right" Content="返回" Foreground="{DynamicResource Accent}" Padding="11,5"/>
-      <Button x:Name="WorkingTasks" DockPanel.Dock="Right" Content="伊布记忆" Padding="11,5" Margin="0,0,6,0" Foreground="{DynamicResource Accent}"/>
+      <Button x:Name="WorkingTasks" DockPanel.Dock="Right" Content="短期记忆" Padding="11,5" Margin="0,0,6,0" Foreground="{DynamicResource Accent}"/>
       <StackPanel Orientation="Horizontal">
        <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="在允许的软件中，当前模型可按需查询已启用的项目。关闭后保留本地资料库。"/>
        <CheckBox x:Name="WorkEnabled" Content="跨软件任务记忆" Margin="18,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="整理并引用最近的任务。此开关不影响项目查询。"/>
@@ -1874,9 +1892,20 @@
      <ListBox.ItemTemplate><DataTemplate><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis" FontFamily="Consolas" FontSize="15" VerticalAlignment="Center" Foreground="{DynamicResource Accent}"/><TextBlock Text="{Binding Value}" Grid.Column="1" TextWrapping="Wrap"/></Grid></DataTemplate></ListBox.ItemTemplate>
     </ListBox>
    </StackPanel>
+   <ScrollViewer Grid.Row="1" x:Name="LearningPage" Visibility="Collapsed" Margin="24,0,24,18" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <StackPanel x:Name="LearningContent" Margin="0,0,0,4"/>
+   </ScrollViewer>
    <ScrollViewer Grid.Row="1" x:Name="HelpPage" Visibility="Collapsed" Margin="24,0,24,18" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel>
-    <Grid Height="41"><TextBlock Style="{StaticResource HubCaption}" Text="常用操作" VerticalAlignment="Center"/><Button x:Name="HelpBack" Content="返回" Foreground="{DynamicResource Accent}" HorizontalAlignment="Right"/></Grid>
+    <DockPanel Margin="0,0,0,12" LastChildFill="False">
+     <Button x:Name="HelpBack" DockPanel.Dock="Right" Content="返回" Foreground="{DynamicResource Accent}"/>
+     <Button Name="HelpLearn" Background="{DynamicResource Soft}" AutomationProperties.Name="学习中心">
+      <StackPanel Orientation="Horizontal"><TextBlock Text="学习中心" VerticalAlignment="Center"/></StackPanel>
+     </Button>
+     <Button Name="HelpSamples" Content="任务示例" Background="{DynamicResource Soft}" Margin="8,0,0,0"/>
+     <Button Name="HelpKeys" Content="快捷键" Background="{DynamicResource Soft}" Margin="8,0,0,0"/>
+    </DockPanel>
+    <TextBlock Style="{StaticResource HubCaption}" Text="常用操作" Margin="0,2,0,6"/>
     <TextBlock x:Name="HelpText" LineHeight="25" TextWrapping="Wrap" Margin="0,10,0,15"/>
     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Muted}" LineHeight="21" FontSize="13" Text="在「AI 能力」里切换模型。云端请求会把本次文本发给所选服务商。提交 AI 指令前，请检查截图开关。填入前请核对内容与目标窗口。"/>
    </StackPanel>
@@ -1888,6 +1917,7 @@
     </Grid>
    </Border>
    </Grid>
+   <Canvas Grid.ColumnSpan="2" x:Name="LearningOverlay" Panel.ZIndex="100" ClipToBounds="True" Visibility="Collapsed"/>
   </Grid>
  </Border>
  </Viewbox>

@@ -110,15 +110,23 @@ namespace EeveeIme {
       "旧查证不能证明当前状态，涉及最新代码、分支、是否提交等问题应重新查证。引用旧答案时不要声称刚做过检查。";
     // A parent is an opaque answer id, never a client-provided task or file path.
     // The selected task is always resolved by the broker from the caller.
-    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false,int selectedChoice=0,Action<string> pending=null){
-      if(task==null&&parent.Length==0)return "";
+    internal string Read(TaskHint task,string owner,string parent,string prompt,Action<int> count=null,Action<string> priorQuestion=null,bool automatic=false,bool terminal=false,bool chainOnly=false,int selectedChoice=0,Action<string> pending=null,Discussion conversation=null){
+      var tail=conversation?.Tail;
+      if(task==null&&parent.Length==0&&tail==null)return "";
       if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
       Turn[] rows;
       lock(io){
+        if(!CanUseTail(tail,task,conversation?.App,owner))throw new InvalidOperationException(Expired);
         try{
           var data=task==null?isolated:Load(task.Id);
           rows=data.Where(t=>Allowed(t,task,owner)).ToArray();
+        }catch(Exception)when(conversation?.Following==true&&parent.Length==0){
+          rows=Array.Empty<Turn>();conversation.HistoryUnavailable=true;
         }catch{throw new InvalidOperationException("对话记录无法读取，请检查任务记忆或清空该任务对话");}
+        if(tail!=null){
+          rows=rows.Concat(tail.Turns).ToArray();
+          parent=tail.Turns.Last().Id;
+        }
       }
       var chain=new HashSet<string>();
       var cursor=parent;
@@ -127,7 +135,8 @@ namespace EeveeIme {
         if(found==null||!chain.Add(cursor))break;
         // Only the user's own recent questions in this exact reply chain can
         // supply terms such as a city for a follow-up. Never answers or snippets.
-        if(chain.Count<=3&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))priorQuestion?.Invoke(found.ShortQuestion);
+        if(chain.Count<=3&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))
+          priorQuestion?.Invoke(conversation==null?found.ShortQuestion:conversation.SafeText(found.ShortQuestion));
         if(pending!=null){
           if(!automatic&&chain.Count<=3&&found.Asking&&!found.Contact&&found.Document==null&&!NeedsOriginal(found.ShortQuestion))
             pending(found.ShortQuestion);
@@ -146,6 +155,7 @@ namespace EeveeIme {
           Score=i<Visible&&rows.Length<=Visible?0:Score(t.ShortQuestion+" "+t.ShortAnswer+" "+t.Evidence)})
         .OrderByDescending(x=>x.Priority).ThenByDescending(x=>x.Score).Take(Visible).ToArray();
       count?.Invoke(history.Length);
+      if(conversation!=null&&(cursor?.Length>0||history.Length==Visible&&rows.Length>Visible))conversation.HistoryShortened=true;
       if(history.Length==0)return "";
       int used=0;
       var messages=new List<object>();
@@ -174,6 +184,15 @@ namespace EeveeIme {
         }
         string question=Excerpt(t.ShortQuestion,limit);
         string evidence=Cut(t.Evidence??"",limit);
+        if(conversation!=null){
+          if(t.Document!=null||question!=t.ShortQuestion||answer!=t.ShortAnswer||evidence!=(t.Evidence??""))
+            conversation.HistoryShortened=true;
+          // Old records predate value-aware masking. Never re-send a newly
+          // recognized credential when resuming an earlier conversation.
+          string q=question,a=answer,e=evidence;
+          ChatRedaction.MaskTurn(ref question,ref answer,ref evidence);
+          conversation.Redacted|=q!=question||a!=answer||e!=evidence;
+        }
         used+=answer.Length+question.Length+evidence.Length;
         messages.Add(new{序号=rows.Length-item.Index,关系=t.Id==parent?(automatic?"同输入框上次问答":"直接上文"):chain.Contains(t.Id)?"本框前文":"同任务",
           时间=new DateTime(t.Time,DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm"),提问=question,回答=answer,等待补充=t.Asking,查证线索=evidence});
@@ -206,16 +225,25 @@ namespace EeveeIme {
         return true;
       }
     }
-    internal string Complete(TaskHint task,string app,string owner,string parent,string prompt,string answer,string evidence,CancellationToken ct,bool asking=false,FieldVisit visit=null,bool contact=false,bool page=false,bool linkPageParent=false,PageCandidate[] pageRows=null,bool pageBatch=false){
+    internal string Complete(TaskHint task,string app,string owner,string parent,string prompt,string answer,string evidence,CancellationToken ct,bool asking=false,FieldVisit visit=null,bool contact=false,bool page=false,bool linkPageParent=false,PageCandidate[] pageRows=null,bool pageBatch=false,Discussion conversation=null){
       ct.ThrowIfCancellationRequested();
-      if(prompt.Length>LongText.StorageChars||answer.Length>LongText.MaxChars||
-        IsSensitive(prompt)||IsSensitive(answer)||IsSensitive(evidence??""))return "";
+      if(conversation!=null){
+        string q=prompt,a=answer,e=evidence;
+        ChatRedaction.MaskTurn(ref prompt,ref answer,ref evidence);
+        conversation.Redacted|=q!=prompt||a!=answer||e!=evidence;
+        conversation.Question=prompt;conversation.Answer=answer;
+        if(conversation.Tail!=null)parent=conversation.Tail.Parent;
+      }else if(IsSensitive(prompt)||IsSensitive(answer)||IsSensitive(evidence??""))return "";
       var row=new Turn{Id=Guid.NewGuid().ToString("N"),Time=DateTime.UtcNow.Ticks,Parent=parent,
         App=task==null?owner:app,Question=prompt,Answer=answer,Evidence=Excerpt(evidence??"",1850),Asking=asking,Project=task?.Files!=null,Contact=contact};
       lock(io){
         ct.ThrowIfCancellationRequested();
         if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
         if(!FieldValid(visit))throw new InvalidOperationException(ModelFailure.Changed);
+        if(!CanUseTail(conversation?.Tail,task,app,owner))throw new InvalidOperationException(Expired);
+        if(prompt.Length>LongText.StorageChars||answer.Length>LongText.MaxChars){
+          KeepChat(conversation,task,app,owner,row,"本轮太长未保存");return "";
+        }
         try{
           var rows=task==null?new List<Turn>(isolated):Load(task.Id);
           if(!string.IsNullOrEmpty(parent)&&rows.Any(t=>t.Id==parent&&t.Contact))row.Contact=true;
@@ -229,7 +257,13 @@ namespace EeveeIme {
           rows.Add(row);
           Store(task,rows,row,ct);
         }catch(OperationCanceledException){throw;}
-         catch{return "";} // A failed history write must not lose the actual answer.
+         catch{
+          ct.ThrowIfCancellationRequested();
+          if(task!=null&&!task.Current())throw new InvalidOperationException(ModelFailure.Changed);
+          KeepChat(conversation,task,app,owner,row,"本轮写入失败");
+          return "";
+         }
+        if(conversation!=null)conversation.Tail=null;
         if(visit!=null)RememberField(visit,row.Id,row.Contact);
       }
       return row.Id;

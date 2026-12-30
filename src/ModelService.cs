@@ -54,11 +54,11 @@ namespace EeveeIme {
         default:return "模型服务返回 HTTP "+(int)code+"，请检查模型名称和接口。";
       }
     }
-    public Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking? effort=null,Action<string> onLines=null,Func<bool> canSend=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int reasoningLevel=-1,Action<int> teamProgress=null,AttachedPicture[] pictures=null,ILinkedContext linked=null,Action<string> summary=null,string visionPrompt=null,bool confirmedVision=false,bool automaticScreenshot=false,FocusBox visionFocus=null,bool business=false,bool review=false,string reviewPrompt=null){
+    public Task<string> Chat(ModelProfile profile,string instruction,string content,int tokens,CancellationToken cancellation,byte[] preview=null,Thinking? effort=null,Action<string> onLines=null,Func<bool> canSend=null,ProjectContext.Agent agent=null,PublicSearch search=null,byte[] detail=null,bool useNavigationWorker=false,LongText documents=null,Action<string> streamText=null,bool longCommand=false,int reasoningLevel=-1,Action<int> teamProgress=null,AttachedPicture[] pictures=null,ILinkedContext linked=null,Action<string> summary=null,string visionPrompt=null,bool confirmedVision=false,bool automaticScreenshot=false,FocusBox visionFocus=null,bool business=false,bool review=false,string reviewPrompt=null,bool independent=false){
       return Dispatch(new ModelRequest {
         Business=business,Review=review,ReviewPrompt=reviewPrompt,Model=profile,Instruction=instruction,Content=content,Tokens=tokens,Cancellation=cancellation,
         Preview=preview,Detail=detail,Pictures=pictures,Thinking=effort??profile.CommandThinking,Level=reasoningLevel<0?ReasoningPolicy.DefaultLevel(profile):reasoningLevel,
-        Current=canSend,Agent=agent,Search=search,Documents=documents,Linked=linked,
+        Current=canSend,Agent=agent,Search=search,Documents=documents,Linked=linked,Independent=independent,
         Lines=onLines,Stream=streamText,Progress=teamProgress,Summary=summary,Navigation=useNavigationWorker,
         Long=longCommand,VisionPrompt=visionPrompt,VisionFocus=visionFocus,ConfirmedVision=confirmedVision,AutomaticScreenshot=automaticScreenshot
       });
@@ -135,7 +135,8 @@ namespace EeveeIme {
     internal static string SafeDraft(string text){
       if(string.IsNullOrWhiteSpace(text)||text.Length>Writing.Limit||
          text.IndexOf("<think",StringComparison.OrdinalIgnoreCase)>=0||text.IndexOf("</think",StringComparison.OrdinalIgnoreCase)>=0||
-         text.Contains(ToolPrefix)||text.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))return null;
+         text.Contains(ToolPrefix)||text.Contains(CommandToolSession.Marker)||
+         text.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))return null;
       return text;
     }
     public class Reply {public Choice[] choices {get;set;}}

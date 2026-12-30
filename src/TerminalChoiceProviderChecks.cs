@@ -38,12 +38,13 @@ namespace EeveeIme {
         scripts[1]+info+"重复的长命令",
         scripts[4]+info+"末项"
       });
-      foreach(int id in new[]{ModelProfile.CodexId,1,0,2}){
+      foreach(int id in ModelProfile.Providers){
         var writer=ModelProfile.Preset(id);
         if(!writer.Codex())writer.Secret="offline-choice-test";
         if(id==1)writer.Model="deepseek-v4-pro";
         if(id==2){writer.Model="offline-script-model";writer.Base="https://example.invalid/v1";}
-        string name=writer.Name(),model=writer.Model,endpoint=writer.Endpoint();
+        if(writer.Aioa)writer.AioaModelId="offline-choice-model";
+        string name=writer.Name(),model=writer.DisplayModel,endpoint=writer.Endpoint();
         // API terminal commands must opt in explicitly before the choice tag.
         var api=new SimulatedAPI{forced="[[TERMINAL]]\r\n"+response};
         using(var service=new ModelService(api))
@@ -72,7 +73,7 @@ namespace EeveeIme {
               var history=panel.TestHub.Recent().Select(item=>item.Id).ToArray();
               var tasks=panel.TestHub.Snapshot().Select(item=>item.Id).ToArray();
               var probe=await panel.ProbeTerminalChoiceProvider(writer,card,submission);
-              Assert(probe.SameProvider&&writer.Provider==id&&writer.Model==model&&
+              Assert(probe.SameProvider&&writer.Provider==id&&writer.DisplayModel==model&&
                 (id==ModelProfile.CodexId?codexCalls==1&&api.calls==0:
                   codexCalls==0&&api.calls==1&&api.url==endpoint&&api.key==writer.Secret&&
                   api.body.Contains("\"model\":\""+model+"\"")&&api.body.Contains(CommandChoice.InfoTag)&&
@@ -90,13 +91,21 @@ namespace EeveeIme {
                 panel.TestHub.Snapshot().Select(item=>item.Id).SequenceEqual(tasks)&&
                 panel.TestHub.Recent().Select(item=>item.Id).SequenceEqual(history),
                 "Terminal choices stay in preview without task registration or execution for "+name);
-              foreach(var unmarked in new[]{"Write-Output 'hello'","请按回车运行程序","[[TERMINAL]\nWrite-Output 1"}){
+              var desktop=await panel.GenerateDesktop("给出不同的输出方案",CancellationToken.None);
+              Assert(desktop.Items.Select(o=>(o.Text,o.Name,o.Ready)).SequenceEqual(preview.Select(o=>(o.Text,o.Name,o.Ready)))&&
+                reviews==1,"Terminal choices: both surfaces preserve the same commands and labels for "+name);
+              foreach(var unmarked in new[]{"Write-Output 'hello'","请按回车运行程序","[[TERMINAL]\nWrite-Output 1",
+                "[[TERMINAL]]\n[[SHELL:cmd]]\necho mismatch","[[TERMINAL]]\n这段文字不是脚本"}){
                 service.TestCodex=(role,text,image,token,progress)=>Task.FromResult(unmarked);
                 api.forced=unmarked;
                 var rejected=new TerminalSubmission{Interactive=true,LargePreview=true};
                 var check=await panel.ProbeTerminalChoiceProvider(writer,new Discussion{CanChoose=true},rejected);
                 Assert(check.SameTickets&&check.SameProvider&&check.Reply.StartsWith("!\t")&&rejected.Launchers==null&&reviews==1,
                   "Terminal choices: unmarked or partial envelopes never get an execution ticket for "+name);
+                bool blocked=false;
+                try{await panel.GenerateDesktop("给出不同的输出方案",CancellationToken.None);}
+                catch(InvalidOperationException){blocked=true;}
+                Assert(blocked&&reviews==1,"Terminal choices: same rejection in desktop preview for "+name);
               }
               // A syntax repair may see the faulty command and diagnostic only.
               // The middle option deliberately cannot be fixed.
@@ -131,6 +140,11 @@ namespace EeveeIme {
                 preview[2].Text==bad&&preview[2].Record==null&&preview[3].Ready&&preview[3].Text==scripts[4]&&
                 submission.Launchers==null,"Terminal choices repair separately and isolate an unfixable row for "+name+
                 " attempts="+attempts+" isolated="+isolated+" result="+probe.Reply.Substring(0,Math.Min(30,probe.Reply.Length)));
+              attempts=0;
+              desktop=await panel.GenerateDesktop("给出不同的输出方案",CancellationToken.None);
+              Assert(isolated&&attempts==2&&reviews==2&&desktop.Items.Select(o=>(o.Text,o.Ready,o.Error)).SequenceEqual(
+                preview.OrderByDescending(o=>o.Ready).Select(o=>(o.Text,o.Ready,o.Error)))&&desktop.Items.Last().Record==null,
+                "Terminal choices: desktop retains matching repaired and failed rows for "+name);
             }finally{
               panel.TestTerminalOptions=previous;
               panel.TestScriptChoice=previousChoice;

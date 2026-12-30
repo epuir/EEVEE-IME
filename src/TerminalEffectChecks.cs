@@ -1,5 +1,6 @@
 #if CHECK
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -108,12 +109,15 @@ namespace EeveeIme {
             bool current=true,valid=true;
             Discussion card=null;TerminalSubmission submission=null;
             Func<int,string> respond=null;
-            string Answer(string role,bool image){
+            var exchanges=new List<(string Rules,string Content,bool Image)>();
+            string Answer(string role,bool image,string content=null){
               current=false;
               if(id==1&&image){flash++;return "当前为 Windows Terminal 中的 Windows PowerShell 5.1。";}
               calls++;
-              valid&=role.Contains(CommandChoice.InfoTag)&&role.Contains("透明")&&!role.Contains(TerminalTeamPlan.Tag)&&
-                (!image||calls==1);
+              exchanges.Add((role,content??role,image));
+              bool repair=role.Contains(TerminalValidation.Patch);
+              valid&=(repair?calls>1:role.Contains(CommandChoice.InfoTag)&&role.Contains("透明"))&&
+                !role.Contains(TerminalTeamPlan.Tag)&&(!image||calls==1);
               return respond(calls);
             }
             transport.onBody=body=>{
@@ -124,14 +128,26 @@ namespace EeveeIme {
               transport.forced=Answer(body,image);
             };
             client.TestCodex=(role,text,image,token,progress)=>{
-              valid&=p.Codex();return Task.FromResult(Answer(role,image!=null));
+              valid&=p.Codex();return Task.FromResult(Answer(role,image!=null,text));
             };
-            async Task<string> Request(string prompt,Func<int,string> response,bool image=false,string parent="",bool desktop=false){
+            void Reset(Func<int,string> response){
+              exchanges.Clear();
               calls=frames=flash=0;valid=current=true;respond=response;
+            }
+            async Task<string> Request(string prompt,Func<int,string> response,bool image=false,string parent="",bool desktop=false){
+              Reset(response);
               card=new Discussion{CanChoose=true,CanDescribe=true,PagedChoices=true,ScriptChoices=true,StreamChoices=true,InteractiveApi=!p.Codex()};
               submission=new TerminalSubmission{Interactive=true,LargePreview=true,EffectChoices=true};
               var shot=!image?null:WindowShot.ForTest("windowsterminal.exe",()=>current,()=>{frames++;return new byte[]{255,216,255,217};});
               return await panel.ProbeVisual(prompt,shot,card,submission,parent,desktop?"cmd.exe":"windowsterminal.exe",desktop);
+            }
+            // Exercise the real tab generator. The existing desktop:true probe
+            // above is an input panel targeting CMD, not a task-center tab.
+            async Task<(TerminalOption[] Items,string Question)> Center(string prompt,Func<int,string> response,CancellationToken ct=default){
+              Reset(response);
+              var result=await panel.GenerateDesktop(prompt,ct);
+              Assert(valid&&flash==0&&exchanges.All(e=>!e.Image),"Parity "+name+" center uses only selected text route");
+              return result;
             }
             // Build the complete frame as sent by the terminal card, including
             // both capability wrappers. A direct ProbeVisual skips this parser.
@@ -141,7 +157,7 @@ namespace EeveeIme {
               string op=editing?"G":"F";
               string packet=sender+"i~Q\ti~"+op+"\t"+shotType+"\t屏幕上出现十秒倒计时\t\ts\t\td\t0\t0\t1,2,3,4"+
                 (editing?"\tS原文":p.Codex()?"":"\t@term:0");
-              calls=frames=flash=0;valid=current=true;respond=n=>prefix+options;
+              Reset(n=>prefix+options);
               var refused=await panel.CheckPipe(packet);
               Assert(refused.StartsWith("!\t提交前未能核对原窗口")&&calls==0&&frames==0&&flash==0,
                 "Visual pipe "+name+" "+op+" preserves window check "+refused);
@@ -159,6 +175,57 @@ namespace EeveeIme {
                 (response.StartsWith("!\t")?" "+response:"")+" calls="+calls+" images="+frames);
             }
             var badRows=header+CommandChoice.Tag+"\n"+missing+CommandChoice.InfoTag+"空窗\n"+opaque+CommandChoice.InfoTag+"黑底";
+            // Replay each exchange through both entry points. Compare the
+            // checked bodies, not just how many choices appeared in each UI.
+            async Task Compare(string prompt,Func<int,string> answer,Action check,string expected,params string[] more){
+              var bodies=new[]{expected}.Concat(more).ToArray();
+              string wire=await Request(prompt,answer,true);
+              Assert(valid&&frames==1&&flash==(id==1?1:0)&&!card.Open&&submission.Launchers?.Length==bodies.Length&&
+                (more.Length==0?wire.EndsWith("\t"+expected,StringComparison.Ordinal):
+                wire.StartsWith(TerminalSubmission.EffectWire)&&card.Options.Select(c=>c.Value).SequenceEqual(bodies)&&
+                panel.VisualPairs("终端",submission,card)),"Parity "+name+" checked floating preview "+answer.Method.Name);
+              check();
+              var result=await Center(prompt,answer);
+              Assert(result.Question==null&&result.Items.All(o=>DesktopCommands.CanRun(o,panel.CommandLimit))&&
+                result.Items.Select(o=>o.Text).SequenceEqual(bodies),"Parity "+name+" same desktop scripts "+answer.Method.Name);
+              check();
+            }
+            const string snow="让桌面飘雪，可以调节雪花的速度和密度";
+            string adjustable="<#EeveePanel:range|速度|10|1000|10|100#>"+ReadControls+
+              first.Replace("$t.Interval=100","$t.Interval=$v.ReadDouble(0)");
+            string Refill(int n)=>prefix+(n==1?badRows+"\n"+adjustable+CommandChoice.InfoTag+"第一种":
+              header+CommandChoice.Tag+"\n"+second+CommandChoice.InfoTag+"第二种\n"+adjustable+CommandChoice.InfoTag+"重复项");
+            await Compare(snow,Refill,()=>{
+              Assert(calls==2&&exchanges.All(e=>e.Rules.Contains("每个候选都必须包含自己的完整声明和绑定")&&
+                e.Rules.Contains("EEVEE_PANEL")&&e.Rules.Contains("ReadDouble(0)")),"Parity "+name+" adjustable rules in both rounds");
+              var retry=exchanges[1];
+              Assert(!retry.Image&&retry.Content.Contains(snow)&&!retry.Content.Contains("$f.ShowDialog")&&
+                !retry.Content.Contains("当前为 Windows Terminal")&&retry.Rules.Contains(EffectReview.Prefix),
+                "Parity "+name+" targeted refill without scripts, screenshot or vision summary");
+            },adjustable,second);
+            string brokenSecret="$password='synthetic';"+first.Replace("$f.ShowDialog()","$f.ShowDialog(");
+            string PrivateRow(int n)=>prefix+header+CommandChoice.Tag+"\n"+brokenSecret+CommandChoice.InfoTag+"不可转发\n"+
+              first+CommandChoice.InfoTag+"可用一\n"+second+CommandChoice.InfoTag+"可用二";
+            await Compare(snow,PrivateRow,()=>Assert(calls==1,"Parity "+name+" do not forward credentials for syntax repairs"),first,second);
+            string Failure(int n)=>n==1?prefix+header+first:throw new InvalidOperationException("模拟补充失败");
+            await Compare(requestText,Failure,()=>Assert(calls==2&&!exchanges[1].Image,
+              "Parity "+name+" retain original after one failed refill"),first);
+            string broken=first.Replace("$f.ShowDialog()","$f.ShowDialog(");
+            string Repair(int n)=>n==1?prefix+header+CommandChoice.Tag+"\n"+broken+CommandChoice.InfoTag+"待修复\n"+
+              second+CommandChoice.InfoTag+"保留":TerminalValidation.Patch+"\n$f.ShowDialog(\n$f.ShowDialog()";
+            await Compare(requestText,Repair,()=>Assert(calls==2&&!exchanges[1].Image&&
+              exchanges[1].Rules.Contains(TerminalValidation.Patch)&&exchanges[1].Content.Contains("$f.ShowDialog(")&&
+              !exchanges[1].Content.Contains("::Yellow"),"Parity "+name+" only the broken row is sent for repair"),first,second);
+            var duration=await Center("屏幕上出现倒计时",n=>throw new Exception("unexpected model call"));
+            Assert(calls==0&&duration.Items.Length==0&&duration.Question.Contains("多久"),"Parity "+name+" local duration question");
+            var color=await Center("下雨特效需要用我指定的颜色",n=>CommandField.AskTag+"请指定雨滴颜色？");
+            Assert(calls==1&&color.Items.Length==0&&color.Question.Contains("雨滴颜色"),"Parity "+name+" model asks in tab");
+            using(var stop=new CancellationTokenSource()){
+              bool cancelled=false;
+              try{await Center(requestText,n=>{stop.Cancel();return prefix+badRows;},stop.Token);}
+              catch(OperationCanceledException){cancelled=true;}
+              Assert(valid&&calls==1&&cancelled,"Parity "+name+" cancelled tab never refills");
+            }
             var mixed=await Request(requestText,n=>prefix+badRows+"\n"+first+CommandChoice.InfoTag+"有效\n"+second+CommandChoice.InfoTag+"有效二");
             Assert(calls==1&&valid&&mixed.StartsWith("~V\t")&&card.Options.Length==2&&card.Options[0].Value==first&&
               card.Options[1].Value==second&&panel.VisualPairs("终端",submission,card),
@@ -169,6 +236,12 @@ namespace EeveeIme {
             var invisible=await Request(requestText,n=>prefix+badRows);
             Assert(valid&&calls==2&&invisible.StartsWith("!\t")&&invisible.Contains("控件")&&!card.Open&&submission.Launchers==null,
               "Visual "+name+" no tickets for empty windows and a local diagnostic "+invisible);
+            bool blocked;
+            try{
+              var failed=await Center(requestText,n=>prefix+badRows);
+              blocked=failed.Items.Length>0&&failed.Items.All(o=>!o.Ready&&o.Record==null);
+            }catch(InvalidOperationException ex){blocked=ex.Message.Contains("控件")||ex.Message.Contains("透明");}
+            Assert(valid&&calls==2&&blocked,"Parity "+name+" no runnable desktop version after two invalid batches");
             foreach(var lead in new[]{"",Discussion.Tag,CommandField.AskTag}){
               string wire=await Request(requestText,n=>n==1?lead+vague:prefix+options,true);
               Assert(valid&&calls==2&&flash==(id==1?1:0)&&frames==1&&!current&&card.Recipient==p&&!card.Open&&
