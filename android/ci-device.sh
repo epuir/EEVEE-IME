@@ -10,7 +10,8 @@ check_apk
 # exercising graphics. Only a confirmed emulator crash (exit 86 below)
 # permits a new device. Never retry a failed test or reuse its report.
 if [[ $# == 0 ]]; then
-    "$ANDROID_HOME/emulator/emulator" -version
+    # The GUI version probe loads audio libraries absent on a headless VM.
+    grep '^Pkg.Revision' "$ANDROID_HOME/emulator/source.properties" || true
     for renderer in lavapipe swangle swiftshader; do
         echo "Starting a fresh API 35 device with $renderer"
         if bash "$0" "$renderer"; then exit 0; else status=$?; fi
