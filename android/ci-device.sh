@@ -6,6 +6,21 @@ set -euo pipefail
 apk="../outputs/EEVEE-Android-$APK_VERSION.apk"
 check_apk() { printf '%s  %s\n' "$EXPECTED_SHA256" "$apk" | sha256sum --check --strict; }
 check_apk
+# Some hosted KVM machines lose the emulator process with SIGSEGV while
+# exercising graphics. Only a confirmed emulator crash (exit 86 below)
+# permits a new device. Never retry a failed test or reuse its report.
+if [[ $# == 0 ]]; then
+    "$ANDROID_HOME/emulator/emulator" -version
+    for renderer in lavapipe swangle swiftshader; do
+        echo "Starting a fresh API 35 device with $renderer"
+        if bash "$0" "$renderer"; then exit 0; else status=$?; fi
+        [[ $status == 86 ]] || exit "$status"
+    done
+    exit 86
+fi
+[[ $# == 1 && $1 =~ ^(lavapipe|swangle|swiftshader)$ ]]
+renderer=$1
+ulimit -c 0
 test -c /dev/kvm
 sudo chgrp "$(id -gn)" /dev/kvm
 sudo chmod g+rw /dev/kvm
@@ -20,16 +35,17 @@ if adb -s "$serial" get-state >/dev/null 2>&1; then
 fi
 avdmanager create avd --name eevee_ci --package "$DEVICE_IMAGE" --device pixel_6 <<< no
 log="$ANDROID_AVD_HOME/emulator.log"
-# Exercise the WebGL scenes with software GLES on this headless runner.
-# Keep the guest renderer independent of the host's Vulkan support.
+# Run the same WebGL and native scenes with a software renderer on KVM.
 df -h "$ANDROID_AVD_HOME"
 free -h
 "$ANDROID_HOME/emulator/emulator" -avd eevee_ci -port 5580 -accel on -cores 2 -memory 3072 \
     -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none \
-    -gpu swiftshader -feature -Vulkan -no-metrics > "$log" 2>&1 &
+    -gpu "$renderer" -no-metrics > "$log" 2>&1 &
 pid=$!
 cleanup() {
     local status=$?
+    local emulator_status=0
+    trap - EXIT
     if (( status != 0 )); then
         echo "Device checks exited with status $status"
         df -h "$ANDROID_AVD_HOME" || true
@@ -38,14 +54,21 @@ cleanup() {
             timeout 8 adb -s "$serial" get-state || true
             timeout 8 adb -s "$serial" logcat -d -t 80 'AndroidRuntime:E' 'libc:F' '*:S' || true
         else
-            wait "$pid" || echo "Emulator process exited with status $?"
+            wait "$pid" || emulator_status=$?
+            echo "Emulator process exited with status $emulator_status"
         fi
-        tail -60 "$log" || true
+        grep -Ei 'fatal|error|warning|crash|renderer|adapter|boot completed' "$log" | tail -40 || true
     fi
     if kill -0 "$pid" 2>/dev/null; then
         kill "$pid" || true
     fi
-    return "$status"
+    if (( status == 255 && emulator_status == 139 )) &&
+        [[ -n ${report:-} && -f "$report" && ! -s "$report" ]]; then
+        echo "::warning::Host emulator crashed before reporting any test result ($renderer)"
+        exit 86
+    fi
+    if (( status == 86 )); then exit 1; fi
+    exit "$status"
 }
 trap cleanup EXIT
 device() { timeout 150 adb -s "$serial" "$@"; }
