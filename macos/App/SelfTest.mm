@@ -17,6 +17,7 @@
 #import "EEScript.h"
 #import "EEProfiles.h"
 #import "EEShortcuts.h"
+#import "EEDesktopShortcut.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
 #import "EEModel.h"
@@ -411,7 +412,7 @@ NSInteger EESelfTest(void) {
         forName:NSArgumentDomain];
     EEStartOfflineVault();
     VERIFY(EETestVault());
-    VERIFY(EETestShortcuts() && EETestFieldHint());
+    VERIFY(EETestShortcuts() && EETestDesktopShortcut() && EETestFieldHint());
     VERIFY(EETestCompanion());
     puts("Shortcut scopes, field classification, preferences and local ranking passed.");
     VERIFY([EEProjectTerms(@"查项目 商店入口") isEqual:@"商店入口"]);

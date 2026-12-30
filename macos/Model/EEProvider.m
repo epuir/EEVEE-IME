@@ -81,6 +81,10 @@ static NSString *title(NSString *name, NSString *key) {
     return name;
 }
 
+static BOOL hasToolsOrRefusal(NSDictionary *message);
+static NSString *responsesText(NSDictionary *root, BOOL limited);
+#include "EEAioaStream.inc"
+
 @implementation EEProvider
 
 + (NSURL *)catalogURL:(NSDictionary *)connection {
@@ -233,7 +237,9 @@ static id responsesInput(NSArray *messages) {
             [NSSet setWithArray:connectors].count != connectors.count) return nil;
         for (id name in connectors) if (!validBusinessID(string(name), @"connectors")) return nil;
         // An absent connectors field may activate service defaults.
-        NSMutableDictionary *body = [@{@"input":input, @"stream":@NO, @"connectors":connectors.copy} mutableCopy];
+        NSMutableDictionary *body = [@{@"input":input, @"stream":connection[@"aioaStreaming"] ?: @YES,
+            @"connectors":connectors.copy} mutableCopy];
+        if ([connection[@"aioaShowSummary"] isEqual:@YES]) body[@"include_events"]=@YES;
         if (model.length && ![model isEqual:@"AIOA"]) body[@"model"] = model;
         if (effort.length) body[@"reasoning"] = @{@"effort":effort};
         if (connection[@"expert"] && ![connection[@"expert"] isEqual:@""]) {
@@ -296,10 +302,6 @@ static NSString *responsesText(NSDictionary *root, BOOL limited) {
         }
     }
     if (!text.length) [text appendString:string(root[@"output_text"]) ?: @""];
-    if ([text containsString:@"<think>"]) {
-        [text replaceOccurrencesOfString:@"<think>[\\s\\S]*?(?:</think>|\\z)" withString:@""
-                                 options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
-    }
     return text.copy;
 }
 
@@ -309,10 +311,8 @@ static NSString *responsesText(NSDictionary *root, BOOL limited) {
     NSString *text = nil;
     BOOL limited = NO;
     if (aioa(connection)) {
-        limited = [root[@"status"] isEqual:@"incomplete"] &&
-            [object(root[@"incomplete_details"])[@"reason"] isEqual:@"max_output_tokens"];
-        if (!limited && (![root[@"status"] isEqual:@"completed"] || present(root[@"incomplete_details"]))) return nil;
-        text = responsesText(root, limited);
+        EEAioaParts *summaries=[connection[@"aioaShowSummary"] isEqual:@YES] ? [EEAioaParts new] : nil;
+        return completeResponse(root,nil,summaries);
     } else {
         NSDictionary *first = object(list(root[@"choices"]).firstObject);
         NSDictionary *message = object(first[@"message"]);

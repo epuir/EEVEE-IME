@@ -25,4 +25,14 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSDictionary *)response:(NSData *)data connection:(NSDictionary *)connection;
 @end
 
+/// Incremental Responses SSE reader. No network I/O or connection state.
+/// A terminal event is required for result, even when previews were produced.
+@interface EEAioaStream : NSObject
+- (instancetype)initWithSummary:(BOOL)summary receipt:(nullable NSString *)receipt;
+@property(nullable,copy) void (^preview)(NSString *text, NSString *summary);
+@property(nullable,readonly,copy) NSDictionary *result;
+- (BOOL)appendData:(NSData *)data;
+- (BOOL)finish;
+@end
+
 NS_ASSUME_NONNULL_END

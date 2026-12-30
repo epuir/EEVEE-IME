@@ -4,6 +4,7 @@
 #import "EEContinuity.h"
 #import "EEAnswerWindow.h"
 #import "EEShortcuts.h"
+#import "EEDesktopShortcut.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
 #import "EEPad.h"
@@ -76,9 +77,10 @@ void EEConfigureAPI(void) {
     BOOL pad = EEShortcutMatches(EEShortcutPad,event);
     BOOL projects = EEShortcutMatches(EEShortcutProjects,event);
     BOOL terminal = EEShortcutMatches(EEShortcutTerminal,event);
+    BOOL desktop = EEShortcutMatches(EEShortcutDesktop,event);
     BOOL sites = EEShortcutMatches(EEShortcutSites,event);
     BOOL memory = EEShortcutMatches(EEShortcutMemory,event);
-    if ((pad || projects || terminal || sites || memory || EEShortcutMatches(EEShortcutCenter,event)) &&
+    if ((pad || projects || terminal || desktop || sites || memory || EEShortcutMatches(EEShortcutCenter,event)) &&
         ![settings() boolForKey:@"EEDisableCenterKeys"]) {
         if (!event.isARepeat) {
             NSRunningApplication *origin = pad ? NSWorkspace.sharedWorkspace.frontmostApplication : nil;
@@ -86,6 +88,7 @@ void EEConfigureAPI(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (projects) EEOpenProjects();
                 else if (terminal) EEOpenTerminal(nil);
+                else if (desktop) EEOpenDesktopCommand();
                 else if (sites) EEOpenSites();
                 else if (memory) EEOpenMemory();
                 else {
@@ -143,7 +146,8 @@ void EEConfigureAPI(void) {
     option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
     option(menu, @"终端任务中心…", @selector(terminal:));
-    option(menu, @"桌面 AI 指令…", @selector(desktopCommand:));
+    option(menu, EEDesktopMenuTitle(), @selector(desktopCommand:));
+    option(menu, @"空白桌面按 < 打开 AI 指令", @selector(desktopLess:), [settings() boolForKey:@"EEDesktopLess"]);
     option(menu, @"桌面特效…", @selector(effects:));
     option(menu, @"系统拼音自动补全", @selector(toggleAuto:), EEAutoEnabled(NO));
     [menu addItem:NSMenuItem.separatorItem];
@@ -200,6 +204,12 @@ void EEConfigureAPI(void) {
 - (void)memory:(id)sender { [self endSession]; EEOpenMemory(); }
 - (void)terminal:(id)sender { [self endSession]; EEOpenTerminal(nil); }
 - (void)desktopCommand:(id)sender { [self endSession]; EEOpenDesktopCommand(); }
+- (void)desktopLess:(id)sender {
+    [self endSession];
+    [settings() setBool:![settings() boolForKey:@"EEDesktopLess"] forKey:@"EEDesktopLess"];
+    EEPreferencesChanged();
+    EECheckDesktopAccess();
+}
 - (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }
 - (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
@@ -289,6 +299,7 @@ int main(int argc, const char *argv[]) {
             [[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
         if (!server) return 1;
         EEWatchLogin();
+        EEWatchDesktopCommand();
         EEStartProjectWeb();
         [NSApp run];
     }

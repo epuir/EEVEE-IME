@@ -10,7 +10,8 @@ NSString *EETerminalName(NSString *text);
 @property(nonatomic, readonly) NSDictionary *entry;
 @property(nonatomic, readonly) NSString *status;
 @property(nonatomic, readonly) NSString *output;
-@property(nonatomic, readonly) BOOL active, paused, stopping;
+@property(nonatomic, readonly) NSString *errorOutput;
+@property(nonatomic, readonly) BOOL active, paused, stopping, succeeded;
 - (BOOL)togglePause;
 - (BOOL)stop;
 @end
@@ -25,6 +26,8 @@ NSString *EETerminalName(NSString *text);
 - (EETerminalJob *)jobForEntry:(NSDictionary *)entry;
 - (NSDictionary *)favoriteForEntry:(NSDictionary *)entry;
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run;
+- (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
+       launched:(EETerminalJob **)launched;
 - (BOOL)favorite:(NSDictionary *)entry name:(NSString *)name; // Empty name removes a favorite.
 - (BOOL)setLogin:(BOOL)enabled forFavorite:(NSDictionary *)entry;
 - (BOOL)loginForEffect:(NSDictionary *)preset;

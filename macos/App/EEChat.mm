@@ -57,6 +57,7 @@
 
 @interface EEChatMessage : NSObject
 @property(copy) NSString *text;
+@property(copy) NSString *summary;
 @property(copy) NSArray<NSData *> *images;
 @property(copy) NSString *pictureRecipient;
 @property NSUInteger length;
@@ -77,6 +78,19 @@ NSRange pageRange(NSString *text, NSUInteger start) {
 }
 
 BOOL safeHistory(NSString *s) { return EERouting::shareable(s); }
+
+// Never introduce a new expert or connector to a conversation that already
+// contains answers retrieved by a different set of tools.
+NSDictionary *businessScope() {
+    if (!EEModel.businessEnabled) return nil;
+    NSString *uid=EEModel.selectedProfile;
+    for (NSDictionary *row in EEModel.connections) {
+        if ([uid isEqual:row[@"id"]])
+            return @{@"owner":EEModel.profileIdentity,@"expert":row[@"expert"] ?: @"",
+                     @"connectors":row[@"connectors"] ?: @[]};
+    }
+    return nil;
+}
 
 NSString *strip(NSString *s,NSString *pattern,NSString *replacement=@"") {
     return [s stringByReplacingOccurrencesOfString:pattern withString:replacement
@@ -200,7 +214,12 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
 @implementation EEChat {
     EEModel *_model;
     EETasks *_tasks;
-    NSTextView *_logView, *_draft;
+    NSTextView *_logView, *_draft, *_summaryView;
+    NSButton *_summaryButton;
+    NSString *_previewBody, *_previewSummary;
+    NSUInteger _previewLength, _previewCycle;
+    BOOL _summaryExpanded, _previewScheduled;
+    NSDictionary *_businessScope;
     NSTextField *_status, *_counts;
     NSButton *_send, *_attach, *_paste, *_stop, *_copy, *_retry, *_reuse, *_pin, *_pages;
     NSPopUpButton *_picker, *_thinking;
@@ -237,6 +256,16 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     w.contentMinSize = NSMakeSize(590,430);
     NSView *base = w.contentView;
     _logView = editor(base,NSMakeRect(14,259,646,353),NO,self);
+    _summaryButton=[NSButton buttonWithTitle:@"查看思考摘要" target:self action:@selector(toggleSummary:)];
+    _summaryButton.bezelStyle=NSBezelStyleInline;
+    _summaryButton.toolTip=@"服务端提供的摘要仅在本窗口显示，不随正文复制或带入追问。";
+    _summaryButton.hidden=YES;
+    [base addSubview:_summaryButton];
+    _summaryView=editor(base,NSMakeRect(14,480,646,100),NO);
+    _summaryView.enclosingScrollView.hidden=YES;
+    _summaryView.font=[NSFont systemFontOfSize:13];
+    _summaryView.textColor=NSColor.secondaryLabelColor;
+    [_summaryView setAccessibilityLabel:@"服务端思考摘要"];
     _draft = editor(base,NSMakeRect(14,50,646,96),YES,self);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(textDidChange:) name:NSTextDidChangeNotification object:_draft];
     [_draft setAccessibilityLabel:@"消息正文，支持粘贴或拖入附件"];
@@ -350,6 +379,11 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     _status.frame=frame;
 }
 - (void)modelChanged:(NSNotification *)note {
+    [self discardPreview];
+    for (EEChatMessage *entry in _messages) {
+        _stored-=entry.summary.length;
+        entry.summary=nil;
+    }
     if ([_recipient isEqual:EERecipient()]) {
         [self refreshEfforts];
         if (_send.enabled) [self refreshMaterials];
@@ -397,7 +431,86 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     NSInteger i=_picker.indexOfSelectedItem;
     return i>=0 && (NSUInteger)i<_messages.count ? _messages[i] : nil;
 }
+- (void)layoutSummary {
+    NSView *base=self.window.contentView;
+    CGFloat width=NSWidth(base.bounds)-28, top=NSHeight(base.bounds)-52;
+    if (!_summaryButton.hidden) {
+        top-=28;
+        _summaryButton.frame=NSMakeRect(14,top+2,210,24);
+    }
+    NSScrollView *box=_summaryView.enclosingScrollView;
+    box.hidden=_summaryButton.hidden || !_summaryExpanded;
+    if (!box.hidden) {
+        CGFloat height=MIN(136.0,MAX(34.0,(top-259)*0.4));
+        top-=height;
+        box.frame=NSMakeRect(14,top,width,height);
+        top-=5;
+    }
+    _logView.enclosingScrollView.frame=NSMakeRect(14,259,width,MAX(1.0,top-259));
+}
+- (void)windowDidResize:(NSNotification *)note {
+    if (_summaryView) [self layoutSummary];
+}
+- (void)showSummary {
+    NSString *summary=_previewSummary.length ? _previewSummary : self.selected.summary;
+    _summaryButton.hidden=!summary.length;
+    if (!summary.length) _summaryExpanded=NO;
+    _summaryButton.title=_summaryExpanded ? @"▾ 收起服务端思考摘要" : @"▸ 展开服务端思考摘要";
+    NSString *value=_summaryExpanded ? summary : @"";
+    if (![_summaryView.string isEqual:value]) _summaryView.string=value;
+    [self layoutSummary];
+}
+- (void)toggleSummary:(id)sender {
+    if (_summaryButton.hidden) return;
+    _summaryExpanded=!_summaryExpanded;
+    [self showSummary];
+}
+- (void)discardPreview {
+    ++_previewCycle;
+    _previewScheduled=NO;
+    _previewBody=_previewSummary=nil;
+    NSTextStorage *log=_logView.textStorage;
+    if (_previewLength && _previewLength<=log.length)
+        [log deleteCharactersInRange:NSMakeRange(log.length-_previewLength,_previewLength)];
+    _previewLength=0;
+    [self showSummary];
+}
+- (void)renderPreview {
+    _previewScheduled=NO;
+    [self showSummary];
+    NSTextStorage *log=_logView.textStorage;
+    BOOL unused=NO;
+    NSString *safe=cleanReply(_previewBody,@"",&unused);
+    NSString *text=safe.length ? [@"AIOA  ·  正在生成\n" stringByAppendingString:safe] : @"";
+    NSAttributedString *value=[[NSAttributedString alloc] initWithString:text
+        attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:15],NSForegroundColorAttributeName:NSColor.labelColor}];
+    [log replaceCharactersInRange:NSMakeRange(log.length-_previewLength,_previewLength) withAttributedString:value];
+    _previewLength=value.length;
+    if (_picker.indexOfSelectedItem==_picker.numberOfItems-1)
+        [_logView scrollRangeToVisible:NSMakeRange(log.length,0)];
+}
+- (void)previewText:(NSString *)text summary:(NSString *)summary {
+    // Only the bounded temporary tail is drawn. It never enters _messages,
+    // the answer picker, suggestions or follow-up history.
+    BOOL first=!_previewLength && !_previewSummary.length;
+    _previewSummary=summary.length ? [summary substringWithRange:pageRange(summary,0)] : nil;
+    if (text.length>longText) {
+        NSUInteger start=text.length-longText;
+        if (CFStringIsSurrogateLowCharacter([text characterAtIndex:start])) ++start;
+        _previewBody=[@"… " stringByAppendingString:[text substringFromIndex:start]];
+    } else _previewBody=text.copy;
+    if (_previewScheduled) return;
+    if (first) { [self renderPreview]; return; }
+    NSUInteger cycle=_previewCycle;
+    __weak EEChat *weak=self;
+    _previewScheduled=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        EEChat *room=weak;
+        if (room && room->_previewCycle==cycle && room->_stop.enabled) [room renderPreview];
+    });
+}
 - (void)updateActions {
+    [self showSummary];
     _thinking.enabled=_send.enabled && [_recipient isEqual:EERecipient()];
     _copy.enabled=_picker.enabled=_messages.count>0;
     _pages.enabled=self.selected.text.length>longText;
@@ -407,6 +520,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
 - (void)selectMessage:(id)sender {
     EEChatMessage *item=[self selected];
     if (!item) return;
+    _summaryExpanded=NO;
     NSUInteger offset=0;
     for (EEChatMessage *entry in _messages) {
         if (entry==item) break;
@@ -478,6 +592,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
 }
 - (void)append:(NSString *)name text:(NSString *)text {
     if (!text.length) return;
+    if (_previewLength || _previewSummary.length) [self discardPreview];
     BOOL question=[name hasPrefix:@"我"];
     NSTextStorage *s=_logView.textStorage;
     NSUInteger start=s.length;
@@ -496,7 +611,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     _stored+=text.length;
     [_picker addItemWithTitle:[NSString stringWithFormat:@"%lu · %@",(unsigned long)++_ordinal,name]];
     while (_messages.count>1 && (_messages.count>80 || _stored>maxHistory)) {
-        _stored-=_messages.firstObject.text.length;
+        _stored-=_messages.firstObject.text.length+_messages.firstObject.summary.length;
         [s deleteCharactersInRange:NSMakeRange(0,_messages.firstObject.length)];
         [_messages removeObjectAtIndex:0];
         [_picker removeItemAtIndex:0];
@@ -636,7 +751,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         else if (!_history.count && !_fromPartial && EEModel.businessEnabled)
             _status.stringValue=@"独立文字提问可使用已授权的 AIOA 连接器或专家。工具回答不写入跨应用记忆。";
         else if (_businessThread)
-            _status.stringValue=@"追问只引用当前窗口的对话，不会再调用连接器或读写跨应用记忆。";
+            _status.stringValue=@"文字追问可继续使用本次授权的连接器或专家，不读写跨应用记忆。";
         else if (!_history.count && !_fromPartial && [EEModel roleLabel:@"review"].length)
             _status.stringValue=EERouting::destination(NO,YES);
         else _status.stringValue=@"回车发送 · ⇧↩ 换行 · 追问不截图 · 普通文字无有效回答时可能重试一次";
@@ -746,12 +861,15 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     }
 }
 - (void)notice:(NSString *)message {
+    [self discardPreview];
     [self recover];
     [self append:@"EEVEE" text:message.length ? message : @"未取得回答，请重试。"];
     [self idle];
 }
 - (void)stop:(id)sender {
     ++_serial;
+    _model.chatProgress=nil;
+    [self discardPreview];
     [_model cancel];
     [_tasks cancel];
     [self recover];
@@ -789,6 +907,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     _ordinal=_stored=0;
     _peer=_revision=nil;
     _continued=_fromPartial=_businessThread=NO;
+    _businessScope=nil;
+    _summaryExpanded=NO;
     _continueDraft=nil;
     _suggestions=nil;
     [self windowDidDeminiaturize:[NSNotification notificationWithName:NSWindowDidDeminiaturizeNotification object:self.window]];
@@ -953,10 +1073,17 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     if (!standalone && !memory.length && _history.count) input=[NSString stringWithFormat:@"%@\n用户：%@",[_history componentsJoinedByString:@"\n"],prompt];
     NSString *payload=EEWithMemory(input,memory);
     BOOL independent=!standalone && !_continued && !_history.count && !memory.length && [payload isEqual:prompt];
-    BOOL business=independent && turn && [source isEqual:@"eevee.chat"] && EEModel.businessEnabled;
+    BOOL activeQuestion=turn && [source isEqual:@"eevee.chat"] && !standalone && !_continued && !memory.length;
+    NSDictionary *scope=activeQuestion ? businessScope() : nil;
+    if (_businessThread && !standalone && (!activeQuestion || ![_businessScope isEqual:scope])) {
+        [self notice:@"连接器或专家授权已更改。请清空当前聊天或新建窗口后再提问。"];
+        return;
+    }
+    BOOL business=scope && (independent || _businessThread);
     NSUInteger access=EEAccessRevision(), version=remember ? EEMemoryRevision() : 0;
     BOOL (^canAnswer)(void)=^BOOL {
-        return valid() && (!remember || (access==EEAccessRevision() && EEAccessAllowed(@"memory",source) &&
+        return valid() && (!business || [scope isEqual:businessScope()]) &&
+            (!remember || (access==EEAccessRevision() && EEAccessAllowed(@"memory",source) &&
             EEMemoryRevision()==version));
     };
     _status.stringValue=memory.length ? @"正在参考已授权的任务记忆…" :
@@ -968,6 +1095,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         EEChat *room=weak;
         if (!room || room->_serial!=ticket) return;
         if (!canAnswer()) { [room notice:changed]; return; }
+        NSString *summary=room->_previewSummary;
+        [room discardPreview];
         BOOL unused=NO;
         NSString *reply=cleanReply(raw,prompt,&unused);
         if (!reply.length) {
@@ -994,6 +1123,10 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
             room->_suggestions=suggestions(reply);
         }
         [room append:@"EEVEE" text:reply];
+        if (summary.length && room->_stored+summary.length<=maxHistory) {
+            room->_messages.lastObject.summary=summary;
+            room->_stored+=summary.length;
+        }
         if (files.images.count) {
             room->_messages.lastObject.images=files.images;
             room->_messages.lastObject.pictureRecipient=files.pictureRecipient;
@@ -1036,9 +1169,16 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
     // Reuse the original snapshot. Never re-enter routing or read a source again.
     if (business) {
         _businessThread=YES;
+        _businessScope=scope.copy;
         _model.requestPurpose=@"business";
         _status.stringValue=@"正在使用已授权的 AIOA 连接器或专家…";
     } else if (independent && !_businessThread) EERouting::prepare(_model,prompt,NO,NO,NO);
+    NSUInteger cycle=_previewCycle;
+    _model.chatProgress=^(NSString *text,NSString *summary) {
+        EEChat *room=weak;
+        if (room && room->_serial==ticket && room->_stop.enabled &&
+            room->_previewCycle==cycle && canAnswer()) [room previewText:text summary:summary];
+    };
     [_model plainChat:payload instructions:rules valid:canAnswer completion:^(NSString *reply,NSString *message) {
         EEChat *room=weak;
         if (!room || room->_serial!=ticket) return;
@@ -1047,6 +1187,7 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         BOOL emptyResponse=!message.length || [message isEqual:@"没有收到文字回答，请重试"];
         if (!business && !turn.continuation && emptyResponse && !cleanReply(reply,prompt,&retryable).length && retryable &&
             access==EEAccessRevision() && canAnswer()) {
+            [room discardPreview];
             room->_status.stringValue=@"没有收到有效正文，正在重试一次…";
             NSString *repair=[rules stringByAppendingString:
                 @"\n请重新回答原问题。仅给正文，不复述问题或输出内部标记。不执行任务，不声称已经操作。"];

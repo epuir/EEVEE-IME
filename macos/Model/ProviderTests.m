@@ -130,9 +130,13 @@ static void checkResponses(void) {
     REQUIRE(![EEProvider catalogURL:service kind:@"../unexpected"]);
     NSArray *messages = @[@{@"role":@"system", @"content":@"rules"}, @{@"role":@"user", @"content":@"test"}];
     NSDictionary *plain = [EEProvider body:service model:@"" messages:messages effort:nil];
-    REQUIRE(plain.count == 3 && [plain[@"stream"] isEqual:@NO] && [plain[@"connectors"] isEqual:@[]] &&
+    REQUIRE(plain.count == 3 && [plain[@"stream"] isEqual:@YES] && [plain[@"connectors"] isEqual:@[]] &&
             [plain[@"input"] containsString:@"rules"] && [plain[@"input"] containsString:@"test"]);
     NSMutableDictionary *turn = service.mutableCopy;
+    turn[@"aioaStreaming"]=@NO;
+    turn[@"aioaShowSummary"]=@YES;
+    NSDictionary *options=[EEProvider body:turn model:@"" messages:messages effort:nil];
+    REQUIRE([options[@"stream"] isEqual:@NO] && [options[@"include_events"] isEqual:@YES]);
     turn[@"connectors"] = @[@"demo"];
     turn[@"expert"] = @"expert_0123456789abcdef0123456789abcdef";
     NSString *jpeg = @"data:image/jpeg;base64,/9j/2Q==";
@@ -172,11 +176,72 @@ static void checkResponses(void) {
         REQUIRE(![EEProvider response:json(invalid) connection:service]);
 }
 
+static NSDictionary *events(NSString *source,NSString *receipt) {
+    EEAioaStream *stream=[[EEAioaStream alloc] initWithSummary:YES receipt:receipt];
+    return [stream appendData:[source dataUsingEncoding:NSUTF8StringEncoding]] && [stream finish] ? stream.result : nil;
+}
+
+static void checkStream(void) {
+    NSString *source=@"\uFEFF: hello\r\n\r\n"
+        @"data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"private\"}\r\n\r\n"
+        @"data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"private\"}\n\n"
+        @"data: {\"type\":\"delta\",\"role\":\"tool\",\"delta\":\"private\"}\n\n"
+        @"data: {\"type\":\"delta\",\"delta\":{\"role\":\"tool\",\"content\":\"private\"}}\n\n"
+        @"data: {\"type\":\"delta\",\"delta\":{\"type\":\"reasoning\",\"content\":\"private\"}}\n\n"
+        @"event: response.reasoning_summary_text.delta\r\ndata: {\"delta\":\"公开\"}\r\n\r\n"
+        @"data: {\"type\":\"response.reasoning_summary_text.done\",\"text\":\"公开摘要\"}\n"
+        @"data: {\"type\":\"response.reasoning_summary_part.done\",\"part\":{\"type\":\"summary_text\",\"text\":\"公开摘要\"}}\n\n"
+        @"data: {\"type\":\"response.reasoning_summary_text.delta\",\"summary_index\":1,\"delta\":\"第二段\"}\n\n"
+        @"event: response.output_text.delta\ndata: {\"delta\":\"<think>private\"}\n\n"
+        @"data: {\"type\":\"response.output_text.delta\",\"delta\":\"</think>草稿\"}\n\n"
+        @"data: {\"type\":\"response.output_text.done\",\"text\":\"正文\"}\n\n"
+        @"data: {\"type\":\"response.output_text.delta\",\"delta\":\"🧭\"}\n\n"
+        @"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    EEAioaStream *stream=[[EEAioaStream alloc] initWithSummary:YES receipt:nil];
+    __block NSUInteger count=0;
+    stream.preview=^(NSString *answer,NSString *summary){
+        REQUIRE(![answer containsString:@"private"] && ![summary containsString:@"private"]);
+        count++;
+    };
+    NSData *bytes=[source dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSUInteger i=0;i<bytes.length;i++) REQUIRE([stream appendData:[bytes subdataWithRange:NSMakeRange(i,1)]]);
+    REQUIRE(count && [stream finish] && [stream.result[@"choices"][0][@"message"][@"content"] isEqual:@"正文🧭"]);
+    REQUIRE([stream.result[@"summary"] isEqual:@"公开摘要\n\n第二段"]);
+    stream=[[EEAioaStream alloc] initWithSummary:NO receipt:nil];
+    REQUIRE([stream appendData:bytes] && [stream finish] && !stream.result[@"summary"]);
+
+    NSString *draft=@"data: {\"type\":\"delta\",\"delta\":\"draft\"}\n\n";
+    REQUIRE(!events(draft,nil)); // EOF without a terminal event
+    REQUIRE(events([draft stringByAppendingString:@"data: [DONE]"],nil));
+    NSString *end=@"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"reply\",\"output_text\":\"final\"}}\n\n";
+    NSDictionary *result=events([draft stringByAppendingString:end],@"reply");
+    REQUIRE([result[@"choices"][0][@"message"][@"content"] isEqual:@"final"] && !events(end,@"other"));
+    for (NSString *failure in @[@"event: response.cancelled\n\n",@"data: {invalid}\n\n",
+        @"event: response.completed\ndata: {\"type\":\"delta\",\"delta\":\"x\"}\n\n",
+        @"data: {\"type\":\"response.refusal.delta\"}\n\n",@"data: {\"type\":\"error\"}\n\n",
+        @"data: {\"type\":\"response.incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"}}\n\n"])
+        REQUIRE(!events([draft stringByAppendingFormat:@"%@data: [DONE]\n\n",failure],nil));
+    result=events([draft stringByAppendingString:@"data: {\"type\":\"response.incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}\n\n"],nil);
+    REQUIRE([result[@"choices"][0][@"finish_reason"] isEqual:@"length"]);
+    stream=[[EEAioaStream alloc] initWithSummary:YES receipt:nil];
+    REQUIRE(![stream appendData:[NSData dataWithBytes:"\xff\n" length:2]]);
+    stream=[[EEAioaStream alloc] initWithSummary:YES receipt:nil];
+    REQUIRE(![stream appendData:[NSMutableData dataWithLength:1024*1024+1]]);
+
+    NSData *body=json(@{@"status":@"completed",@"output_text":@"ok<think>private<think>private</think>private",
+        @"output":@[@{@"type":@"reasoning",@"text":@"private",@"summary":@[
+            @{@"type":@"reasoning_text",@"text":@"private"},@{@"type":@"summary_text",@"text":@"摘要"}]}]});
+    result=[EEProvider response:body connection:@{@"provider":@"aioa",@"aioaShowSummary":@YES}];
+    REQUIRE([result[@"summary"] isEqual:@"摘要"] && [result[@"choices"][0][@"message"][@"content"] isEqual:@"ok"]);
+    REQUIRE(![EEProvider response:body connection:@{@"provider":@"aioa"}][@"summary"]);
+}
+
 int main(void) {
     @autoreleasepool {
         checkDirectory();
         checkMessaging();
         checkResponses();
+        checkStream();
     }
     puts("Provider catalog, capabilities, scoped model requests and response validation passed.");
     return 0;

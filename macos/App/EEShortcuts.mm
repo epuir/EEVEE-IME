@@ -22,6 +22,7 @@ const Command commands[]={
     {@"terminal",@"打开终端任务中心",IME,ctrl|opt|kVK_ANSI_T},
     {@"sites",@"打开网站管理器",IME,ctrl|opt|kVK_ANSI_W},
     {@"memory",@"打开跨应用记忆",IME,ctrl|opt|kVK_ANSI_R},
+    {@"desktop",@"桌面 AI 指令",IME|Pad,ctrl|opt|kVK_ANSI_K},
     {@"latin",@"切换中英文",IME,ctrl|kVK_ANSI_Semicolon},
     {@"complete",@"智能补全",IME|Pad,ctrl|kVK_ANSI_G},
     {@"vision",@"截图辅助补全",IME,ctrl|shift|kVK_ANSI_G},
@@ -76,6 +77,7 @@ NSString *label(Key key) {
         key&shift ? @"⇧" : @"",key&cmd ? @"⌘" : @"",keyName(key&0xff)];
 }
 NSString *scene(int i) {
+    if (i==EEShortcutDesktop) return @"全局";
     if (i<EEShortcutLatin) return @"输入法入口";
     switch (commands[i].scope) {
         case Pad: return @"输入面板";
@@ -127,6 +129,13 @@ Keys decode(id saved) {
         if (![raw isKindOfClass:NSNumber.class] || ![raw isEqual:@([raw unsignedIntegerValue])]) return defaults();
         keys[i]=[raw unsignedIntegerValue];
     }
+    // Preserve existing shortcuts on upgrade if another action already uses ⌃⌥K.
+    if (!saved[@"desktop"] && validate(keys)) {
+        for (Key k=0;k<128;++k) {
+            keys[EEShortcutDesktop]=ctrl|opt|shift|k;
+            if (!validate(keys)) return keys;
+        }
+    }
     return validate(keys) ? defaults() : keys;
 }
 Keys &current() {
@@ -152,6 +161,12 @@ bool matches(int i, Key key, NSInteger group, NSString *term) {
 
 BOOL EEShortcutMatches(EEShortcut action, NSEvent *event) {
     return action>=0 && action<EEShortcutCount && event.type==NSEventTypeKeyDown && current()[action]==eventKey(event);
+}
+void EEDesktopKey(UInt32 *code,UInt32 *modifiers) {
+    Key value=current()[EEShortcutDesktop];
+    *code=UInt32(value&0xff);
+    *modifiers=(value&ctrl ? controlKey : 0) | (value&opt ? optionKey : 0) |
+               (value&cmd ? cmdKey : 0) | (value&shift ? shiftKey : 0);
 }
 NSString *EEShortcutLabel(EEShortcut action) {
     return action>=0 && action<EEShortcutCount ? label(current()[action]) : @"";
@@ -206,7 +221,7 @@ NSString *EEShortcutLabel(EEShortcut action) {
     _groups.action=@selector(filter:);
     [_groups setAccessibilityLabel:@"按场景筛选"];
     [base addSubview:_groups];
-    NSTextField *intro=[NSTextField labelWithString:@"点击按键后按下新组合，按 Esc 或点别处取消。仅在 EEVEE 输入法或面板内生效。"];
+    NSTextField *intro=[NSTextField labelWithString:@"点击后按下新组合，Esc 取消。桌面 AI 指令在全局生效，其他按键限输入法或面板。"];
     intro.font=[NSFont systemFontOfSize:12];
     intro.textColor=NSColor.secondaryLabelColor;
     intro.frame=NSMakeRect(19,446,552,21);
@@ -281,9 +296,11 @@ NSString *EEShortcutLabel(EEShortcut action) {
     _save.enabled=!problem && _recording<0;
 }
 - (void)endRecording {
+    BOOL recording=_recording>=0;
     if (_monitor) [NSEvent removeMonitor:_monitor];
     _monitor=nil;
     _recording=-1;
+    if (recording) [NSNotificationCenter.defaultCenter postNotificationName:@"EEShortcutRecording" object:@NO];
 }
 - (void)filter:(id)sender {
     [self endRecording];
@@ -295,6 +312,7 @@ NSString *EEShortcutLabel(EEShortcut action) {
     [self endRecording];
     [self.window makeFirstResponder:nil];
     _recording=sender.tag;
+    [NSNotificationCenter.defaultCenter postNotificationName:@"EEShortcutRecording" object:@YES];
     [self refresh];
     __weak EEShortcutWindow *weak=self;
     _monitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|
@@ -350,6 +368,10 @@ void EEOpenShortcuts(void) {
 
 BOOL EETestShortcuts(void) {
     Keys copy=defaults();
+    if (![label(copy[EEShortcutDesktop]) isEqual:@"⌃⌥K"]) return NO;
+    Keys upgraded=decode(@{@"pad":@(copy[EEShortcutDesktop])});
+    if (validate(upgraded) || upgraded[EEShortcutPad]!=copy[EEShortcutDesktop] ||
+        upgraded[EEShortcutDesktop]==copy[EEShortcutDesktop] || decode(encode(upgraded))!=upgraded) return NO;
     if (validate(copy) || ![label(copy[EEShortcutVision]) isEqual:@"⌃⇧G"]) return NO;
     if (!matches(EEShortcutComplete,copy[EEShortcutComplete],4,searchText(@"Ctrl + G")) ||
         matches(EEShortcutPadMode,copy[EEShortcutPadMode],2,@"")) return NO;

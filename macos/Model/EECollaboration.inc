@@ -93,7 +93,7 @@
         return;
     }
     if ([purpose isEqual:@"business"]) {
-        if (!EEModel.businessEnabled || self.images.count || !self.chat || self.reading || self.sourceThread) {
+        if (!EEModel.businessEnabled || self.images.count || !self.plain || self.leg || self.reading || self.sourceThread) {
             [self finish:@[] message:EEChanged]; return;
         }
         self.business=YES;

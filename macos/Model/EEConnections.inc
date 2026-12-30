@@ -135,6 +135,13 @@ static NSDictionary *publicOptions(NSDictionary *fields, NSError **error) {
     if (![@[@"auto",@"yes",@"no"] containsObject:images]) return nil;
     result[@"provider"]=provider;
     result[@"images"]=images;
+    if ([provider isEqual:@"aioa"]) {
+        for (NSString *key in @[@"aioaStreaming",@"aioaShowSummary"]) {
+            if (fields[key] && ![fields[key] isKindOfClass:[@YES class]]) return nil;
+        }
+        result[@"aioaStreaming"]=fields[@"aioaStreaming"] ?: @YES;
+        result[@"aioaShowSummary"]=fields[@"aioaShowSummary"] ?: @NO;
+    }
     if (fields[@"efforts"]) {
         result[@"efforts"]=[EEProvider validatedEfforts:fields[@"efforts"]];
         if (!result[@"efforts"]) { optionError(error,@"思考档位无效，请检查重复或空白的参数。"); return nil; }
@@ -188,6 +195,8 @@ static BOOL validChoices(NSDictionary *row) {
 }
 static BOOL validOptions(NSDictionary *row) {
     if (!validChoices(row)) return NO;
+    for (NSString *key in @[@"aioaStreaming",@"aioaShowSummary"])
+        if (row[key] && ![row[key] isKindOfClass:[@YES class]]) return NO;
     for (NSString *key in @[@"catalog",@"modelOptions",@"connectors"])
         if (row[key] && ![row[key] isKindOfClass:NSArray.class]) return NO;
     if ([row[@"catalog"] count]>4096 || [row[@"modelOptions"] count]>128 ||

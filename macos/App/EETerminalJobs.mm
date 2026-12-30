@@ -105,16 +105,17 @@ NSString *EETerminalName(NSString *text) {
 
 @implementation EETerminalJob {
     pid_t _pid;
-    int _fd;
-    NSMutableData *_bytes;
-    BOOL _clipped;
+    int _fd, _errorFD;
+    NSMutableData *_bytes, *_errorBytes;
+    BOOL _clipped, _errorClipped;
     NSTimeInterval _deadline;
 }
 - (instancetype)initWithEntry:(NSDictionary *)entry {
     if (!(self = [super init])) return nil;
     _entry = [entry copy];
-    _fd = -1;
+    _fd = _errorFD = -1;
     _bytes = [NSMutableData data];
+    _errorBytes = [NSMutableData data];
     _status = @"尚未启动";
     return self;
 }
@@ -127,8 +128,9 @@ NSString *EETerminalName(NSString *text) {
 }
 - (BOOL)launch {
     if (self.active || EETerminalProblem(_entry[@"command"],_entry[@"directory"])) return NO;
-    int ends[2];
+    int ends[2], errors[2];
     if (pipe(ends) != 0) return NO;
+    if (pipe(errors) != 0) { close(ends[0]); close(ends[1]); return NO; }
     // Do not pass through the input method's open files, keys or environment.
     // Pass one script argument. A leading option-like token must stay script text.
     NSString *script __attribute__((objc_precise_lifetime)) = _entry[@"command"];
@@ -149,13 +151,14 @@ NSString *EETerminalName(NSString *text) {
         error = posix_spawnattr_init(&attrs);
         if (!error) {
             error = fcntl(ends[0],F_SETFL,O_NONBLOCK) < 0 ||
+                fcntl(errors[0],F_SETFL,O_NONBLOCK) < 0 ||
                 posix_spawnattr_setflags(&attrs, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP |
                     POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF) ||
                 posix_spawnattr_setsigmask(&attrs,&mask) || posix_spawnattr_setsigdefault(&attrs,&defaults) ||
                 posix_spawnattr_setpgroup(&attrs,0) ||
                 posix_spawn_file_actions_addchdir_np(&files,[_entry[@"directory"] fileSystemRepresentation]) ||
                 posix_spawn_file_actions_adddup2(&files,ends[1],STDOUT_FILENO) ||
-                posix_spawn_file_actions_adddup2(&files,ends[1],STDERR_FILENO) ||
+                posix_spawn_file_actions_adddup2(&files,errors[1],STDERR_FILENO) ||
                 posix_spawn_file_actions_addopen(&files,STDIN_FILENO,"/dev/null",O_RDONLY,0) ||
                 posix_spawn(&pid,argv[0],&files,&attrs,(char *const *)argv,(char *const *)env);
             posix_spawnattr_destroy(&attrs);
@@ -163,9 +166,11 @@ NSString *EETerminalName(NSString *text) {
         posix_spawn_file_actions_destroy(&files);
     }
     close(ends[1]);
-    if (error || pid <= 1) { close(ends[0]); return NO; }
+    close(errors[1]);
+    if (error || pid <= 1) { close(ends[0]); close(errors[0]); return NO; }
     _pid = pid;
     _fd = ends[0];
+    _errorFD = errors[0];
     _status = @"运行中";
     return YES;
 }
@@ -186,11 +191,11 @@ NSString *EETerminalName(NSString *text) {
     changed();
     return YES;
 }
-- (NSString *)output {
-    if (!_bytes.length) return @"";
-    const uint8_t *bytes = (const uint8_t *)_bytes.bytes;
-    NSUInteger start = 0, end = _bytes.length;
-    if (_clipped) while (start < end && (bytes[start] & 0xc0) == 0x80) ++start;
+- (NSString *)text:(NSData *)data clipped:(BOOL)clipped {
+    if (!data.length) return @"";
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger start = 0, end = data.length;
+    if (clipped) while (start < end && (bytes[start] & 0xc0) == 0x80) ++start;
     // Ignore an incomplete trailing scalar until the next read.
     NSString *text = nil;
     for (NSUInteger n=0; n <= 3 && start+n <= end; ++n) {
@@ -198,29 +203,43 @@ NSString *EETerminalName(NSString *text) {
         if (text) break;
     }
     if (!text) text = @"输出包含二进制或非 UTF-8 数据。";
-    return _clipped ? [@"… 仅保留末尾 64 KiB …\n" stringByAppendingString:text] : text;
+    return clipped ? [@"… 仅保留末尾 64 KiB …\n" stringByAppendingString:text] : text;
 }
-- (BOOL)drain {
-    if (_fd < 0) return NO;
+- (NSString *)output { return [self text:_bytes clipped:_clipped]; }
+- (NSString *)errorOutput { return [self text:_errorBytes clipped:_errorClipped]; }
+- (BOOL)drain:(int)fd {
+    if (fd < 0) return NO;
     // Bound work per timer tick even if the process produces endless output.
     char chunk[16384];
     BOOL any = NO;
     for (int n=0; n<16; ++n) {
-        ssize_t count = read(_fd,chunk,sizeof(chunk));
+        ssize_t count = read(fd,chunk,sizeof(chunk));
         if (count <= 0) break;
         [_bytes appendBytes:chunk length:(NSUInteger)count];
+        // The task center keeps its combined log. Only stderr is eligible for
+        // the desktop repair form, so never infer errors from the combined log.
+        if (fd==_errorFD) [_errorBytes appendBytes:chunk length:(NSUInteger)count];
         any = YES;
     }
     if (_bytes.length > maxOutput) {
         [_bytes replaceBytesInRange:NSMakeRange(0,_bytes.length-maxOutput) withBytes:nullptr length:0];
         _clipped = YES;
     }
+    if (_errorBytes.length > maxOutput) {
+        [_errorBytes replaceBytesInRange:NSMakeRange(0,_errorBytes.length-maxOutput) withBytes:nullptr length:0];
+        _errorClipped = YES;
+    }
     return any;
+}
+- (BOOL)drain {
+    BOOL regular=[self drain:_fd];
+    return [self drain:_errorFD] || regular;
 }
 - (void)finish:(NSString *)state {
     [self drain];
     if (_fd >= 0) close(_fd);
-    _fd = -1;
+    if (_errorFD >= 0) close(_errorFD);
+    _fd = _errorFD = -1;
     _pid = 0;
     _paused = _stopping = NO;
     _status = state;
@@ -249,6 +268,7 @@ NSString *EETerminalName(NSString *text) {
     NSString *state = @"进程已结束";
     if (child==_pid && WIFEXITED(status)) {
         int code = WEXITSTATUS(status);
+        _succeeded = !_stopping && code==0;
         state = [NSString stringWithFormat:code ? @"退出码 %d" : @"已完成 · 退出码 %d",code];
     } else if (child==_pid && WIFSIGNALED(status)) {
         state = [NSString stringWithFormat:@"信号 %d 终止",WTERMSIG(status)];
@@ -445,6 +465,11 @@ NSString *EETerminalName(NSString *text) {
         object:previous == self.running ? self : nil];
 }
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run {
+    return [self record:command directory:directory name:name confirmedRun:run launched:nullptr];
+}
+- (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
+       launched:(EETerminalJob **)launched {
+    if (launched) *launched=nil;
     if (_unreadable) return NO;
     _problem = EETerminalProblem(command,directory) ?: @"";
     if (_problem.length) return NO;
@@ -469,6 +494,7 @@ NSString *EETerminalName(NSString *text) {
         NSUInteger finished = 0;
         for (EETerminalJob *old in _jobs) if (!old.active && ++finished > maxRecent) [jobs removeObject:old];
         _jobs = jobs;
+        if (launched) *launched=job;
         if (!_timer) {
             _timer = [NSTimer timerWithTimeInterval:0.10 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
             [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
@@ -550,13 +576,16 @@ BOOL EETestTerminal(void) {
         NSDictionary *favorite = loaded.favorites.firstObject;
         if (![favorite[@"name"] isEqual:@"重命名"] || ![favorite[@"command"] isEqual:hello] ||
             ![desk favorite:favorite name:@""] || desk.favorites.count || loaded.running) return failed(__LINE__);
-        if (![desk record:hello directory:@"/" name:@"测试" confirmedRun:YES]) return failed(__LINE__);
-        EETerminalJob *job = desk.jobs.firstObject;
-        if (!waitForExit(job) || ![job.output isEqual:@"离线\nstderr"] ||
+        EETerminalJob *job=nil;
+        if (![desk record:hello directory:@"/" name:@"测试" confirmedRun:YES launched:&job] ||
+            !job || job!=desk.jobs.firstObject) return failed(__LINE__);
+        if (!waitForExit(job) || ![job.output containsString:@"离线"] || ![job.output containsString:@"stderr"] ||
+            ![job.errorOutput isEqual:@"stderr"] || job.succeeded ||
             ![job.status containsString:@"退出码 7"] || [job togglePause] || [job stop]) return failed(__LINE__);
         if (![desk record:@"printf '完成'" directory:@"/" name:@"短命令" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
-        if (!waitForExit(job) || ![job.output isEqual:@"完成"] || ![job.status containsString:@"已完成"]) return failed(__LINE__);
+        if (!waitForExit(job) || !job.succeeded || job.errorOutput.length || ![job.output isEqual:@"完成"] ||
+            ![job.status containsString:@"已完成"]) return failed(__LINE__);
         if (![desk record:@"for i in {1..1025}; do printf '%064d' 0; done; printf tail" directory:@"/"
                     name:@"输出上限" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;

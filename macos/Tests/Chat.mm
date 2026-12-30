@@ -29,6 +29,7 @@
 - (void)pin:(id)sender;
 - (void)adoptQuestion:(NSString *)question answer:(NSString *)answer recipient:(NSString *)recipient;
 - (void)chooseEffort:(NSPopUpButton *)sender;
+- (void)toggleSummary:(id)sender;
 - (void)useOption:(NSInteger)number;
 - (void)continuePartial:(id)sender;
 - (BOOL)importPasteboard:(NSPasteboard *)board;
@@ -55,6 +56,7 @@ void EEOpenCodexTask(NSString *prompt,NSString *source) {
 @property NSUInteger calls, stopped;
 @property(copy) NSString *prompt, *rules;
 @property(copy) NSString *purpose, *question;
+@property(copy) void (^progress)(NSString *,NSString *);
 @property(copy) NSData *image;
 @property(copy) NSArray<NSData *> *images;
 @property(copy) BOOL (^valid)(void);
@@ -66,6 +68,8 @@ void EEOpenCodexTask(NSString *prompt,NSString *source) {
 @implementation EEChatModelFixture
 - (void)plainChat:(NSString *)prompt instructions:(NSString *)instructions valid:(BOOL (^)(void))valid
        completion:(void (^)(NSString *, NSString *))completion {
+    self.progress=self.chatProgress;
+    self.chatProgress=nil;
     [self chat:prompt instructions:instructions jpeg:nil valid:valid completion:completion];
 }
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions jpeg:(NSData *)jpeg
@@ -604,11 +608,48 @@ static void checkCollaborators(NSUserDefaults *defaults) {
     draft.string=@"整理产品材料";
     [room send:nil];
     CHECK([model.purpose isEqual:@"business"] && !model.question && [model.prompt isEqual:@"整理产品材料"]);
+    NSTextView *log=[room valueForKey:@"logView"], *summary=[room valueForKey:@"summaryView"];
+    NSButton *show=[room valueForKey:@"summaryButton"];
+    auto progress=model.progress;
+    CHECK(progress && !model.chatProgress);
+    progress(@"未完成草稿",@"服务端摘要");
+    CHECK([log.string containsString:@"未完成草稿"] && !show.hidden && summary.enclosingScrollView.hidden);
+    [room toggleSummary:nil];
+    CHECK([summary.string isEqual:@"服务端摘要"] && ![log.string containsString:@"服务端摘要"]);
     [model reply:@"仅当前窗口"];
+    progress(@"过期草稿",@"过期摘要");
+    CHECK(![log.string containsString:@"草稿"] && !show.hidden && [log.string containsString:@"仅当前窗口"]);
+    [room toggleSummary:nil];
+    CHECK([summary.string isEqual:@"服务端摘要"]);
     draft.string=@"再短一点";
     [room send:nil];
-    CHECK(!model.purpose && !model.question && [model.prompt containsString:@"仅当前窗口"]);
+    CHECK([model.purpose isEqual:@"business"] && !model.question && [model.prompt containsString:@"仅当前窗口"]);
+    CHECK(![model.prompt containsString:@"摘要"] && ![model.prompt containsString:@"草稿"] && show.hidden);
     [model reply:@"好的"];
+    draft.string=@"继续整理";
+    [room send:nil];
+    auto late=model.progress;
+    CHECK(late);
+    late(@"待撤销",@"摘要");
+    [room stop:show];
+    late(@"过期草稿",@"过期摘要");
+    CHECK(show.hidden && ![log.string containsString:@"待撤销"] && ![log.string containsString:@"草稿"]);
+    draft.string=@"请重新回答";
+    [room send:nil];
+    CHECK(model.progress && model.pending);
+    model.progress(@"临时内容",@"摘要");
+    [model fail:@"服务不可用"];
+    CHECK(show.hidden && ![log.string containsString:@"临时内容"] && [log.string containsString:@"服务不可用"]);
+    profile[@"expert"]=@"different-expert";
+    refresh();
+    draft.string=@"再查一次材料";
+    [room send:nil];
+    CHECK(!model.pending && [log.string containsString:@"授权已更改"]);
+    [room clear:nil];
+    draft.string=@"新问题";
+    [room send:nil];
+    CHECK(model.pending && [model.purpose isEqual:@"business"] && [model.prompt isEqual:@"新问题"]);
+    [model reply:@"已整理"];
     [room clear:nil];
     apply(original);
 }

@@ -296,13 +296,17 @@ NSStatusItem *status;
         [self popup:24 items:@[@"⌃G 关闭思考",@"⌃G 轻量思考",@"⌃G 深度思考",@"⌃G 最高思考"]
             selected:[EEModel manualThinking] tag:-1];
     }
-    [self setting:93 title:@"系统拼音自动补全" detail:@"停顿后发送拼音、标准候选和本次锁定字" key:@"system" on:EEAutoEnabled(NO)];
+    [self setting:93 title:@"系统拼音自动补全" detail:@"停顿后发送拼音、标准候选和锁定字，时长与面板共用" key:@"system" on:EEAutoEnabled(NO)];
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
     [self setting:231 title:@"允许补全参考前文" detail:@"默认最多 512 字，手动长前文在输入法菜单另行开启" key:@"context" on:EEContextEnabled()];
     [self setting:300 title:@"指令附当前窗口" detail:@"仅主动提交指令时截图，查单按需识别单聊标题" key:@"shot" on:EEAttachWindow()];
-    [self row:369 title:@"停顿时长" detail:@"继续打字、翻页或选词时，取消正在等待的补全"];
+    [self setting:369 title:@"复杂终端任务自动分工" detail:@"确认后由主模型判断，复杂任务分为 2–3 个模块协作"
+        key:@"EEAutoTerminalTeam" on:[prefs() boolForKey:@"EEAutoTerminalTeam"]];
     NSInteger delay = [@[@300,@600,@900,@1200,@1500,@2000] indexOfObject:@((NSInteger)(EEPauseSeconds()*1000+0.5))];
-    [self popup:369 items:@[@"0.3 秒",@"0.6 秒",@"0.9 秒",@"1.2 秒",@"1.5 秒",@"2 秒"] selected:delay tag:AI];
+    NSPopUpButton *pause=[self popup:93 items:@[@"停顿 0.3 秒",@"停顿 0.6 秒",@"停顿 0.9 秒",@"停顿 1.2 秒",@"停顿 1.5 秒",@"停顿 2 秒"] selected:delay tag:AI];
+    pause.frame=rect(_page,w-214,109,136,32);
+    pause.accessibilityLabel=@"系统拼音和输入面板自动补全停顿时长";
+    pause.toolTip=@"继续打字、翻页或选词时，取消正在等待的补全";
 }
 - (void)api:(id)sender { EEConfigureAPI(); [self show:AI]; }
 - (void)profiles:(id)sender { EEOpenProfiles(); [self show:AI]; }
@@ -419,7 +423,7 @@ NSStatusItem *status;
     [self popup:0 items:titles() selected:[prefs() integerForKey:@"EEStartPage"] tag:GeneralPage];
     [self setting:76 title:@"显示菜单栏图标" detail:@"点按伊布打开控制中心，也可使用系统输入法菜单"
         key:@"EEHideMenuIcon" on:![prefs() boolForKey:@"EEHideMenuIcon"]];
-    [self setting:152 title:@"控制中心快捷键" detail:@"开关六个页面的快捷入口，可在「输入设置」调整按键"
+    [self setting:152 title:@"控制中心快捷键" detail:@"包含桌面 AI 指令全局快捷键，可在「输入设置」调整按键"
         key:@"EEDisableCenterKeys" on:![prefs() boolForKey:@"EEDisableCenterKeys"]];
     [self row:228 title:@"输入与选词帮助" detail:@"查看拼音、AI 指令、补全和只读查询的使用方法"];
     button(_page,self,@selector(help:),@"使用帮助",NSWidth(_page.bounds)-144,244,130)

@@ -25,6 +25,89 @@ static NSString *ask(EEModel *model,NSString *purpose,BOOL picture) {
     CHECK(!model.requestPurpose && !model.reviewQuestion);
     return value;
 }
+static void checkAioaChat(EEModel *model, NSMutableDictionary *service) {
+    NSDictionary *saved=EEModel.connections.lastObject;
+    CHECK([saved[@"aioaStreaming"] isEqual:@YES] && [saved[@"aioaShowSummary"] isEqual:@NO]);
+    service[@"aioaStreaming"]=@"true";
+    CHECK(![EEModel saveConnection:service key:@"" error:nil]);
+    service[@"aioaStreaming"]=@YES;
+    service[@"aioaShowSummary"]=@YES;
+    service[@"businessConsent"]=@YES;
+    service[@"connectors"]=@[@"demo"];
+    service[@"expert"]=@"expert_0123456789abcdef0123456789abcdef";
+    CHECK([EEModel saveConnection:service key:@"" error:nil] && EEModel.businessEnabled);
+    __block NSUInteger calls=0, previews=0;
+    __block NSString *latest=nil, *summary=nil;
+    NSString *delta=@"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"公开摘要\"}\n\n"
+        @"data: {\"type\":\"response.output_text.delta\",\"delta\":\"正文\"}\n\n";
+    [EEModel testAPI:^NSData *(NSURLRequest *r) {
+        NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+        CHECK([body[@"stream"] isEqual:@YES] && [[r valueForHTTPHeaderField:@"Accept"] isEqual:@"text/event-stream"]);
+        calls++;
+        if (calls<=2) {
+            CHECK([body[@"connectors"] isEqual:service[@"connectors"]] && [body[@"expert"] isEqual:service[@"expert"]]);
+            CHECK([body[@"include_events"] isEqual:@YES]);
+        } else CHECK([body[@"connectors"] isEqual:@[]] && !body[@"expert"]);
+        if (calls==3) CHECK(!body[@"include_events"]);
+        return [(calls==4 ? delta : [delta stringByAppendingString:@"data: [DONE]\n\n"]) dataUsingEncoding:NSUTF8StringEncoding];
+    }];
+    void (^progress)(NSString *,NSString *)=^(NSString *text,NSString *note){
+        CHECK(NSThread.isMainThread);
+        previews++;
+        latest=text;
+        summary=note;
+    };
+    // Only a separate explicit grant can run tools on the next user turn.
+    for (NSUInteger i=0;i<4;i++) {
+        if (i<2) model.requestPurpose=@"business";
+        if (i!=2) model.chatProgress=progress;
+        NSUInteger before=previews;
+        __block BOOL done=NO;
+        [model plainChat:i ? @"追问" : @"查询" instructions:@"回答" valid:^BOOL{ return YES; }
+            completion:^(NSString *text,NSString *error){
+                CHECK(!done);
+                if (i==3) CHECK(!text.length && error.length);
+                else CHECK([text isEqual:@"正文"] && !error.length);
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+        CHECK(!model.chatProgress && !model.requestPurpose && calls==i+1);
+        if (i<2) CHECK(previews>before && [latest isEqual:@"正文"] && [summary isEqual:@"公开摘要"]);
+        if (i==2) CHECK(before==previews);
+    }
+    CHECK(!ask(model,@"business",NO) && calls==4); // Never enable tools for an instruction.
+    __weak EEModel *weak=model;
+    __block NSUInteger cancelled=0;
+    model.chatProgress=^(NSString *text,NSString *note){
+        cancelled++;
+        [weak cancel];
+    };
+    [model plainChat:@"取消" instructions:@"回答" valid:^BOOL{ return YES; }
+        completion:^(NSString *text,NSString *error){ CHECK(NO); }];
+    waitFor(^BOOL{ return cancelled>0; });
+    CHECK(cancelled==1 && calls==5);
+
+    service[@"aioaStreaming"]=@NO;
+    CHECK([EEModel saveConnection:service key:@"" error:nil]);
+    [EEModel testAPI:^NSData *(NSURLRequest *r) {
+        NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+        CHECK([body[@"stream"] isEqual:@NO] && [body[@"include_events"] isEqual:@YES]);
+        CHECK([body[@"connectors"] isEqual:@[]] && !body[@"expert"]);
+        return packet(@{@"status":@"completed",@"output_text":@"完整正文",
+            @"output":@[@{@"type":@"reasoning",@"text":@"private",
+                          @"summary":@[@{@"type":@"summary_text",@"text":@"完整摘要"}]}]});
+    }];
+    __block BOOL done=NO;
+    model.chatProgress=progress;
+    model.requestPurpose=@"ordinary";
+    [model plainChat:@"非流式" instructions:@"回答" valid:^BOOL{ return YES; }
+        completion:^(NSString *text,NSString *error){
+            CHECK([text isEqual:@"完整正文"] && !error.length && [latest isEqual:text] && [summary isEqual:@"完整摘要"]);
+            done=YES;
+        }];
+    waitFor(^BOOL{ return done; });
+}
+
 static void checkCollaboration(EEModel *model) {
     CHECK([EEModel saveConnection:fixtureConnection(@"helper") key:@"helper-fixture" error:nil]);
     NSString *aux=EEModel.selectedProfile;
@@ -217,6 +300,7 @@ static void checkCollaboration(EEModel *model) {
     CHECK([EEModel saveConnection:service key:@"" error:nil] && !EEModel.canAcceptPictures);
     NSDictionary *other=[EEModel optionsForConnection:EEModel.connections.lastObject model:@"another"];
     CHECK([other[@"images"] isEqual:@"yes"] && [other[@"instructionEffort"] isEqual:@"large"]);
+    checkAioaChat(model,service);
     CHECK([EEModel removeProfile:serviceID]);
     [EEModel testAPI:nil];
     puts("Model manager, per-turn permissions, role revocation, directory and image fallback passed.");

@@ -13,6 +13,9 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// tools, private material and model-to-model calls on the original connection.
 @property(nullable,copy) NSString *requestPurpose;
 @property(nullable,copy) NSString *reviewQuestion;
+/// One plainChat turn only. Cumulative, display-only snapshots on the main
+/// thread. Only the final completion may become a message or follow-up.
+@property(nullable,copy) void (^chatProgress)(NSString *text, NSString *summary);
 + (NSArray<NSDictionary *> *)connections;
 + (NSDictionary *)optionsForConnection:(NSDictionary *)row model:(NSString *)uid;
 + (BOOL)canAcceptPictures;

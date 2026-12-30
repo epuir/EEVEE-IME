@@ -1,6 +1,7 @@
 #import "EEModelManager.h"
 #import "EEModel.h"
 #import "EEProvider.h"
+#import "EEVault.h"
 #import <AppKit/AppKit.h>
 
 @interface EEManagerPage : NSView
@@ -325,6 +326,23 @@ NSString *preset(NSString *provider) {
     if ([provider isEqual:@"deepseek"]) return @"https://api.deepseek.com/chat/completions";
     return @"";
 }
+NSArray<NSString *> *directoryKinds(NSString *kind) {
+    return [kind isEqual:@"aioa"] ? @[@"models",@"connectors",@"experts"] : @[@"models"];
+}
+BOOL canReadDirectory(NSDictionary *source,NSString *secret,BOOL saved) {
+    NSString *provider=source[@"provider"];
+    if ([provider isEqual:@"codex"]) return saved && !secret.length;
+    NSString *key=clean(secret);
+    if (!key.length && !saved) return NO;
+    if (key.length>4096 || [key rangeOfString:@"[^!-~]" options:NSRegularExpressionSearch].location!=NSNotFound) return NO;
+    if ([provider isEqual:@"aioa"] && ![source[@"endpoint"] hasSuffix:@"/v1/responses"]) return NO;
+    return [EEProvider catalogURL:source]!=nil;
+}
+BOOL toolUnavailable(NSArray *directory,NSString *uid) {
+    if (!directory || !uid.length) return NO;
+    NSDictionary *entry=lookup(directory,uid);
+    return !entry || [entry[@"enabled"] isEqual:@NO];
+}
 }
 
 @implementation EEManagerWindow {
@@ -334,15 +352,20 @@ NSString *preset(NSString *provider) {
     NSTextField *_active, *_status, *_name, *_endpoint, *_key, *_model, *_levels, *_features, *_hint;
     NSPopUpButton *_connections, *_provider, *_catalog, *_images, *_instruction, *_chat, *_manual;
     NSButton *_save, *_test, *_cancel, *_revoke, *_enable, *_remove, *_refresh, *_manualModel, *_manualLevels;
-    NSButton *_business;
+    NSButton *_business, *_stream, *_summary;
     NSPopUpButton *_experts, *_connectors;
     NSArray<EEManagerRole *> *_editors;
     NSArray<NSView *> *_businessControls;
     NSArray<NSDictionary *> *_rows, *_entries;
+    NSArray<NSDictionary *> *_connectorRows, *_expertRows;
     NSMutableSet *_connected;
     NSDictionary *_editing;
     NSString *_activeID;
     id _operation;
+    NSMutableArray *_catalogOperations;
+    NSMutableSet<NSString *> *_pendingKinds;
+    NSMutableArray<NSString *> *_reports;
+    BOOL _catalogIssue;
     NSUInteger _generation;
     BOOL _updating;
 }
@@ -373,7 +396,7 @@ NSString *preset(NSString *provider) {
     _scroll.drawsBackground=NO;
     _scroll.borderType=NSNoBorder;
     [base addSubview:_scroll];
-    _main=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,812)];
+    _main=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,890)];
     _roles=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,596)];
     [self buildConnections];
     [self buildRoles];
@@ -420,7 +443,7 @@ NSString *preset(NSString *provider) {
     _endpoint=edit(_main,@"完整 HTTPS 接口地址",self,102,128,540);
     label(_main,@"API 密钥",28,168,72);
     _key=edit(_main,@"API 密钥",self,102,164,540,YES);
-    label(_main,@"密钥存入本机钥匙串。读取目录仅查询列表，测试连接会发送短句，可能产生费用。",28,198,614,YES);
+    label(_main,@"密钥保存在本机钥匙串，填好后自动读取目录。测试连接会发送短句，可能产生费用。",28,198,614,YES);
 
     group(_main,@"模型与能力",241,173);
     label(_main,@"刷新后按 ID 保留所选项。没有目录时可手动填写。",167,255,470,YES);
@@ -461,6 +484,12 @@ NSString *preset(NSString *provider) {
     button(_main,@"读取专家",self,@selector(refresh:),513,677,132).tag=2;
     _business=button(_main,@"我允许本连接在主动提问时调用所选连接器和专家。",self,nullptr,28,721,608,YES);
     label(_main,@"更改选择后请重新确认。取消勾选并保存即可停用这些工具。",28,760,614,YES);
+    group(_main,@"独立聊天",810,66);
+    _stream=button(_main,@"流式输出",self,nullptr,167,822,126,YES);
+    _summary=button(_main,@"显示思考摘要",self,nullptr,312,822,172,YES);
+    _stream.toolTip=@"逐步显示回复。关闭后等待完整正文。";
+    _summary.toolTip=@"仅展示服务端提供的摘要，不会随正文复制或发送给后续提问。";
+    label(_main,@"部分模型不提供思考摘要。",167,849,470,YES);
     _businessControls=[_main.subviews subarrayWithRange:NSMakeRange(first,_main.subviews.count-first)];
 }
 - (void)buildRoles {
@@ -493,6 +522,10 @@ NSString *preset(NSString *provider) {
 }
 - (void)stop {
     ++_generation;
+    for (id operation in _catalogOperations) [operation cancel];
+    _catalogOperations=nil;
+    _pendingKinds=nil;
+    _reports=nil;
     [_operation cancel];
     _operation=nil;
     _cancel.hidden=YES;
@@ -519,6 +552,7 @@ NSString *preset(NSString *provider) {
     }
     [self report:roles ? @"当前页的更改需单独保存。共享前请核对接收方及费用。" :
         @"保存并启用会切换当前连接。更换模型或密钥后需要重新授权。" error:NO];
+    if (!roles && sender) [self scheduleDirectory];
 }
 
 - (NSDictionary *)matchingConnection {
@@ -603,7 +637,7 @@ NSString *preset(NSString *provider) {
     [self showLevels:saved];
 }
 - (void)pickModel:(id)sender {
-    [self stop];
+    if (_operation) [self stop];
     _manualModel.state=NSControlStateValueOff;
     _model.enabled=NO;
     _model.stringValue=selected(_catalog);
@@ -611,13 +645,13 @@ NSString *preset(NSString *provider) {
     _business.state=NSControlStateValueOff;
 }
 - (void)toggleManual:(id)sender {
-    [self stop];
+    if (_operation) [self stop];
     _model.enabled=checked(_manualModel);
     if (_model.enabled) [self.window makeFirstResponder:_model];
     else [self pickModel:nil];
 }
 - (void)toggleLevels:(id)sender {
-    [self stop];
+    if (_operation) [self stop];
     [self showLevels:nil];
     if (_levels.enabled) [self.window makeFirstResponder:_levels];
 }
@@ -626,11 +660,13 @@ NSString *preset(NSString *provider) {
     option(_connectors,@"",@"");
     NSMutableSet *missing=_connected.mutableCopy;
     for (NSDictionary *r in list) {
-        option(_connectors,entryTitle(r),r[@"id"]);
+        NSString *title=entryTitle(r);
+        if ([r[@"enabled"] isEqual:@NO]) title=[@"不可用 · " stringByAppendingString:title];
+        option(_connectors,title,r[@"id"]);
         [_connectors.lastItem setEnabled:![r[@"enabled"] isEqual:@NO] || [_connected containsObject:r[@"id"]]];
         [missing removeObject:r[@"id"]];
     }
-    for (NSString *uid in missing) option(_connectors,uid,uid);
+    for (NSString *uid in missing) option(_connectors,_connectorRows ? [@"不可用 · " stringByAppendingString:uid] : uid,uid);
     [self markConnectors];
 }
 - (void)markConnectors {
@@ -644,8 +680,10 @@ NSString *preset(NSString *provider) {
 - (void)toggleConnector:(id)sender {
     NSString *uid=selected(_connectors);
     if (!uid.length) return;
-    if ([_connected containsObject:uid]) [_connected removeObject:uid];
-    else [_connected addObject:uid];
+    if ([_connected containsObject:uid]) {
+        [_connected removeObject:uid];
+        if (toolUnavailable(_connectorRows,uid)) _connectors.selectedItem.enabled=NO;
+    } else if (!toolUnavailable(_connectorRows,uid)) [_connected addObject:uid];
     [self markConnectors];
     [self changeBusiness:nil];
 }
@@ -653,13 +691,20 @@ NSString *preset(NSString *provider) {
     [_experts removeAllItems];
     option(_experts,@"不指定专家",@"");
     for (NSDictionary *r in list) {
-        option(_experts,entryTitle(r),r[@"id"]);
+        NSString *title=entryTitle(r);
+        if ([r[@"enabled"] isEqual:@NO]) title=[@"不可用 · " stringByAppendingString:title];
+        option(_experts,title,r[@"id"]);
         _experts.lastItem.enabled=![r[@"enabled"] isEqual:@NO];
     }
     if (uid.length && !selectValue(_experts,uid)) {
-        option(_experts,[@"已保存 · " stringByAppendingString:uid],uid);
+        option(_experts,[(_expertRows ? @"不可用 · " : @"已保存 · ") stringByAppendingString:uid],uid);
         selectValue(_experts,uid);
+        if (_expertRows) _experts.lastItem.enabled=NO;
     }
+}
+- (BOOL)missingTools {
+    for (NSString *uid in _connected) if (toolUnavailable(_connectorRows,uid)) return YES;
+    return toolUnavailable(_expertRows,selected(_experts));
 }
 - (void)changeBusiness:(id)sender {
     _business.state=NSControlStateValueOff;
@@ -667,6 +712,7 @@ NSString *preset(NSString *provider) {
 }
 - (void)clearDirectories {
     _entries=@[];
+    _connectorRows=_expertRows=nil;
     _connected=[NSMutableSet set];
     [self showConnectors:@[]];
     [self showExperts:@[] selected:@""];
@@ -676,12 +722,15 @@ NSString *preset(NSString *provider) {
     if (_operation) [self cancel:nil];
     id field=notification.object;
     if (field==_endpoint || field==_key) {
+        [self stop];
         if (field==_endpoint) _key.stringValue=@"";
         [self clearDirectories];
         [self showChoices];
         [self showCapabilities:YES];
-        _key.placeholderString=[clean(_endpoint.stringValue) isEqual:_editing[@"endpoint"]] ?
-            @"留空沿用本连接原密钥" : @"地址已更改，请填写新密钥";
+        _key.placeholderString=[selected(_provider) isEqual:_editing[@"provider"]] &&
+            [clean(_endpoint.stringValue) isEqual:_editing[@"endpoint"]] ?
+            @"留空沿用本连接原密钥" : @"请核对地址并填写密钥";
+        [self scheduleDirectory];
     }
     if (field==_model) {
         _business.state=NSControlStateValueOff;
@@ -697,7 +746,7 @@ NSString *preset(NSString *provider) {
     _endpoint.placeholderString=codex ? @"本机 Codex" : business ? @"https://…/v1/responses" : @"https://…/v1/chat/completions";
     _model.placeholderString=codex || business ? @"留空使用服务默认模型" : @"服务商提供的模型 ID";
     for (NSView *view in _businessControls) view.hidden=!business;
-    [_main setFrameSize:NSMakeSize(pageWidth,business ? 812 : 596)];
+    [_main setFrameSize:NSMakeSize(pageWidth,business ? 890 : 596)];
 }
 - (void)changeProvider:(id)sender {
     [self stop];
@@ -705,6 +754,8 @@ NSString *preset(NSString *provider) {
     _key.placeholderString=@"请填写新密钥";
     NSString *kind=selected(_provider);
     [self setService:kind];
+    _stream.state=NSControlStateValueOn;
+    _summary.state=NSControlStateValueOff;
     _endpoint.stringValue=preset(kind);
     if (!_editing || [services() containsObject:_name.stringValue]) _name.stringValue=service(kind);
     _model.stringValue=[kind isEqual:@"deepseek"] ? @"deepseek-flash" : [kind isEqual:@"openai"] ? @"gpt-4.1-mini" : @"";
@@ -729,6 +780,9 @@ NSString *preset(NSString *provider) {
     _key.placeholderString=codex ? @"使用当前登录" : row ? @"留空沿用本连接原密钥" : @"仅保存到本机钥匙串";
     _model.stringValue=modelID(row);
     _entries=row[@"catalog"] ?: @[];
+    _stream.state=[row[@"aioaStreaming"] isEqual:@NO] ? NSControlStateValueOff : NSControlStateValueOn;
+    _summary.state=[row[@"aioaShowSummary"] isEqual:@YES] ? NSControlStateValueOn : NSControlStateValueOff;
+    _connectorRows=_expertRows=nil;
     _manualModel.state=_model.stringValue.length && !lookup(_entries,_model.stringValue) ? NSControlStateValueOn : NSControlStateValueOff;
     _connected=[NSMutableSet setWithArray:row[@"connectors"] ?: @[]];
     [self showConnectors:@[]];
@@ -754,6 +808,7 @@ NSString *preset(NSString *provider) {
         return;
     }
     [self report:@"「启用所选」直接使用已保存的信息。如有修改，请点「保存并启用」。" error:NO];
+    [self scheduleDirectory];
 }
 - (void)add:(id)sender {
     if (![_connections itemWithTitle:@"＋ 新连接"]) option(_connections,@"＋ 新连接",@"");
@@ -804,7 +859,15 @@ NSString *preset(NSString *provider) {
         values[key]=i==NSNotFound ? @0 : @(i+1);
     }
     if (checked(_manualLevels)) values[@"efforts"]=self.dynamicLevels;
+    if ([kind isEqual:@"aioa"]) {
+        values[@"aioaStreaming"]=@(checked(_stream));
+        values[@"aioaShowSummary"]=@(checked(_summary));
+    }
     if ([kind isEqual:@"aioa"] && _business.enabled && checked(_business)) {
+        if (self.missingTools) {
+            [self report:@"所选连接器或专家已不可用，请重新选择或取消授权。" error:YES];
+            return nil;
+        }
         values[@"businessConsent"]=@YES;
         values[@"connectors"]=[_connected.allObjects sortedArrayUsingSelector:@selector(compare:)];
         values[@"expert"]=selected(_experts);
@@ -855,13 +918,17 @@ NSString *preset(NSString *provider) {
     }
     NSDictionary *fields=self.fields;
     if (!fields) return;
+    NSArray *connectors=_connectorRows,*experts=_expertRows;
     NSError *error=nil;
     _updating=YES;
     BOOL ok=[EEModel saveConnection:fields key:_key.stringValue error:&error];
     _updating=NO;
     if (!ok) { [self report:error.localizedDescription ?: @"未能保存连接。" error:YES]; return; }
     [self reload];
+    if (connectors) [self apply:connectors directory:@"connectors"];
+    if (experts) [self apply:experts directory:@"experts"];
     [self report:@"已保存并启用。需要其他模型参与时，请在「多模型协作」核对授权。" error:NO];
+    if (!_entries.count || ([fields[@"provider"] isEqual:@"aioa"] && (!connectors || !experts))) [self scheduleDirectory];
 }
 - (void)enable:(id)sender {
     [self stop];
@@ -870,6 +937,7 @@ NSString *preset(NSString *provider) {
         return;
     }
     [self report:@"已启用所选连接。" error:NO];
+    [self scheduleDirectory];
 }
 - (void)remove:(id)sender {
     NSDictionary *row=_editing;
@@ -913,9 +981,13 @@ NSString *preset(NSString *provider) {
     if (token==_generation) _operation=operation;
 }
 - (void)apply:(NSArray *)rows directory:(NSString *)kind {
-    if ([kind isEqual:@"connectors"]) [self showConnectors:rows];
-    else if ([kind isEqual:@"experts"]) [self showExperts:rows selected:selected(_experts)];
-    else {
+    if ([kind isEqual:@"connectors"]) {
+        _connectorRows=rows.copy;
+        [self showConnectors:rows];
+    } else if ([kind isEqual:@"experts"]) {
+        _expertRows=rows.copy;
+        [self showExperts:rows selected:selected(_experts)];
+    } else {
         // A directory may return IDs only on a subsequent refresh. Carry
         // capabilities forward by exact ID, never by position or display name.
         // Endpoint, service and credential changes empty _entries first.
@@ -936,26 +1008,99 @@ NSString *preset(NSString *provider) {
         [self showCapabilities:NO];
     }
 }
-- (void)refresh:(NSButton *)sender {
-    NSString *kind=@[@"models",@"connectors",@"experts"][sender.tag];
-    NSMutableDictionary *fields=self.fields;
-    if (!fields) return;
-    [fields removeObjectsForKeys:@[@"connectors",@"expert",@"businessConsent"]];
-    fields[@"directory"]=kind;
-    NSUInteger token=[self begin:@"正在读取目录…"];
-    __weak EEManagerWindow *weak=self;
-    id operation=[EEModel fetchCatalog:fields.copy key:_key.stringValue completion:^(NSArray *rows,NSString *message){
-        EEManagerWindow *owner=weak;
-        if (!owner || owner->_generation!=token) return;
-        [owner stop];
-        if (message.length || !rows.count) {
-            [owner report:message.length ? message : @"没有可用选项，保留原有目录。" error:YES];
-            return;
+// Only the service and its saved credential reference belong in a directory
+// request. Never include model options, approved tools or conversation input.
+- (NSDictionary *)directorySource {
+    if ([_editing[@"invalid"] boolValue]) return nil;
+    NSMutableDictionary *source=[@{@"provider":selected(_provider),@"endpoint":clean(_endpoint.stringValue)} mutableCopy];
+    NSDictionary *saved=self.matchingConnection;
+    if (saved) {
+        source[@"id"]=saved[@"id"];
+        source[@"identity"]=saved[@"identity"];
+    }
+    return canReadDirectory(source,_key.stringValue,saved!=nil) ? source.copy : nil;
+}
+- (NSUInteger)beginDirectories:(NSArray<NSString *> *)kinds {
+    NSUInteger token=[self begin:kinds.count==1 ? @"正在读取目录…" : @"正在读取模型、连接器和专家…"];
+    _catalogOperations=[NSMutableArray array];
+    _pendingKinds=[NSMutableSet setWithArray:kinds];
+    _reports=[NSMutableArray array];
+    _catalogIssue=NO;
+    return token;
+}
+- (void)received:(NSArray *)rows message:(NSString *)message directory:(NSString *)kind token:(NSUInteger)token {
+    if (token!=_generation || ![_pendingKinds containsObject:kind]) return;
+    [_pendingKinds removeObject:kind];
+    BOOL models=[kind isEqual:@"models"];
+    NSString *label=models ? @"模型" : [kind isEqual:@"connectors"] ? @"连接器" : @"专家";
+    if (message.length || (models && !rows.count)) {
+        _catalogIssue=YES;
+        if (message.length && !_pendingKinds.count && !_reports.count) [_reports addObject:message];
+        else [_reports addObject:[label stringByAppendingString:@"未读取，保留原选择"]];
+    } else {
+        [self apply:rows directory:kind];
+        [_reports addObject:[NSString stringWithFormat:@"%@ %lu",label,(unsigned long)rows.count]];
+        if (models && self.modelSelection.length && !lookup(rows,self.modelSelection)) {
+            [_reports addObject:@"当前 ID 未列出，已保留"];
+            _catalogIssue=YES;
         }
-        [owner apply:rows directory:kind];
-        [owner report:[NSString stringWithFormat:@"已读取 %lu 项。请核对选择后保存。",(unsigned long)rows.count] error:NO];
-    }];
-    if (token==_generation) _operation=operation;
+    }
+    if (_pendingKinds.count) return;
+    if (self.missingTools) {
+        _catalogIssue=YES;
+        [_reports addObject:@"请重新核对不可用的工具"];
+    }
+    NSString *result=[_reports componentsJoinedByString:@" · "];
+    [self stop];
+    [self report:result error:_catalogIssue];
+}
+- (void)loadDirectories:(NSArray<NSString *> *)kinds {
+    if (EEVaultOffline() || _tabs.selectedSegment!=0 || !self.window.isVisible) return;
+    NSDictionary *source=self.directorySource;
+    if (!source) {
+        [self stop];
+        [self report:@"请核对完整 HTTPS 地址和密钥。服务不提供目录时可手动填写模型 ID。" error:YES];
+        return;
+    }
+    NSUInteger token=[self beginDirectories:kinds];
+    __weak EEManagerWindow *weak=self;
+    for (NSString *kind in kinds) {
+        if (token!=_generation) break;
+        NSMutableDictionary *fields=source.mutableCopy;
+        fields[@"directory"]=kind;
+        id operation=[EEModel fetchCatalog:fields.copy key:_key.stringValue completion:^(NSArray *rows,NSString *message){
+            EEManagerWindow *owner=weak;
+            if (!owner || owner->_generation!=token) return;
+            if (![source isEqual:owner.directorySource] || !owner.window.isVisible) { [owner stop]; return; }
+            [owner received:rows message:message directory:kind token:token];
+        }];
+        if (operation && token==_generation) [_catalogOperations addObject:operation];
+    }
+}
+- (void)scheduleDirectory {
+    if (EEVaultOffline() || !self.window.isVisible || _tabs.selectedSegment!=0) return;
+    NSDictionary *source=self.directorySource;
+    if (!source) {
+        if (_key.stringValue.length)
+            [self report:@"请核对完整 HTTPS 接口地址和密钥。也可手动填写模型 ID。" error:YES];
+        else if (![_editing[@"invalid"] boolValue])
+            [self report:@"填写完整地址和密钥后将自动读取目录。也可手动填写模型 ID。" error:NO];
+        return;
+    }
+    // Editing credentials, switching tabs or closing the panel advances this
+    // generation. No queued work retains a password or the window controller.
+    NSUInteger token=_generation;
+    __weak EEManagerWindow *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        EEManagerWindow *owner=weak;
+        if (!owner || owner->_generation!=token || ![source isEqual:owner.directorySource]) return;
+        [owner loadDirectories:directoryKinds(source[@"provider"])];
+    });
+}
+- (void)refresh:(NSButton *)sender {
+    NSArray *kinds=directoryKinds(selected(_provider));
+    if (sender.tag>0 && sender.tag<(NSInteger)kinds.count) kinds=@[kinds[sender.tag]];
+    [self loadDirectories:kinds];
 }
 - (void)profileChanged:(NSNotification *)note {
     if (_updating) return;
@@ -963,7 +1108,8 @@ NSString *preset(NSString *provider) {
     [self report:@"模型或授权已变更，已重新载入当前设置。" error:NO];
 }
 - (void)open:(BOOL)newConnection {
-    if (!self.window.isVisible) {
+    BOOL opening=!self.window.isVisible;
+    if (opening) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(profileChanged:) name:EEModelProfileChanged object:nil];
         [self reload];
         [self changePage:nil];
@@ -975,6 +1121,7 @@ NSString *preset(NSString *provider) {
     }
     [NSApp activateIgnoringOtherApps:YES];
     [self.window makeKeyAndOrderFront:nil];
+    if (opening && !newConnection) [self scheduleDirectory];
 }
 - (void)windowWillClose:(NSNotification *)notification {
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -982,6 +1129,57 @@ NSString *preset(NSString *provider) {
     [self.window makeFirstResponder:nil];
     _key.stringValue=@"";
     if (manager==self) manager=nil;
+}
+- (BOOL)checkDirectories {
+    // Exercise directory callbacks out of order, without a CLI, network,
+    // timers or the user's saved credentials.
+    NSDictionary *service=@{@"id":@"sample",@"identity":@"fixture",@"name":@"离线",@"provider":@"aioa",
+        @"endpoint":@"https://offline.example.invalid/v1/responses",@"model":@"active",@"catalog":@[@{@"id":@"active",@"images":@NO}],
+        @"connectors":@[@"tool"],@"expert":@"expert",@"businessConsent":@YES};
+    [self editRow:service];
+    NSDictionary *source=self.directorySource;
+    if (source.count!=4 || ![source[@"identity"] isEqual:@"fixture"] || source[@"connectors"] ||
+        !checked(_stream) || checked(_summary) || ![self.fields[@"aioaStreaming"] isEqual:@YES] ||
+        ![self.fields[@"aioaShowSummary"] isEqual:@NO]) return NO;
+    _stream.state=NSControlStateValueOff;
+    _summary.state=NSControlStateValueOn;
+    NSDictionary *updated=self.fields;
+    if (![updated[@"aioaStreaming"] isEqual:@NO] || ![updated[@"aioaShowSummary"] isEqual:@YES]) return NO;
+    [self editRow:updated];
+    if (checked(_stream) || !checked(_summary)) return NO;
+    NSArray *all=directoryKinds(selected(_provider));
+    if (all.count!=3 || directoryKinds(@"compatible").count!=1) return NO;
+    NSUInteger first=[self beginDirectories:all];
+    [self received:@[@{@"id":@"tool"}] message:@"" directory:@"connectors" token:first];
+    [self received:@[] message:@"offline" directory:@"experts" token:first];
+    if (_save.enabled || _pendingKinds.count!=1 || _expertRows || ![selected(_experts) isEqual:@"expert"]) return NO;
+    [self received:@[@{@"id":@"active"},@{@"id":@"second"}] message:@"" directory:@"models" token:first];
+    if (!_save.enabled || !_cancel.hidden || ![lookup(_entries,@"active")[@"images"] isEqual:@NO] ||
+        ![selected(_catalog) isEqual:@"active"] || !checked(_business) || !_catalogIssue) return NO;
+    NSUInteger retry=[self beginDirectories:all];
+    [self received:@[@{@"id":@"late"}] message:@"" directory:@"models" token:first];
+    [self received:@[] message:@"offline" directory:@"models" token:retry];
+    [self received:@[] message:@"" directory:@"connectors" token:retry];
+    [self received:@[@{@"id":@"expert",@"enabled":@NO}] message:@"" directory:@"experts" token:retry];
+    if (!self.missingTools || self.fields || !lookup(_entries,@"second") || lookup(_entries,@"late")) return NO;
+    _business.state=NSControlStateValueOff;
+    if (!self.fields || self.fields[@"businessConsent"]) return NO;
+    NSUInteger pending=[self beginDirectories:all];
+    _key.stringValue=@"offline";
+    [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_key]];
+    [self received:@[@{@"id":@"late"}] message:@"" directory:@"models" token:pending];
+    if (_entries.count || _connected.count || checked(_business) || _pendingKinds ||
+        ![self.directorySource isEqual:@{@"provider":@"aioa",@"endpoint":service[@"endpoint"]}]) return NO;
+    _endpoint.stringValue=@"https://other.example.invalid/v1/responses";
+    [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_endpoint]];
+    if (_key.stringValue.length || self.directorySource) return NO;
+    [self editRow:@{@"id":@"codex",@"identity":@"codex",@"name":@"Codex",
+                    @"provider":@"codex",@"model":@"",@"endpoint":@""}];
+    if (!self.directorySource || !_stream.hidden || !_summary.hidden || self.fields[@"aioaShowSummary"]) return NO;
+    NSDictionary *custom=@{@"provider":@"compatible",@"endpoint":@"https://offline.example.invalid/v1/chat/completions"};
+    return canReadDirectory(custom,@"offline",NO) && !canReadDirectory(custom,@"",NO) &&
+        !canReadDirectory(custom,@"invalid key",NO) && !canReadDirectory(@{@"provider":@"compatible",
+            @"endpoint":@"https://offline.example.invalid/v1/chat/completions?query"},@"offline",NO);
 }
 - (BOOL)checkModelOptions {
     NSDictionary *invalid=@{@"id":@"codex",@"name":@"Codex",@"provider":@"codex",@"identity":@"unavailable",
@@ -1018,7 +1216,7 @@ NSString *preset(NSString *provider) {
     return YES;
 }
 - (BOOL)check {
-    if (![self checkModelOptions]) return NO;
+    if (![self checkDirectories] || ![self checkModelOptions]) return NO;
     NSArray *catalog=@[@{@"id":@"visible",@"name":@"支持图片",@"images":@YES,@"efforts":@[@"light",@"deep"]},
                        @{@"id":@"text",@"images":@NO,@"efforts":@[]}];
     NSDictionary *row=@{@"id":@"sample",@"name":@"测试连接",@"identity":@"sample",@"model":@"visible",

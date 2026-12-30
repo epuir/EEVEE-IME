@@ -1,6 +1,7 @@
 #import "EETerminalReview.h"
 #import "EECompletion.h"
 #import "EEModel.h"
+#import "EESharing.h"
 #import "EEWork.h"
 #import "EEVault.h"
 
@@ -11,12 +12,21 @@ NSString *const teamRules = @"协作处理 macOS zsh 草稿。只生成供审阅
 NSString *const planning = @"先确定 2 或 3 个独立步骤，严格按编号顺序调用，每个步骤是独立的 zsh 函数，"
     @"不依赖隐含的局部变量。给出清晰的输入、输出和错误约定。只返回 JSON {\"steps\":[{\"task\":\"职责\","
     @"\"contract\":\"接口和调用约定\"}]}。不适合协作或需求不明确时返回 {\"reason\":\"原因\"}。";
+NSString *const automaticPlanning =
+    @"按任务复杂程度决定是否分工。只返回以下三种 JSON 中的一种，禁止混用。"
+    @"一般任务或不能独立拆分的需求直接返回 {\"options\":[{\"name\":\"简短名称\",\"script\":\"完整非交互 zsh 脚本\"}]}，最多十个方案。"
+    @"不明确、涉及删除或权限变更的任务先返回 {\"question\":\"请用户补充的问题\"}。"
+    @"仅当任务复杂且适合分工，才返回 {\"steps\":[{\"task\":\"职责\",\"contract\":\"输入、输出、错误和调用约定\"}]}。"
+    @"steps 必须为 2 或 3 个可独立编写的 zsh 函数，按编号顺序调用，不依赖隐含的局部变量。";
 NSString *const syncRules = @"你负责指定模块。用 300 字以内的纯文字告诉其他模块如何与你对接，遵守计划，不写实现或围栏。";
 NSString *const buildRules = @"按本次分工和对接消息，只写指定模块的 zsh 函数体，不含外层函数定义、代码围栏和说明。"
     @"宿主会按顺序调用 eevee_step_1、eevee_step_2 等函数，失败时停止，不提供交互输入。";
 NSString *const reviewRules = @"审查全部模块的衔接、错误处理和目标达成情况，不运行。只返回 JSON。通过时返回 "
     @"{\"approved\":true}，否则返回 {\"fixes\":[{\"id\":1,\"reason\":\"具体最小修正\"}]}。每个出错模块只报一次。";
 enum class Phase { Plan, Sync, Build, Review };
+// One decision, up to three sync + three build + three repair calls, one
+// retry per module at each stage, and at most two reviews.
+constexpr NSUInteger maxAutomaticCalls=1+3*3*2+2;
 
 // The main model owns the plan. Both the initial handoff and any repairs
 // use the same developer, and a team review is never an optional text review.
@@ -101,15 +111,16 @@ NSString *stage(Phase phase) {
     BOOL (^_valid)(void);
     BOOL (^_approve)(NSString *,NSString *,NSString *,NSString *,NSUInteger);
     void (^_progress)(NSString *);
-    void (^_finish)(NSString *,NSString *);
-    BOOL _reworked;
-    NSUInteger _serial;
+    void (^_finish)(NSString *,NSString *,BOOL);
+    BOOL _reworked, _automatic, _direct;
+    NSUInteger _serial, _sent;
     NSTimeInterval _start;
     NSString *(^_fixture)(Phase,NSNumber *);
 }
 - (BOOL)current {
     if (EEVaultOffline()) return _fixture && _valid && _valid();
     return _valid && _valid() && [_service isEqual:EERecipient()] && [_routing isEqual:EEModel.collaborationIdentity] &&
+        (!_automatic || [NSUserDefaults.standardUserDefaults boolForKey:@"EEAutoTerminalTeam"]) &&
         (![EEModel usesAPI] || EEContextEnabled());
 }
 - (void)cancel {
@@ -128,14 +139,14 @@ NSString *stage(Phase phase) {
     _corrections = nil;
 }
 - (void)complete:(NSString *)script status:(NSString *)message {
-    void (^finish)(NSString *,NSString *) = _finish;
+    void (^finish)(NSString *,NSString *,BOOL) = _finish;
     if (script && ![self current]) { script = nil; message = @"服务或授权变化，已丢弃协作草稿。"; }
     [self cancel];
-    if (finish) finish(script,message);
+    if (finish) finish(script,message,_direct);
 }
-- (void)start:(NSString *)prompt valid:(BOOL (^)(void))valid
+- (void)start:(NSString *)prompt automatic:(BOOL)automatic valid:(BOOL (^)(void))valid
       approve:(BOOL (^)(NSString *,NSString *,NSString *,NSString *,NSUInteger))approve
-     progress:(void (^)(NSString *))progress finish:(void (^)(NSString *,NSString *))finish {
+     progress:(void (^)(NSString *))progress finish:(void (^)(NSString *,NSString *,BOOL))finish {
     [self cancel];
     _valid = [valid copy]; _approve = [approve copy]; _progress = [progress copy]; _finish = [finish copy];
     _service = EEVaultOffline() ? @"offline" : EERecipient();
@@ -146,6 +157,9 @@ NSString *stage(Phase phase) {
     _sources = [NSMutableDictionary dictionary];
     _corrections = @{};
     _reworked = NO;
+    _direct=NO;
+    _automatic=automatic;
+    _sent=0;
     [self run:Phase::Plan slots:@[@1] retry:NO];
 }
 - (NSString *)payload:(Phase)phase slot:(NSNumber *)slot {
@@ -166,7 +180,7 @@ NSString *stage(Phase phase) {
     }
     NSString *label = [NSString stringWithFormat:@"%@%@ · %lu 次调用",retry ? @"重试 " : @"",
         stage(phase),(unsigned long)slots.count];
-    NSString *rules = [teamRules stringByAppendingString:phase==Phase::Plan ? planning :
+    NSString *rules = [teamRules stringByAppendingString:phase==Phase::Plan ? (_automatic ? automaticPlanning : planning) :
         phase==Phase::Sync ? syncRules : phase==Phase::Build ? buildRules : reviewRules];
     NSMutableArray *payloads = [NSMutableArray array];
     for (NSNumber *slot in slots) {
@@ -183,9 +197,30 @@ NSString *stage(Phase phase) {
         if (![grant[@"consent"] isEqual:@YES] || [grant[@"stale"] boolValue] || !destination.length) {
             [self complete:nil status:@"协作角色已失效，请在模型管理器中重新授权。"]; return;
         }
+        if (_automatic) for (NSString *payload in payloads) {
+            if (!EEAllowsSharing(payload,90000)) {
+                [self complete:nil status:@"自动分工材料可能含有敏感内容，已停止向协作者发送。"]; return;
+            }
+        }
     }
-    if (!_approve(label,destination,rules,[payloads componentsJoinedByString:@"\n\n──────── 下一次请求 ────────\n\n"],slots.count) ||
-        ![self current]) { [self complete:nil status:@"本阶段未发送，未保留未完成的脚本。"]; return; }
+    if (_automatic && phase==Phase::Plan) {
+        if (!EEVaultOffline()) for (NSString *key in @[@"team",@"review"]) {
+            NSDictionary *binding=EEModel.roleSettings[key];
+            if (binding && (![binding[@"consent"] isEqual:@YES] || [binding[@"stale"] boolValue])) {
+                [self complete:nil status:@"请先在模型管理器中重新核对团队角色。"]; return;
+            }
+        }
+        label=@"正在判断是否需要分工";
+    }
+    if (_automatic && _sent+slots.count>maxAutomaticCalls) {
+        [self complete:nil status:@"已到达本轮自动分工调用上限。"]; return;
+    }
+    if (!_automatic || phase==Phase::Plan) {
+        NSString *preview=_automatic ? [@[rules,syncRules,buildRules,reviewRules] componentsJoinedByString:@"\n\n"] : rules;
+        NSUInteger count=_automatic ? maxAutomaticCalls : slots.count;
+        if (!_approve(label,destination,preview,[payloads componentsJoinedByString:@"\n\n──────── 下一次请求 ────────\n\n"],count) ||
+            ![self current]) { [self complete:nil status:@"本阶段未发送，未保留未完成的脚本。"]; return; }
+    }
     _agents = [NSMutableArray array];
     NSUInteger ticket = ++_serial;
     __block NSUInteger completed = 0;
@@ -195,19 +230,27 @@ NSString *stage(Phase phase) {
     for (NSUInteger i=0; i<slots.count; i++) {
         if (_serial!=ticket) return;
         if (![self current]) { [self complete:nil status:@"授权或窗口发生变化，已停止。"]; return; }
+        ++_sent;
         NSNumber *slot = slots[i];
         void (^received)(NSString *,NSString *) = ^(NSString *answer, NSString *error) {
             EETerminalTeam *owner = weak;
             if (!owner || owner->_serial!=ticket) return;
             if (![owner current]) { [owner complete:nil status:@"授权或服务变化，已停止协作。"]; return; }
-            if (target && error.length) { [owner complete:nil status:error]; return; }
+            if ((target || owner->_automatic) && error.length) { [owner complete:nil status:error]; return; }
             ++completed;
             owner->_progress([NSString stringWithFormat:@"%@ · %lu / %lu · %.0f 秒",stage(phase),(unsigned long)completed,
                 (unsigned long)slots.count,NSProcessInfo.processInfo.systemUptime-owner->_start]);
             if (phase==Phase::Plan) {
                 owner->_steps = steps(answer);
                 if (!owner->_steps) {
-                    NSString *reason = decode(answer)[@"reason"];
+                    NSDictionary *reply=decode(answer);
+                    if (owner->_automatic && reply.count==1 &&
+                        (plain(reply[@"question"],400) || variants(answer).count)) {
+                        owner->_direct=YES;
+                        [owner complete:answer status:@""];
+                        return;
+                    }
+                    NSString *reason = reply[@"reason"];
                     [owner complete:nil status:plain(reason,160) ? reason : @"未取得可用分工。请更换需求或改用单人生成。"];
                     return;
                 }
@@ -273,16 +316,48 @@ NSString *stage(Phase phase) {
         if (slot.integerValue==1) return ++first==1 ? @"# 空模块" : @"printf '第一步'";
         return ++second==1 ? @"printf '初版'" : @"printf '修订完成'";
     };
-    [team start:@"测试" valid:^BOOL{ return YES; } approve:^BOOL(NSString *stageName,NSString *recipient,NSString *rules,NSString *payload,NSUInteger n){
+    [team start:@"测试" automatic:NO valid:^BOOL{ return YES; } approve:^BOOL(NSString *stageName,NSString *recipient,NSString *rules,NSString *payload,NSUInteger n){
         ++approvals;
         return [recipient isEqual:@"offline"] && stageName.length && rules.length && payload.length && n>=1 && n<=2;
-    } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
+    } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message,BOOL direct){ (void)message; result = direct ? nil : merged; }];
     if (!result || ![result containsString:@"修订完成"] || [result containsString:@"初版"] ||
         first!=2 || second!=2 || reviews!=2 || calls!=9 || approvals!=7) return NO;
-    [team start:@"不授权" valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *recipient,NSString *rules,NSString *body,NSUInteger count){
+    [team start:@"不授权" automatic:NO valid:^BOOL{ return YES; } approve:^BOOL(NSString *label,NSString *recipient,NSString *rules,NSString *body,NSUInteger count){
             (void)label; (void)recipient; (void)rules; (void)body; (void)count; return NO;
-        } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message){ (void)message; result = merged; }];
-    return calls==9 && !result && [steps(json(@{@"steps":plan})) isEqual:plan] && !steps(json(@{@"steps":@[plan[0]]})) &&
+        } progress:^(NSString *status){ (void)status; } finish:^(NSString *merged,NSString *message,BOOL direct){ (void)message; (void)direct; result = merged; }];
+    if (calls!=9 || result) return NO;
+    for (NSInteger scenario=0;scenario<6;scenario++) {
+        calls=approvals=0;
+        result=nil;
+        __block BOOL valid=YES, directAnswer=NO, finished=NO;
+        team->_fixture=^NSString *(Phase phase,NSNumber *slot){
+            ++calls;
+            if (phase==Phase::Plan) {
+                if (scenario==0) return @"{\"options\":[{\"script\":\"echo simple\"}]}";
+                if (scenario==1) return @"{\"question\":\"请指定时长\"}";
+                if (scenario==2) return @"{\"steps\":[],\"options\":[{\"script\":\"echo mixed\"}]}";
+                return json(@{@"steps":plan});
+            }
+            if (scenario==3) valid=NO;
+            if (phase==Phase::Sync) return @"无额外依赖";
+            if (phase==Phase::Review) return @"{\"approved\":true}";
+            return [NSString stringWithFormat:@"echo %@",slot];
+        };
+        [team start:@"任务" automatic:YES valid:^BOOL{ return valid; }
+            approve:^BOOL(NSString *label,NSString *recipient,NSString *rules,NSString *body,NSUInteger count) {
+                ++approvals;
+                return scenario!=4 && label.length && [recipient isEqual:@"offline"] && count==21 &&
+                    [rules containsString:@"options"] && [rules containsString:@"steps"] && [body isEqual:@"任务"];
+            } progress:^(NSString *status){ (void)status; }
+            finish:^(NSString *reply,NSString *message,BOOL direct) {
+                (void)message; result=reply; finished=YES; directAnswer=direct;
+            }];
+        if (!finished || approvals!=1 || directAnswer!=(scenario<2)) return NO;
+        if (scenario<2 && (!result || calls!=1)) return NO;
+        if (scenario>=2 && scenario<5 && (result || calls!=(scenario==2?1u:scenario==3?2u:0u))) return NO;
+        if (scenario==5 && (![result containsString:@"eevee_step_2"] || calls!=6)) return NO;
+    }
+    return [steps(json(@{@"steps":plan})) isEqual:plan] && !steps(json(@{@"steps":@[plan[0]]})) &&
         [ordered(@{@2:@"乙",@1:@"甲"},2) isEqual:@[@"甲",@"乙"]] && !ordered(@{@1:@"缺失"},2) &&
         [script containsString:@"eevee_step_2 || exit $?"] && !merge(@[@"pwd",@"# 只有注释"]) &&
         !fixes(@"{\"approved\":1}",2) && !fixes(@"{\"fixes\":[{\"id\":3,\"reason\":\"越界\"}]}",2) &&

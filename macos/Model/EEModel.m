@@ -831,6 +831,9 @@ static NSString *threadExcerpt(NSArray *turns) {
 @property(strong) EECodexSession *codex;
 @property(strong) NSURLSession *session;
 @property(strong) NSMutableData *data;
+@property(strong) EEAioaStream *events;
+@property(copy) void (^chatProgress)(NSString *,NSString *);
+@property BOOL streaming, showSummary;
 @property BOOL retried, chat, plain;
 @property EEWritingMode writingMode;
 @property(copy) NSString *owner, *purpose, *question, *probeKey, *directory, *pollID;
@@ -847,7 +850,8 @@ static NSString *threadExcerpt(NSArray *turns) {
 - (void)finish:(NSArray *)choices message:(NSString *)message;
 - (void)request;
 - (BOOL)allowed;
-- (void)apiResponse:(NSData *)body;
+- (void)acceptResponse:(NSDictionary *)reply;
+- (void)consumeData:(NSData *)data status:(NSInteger)code type:(NSString *)mime;
 - (void)sendAPI:(NSString *)text key:(NSString *)key;
 - (void)handleResponse:(NSData *)data status:(NSInteger)code error:(NSError *)error;
 - (void)perform:(NSMutableURLRequest *)request key:(NSString *)key;
@@ -866,6 +870,9 @@ static NSString *threadExcerpt(NSArray *turns) {
     [self.session invalidateAndCancel];
     self.session = nil;
     self.data = nil;
+    self.events.preview=nil;
+    self.events=nil;
+    self.chatProgress=nil;
     self.text = nil;
     self.reading = nil;
     self.images = nil;
@@ -1036,6 +1043,14 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     NSArray *messages=@[@{@"role":@"system",@"content":rules},@{@"role":@"user",@"content":content}];
     NSMutableDictionary *scope=[@{@"provider":providerID(self.profile)} mutableCopy];
+    if ([scope[@"provider"] isEqual:@"aioa"]) {
+        self.streaming=!self.probe && ![self.profile[@"aioaStreaming"] isEqual:@NO];
+        self.showSummary=self.plain && self.chatProgress && !self.leg && !self.reviewed &&
+            [self.profile[@"aioaShowSummary"] isEqual:@YES];
+        scope[@"aioaStreaming"]=@(self.streaming);
+        scope[@"aioaShowSummary"]=@(self.showSummary);
+        if (self.plain) request.timeoutInterval=self.streaming ? 300 : 600;
+    }
     if (self.business) {
         scope[@"connectors"]=self.profile[@"connectors"];
         scope[@"expert"]=self.profile[@"expert"];
@@ -1063,15 +1078,19 @@ static NSString *threadExcerpt(NSArray *turns) {
     if ([wire[@"provider"] isEqual:@"codex"]) wire=@{@"provider":@"compatible"};
 #endif
     [EEProvider authorize:request key:key connection:wire];
+    if (self.streaming && !self.pollID) [request setValue:@"text/event-stream" forHTTPHeaderField:@"Accept"];
     if (![request valueForHTTPHeaderField:@"Authorization"].length) {
         [self finish:@[] message:@"密钥不可用，请检查钥匙串和接口地址。"]; return;
     }
+    self.data=[NSMutableData data];
+    self.events=nil;
 #ifdef EE_MODEL_TESTS
     NSData *body=EETestAPI ? EETestAPI(request) : nil;
     if (![self allowed]) return;
     NSInteger code=EETestStatus;
     EETestStatus=200;
-    [self handleResponse:body status:code error:nil];
+    [self consumeData:body status:code type:nil];
+    if (self.data) [self handleResponse:self.data status:code error:nil];
 #else
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.HTTPCookieStorage=nil;
@@ -1079,7 +1098,6 @@ static NSString *threadExcerpt(NSArray *turns) {
     config.URLCredentialStorage=nil;
     config.requestCachePolicy=NSURLRequestReloadIgnoringLocalCacheData;
     self.session=[NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
-    self.data=[NSMutableData data];
     [[self.session dataTaskWithRequest:request] resume];
 #endif
 }
@@ -1118,6 +1136,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 
 - (void)handleResponse:(NSData *)data status:(NSInteger)code error:(NSError *)error {
     if (![self allowed]) return;
+    self.data=nil;
     if (error || code<200 || code>=300) {
         BOOL rejected=!error && self.images.count && (code==400 || code==413 || code==415 || code==422);
         self.temporaryFailure=error ? error.code!=NSURLErrorCancelled : rejected || code==408 || code==429 || code>=500;
@@ -1128,6 +1147,19 @@ static NSString *threadExcerpt(NSArray *turns) {
         [self finish:@[] message:error ? @"API 网络请求失败" : rejected ?
             @"图片请求未被接受，请确认当前模型支持图片" :
             [NSString stringWithFormat:@"API 请求失败（HTTP %ld）",(long)code]];
+        return;
+    }
+    if (self.events) {
+        EEAioaStream *events=self.events;
+        if (![events finish]) {
+            self.temporaryFailure=YES;
+            [self finish:@[] message:@"AIOA 数据流中断或缺少结束标记，未采用部分回答。"];
+            return;
+        }
+        self.events=nil;
+        self.pollID=nil;
+        self.polls=0;
+        [self acceptResponse:events.result];
         return;
     }
     if (self.directory) {
@@ -1147,7 +1179,8 @@ static NSString *threadExcerpt(NSArray *turns) {
     }
     self.pollID=nil;
     self.polls=0;
-    [self apiResponse:data];
+    NSDictionary *options=@{@"provider":providerID(self.profile),@"aioaShowSummary":@(self.showSummary)};
+    [self acceptResponse:[EEProvider response:data connection:options]];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -1158,6 +1191,44 @@ static NSString *threadExcerpt(NSArray *turns) {
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
     if (session != self.session) return;
+    [self consumeData:data status:[(NSHTTPURLResponse *)task.response statusCode] type:task.response.MIMEType.lowercaseString];
+}
+
+- (void)consumeData:(NSData *)data status:(NSInteger)code type:(NSString *)mime {
+    if (code<200 || code>=300 || !data.length || ![self allowed]) return;
+    BOOL aioa=[self.profile[@"provider"] isEqual:@"aioa"] && !self.directory;
+    BOOL eventType=[mime isEqual:@"text/event-stream"];
+    if (aioa && !self.events && !self.data.length && code!=202 && (!mime.length || [mime isEqual:@"text/plain"])) {
+        // Some gateways omit Content-Type or send plain text. A JSON receipt/answer begins
+        // with a brace; an SSE response starts with a field or a comment.
+        uint8_t first=((const uint8_t *)data.bytes)[0];
+        eventType=first=='d' || first=='e' || first==':';
+    }
+    if (aioa && !self.events && eventType && code!=202) {
+        self.events=[[EEAioaStream alloc] initWithSummary:self.showSummary receipt:self.pollID];
+        if (self.streaming && self.chatProgress) {
+            __weak EEModelRequest *weak=self;
+            self.events.preview=^(NSString *text,NSString *summary){
+                EEModelRequest *turn=weak;
+                if ([turn allowed] && turn.chatProgress) turn.chatProgress(text,summary);
+            };
+        }
+    }
+    if (self.events) {
+        EEAioaStream *events=self.events;
+        BOOL valid=[events appendData:data];
+        if (events!=self.events || ![self allowed]) return;
+        if (!valid) {
+            self.temporaryFailure=YES;
+            [self finish:@[] message:@"AIOA 数据流无效、过长或请求失败，未采用部分回答。"];
+        } else if (events.result) {
+            // A terminal event can precede EOF by an indefinite keepalive.
+            [self.session invalidateAndCancel];
+            self.session=nil;
+            [self handleResponse:nil status:code error:nil];
+        }
+        return;
+    }
     if (self.data.length + data.length > EEMaxBytes) {
         [self finish:@[] message:@"API 返回内容过长，请缩短要求"]; return;
     }
@@ -1174,9 +1245,9 @@ static NSString *threadExcerpt(NSArray *turns) {
     [self handleResponse:body status:code error:error];
 }
 
-- (void)apiResponse:(NSData *)body {
+- (void)acceptResponse:(NSDictionary *)reply {
     if (![self allowed]) return;
-    id choices=[EEProvider response:body connection:self.profile][@"choices"];
+    id choices=reply[@"choices"];
     NSDictionary *first = [choices isKindOfClass:NSArray.class] ? dictionary([choices firstObject]) : nil;
     BOOL limit=[first[@"finish_reason"] isEqual:@"length"] || [first[@"finish_reason"] isEqual:@"max_tokens"];
     if (!first || (!limit && first[@"finish_reason"] && ![first[@"finish_reason"] isEqual:@"stop"])) {
@@ -1191,7 +1262,11 @@ static NSString *threadExcerpt(NSArray *turns) {
     if ((tools && tools != NSNull.null && ![tools isEqual:@[]]) || (function && function != NSNull.null)) {
         [self finish:@[] message:@"只支持直接文字回答，已停止工具请求"]; return;
     }
-    [self received:stringValue(answer[@"content"]) error:limit ? EEModelTruncated : nil];
+    NSString *text=stringValue(answer[@"content"]);
+    NSString *summary=self.showSummary ? stringValue(reply[@"summary"]) : @"";
+    if (self.chatProgress && !limit && (self.streaming || summary.length) &&
+        ![text containsString:@"[[EEVEE_"]) self.chatProgress(text,summary);
+    [self received:text error:limit ? EEModelTruncated : nil];
 }
 @end
 
@@ -1570,6 +1645,7 @@ static NSString *threadExcerpt(NSArray *turns) {
     NSNumber *windowLevel=chat ? self.chatThinkingOverride :
         (!reading && [rules isEqual:EERules] ? self.instructionThinkingOverride : nil);
     NSString *purpose=self.requestPurpose, *question=self.reviewQuestion;
+    void (^progress)(NSString *,NSString *)=self.chatProgress;
     [self cancel];
     if (sourceThread && (EEModel.usesAPI || !threadIdentifier(sourceThread))) { completion(@[],EEChanged); return; }
     if (!trim(text).length) { completion(@[], @"请输入要求"); return; }
@@ -1619,6 +1695,8 @@ static NSString *threadExcerpt(NSArray *turns) {
     request.images = frozen;
     request.chat = chat;
     request.plain=plain && chat && !reading && !frozen.count;
+    if (request.plain && (!purpose.length || [purpose isEqual:@"ordinary"] || [purpose isEqual:@"business"]) &&
+        [request.profile[@"provider"] isEqual:@"aioa"]) request.chatProgress=progress;
     request.sourceThread=sourceThread;
 #ifdef EE_MODEL_TESTS
     if (EETestAPI && !request.endpoint) {
@@ -1630,6 +1708,8 @@ static NSString *threadExcerpt(NSArray *turns) {
     __weak EEModelRequest *pending = request;
     int64_t timeout = mode == EEWritingMax ? 300 : mode >= EEWritingPro ? 120 : (frozen.count || !reading) ? 90 : 12;
     if (!request.endpoint && !reading) timeout=[request.effort isEqual:@"ultra"] ? 270 : 180;
+    if (request.plain && [request.profile[@"provider"] isEqual:@"aioa"])
+        timeout=[request.profile[@"aioaStreaming"] isEqual:@NO] ? 600 : 300;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [pending finish:@[] message:@"请求超时，请重试"];
     });
@@ -1735,6 +1815,7 @@ static NSString *threadExcerpt(NSArray *turns) {
 - (void)cancel {
     _requestPurpose=nil;
     _reviewQuestion=nil;
+    _chatProgress=nil;
     _instructionThinkingOverride=nil;
     _extendedPrefixOnce=NO;
     [_current cancel];

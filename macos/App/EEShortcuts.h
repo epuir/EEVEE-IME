@@ -3,12 +3,13 @@
 
 typedef NS_ENUM(NSInteger, EEShortcut) {
     EEShortcutCenter, EEShortcutPad, EEShortcutProjects, EEShortcutTerminal,
-    EEShortcutSites, EEShortcutMemory, EEShortcutLatin, EEShortcutComplete,
+    EEShortcutSites, EEShortcutMemory, EEShortcutDesktop, EEShortcutLatin, EEShortcutComplete,
     EEShortcutVision, EEShortcutTypingMode, EEShortcutLock, EEShortcutUnlock,
     EEShortcutChat, EEShortcutPadMode, EEShortcutCount
 };
 
 BOOL EEShortcutMatches(EEShortcut action, NSEvent *event);
 NSString *EEShortcutLabel(EEShortcut action);
+void EEDesktopKey(UInt32 *code, UInt32 *modifiers);
 void EEOpenShortcuts(void);
 BOOL EETestShortcuts(void);
