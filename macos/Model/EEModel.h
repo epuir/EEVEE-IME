@@ -13,12 +13,15 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// tools, private material and model-to-model calls on the original connection.
 @property(nullable,copy) NSString *requestPurpose;
 @property(nullable,copy) NSString *reviewQuestion;
-/// One plainChat turn only. Cumulative, display-only snapshots on the main
+/// One plainChat or explicit chat image turn. Display-only snapshots on the main
 /// thread. Only the final completion may become a message or follow-up.
 @property(nullable,copy) void (^chatProgress)(NSString *text, NSString *summary);
+/// One Codex spelling turn. The validated first candidate is provisional.
+@property(nullable,copy) void (^spellingPreview)(NSString *word);
 + (NSArray<NSDictionary *> *)connections;
 + (NSDictionary *)optionsForConnection:(NSDictionary *)row model:(NSString *)uid;
 + (BOOL)canAcceptPictures;
++ (BOOL)primaryVisionOnly;
 + (NSString *)pictureRecipient;
 + (BOOL)saveConnection:(NSDictionary *)fields key:(NSString *)key error:(NSError **)error;
 + (id)fetchCatalog:(NSDictionary *)fields key:(NSString *)key
@@ -118,6 +121,10 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 
 /// Runs a separate read-only stdio connection, only after an explicit gesture.
 @interface EECodexReader : NSObject
+/// Starts a dedicated ephemeral web search. Only pass user-confirmed public
+/// keywords. Never returns model prose, tools or linked conversation data.
+- (void)searchPublic:(NSString *)query valid:(BOOL (^)(void))valid
+         completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *message))completion;
 - (void)list:(nullable NSString *)cursor valid:(BOOL (^)(void))valid
   completion:(void (^)(NSArray<NSDictionary *> *rows, NSString *next, NSString *message))completion;
 - (void)read:(NSString *)identifier valid:(BOOL (^)(void))valid
@@ -127,5 +134,7 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 
 FOUNDATION_EXPORT NSNotificationName const EEModelProfileChanged;
 FOUNDATION_EXPORT NSString *const EEModelTruncated;
+FOUNDATION_EXPORT BOOL EECanContinueProse(NSString *prompt, NSString *answer);
+FOUNDATION_EXPORT BOOL EEAllowedSearchKeywords(NSString *query);
 
 NS_ASSUME_NONNULL_END

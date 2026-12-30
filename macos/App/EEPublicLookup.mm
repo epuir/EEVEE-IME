@@ -65,7 +65,8 @@ static NSMutableSet<EEPublicWindow *> *lookups;
 @implementation EEPublicWindow {
     NSTextField *_query,*_status;
     NSTextView *_body;
-    NSButton *_search,*_next,*_ask,*_back,*_stop,*_copy;
+    NSButton *_search,*_next,*_ask,*_back,*_stop,*_copy,*_web;
+    EECodexReader *_publicReader;
     NSString *_recipient,*_term,*_summary;
     NSArray *_rows;
     NSUInteger _serial,_page;
@@ -78,6 +79,8 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     BOOL found=_rows.count && [clean(_query.stringValue) isEqual:_term];
     _query.editable=freeNow;
     _search.enabled=freeNow && allowed(clean(_query.stringValue));
+    _web.enabled=_search.enabled && !EEModel.usesAPI && EEAllowedSearchKeywords(clean(_query.stringValue)) &&
+        [_recipient isEqual:EERecipient()];
     _next.enabled=freeNow && found && _page<3;
     _ask.enabled=freeNow && found && [_recipient isEqual:EERecipient()];
     _stop.enabled=_pending;
@@ -95,6 +98,7 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     _pending=NO;
     [_model cancel]; _model=nil;
     [_index cancel]; _index=nil;
+    [_publicReader cancel]; _publicReader=nil;
     if (sender) [self display:results(_rows) status:@"已停止等待。已发送的请求无法撤回。"];
 }
 - (void)windowWillClose:(NSNotification *)note {
@@ -122,6 +126,33 @@ static NSMutableSet<EEPublicWindow *> *lookups;
 - (BOOL)current:(NSUInteger)serial {
     return !_closed && _pending && _serial==serial && !IsSecureEventInputEnabled() &&
         [_term isEqual:clean(_query.stringValue)] && allowed(_term) && [_recipient isEqual:EERecipient()];
+}
+- (void)searchCodex:(id)sender {
+    NSString *keywords=clean(_query.stringValue);
+    if (sender!=_web || _web.hidden || !_web.enabled || _pending || _closed || EEModel.usesAPI ||
+        ![_recipient isEqual:EERecipient()] || !allowed(keywords) || !EEAllowedSearchKeywords(keywords) ||
+        EEVaultOffline() || IsSecureEventInputEnabled()) return;
+    [self stop:nil];
+    _term=keywords.copy;
+    _summary=nil; _rows=nil;
+    _pending=YES;
+    NSUInteger serial=_serial;
+    [self display:@"" status:@"正在用 Codex 检索已确认的公开关键词…"];
+    _publicReader=[EECodexReader new];
+    __weak EEPublicWindow *weak=self;
+    [_publicReader searchPublic:_term valid:^BOOL{ return [weak current:serial]; }
+        completion:^(NSArray *evidence,NSString *error) {
+            EEPublicWindow *owner=weak;
+            if (!owner || owner->_serial!=serial) return;
+            if (![owner current:serial]) { [owner stop:owner]; return; }
+            [owner stop:nil];
+            owner->_page=3; // Never page into a different service implicitly.
+            owner->_rows=EEAddress::codexResults(evidence);
+            [owner display:results(owner->_rows) status:owner->_rows.count ?
+                @"Codex 公开检索 · 仅列出本次搜索工具返回的网页，请核对原文。" :
+                error.length ? @"Codex 检索不可用，请检查登录和 CLI 版本，或自行选择必应。" :
+                               @"Codex 未提供可核对的公开 HTTPS 来源。可改词或自行选择必应。"];
+        }];
 }
 - (void)search:(id)sender {
     NSString *term=clean(_query.stringValue);
@@ -218,12 +249,14 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     p.contentMinSize=NSMakeSize(658,350);
     p.delegate=self;
     self.window=p;
-    NSTextField *info=[NSTextField wrappingLabelWithString:
+    BOOL codex=!EEModel.usesAPI;
+    NSTextField *info=[NSTextField wrappingLabelWithString:codex ?
+        @"仅将下方公开关键词发送给所选服务。Codex 使用 OpenAI 内置联网搜索，可能计费。\n必应（cn.bing.com）可见你的网络地址。两种方式均不附加截图、项目或对话。" :
         @"仅将关键词发给微软必应（cn.bing.com），网站可见你的网络地址。请勿输入内部资料。\n不会附加截图、项目或对话。选「AI 整理」可在发给模型前逐项复核。"];
     info.frame=NSMakeRect(16,411,626,46);
     info.autoresizingMask=NSViewMinYMargin|NSViewWidthSizable;
     [p.contentView addSubview:info];
-    _query=[[NSTextField alloc] initWithFrame:NSMakeRect(16,375,470,28)];
+    _query=[[NSTextField alloc] initWithFrame:NSMakeRect(16,375,codex ? 300 : 470,28)];
     _query.placeholderString=@"城市、日期或其他公开关键词";
     _query.delegate=self;
     _query.stringValue=query ?: @"";
@@ -232,6 +265,10 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     _search=[self button:@"同意并搜索必应" x:490 width:155 selector:@selector(search:)];
     _search.frame=NSMakeRect(490,374,155,31);
     _search.autoresizingMask=NSViewMinYMargin|NSViewMinXMargin;
+    _web=[self button:@"同意用 Codex 搜索" x:320 width:165 selector:@selector(searchCodex:)];
+    _web.frame=NSMakeRect(320,374,165,31);
+    _web.autoresizingMask=NSViewMinYMargin|NSViewMinXMargin;
+    _web.hidden=!codex;
     _status=[NSTextField labelWithString:@""];
     _status.frame=NSMakeRect(16,343,626,24);
     _status.autoresizingMask=NSViewMinYMargin|NSViewWidthSizable;

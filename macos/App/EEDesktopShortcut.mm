@@ -8,9 +8,15 @@
 namespace {
 constexpr UInt32 signature=0x45454443; // EEDC
 EventHandlerRef handler;
-EventHotKeyRef hotKey;
-UInt32 serial, lastCode, lastModifiers;
-BOOL recording, held, quitting;
+struct Binding {
+    EEShortcut action;
+    EventHotKeyRef key=nullptr;
+    UInt32 code=0,modifiers=0,identifier=0;
+    BOOL held=NO;
+};
+Binding bindings[]={{EEShortcutDesktop},{EEShortcutTerminal}};
+UInt32 serial;
+BOOL recording, quitting;
 id finderMonitor;
 
 BOOL enabled() {
@@ -24,28 +30,42 @@ BOOL safeToOpen() {
 }
 OSStatus shortcut(EventHandlerCallRef,EventRef event,void *) {
     EventHotKeyID key{};
-    if (!hotKey || GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,nullptr,
-        sizeof(key),nullptr,&key)!=noErr || key.signature!=signature || key.id!=serial) return eventNotHandledErr;
-    if (GetEventKind(event)==kEventHotKeyReleased) held=NO;
-    else if (!held) {
-        held=YES;
-        if (safeToOpen()) EEOpenDesktopCommand();
+    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,nullptr,
+        sizeof(key),nullptr,&key)!=noErr || key.signature!=signature) return eventNotHandledErr;
+    for (Binding &item:bindings) {
+        if (!item.key || key.id!=item.identifier) continue;
+        if (GetEventKind(event)==kEventHotKeyReleased) item.held=NO;
+        else if (!item.held) {
+            item.held=YES;
+            if (safeToOpen()) {
+                if (item.action==EEShortcutTerminal) EEOpenTerminalList();
+                else EEOpenDesktopCommand();
+            }
+        }
+        return noErr;
     }
-    return noErr;
+    return eventNotHandledErr;
 }
 void updateShortcut() {
-    UInt32 code=0, modifiers=0;
-    EEDesktopKey(&code,&modifiers);
-    if (hotKey && enabled() && code==lastCode && modifiers==lastModifiers) return;
-    if (hotKey) UnregisterEventHotKey(hotKey);
-    hotKey=nullptr;
-    held=NO;
+    // Unregister both old assignments first, including when their keys are swapped.
+    for (Binding &item:bindings) {
+        UInt32 code=0,modifiers=0;
+        EEGlobalKey(item.action,&code,&modifiers);
+        if (item.key && enabled() && item.code==code && item.modifiers==modifiers) continue;
+        if (item.key) UnregisterEventHotKey(item.key);
+        item.key=nullptr;
+        item.held=NO;
+        item.code=code;
+        item.modifiers=modifiers;
+    }
     if (!enabled() || !handler) return;
-    EventHotKeyID key{signature,++serial};
-    if (RegisterEventHotKey(code,modifiers,key,GetApplicationEventTarget(),0,&hotKey)!=noErr)
-        hotKey=nullptr;
-    lastCode=code;
-    lastModifiers=modifiers;
+    for (Binding &item:bindings) {
+        if (item.key) continue;
+        item.identifier=++serial;
+        EventHotKeyID key{signature,item.identifier};
+        if (RegisterEventHotKey(item.code,item.modifiers,key,GetApplicationEventTarget(),0,&item.key)!=noErr)
+            item.key=nullptr;
+    }
 }
 BOOL isFinder(NSRunningApplication *app) {
     return app.processIdentifier>0 && [app.bundleIdentifier isEqual:@"com.apple.finder"];
@@ -103,7 +123,12 @@ void updateFinder() {
 NSString *EEDesktopMenuTitle(void) {
     if (!enabled()) return @"桌面 AI 指令…";
     return [NSString stringWithFormat:@"桌面 AI 指令…  %@%@",EEShortcutLabel(EEShortcutDesktop),
-        hotKey ? @"" : @"（全局注册失败，请换键）"];
+        bindings[0].key ? @"" : @"（全局注册失败，请换键）"];
+}
+NSString *EETerminalMenuTitle(void) {
+    if (!enabled()) return @"终端任务中心…";
+    return [NSString stringWithFormat:@"终端任务中心…  %@%@",EEShortcutLabel(EEShortcutTerminal),
+        bindings[1].key ? @"" : @"（全局注册失败，请换键）"];
 }
 void EECheckDesktopAccess(void) {
     if (!wantsLess() || AXIsProcessTrusted()) return;
@@ -137,7 +162,9 @@ void EEWatchDesktopCommand(void) {
 
 BOOL EETestDesktopShortcut(void) {
     UInt32 code=0, modifiers=0;
-    EEDesktopKey(&code,&modifiers);
+    EEGlobalKey(EEShortcutTerminal,&code,&modifiers);
+    if (code!=kVK_ANSI_T || modifiers!=(controlKey|optionKey)) return NO;
+    EEGlobalKey(EEShortcutDesktop,&code,&modifiers);
     auto key=^NSEvent *(NSEventModifierFlags flags,BOOL repeat) {
         return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
             timestamp:0 windowNumber:0 context:nil characters:@"<" charactersIgnoringModifiers:@","

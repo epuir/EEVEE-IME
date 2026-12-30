@@ -13,6 +13,9 @@ trap 'rm -rf "$work"' EXIT
 package="$work/EEVEE preview"
 ditto -x -k "outputs/macos/EEVEE-$version-macOS-universal.zip" "$package"
 test -x "$package/install.sh"
+test -s "$package/LICENSE.md"
+test -x "$package/Install EEVEE.command"
+cmp "$package/install.sh" "$package/Install EEVEE.command"
 test -x "$package/verify.sh"
 test -x "$package/manage.sh"
 bash -n "$package/manage.sh"
@@ -84,8 +87,12 @@ xcrun --sdk macosx clang++ "${test_flags[@]}" macos/App/EEEffectsCanvas.mm \
 
 # Install twice into an isolated home, checking both the new and backed-up copies.
 test_home="$work/test user"
-HOME="$test_home" bash "$package/install.sh" --no-activate
-HOME="$test_home" bash "$package/install.sh" --no-activate
+if HOME="$test_home" bash "$package/install.sh" --no-activate </dev/null >/dev/null; then exit 1; fi
+test ! -e "$test_home/Library"
+printf 'y\n' | HOME="$test_home" bash "$package/Install EEVEE.command" --no-activate >/dev/null
+if printf 'n\n' | HOME="$test_home" bash "$package/install.sh" --no-activate >/dev/null; then exit 1; fi
+test ! -e "$test_home/Library/Application Support/EEVEE/Backups"
+HOME="$test_home" bash "$package/install.sh" --no-activate --accept-license
 codesign --verify --strict "$test_home/Library/Input Methods/EEVEE.app"
 codesign --verify --strict "$test_home/Library/Application Support/EEVEE/Backups/"*/EEVEE.app
 
@@ -113,7 +120,7 @@ codesign --verify --strict --all-architectures "$test_home/Library/Input Methods
 occupied="$work/other user/Library/Input Methods/EEVEE.app"
 mkdir -p "$occupied"
 touch "$occupied/keep"
-if HOME="$work/other user" bash "$package/install.sh" --no-activate 2>"$work/expected-error"; then
+if HOME="$work/other user" bash "$package/install.sh" --no-activate --accept-license 2>"$work/expected-error"; then
     echo "安装程序覆盖了同名目录。" >&2
     exit 1
 fi

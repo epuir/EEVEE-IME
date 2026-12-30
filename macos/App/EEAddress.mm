@@ -52,6 +52,8 @@ static EEAddressSession *active;
     NSUInteger _highlight, _page, _serial;
     EEModel *_model;
     EEAddressIndex *_index;
+    EECodexReader *_publicReader;
+    BOOL _searchFailed;
 }
 - (BOOL)valid {
     return active==self && _current && _current() && NSProcessInfo.processInfo.systemUptime<_deadline &&
@@ -63,6 +65,8 @@ static EEAddressSession *active;
 - (void)stop {
     ++_serial;
     [_index cancel];
+    [_publicReader cancel];
+    _publicReader=nil;
     [_model cancel];
     _index = nil;
     _model = nil;
@@ -231,13 +235,21 @@ static EEAddressSession *active;
         return;
     }
     BOOL index = _stage==Stage::Index;
+    BOOL codex=index && _target.ordinary && !EEModel.usesAPI && EEAddress::safe(_query) &&
+        EEAllowedSearchKeywords(_query) && w>=558;
     NSString *service = index ? @"微软必应 · cn.bing.com" : EEProviderLabel();
     NSString *purpose = index ? @"只发送以下关键词检索公开网址。网站可见你的网络地址。" :
         _stage==Stage::Plan ? @"提取公开搜索词。只发送下方指令，不附图或上下文。模型调用可能计费。" :
         @"按编号筛选网址。只发送下方关键词、域名、标题和摘要，可能产生模型费用。";
+    if (codex) {
+        service=@"按选择发给微软必应（cn.bing.com）或 Codex（OpenAI）";
+        purpose=@"仅发送下方公开关键词。Codex 使用内置联网搜索，可能计费。必应可见网络地址。";
+    }
     [self label:[NSString stringWithFormat:@"接收方  %@\n%@",service,purpose] rect:NSMakeRect(19,348,w-38,52) heading:NO];
     [self preview:index ? _query : _stage==Stage::Plan ? _request : EEAddress::menu(_query,_results)];
-    [self label:@"核对内容后点击确认。Esc 取消本次操作，未确认不会发送。" rect:NSMakeRect(19,48,w-38,30) heading:NO];
+    [self label:codex && _searchFailed ? @"Codex 检索暂不可用或缺少可核对的来源。可自行选择必应，未自动切换。" :
+        @"核对内容后点击确认。Esc 取消本次操作，未确认不会发送。" rect:NSMakeRect(19,48,w-(codex ? 211 : 38),30) heading:NO];
+    if (codex) [self button:@"同意用 Codex 搜索" rect:NSMakeRect(w-187,50,170,31) action:@selector(searchCodex:)];
     if (_rows.count) [self button:@"返回原列表" rect:NSMakeRect(16,12,122,31) action:@selector(back:)];
     if (_stage==Stage::Rank && _results.count)
         [self button:@"直接看本批结果" rect:NSMakeRect(w-354,12,164,31) action:@selector(rawResults:)];
@@ -286,6 +298,31 @@ static EEAddressSession *active;
     NSArray *rows=_results;
     [self stop];
     [self showRanked:rows];
+}
+- (void)searchCodex:(id)sender {
+    if (_stage!=Stage::Index || !_target.ordinary || EEModel.usesAPI || ![self valid] ||
+        EEVaultOffline() || !EEAddress::safe(_query) || !EEAllowedSearchKeywords(_query)) return;
+    [self stop];
+    _stage=Stage::Working;
+    _message=@"正在用 Codex 公开检索…";
+    [self render];
+    NSUInteger serial=_serial;
+    __weak EEAddressSession *weak=self;
+    _publicReader=[EECodexReader new];
+    [_publicReader searchPublic:_query valid:^BOOL{
+        EEAddressSession *owner=weak;
+        return owner && serial==owner->_serial && owner->_target.ordinary && [owner valid];
+    } completion:^(NSArray *evidence,NSString *error) {
+        (void)error;
+        EEAddressSession *owner=weak;
+        if (!owner || serial!=owner->_serial) return;
+        if (![owner valid] || !owner->_target.ordinary) { [owner close:nil]; return; }
+        owner->_publicReader=nil;
+        owner->_results=EEAddress::codexResults(evidence);
+        owner->_searchFailed=!owner->_results.count;
+        owner->_stage=owner->_searchFailed ? Stage::Index : Stage::Rank;
+        [owner render];
+    }];
 }
 - (void)send:(id)sender {
     if (![self valid] || EEVaultOffline()) { [self close:nil]; return; }

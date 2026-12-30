@@ -91,6 +91,14 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     return expected>0 && expected!=NSRunningApplication.currentApplication.processIdentifier && !original.terminated &&
         front.processIdentifier==expected && [original isEqual:front] && [front.bundleIdentifier isEqual:original.bundleIdentifier];
 }
+BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
+    if (![bundle.lowercaseString isEqual:@"org.blenderfoundation.blender"] || ![role isEqual:@"AXTextArea"] ||
+        !metadata.length || metadata.length>1024) return NO;
+    return [metadata rangeOfString:@"console|terminal|shell|交互式|控制台|命令行|终端"
+        options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location==NSNotFound &&
+        [metadata rangeOfString:@"(?:^|[^a-z])text[ _-]*editor(?:$|[^a-z])|文本编辑器|文字編輯器"
+        options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
+}
 }
 
 @implementation EEPadTarget {
@@ -192,6 +200,16 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
     return self.canCapture && [self isCaptureOrigin] && _windowGuard() &&
         [self unchanged] && sameWindowBounds(_window,_pid);
 }
+- (BOOL)blenderEditor {
+    if (![self matchesCaptureOrigin]) return NO;
+    NSMutableString *metadata=[NSMutableString string];
+    BOOL safe=YES;
+    for (NSString *attribute in @[@"AXIdentifier",@"AXTitle",@"AXDescription",@"AXSubrole"]) {
+        id value=readAX(_field,attribute,&safe);
+        if ([value isKindOfClass:NSString.class]) [metadata appendFormat:@" %@ ",value];
+    }
+    return safe && blenderArea(_bundle,readAX(_field,@"AXRole"),metadata);
+}
 - (BOOL)verified:(NSString *)text {
     CFRange range{};
     CFIndex count=0;
@@ -241,6 +259,11 @@ BOOL eligible(pid_t expected, NSRunningApplication *original) {
 
 BOOL EETestPadTarget(void) {
     if (!EEVaultOffline() || !NSThread.isMainThread) return NO;
+    NSString *blender=@"org.blenderfoundation.blender";
+    if (!blenderArea(blender,@"AXTextArea",@"Text Editor") || !blenderArea(blender,@"AXTextArea",@"文本编辑器") ||
+        blenderArea(blender,@"AXTextArea",@"Python Console · Text Editor") ||
+        blenderArea(blender,@"AXTextArea",@"Python") || blenderArea(blender,@"AXTextField",@"Text Editor") ||
+        blenderArea(@"org.example.editor",@"AXTextArea",@"Text Editor")) return NO;
     if (!ordinaryCaptureApp(@"org.example.editor") || ordinaryCaptureApp(@"com.google.Chrome") ||
         ordinaryCaptureApp(@"org.example.browser") || ordinaryCaptureApp(@"com.apple.Terminal") ||
         ordinaryCaptureApp(@"org.example.passwords") || [EEPadTarget fromShortcut:nil].canCapture) return NO;

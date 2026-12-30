@@ -2,10 +2,15 @@
 # Install from an extracted package or after running bash macos/build.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
-if (( $# > 1 )) || [[ $# -eq 1 && "${1:-}" != --no-activate ]]; then
-    echo "用法：bash install.sh [--no-activate]" >&2
-    exit 2
-fi
+activate=yes
+accepted=no
+for arg in "$@"; do
+    case "$arg" in
+        --no-activate) activate=no ;;
+        --accept-license) accepted=yes ;;
+        *) echo "用法：bash install.sh [--no-activate] [--accept-license]" >&2; exit 2 ;;
+    esac
+done
 if [[ $(uname -s) != Darwin || $EUID -eq 0 || -z "${HOME:-}" ]]; then
     echo "请用当前 Mac 用户安装，无需 sudo。" >&2
     exit 1
@@ -17,8 +22,10 @@ if (( ${os%%.*} < 13 )); then
 fi
 
 source_app="$PWD/EEVEE.app"
+license="$PWD/LICENSE.md"
 if [[ ! -d "$source_app" && -f "$PWD/build.sh" ]]; then
     source_app="$PWD/../outputs/macos/EEVEE.app"
+    license="$PWD/../LICENSE.md"
 fi
 destination="$HOME/Library/Input Methods/EEVEE.app"
 support="$HOME/Library/Application Support/EEVEE"
@@ -33,6 +40,20 @@ fi
 if [[ -L "$destination" || -e "$destination" ]] && ! is_eevee "$destination"; then
     echo "目标位置已有其他文件，已停止安装。$destination" >&2
     exit 1
+fi
+
+if [[ ! -f "$license" || ! -s "$license" || -L "$license" ]]; then
+    echo "未找到授权协议 LICENSE.md，请重新解压完整安装包。" >&2
+    exit 1
+fi
+if [[ $accepted != yes ]]; then
+    cat "$license"
+    echo
+    echo "安装、升级或重装 EEVEE 前，请阅读以上非商业授权协议。"
+    if ! IFS= read -r -p "同意协议并继续安装？[y/N] " answer || [[ "$answer" != [yY] ]]; then
+        echo "已取消，未更改当前安装。"
+        exit 2
+    fi
 fi
 
 # Stage outside Input Methods so macOS sees only the finished bundle.
@@ -55,7 +76,7 @@ if ! mv "$work/EEVEE.app" "$destination"; then
     exit 1
 fi
 echo "已安装到 $destination"
-if [[ "${1:-}" == --no-activate ]]; then
+if [[ $activate == no ]]; then
     echo "已按要求跳过输入法注册和启用。"
     exit 0
 fi

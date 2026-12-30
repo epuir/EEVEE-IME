@@ -73,7 +73,9 @@ static int fakeServer(void) {
     NSArray *args = NSProcessInfo.processInfo.arguments;
     CHECK([args containsObject:@"features.shell_tool=false"]);
     CHECK([args containsObject:@"features.hooks=false"]);
-    CHECK([args containsObject:@"web_search=disabled"]);
+    BOOL web=[args containsObject:@"web_search=live"];
+    CHECK(web != [args containsObject:@"web_search=disabled"]);
+    CHECK([args containsObject:web ? @"features.standalone_web_search=true" : @"features.standalone_web_search=false"]);
     CHECK([args containsObject:@"project_doc_max_bytes=0"]);
     CHECK(![[args componentsJoinedByString:@" "] containsString:@"离线请求"]);
     CHECK([readRequest(@"initialize")[@"capabilities"][@"experimentalApi"] isEqual:@YES]);
@@ -82,7 +84,13 @@ static int fakeServer(void) {
     readRequest(@"account/read");
     sendJSON(@{@"id":@2, @"result":@{@"account":@{@"type":@"chatgpt"}}});
     readRequest(@"config/read");
-    sendJSON(@{@"id":@3, @"result":@{@"config":@{@"web_search":@"disabled"}}});
+    NSMutableDictionary *features=[NSMutableDictionary dictionary];
+    for (NSString *arg in args) if ([arg hasPrefix:@"features."]) {
+        NSArray *pair=[[arg substringFromIndex:9] componentsSeparatedByString:@"="];
+        features[pair.firstObject]=@([pair.lastObject isEqual:@"true"]);
+    }
+    sendJSON(@{@"id":@3, @"result":@{@"config":@{@"web_search":web ? @"live" : @"disabled",
+        @"features":features,@"mcp_servers":@{}}}});
     NSDictionary *frame=readRequest(nil);
     BOOL excerpt=[frame[@"method"] isEqual:@"thread/list"] && [frame[@"id"] isEqual:@30];
     if (excerpt) {
@@ -96,21 +104,34 @@ static int fakeServer(void) {
     if ([frame[@"method"] isEqual:@"thread/list"]) return fakeThreads(frame[@"params"]);
     CHECK([frame[@"method"] isEqual:@"thread/start"]);
     NSDictionary *options = frame[@"params"];
-    CHECK([options[@"ephemeral"] isEqual:@YES] && [options[@"isolatedDynamicTools"] isEqual:@YES]);
+    CHECK([options[@"ephemeral"] isEqual:@YES] && [options[@"isolatedDynamicTools"] isEqual:@(!web)]);
     CHECK([options[@"dynamicTools"] isEqual:@[]] && [options[@"environments"] isEqual:@[]]);
     CHECK([options[@"sandbox"] isEqual:@"read-only"] && [options[@"approvalPolicy"] isEqual:@"never"]);
     CHECK(![options.description containsString:@"离线请求"]);
     NSString *rules = options[@"baseInstructions"];
     BOOL chat = [rules hasPrefix:@"离线规则"] || (excerpt && [rules containsString:@"excerpt"]);
     BOOL spelling = [rules hasPrefix:@"你是中文拼音输入法"];
-    CHECK(chat || [rules containsString:@"choices"]);
+    CHECK(web || chat || [rules containsString:@"choices"]);
     CHECK([NSFileManager.defaultManager contentsOfDirectoryAtPath:@"." error:nil].count == 0);
     sendJSON(@{@"id":@4, @"result":@{@"modelProvider":@"openai", @"approvalPolicy":@"never",
         @"thread":@{@"id":@"a", @"ephemeral":@YES}, @"sandbox":@{@"type":@"readOnly"},
-        @"isolatedDynamicTools":@YES, @"instructionSources":@[]}});
+        @"isolatedDynamicTools":@(!web), @"instructionSources":@[]}});
     NSDictionary *turn = readRequest(@"turn/start");
     CHECK([turn[@"threadId"] isEqual:@"a"] && [turn[@"input"][0][@"type"] isEqual:@"text"]);
     NSString *text = turn[@"input"][0][@"text"];
+    if (web) {
+        CHECK([text isEqual:@"公开示例"] && [turn[@"input"] count]==1 &&
+              [options[@"useSearchMcp"] isEqual:@NO] && [options[@"config"][@"web_search"] isEqual:@"live"]);
+        sendJSON(@{@"id":@5,@"result":@{@"turn":@{@"id":@"b"}}});
+        sendJSON(@{@"method":@"item/completed",@"params":@{@"threadId":@"a",@"turnId":@"b",
+            @"item":@{@"type":@"webSearch",@"status":@"completed",@"results":@[
+                @{@"type":@"text_result",@"url":@"https://example.org/",@"title":@"甲",@"snippet":@"摘要"},
+                @{@"type":@"image_result",@"url":@"https://example.org/no",@"title":@"无效"}]}}});
+        sendJSON(@{@"method":@"item/completed",@"params":@{@"threadId":@"a",@"turnId":@"b",
+            @"item":@{@"type":@"agentMessage",@"phase":@"final_answer",@"text":@"https://fake.invalid"}}});
+        sendJSON(@{@"method":@"turn/completed",@"params":@{@"threadId":@"a",@"turn":@{@"id":@"b",@"status":@"completed"}}});
+        return 0;
+    }
     BOOL retry = [text hasPrefix:@"请严格"];
     if (retry) text = [text substringFromIndex:[text rangeOfString:@"\n"].location+1];
     NSString *prompt = text;
@@ -142,7 +163,17 @@ static int fakeServer(void) {
         return 0;
     }
     NSString *answer = @"~~~json\n{\"choices\":[\" 甲 \",\"乙\",\"甲\",3,null,\"x\\ny\",\"丙\",\"丁\",\"戊\",\"己\"]}\n~~~";
-    if (spelling) answer = @"{\"choices\":[\"天气\",\"你好吗\",\"你好\",\"你好\"]}";
+    if (spelling) {
+        sendJSON(@{@"method":@"item/started",@"params":@{@"threadId":@"a",@"turnId":@"b",
+            @"item":@{@"type":@"agentMessage",@"id":@"out",@"phase":@"final_answer"}}});
+        for (NSString *delta in @[@"{\"choices\":[\"你",@"好\"",@","]) {
+            sendJSON(@{@"method":@"item/agentMessage/delta",@"params":@{@"threadId":@"a",@"turnId":@"b",
+                @"itemId":@"ignore",@"delta":@"[\"拟好\"]"}});
+            sendJSON(@{@"method":@"item/agentMessage/delta",@"params":@{@"threadId":@"a",@"turnId":@"b",
+                @"itemId":@"out",@"delta":delta}});
+        }
+        answer = @"{\"choices\":[\"你好\",\"天气\",\"你好吗\",\"你好\"]}";
+    }
     if (chat) answer = [prompt hasSuffix:@"空白"] ? @"  " : @"第一行\n第二行";
     if ([prompt hasSuffix:@"修复"] && !retry) answer = @"[malformed";
     if ([prompt hasSuffix:@"失败"]) answer = @"{\"choices\":[\"a\\u0001b\",\"\\n\\t\\n\"]}";
@@ -283,7 +314,16 @@ static void readings(EEModel *model, NSString *keys, NSString *before, NSArray *
 }
 
 static void checkSpelling(EEModel *model) {
+    __block NSUInteger shown=0;
+    model.spellingPreview=^(NSString *word) {
+        CHECK(NSThread.isMainThread && !shown && [word isEqual:@"你好"]);
+        ++shown;
+    };
     readings(model, @"nihao", @"离线请求拼音", @[], @[@"你好"]); // Isolated fake Codex.
+    CHECK(shown==1 && !model.spellingPreview);
+    model.spellingPreview=^(NSString *unused){ CHECK(NO); };
+    [model cancel];
+    CHECK(!model.spellingPreview);
     __block NSUInteger calls = 0;
     __block BOOL permitted = YES;
     NSString *tail = [@"" stringByPaddingToLength:511 withString:@"前" startingAtIndex:0];
@@ -486,6 +526,21 @@ static void checkPartialResponses(EEModel *model) {
     }
     checkChat(model,@"离线请求",nil,NO);
     CHECK(calls==7);
+    NSString *marked=@"第一个段落\n[[EEVEE_CONTINUE]]";
+    for (NSString *reason in @[@"length",@"stop"]) {
+        done=NO;
+        [EEModel testAPI:^NSData *(NSURLRequest *request) {
+            return [NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"finish_reason":reason,
+                @"message":@{@"content":marked}}]} options:0 error:nil];
+        }];
+        [model plainChat:@"写一个故事" instructions:@"规则" valid:^BOOL{ return YES; }
+            completion:^(NSString *reply,NSString *message) {
+                CHECK([reply isEqual:marked] && ([reason isEqual:@"stop"] ? !message.length : [message isEqual:EEModelTruncated]));
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+    }
+    CHECK(!EECanContinueProse(@"文字",marked) && !EECanContinueProse(@"生成命令",@"第一个段落"));
     [EEModel testAPI:nil];
 }
 
@@ -511,6 +566,17 @@ static void checkParagraphs(EEModel *model) {
 static void checkReader(void) {
     EECodexReader *reader=[EECodexReader new];
     __block BOOL done=NO;
+    for (int i=0;i<3;++i) {
+        done=NO;
+        [reader searchPublic:i==1 ? @"账号密码" : @"公开示例" valid:^BOOL{ return i!=2; }
+                  completion:^(NSArray *rows,NSString *message) {
+            if (!i) CHECK(rows.count==1 && [rows.firstObject[@"url"] isEqual:@"https://example.org/"] && !message.length);
+            else CHECK(!rows.count && message.length);
+            done=YES;
+        }];
+        waitFor(^BOOL{ return done; });
+    }
+    done=NO;
     [reader list:nil valid:^BOOL{ return YES; } completion:^(NSArray *rows,NSString *next,NSString *error) {
         CHECK(!error.length && rows.count==1 && [rows.firstObject[@"title"] isEqual:@"测试 对话"]);
         CHECK([rows.firstObject[@"folder"] isEqual:@"module"] && [next isEqual:@"p2"] &&

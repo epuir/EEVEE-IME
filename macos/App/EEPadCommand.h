@@ -6,6 +6,8 @@
 @interface EEPadTurn : NSObject
 @property(copy) NSString *prompt, *recipient;
 @property(copy) NSArray<NSString *> *answers;
+@property(copy) NSDictionary<NSString *,NSString *> *captions;
+@property BOOL rejected;
 @property NSUInteger index;
 @end
 

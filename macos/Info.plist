@@ -19,9 +19,11 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.99.18</string>
+    <string>2.99.19</string>
     <key>CFBundleVersion</key>
-    <string>2.99.18</string>
+    <string>2.99.19</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>仅在你点选 Excel 选区操作后读取范围，或经你确认后写入已预览的单元格。</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>仅在你选择系统播放声音时，在本机测量响度来调节桌面特效，不保存音频。</string>
     <key>LSMinimumSystemVersion</key>

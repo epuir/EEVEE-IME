@@ -87,6 +87,25 @@ static NSString *responsesText(NSDictionary *root, BOOL limited);
 
 @implementation EEProvider
 
++ (NSURL *)requestURL:(NSDictionary *)connection {
+    NSString *endpoint=string(connection[@"endpoint"]);
+    if (!validID(endpoint,4096,nil) || [endpoint containsString:@"\\"]) return nil;
+    NSURLComponents *parts=[NSURLComponents componentsWithString:endpoint];
+    if (!parts.host.length || parts.user || parts.password || parts.query || parts.fragment ||
+        (parts.port && (parts.port.integerValue<1 || parts.port.integerValue>65535))) return nil;
+    if (![parts.scheme.lowercaseString isEqual:@"https"]) {
+        // Inspect the original authority, before URL normalization or DNS.
+        // Numeric shorthand, suffixes, forwarded hosts and encoded aliases are not local.
+        if (![connection[@"provider"] isEqual:@"compatible"] ||
+            !matches(endpoint,@"(?i)\\Ahttp://(?:127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]{1,5})?(?:/|\\z)")) return nil;
+    }
+    NSString *path=parts.percentEncodedPath;
+    if ([path hasSuffix:@"/"]) path=[path substringToIndex:path.length-1];
+    if (!aioa(connection) && [path hasSuffix:@"/v1"])
+        parts.percentEncodedPath=[path stringByAppendingString:@"/chat/completions"];
+    return parts.URL;
+}
+
 + (NSURL *)catalogURL:(NSDictionary *)connection {
     return [self catalogURL:connection kind:@"models"];
 }
@@ -94,11 +113,9 @@ static NSString *responsesText(NSDictionary *root, BOOL limited);
     if ([connection[@"provider"] isEqual:@"codex"]) return nil;
     if (![kind isEqual:@"models"] && !(aioa(connection) &&
         ([kind isEqual:@"connectors"] || [kind isEqual:@"experts"]))) return nil;
-    NSString *endpoint = string(connection[@"endpoint"]);
-    if (!validID(endpoint, 4096, nil) || [endpoint containsString:@"\\"]) return nil;
-    NSURLComponents *parts = [NSURLComponents componentsWithString:endpoint];
-    if (![parts.scheme.lowercaseString isEqual:@"https"] || !parts.host.length ||
-        parts.user || parts.password || parts.query || parts.fragment) return nil;
+    NSURL *request=[self requestURL:connection];
+    if (!request) return nil;
+    NSURLComponents *parts=[NSURLComponents componentsWithURL:request resolvingAgainstBaseURL:NO];
     NSString *path = parts.percentEncodedPath;
     if ([path hasSuffix:@"/"]) path = [path substringToIndex:path.length-1];
     NSString *suffix = aioa(connection) ? @"/responses" : @"/chat/completions";

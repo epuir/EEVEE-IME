@@ -25,6 +25,7 @@
 - (void)stop:(id)sender;
 - (void)send:(id)sender;
 - (void)reuse:(id)sender;
+- (void)reuseText:(id)sender;
 - (void)retry:(id)sender;
 - (void)pin:(id)sender;
 - (void)adoptQuestion:(NSString *)question answer:(NSString *)answer recipient:(NSString *)recipient;
@@ -88,6 +89,8 @@ void EEOpenCodexTask(NSString *prompt,NSString *source) {
 }
 - (void)chat:(NSString *)prompt instructions:(NSString *)instructions images:(NSArray<NSData *> *)images
        valid:(BOOL (^)(void))valid completion:(void (^)(NSString *, NSString *))completion {
+    self.progress=self.chatProgress;
+    self.chatProgress=nil;
     [self chat:prompt instructions:instructions jpeg:images.firstObject valid:valid completion:completion];
     self.images=images;
 }
@@ -448,6 +451,9 @@ static void checkChatRecovery() {
     auto partial=model.pending;
     model.pending=nil;
     partial(@"现有的开头",EEModelTruncated);
+    CHECK(model.pending && [model.prompt containsString:@"现有的开头"] && ![model.prompt containsString:@"写一段短文"]);
+    CHECK(!model.question && !model.purpose && !model.images.count);
+    [model fail:@"服务不可用"];
     CHECK(!model.pending && [log.string containsString:@"现有的开头"] && [log.string containsString:@"不完整"] &&
         ![[room valueForKey:@"history"] count] && !draft.string.length);
     [room continuePartial:nil];
@@ -460,6 +466,34 @@ static void checkChatRecovery() {
     submit(@"换个话题");
     excludes(model,@[@"现有的开头",@"后续段落"]);
     [model reply:@"好的"];
+    [room clear:nil];
+    submit(@"请写长篇游记");
+    [model reply:@"清早出门，第一站是海边灯塔。\n[[EEVEE_CONTINUE]]"];
+    CHECK(model.pending && !model.purpose && !model.question && ![model.prompt containsString:@"请写长篇游记"]);
+    [model reply:@"第一站是海边灯塔。午后返回港口。"];
+    CHECK([log.string containsString:@"清早出门，第一站是海边灯塔。午后返回港口。"] &&
+        ![log.string containsString:@"EEVEE_CONTINUE"] && [[room valueForKey:@"history"] count]==1);
+    [room clear:nil];
+    submit(@"请分段讲述");
+    NSUInteger startCalls=model.calls;
+    for (int i=0;i<4;i++) {
+        CHECK(model.pending);
+        [model reply:[NSString stringWithFormat:@"段落%d\n[[EEVEE_CONTINUE]]",i]];
+    }
+    CHECK(!model.pending && model.calls==startCalls+3 && [log.string containsString:@"段落3"] &&
+        [log.string containsString:@"不完整"] && ![[room valueForKey:@"history"] count]);
+    [room clear:nil];
+    submit(@"请继续介绍");
+    [model reply:@"第一段\n[[EEVEE_CONTINUE]]"];
+    auto cancelled=model.pending;
+    CHECK(cancelled && model.progress);
+    [room stop:effort];
+    cancelled(@"过期续写",@"");
+    CHECK(!model.pending && ![log.string containsString:@"过期续写"] && [draft.string isEqual:@"请继续介绍"]);
+    [room clear:nil];
+    submit(@"写几句普通文字");
+    [model reply:@"某人的 password=mock\n[[EEVEE_CONTINUE]]"];
+    CHECK(!model.pending && ![log.string containsString:@"password=mock"]);
     [room clear:nil];
     NSUInteger calls=model.calls;
     draft.string=@"问联通还有哪些待办";
@@ -521,6 +555,10 @@ static void checkPictureRecipients(NSUserDefaults *defaults) {
     [room send:nil];
     CHECK(model.pending && !model.images.count && [model.prompt containsString:@"int value = 4;"]);
     [model reply:@"代码说明"];
+    [room reuseText:nil];
+    [room reuseText:nil];
+    CHECK(!model.pending && files().texts.count==1 && [files().texts[0][@"text"] isEqual:@"int value = 4;"]);
+    [files() removeText:0];
 
     useReader(@"reader-a");
     NSString *first=EEModel.pictureRecipient;

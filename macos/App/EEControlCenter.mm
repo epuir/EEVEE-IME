@@ -11,6 +11,8 @@
 #import "EEProjects.h"
 #import "EESites.h"
 #import "EEShortcuts.h"
+#import "EEDesktopShortcut.h"
+#import "EECommandLimits.h"
 #import "EEFieldHint.h"
 #import "EECompanion.h"
 #import "EEMemory.h"
@@ -144,13 +146,47 @@ NSStatusItem *status;
     }
     if (!status) status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     status.button.target = self;
-    status.button.action = @selector(openHome:);
-    status.button.toolTip = @"打开 EEVEE 控制中心";
+    status.button.action = @selector(statusClick:);
+    [status.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
+    status.button.toolTip = @"单击打开 EEVEE 控制中心，右键查看常用工具";
     NSImage *icon = [skin(EESkinIndex()) copy];
     icon.size = NSMakeSize(20,20);
     status.button.image = icon;
 }
 - (void)openHome:(id)sender { EEOpenCenter(NO); }
+- (void)desktopCommand:(id)sender { EEOpenDesktopCommand(); }
+- (void)terminalList:(id)sender { EEOpenTerminal(nil); }
+- (void)recentAnswer:(id)sender {
+    NSString *source=[sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : nil;
+    [EEChat resumeLatestFrom:source ?: @"eevee.chat"];
+}
+- (void)quickProjects:(id)sender { EEOpenProjects(); }
+- (void)quickSites:(id)sender { EEOpenSites(); }
+- (void)quickMemory:(id)sender { EEOpenMemory(); }
+- (void)statusClick:(NSStatusBarButton *)sender {
+    NSEvent *event=NSApp.currentEvent;
+    if (event.type!=NSEventTypeRightMouseUp && !(event.modifierFlags&NSEventModifierFlagControl)) {
+        [self openHome:sender];
+        return;
+    }
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"EEVEE"];
+    auto add=^(NSString *title,SEL action) {
+        NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
+        item.target=self;
+        return item;
+    };
+    add(@"打开控制中心",@selector(openHome:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(EEDesktopMenuTitle(),@selector(desktopCommand:));
+    add(EETerminalMenuTitle(),@selector(terminalList:));
+    add(@"新建独立聊天…",@selector(newChat:));
+    add(@"继续最近的任务问答",@selector(recentAnswer:)).representedObject=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"项目资料库…",@selector(quickProjects:));
+    add(@"网站管理器…",@selector(quickSites:));
+    add(@"跨应用记忆…",@selector(quickMemory:));
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(sender.bounds)) inView:sender];
+}
 - (void)help:(id)sender { EEShowHelp(); }
 - (void)navigate:(NSButton *)sender { [self show:sender.tag]; }
 - (void)newChat:(id)sender { [EEChat open]; }
@@ -300,13 +336,36 @@ NSStatusItem *status;
     [self setting:162 title:@"输入面板自动补全" detail:@"仅在控制中心的输入面板内生效" key:@"pad" on:EEAutoEnabled(YES)];
     [self setting:231 title:@"允许补全参考前文" detail:@"默认最多 512 字，手动长前文在输入法菜单另行开启" key:@"context" on:EEContextEnabled()];
     [self setting:300 title:@"指令附当前窗口" detail:@"仅主动提交指令时截图，查单按需识别单聊标题" key:@"shot" on:EEAttachWindow()];
-    [self setting:369 title:@"复杂终端任务自动分工" detail:@"确认后由主模型判断，复杂任务分为 2–3 个模块协作"
+    [self setting:369 title:@"复杂终端任务自动分工" detail:@"确认后由主模型判断是否分成 2–3 个模块协作"
         key:@"EEAutoTerminalTeam" on:[prefs() boolForKey:@"EEAutoTerminalTeam"]];
+    button(_page,self,@selector(commandLimit:),@"命令长度上限…",w-214,385,136)
+        .autoresizingMask=NSViewMinYMargin|NSViewMinXMargin;
     NSInteger delay = [@[@300,@600,@900,@1200,@1500,@2000] indexOfObject:@((NSInteger)(EEPauseSeconds()*1000+0.5))];
     NSPopUpButton *pause=[self popup:93 items:@[@"停顿 0.3 秒",@"停顿 0.6 秒",@"停顿 0.9 秒",@"停顿 1.2 秒",@"停顿 1.5 秒",@"停顿 2 秒"] selected:delay tag:AI];
     pause.frame=rect(_page,w-214,109,136,32);
     pause.accessibilityLabel=@"系统拼音和输入面板自动补全停顿时长";
     pause.toolTip=@"继续打字、翻页或选词时，取消正在等待的补全";
+}
+- (void)commandLimit:(id)sender {
+    NSAlert *a=[NSAlert new];
+    a.messageText=@"命令长度上限";
+    a.informativeText=@"终端任务与 Cocos Console 共用。请输入 512 到 200000 的整数，按 UTF-16 单元计。zsh 另有 32 KiB 上限。超长命令会被拒绝，已保存的内容会保留。";
+    NSTextField *field=[NSTextField textFieldWithString:[NSString stringWithFormat:@"%lu",(unsigned long)EECommandLimit()]];
+    field.frame=NSMakeRect(0,0,230,24);
+    a.accessoryView=field;
+    [a addButtonWithTitle:@"保存"];
+    [a addButtonWithTitle:@"取消"];
+    a.window.initialFirstResponder=field;
+    while ([a runModal]==NSAlertFirstButtonReturn) {
+        NSInteger value=field.integerValue;
+        if (value>0 && EECheckedLimit(value)==(NSUInteger)value &&
+            [field.stringValue isEqual:[NSString stringWithFormat:@"%ld",(long)value]]) {
+            [prefs() setInteger:value forKey:@"EECommandLimit"];
+            return;
+        }
+        a.messageText=@"请填写 512 至 200000 之间的整数";
+        NSBeep();
+    }
 }
 - (void)api:(id)sender { EEConfigureAPI(); [self show:AI]; }
 - (void)profiles:(id)sender { EEOpenProfiles(); [self show:AI]; }
@@ -384,7 +443,9 @@ NSStatusItem *status;
 }
 - (void)chats {
     NSArray<EEChat *> *rooms = EEChat.activeRooms;
-    [self row:0 title:@"独立聊天" detail:@"回答只在聊天窗口显示。会话列表不会展示消息正文。"];
+    [self row:0 title:@"独立聊天" detail:@"列表不展示消息正文。"];
+    button(_page,self,@selector(recentAnswer:),@"继续最近的任务问答",NSWidth(_page.bounds)-328,16,178)
+        .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
     button(_page,self,@selector(newChat:),@"新建聊天",NSWidth(_page.bounds)-144,16,130)
         .autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
     if (!rooms.count) {
@@ -484,8 +545,9 @@ void EEOpenProjects(void) { showCenter(ProjectsPage); }
 void EEOpenSites(void) { showCenter(SitesPage); }
 void EEOpenMemory(void) { showCenter(MemoryPage); }
 void EEOpenTerminal(NSString *request) {
+    if (!request.length) { EEOpenTerminalList(); return; }
     showCenter(TerminalPage);
-    if (request.length) EETerminalDraft(request);
+    EETerminalDraft(request);
 }
 BOOL EETestCenter(void) {
     EEHub *offline = [EEHub new];

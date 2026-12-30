@@ -145,7 +145,7 @@ void EEConfigureAPI(void) {
     option(menu, @"主人记忆与偏好…", @selector(companion:));
     option(menu, @"快捷键…", @selector(shortcuts:));
     option(menu, @"跨应用记忆…", @selector(memory:));
-    option(menu, @"终端任务中心…", @selector(terminal:));
+    option(menu, EETerminalMenuTitle(), @selector(terminal:));
     option(menu, EEDesktopMenuTitle(), @selector(desktopCommand:));
     option(menu, @"空白桌面按 < 打开 AI 指令", @selector(desktopLess:), [settings() boolForKey:@"EEDesktopLess"]);
     option(menu, @"桌面特效…", @selector(effects:));
@@ -165,6 +165,7 @@ void EEConfigureAPI(void) {
     option(menu, @"外观", nullptr).submenu = skins;
     [menu addItem:NSMenuItem.separatorItem];
     option(menu, @"新建独立聊天…", @selector(openChat:));
+    option(menu, @"继续最近的任务问答", @selector(recentAnswer:));
     option(menu, @"指令附当前窗口", @selector(toggleWindow:), EEAttachWindow());
     option(menu, @"外部连接…", @selector(workSettings:));
     [menu addItem:NSMenuItem.separatorItem];
@@ -213,6 +214,11 @@ void EEConfigureAPI(void) {
 - (void)effects:(id)sender { [self endSession]; EEOpenEffects(@""); }
 - (void)toggleAuto:(id)sender { [self endSession]; EEToggleAuto(NO); }
 - (void)openChat:(id)sender { [self endSession]; [EEChat open]; }
+- (void)recentAnswer:(id)sender {
+    NSString *source=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    [self endSession];
+    [EEChat resumeLatestFrom:source ?: @"eevee.chat"];
+}
 - (void)toggleWindow:(id)sender { [self endSession]; EEToggleWindow(); }
 - (void)workSettings:(id)sender { [self endSession]; [EEWork settings]; }
 - (void)toggleLatin:(id)sender {
@@ -273,6 +279,7 @@ void EEShowHelp(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (argc==2 && !strcmp(argv[1],"--terminal-host")) return EERunTerminalHost();
         if (argc == 2 && !strcmp(argv[1], "--check-selected")) {
             [NSApp finishLaunching];
             return EECheckSelected();

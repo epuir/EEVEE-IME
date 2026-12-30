@@ -65,7 +65,7 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e "$HOME/Library/Input Methods/EEVEE.app"
-          bash macos/install.sh
+          bash macos/install.sh --accept-license
           installed="$HOME/Library/Input Methods/EEVEE.app"
           xcrun clang -fobjc-arc -framework AppKit -framework Carbon macos/Tests/InputSource.m -o "$RUNNER_TEMP/InputSource"
           "$RUNNER_TEMP/InputSource" "$installed" register

@@ -38,7 +38,7 @@ static void checkAioaChat(EEModel *model, NSMutableDictionary *service) {
     CHECK([EEModel saveConnection:service key:@"" error:nil] && EEModel.businessEnabled);
     __block NSUInteger calls=0, previews=0;
     __block NSString *latest=nil, *summary=nil;
-    NSString *delta=@"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"公开摘要\"}\n\n"
+    NSString *delta=@"\uFEFFdata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"公开摘要\"}\n\n"
         @"data: {\"type\":\"response.output_text.delta\",\"delta\":\"正文\"}\n\n";
     [EEModel testAPI:^NSData *(NSURLRequest *r) {
         NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
@@ -86,6 +86,33 @@ static void checkAioaChat(EEModel *model, NSMutableDictionary *service) {
         completion:^(NSString *text,NSString *error){ CHECK(NO); }];
     waitFor(^BOOL{ return cancelled>0; });
     CHECK(cancelled==1 && calls==5);
+
+    // Only manual image turns can opt in to a picture preview. Server-side
+    // business tools remain off, even with a saved expert and connectors.
+    service[@"images"]=@"yes";
+    CHECK([EEModel saveConnection:service key:@"" error:nil]);
+    __block BOOL pictureDone=NO;
+    NSUInteger beforePicture=previews;
+    model.requestPurpose=@"attachmentOnly";
+    model.chatProgress=progress;
+    [model chat:@"看看图片" instructions:@"回答" images:@[fixtureJPEG()] valid:^BOOL{ return YES; }
+        completion:^(NSString *text,NSString *error){
+            CHECK([text isEqual:@"正文"] && !error.length && [summary isEqual:@"公开摘要"]);
+            pictureDone=YES;
+        }];
+    waitFor(^BOOL{ return pictureDone; });
+    CHECK(calls==6 && previews>beforePicture && !model.chatProgress);
+    [EEModel testAPI:^NSData *(NSURLRequest *r){
+        [EEModel testStatus:403];
+        return [@"private gateway error" dataUsingEncoding:NSUTF8StringEncoding];
+    }];
+    __block BOOL denied=NO;
+    [model plainChat:@"权限" instructions:@"检查" valid:^BOOL{ return YES; }
+        completion:^(NSString *text,NSString *error){
+            CHECK(!text.length && [error containsString:@"403"] && [error containsString:@"权限"] && ![error containsString:@"private"]);
+            denied=YES;
+        }];
+    waitFor(^BOOL{ return denied; });
 
     service[@"aioaStreaming"]=@NO;
     CHECK([EEModel saveConnection:service key:@"" error:nil]);
@@ -207,6 +234,10 @@ static void checkCollaboration(EEModel *model) {
        completion:^(NSArray *rows,NSString *message) { CHECK([rows.firstObject isEqual:@"ok"]); answered=YES; }];
     waitFor(^BOOL{ return answered; });
     CHECK(n==2 && [EEModel saveRoles:@{} error:nil]);
+    CHECK([EEModel saveRoles:@{@"primaryVisionOnly":@YES} error:nil]);
+    CHECK(EEModel.primaryVisionOnly && !EEModel.deepSeekWriting && !EEModel.roleSettings[@"vision"]);
+    CHECK(!([EEModel saveRoles:@{@"vision":reader,@"primaryVisionOnly":@YES} error:nil]));
+    CHECK([EEModel saveRoles:@{} error:nil] && !EEModel.primaryVisionOnly && EEModel.deepSeekWriting);
     flash[@"images"]=@"no";
     CHECK([EEModel saveConnection:flash key:@"" error:nil] && !EEModel.deepSeekWriting);
     CHECK(!ask(model,@"attachment",YES) && n==2);
@@ -302,6 +333,29 @@ static void checkCollaboration(EEModel *model) {
     CHECK([other[@"images"] isEqual:@"yes"] && [other[@"instructionEffort"] isEqual:@"large"]);
     checkAioaChat(model,service);
     CHECK([EEModel removeProfile:serviceID]);
+    NSMutableDictionary *local=fixtureConnection(@"local").mutableCopy;
+    local[@"endpoint"]=@"http://127.0.0.1:11434/v1";
+    CHECK([EEModel saveConnection:local key:@"local-fixture" error:nil]);
+    __block NSUInteger localCalls=0;
+    [EEModel testAPI:^NSData *(NSURLRequest *r){
+        ++localCalls;
+        CHECK([r.URL.absoluteString isEqual:@"http://127.0.0.1:11434/v1/chat/completions"]);
+        return answerPacket(@"{\"choices\":[\"local-ok\"]}");
+    }];
+    CHECK([ask(model,nil,NO) isEqual:@"local-ok"] && localCalls==1);
+    local[@"id"]=EEModel.selectedProfile;
+    local[@"endpoint"]=@"http://127.0.0.1:11435/v1";
+    CHECK(![EEModel saveConnection:local key:@"" error:nil]);
+    CHECK([EEModel removeProfile:local[@"id"]]);
+    [EEModel useCodex];
+    NSString *owner=EEModel.profileIdentity;
+    CHECK([EEModel saveRoles:@{@"primaryVisionOnly":@YES} error:nil]);
+    NSMutableDictionary *login=EEModel.connections.firstObject.mutableCopy;
+    login[@"accountChanged"]=@YES;
+    login[@"catalog"]=@[@{@"id":@"previous-account"}];
+    CHECK([EEModel saveConnection:login key:@"" error:nil]);
+    CHECK(![EEModel.profileIdentity isEqual:owner] && !EEModel.primaryVisionOnly &&
+          !EEModel.connections.firstObject[@"catalog"] && !EEModel.connections.firstObject[@"accountChanged"]);
     [EEModel testAPI:nil];
     puts("Model manager, per-turn permissions, role revocation, directory and image fallback passed.");
 }

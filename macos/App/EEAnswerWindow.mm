@@ -1,10 +1,25 @@
 #import "EEAnswerWindow.h"
+#import "EEComposerChoices.h"
 #import "EEChat.h"
 #import "EEModel.h"
 #import "EEWork.h"
 #import "EEVault.h"
 
 static NSMutableSet<EEAnswerWindow *> *windows;
+static NSArray<NSValue *> *EEAnswerPages(NSString *item) {
+    NSMutableArray *ranges=[NSMutableArray array];
+    for (NSUInteger start=0;start<item.length;) {
+        NSUInteger end=MIN(item.length,start+12000);
+        if (end<item.length) {
+            NSRange line=[item rangeOfString:@"\n" options:NSBackwardsSearch range:NSMakeRange(end-1200,1200)];
+            if (line.location!=NSNotFound) end=NSMaxRange(line);
+            end=NSMaxRange([item rangeOfComposedCharacterSequenceAtIndex:end-1]);
+        }
+        [ranges addObject:[NSValue valueWithRange:NSMakeRange(start,end-start)]];
+        start=end;
+    }
+    return ranges.copy;
+}
 
 @implementation EEAnswerWindow {
     NSString *_question,*_service,*_bundle;
@@ -12,6 +27,11 @@ static NSMutableSet<EEAnswerWindow *> *windows;
     NSPopUpButton *_choose;
     NSTextView *_text;
     NSButton *_copy,*_follow,*_back;
+    NSButton *_previous,*_next;
+    NSTextField *_location;
+    NSString *_whole;
+    NSArray<NSValue *> *_pages;
+    NSUInteger _page;
     NSArray<NSString *> *_items;
     EEModel *_running;
     NSTimer *_timeout;
@@ -29,19 +49,38 @@ static NSMutableSet<EEAnswerWindow *> *windows;
 - (void)select:(id)sender {
     NSInteger i=_choose.indexOfSelectedItem;
     if (i<0 || (NSUInteger)i>=_items.count) return;
-    _text.string=_items[i];
+    _whole=_items[i];
+    _pages=EEAnswerPages(_whole);
+    _page=0;
+    [self displayPage:nil];
+    _follow.enabled=[EEChat canContinueQuestion:_question answer:_whole recipient:_service];
+}
+- (void)displayPage:(id)sender {
+    if (!_pages.count || _closed) return;
+    if (sender==_next && _page+1<_pages.count) ++_page;
+    if (sender==_previous && _page) --_page;
+    NSRange range=_pages[_page].rangeValue;
+    _text.string=[_whole substringWithRange:range];
     [_text scrollRangeToVisible:NSMakeRange(0,0)];
-    _follow.enabled=[EEChat canContinueQuestion:_question answer:_text.string recipient:_service];
+    _previous.enabled=_page>0;
+    _next.enabled=_page+1<_pages.count;
+    _location.stringValue=[NSString stringWithFormat:@"第 %lu / %lu 页  ·  %lu–%lu / %lu",
+        (unsigned long)_page+1,(unsigned long)_pages.count,(unsigned long)range.location+1,
+        (unsigned long)NSMaxRange(range),(unsigned long)_whole.length];
+}
+- (void)copySelection:(id)sender {
+    if (_closed || !_items.count || !_text.selectedRange.length) { NSBeep(); return; }
+    [_text copy:sender];
 }
 - (void)copyAll:(id)sender {
     if (_closed || !_items.count) return;
     NSPasteboard *board=NSPasteboard.generalPasteboard;
     [board clearContents];
-    if (![board setString:_text.string forType:NSPasteboardTypeString]) NSBeep();
+    if (![board setString:_whole forType:NSPasteboardTypeString]) NSBeep();
 }
 - (void)follow:(id)sender {
     if (!_closed && _items.count && [_service isEqual:EERecipient()])
-        [EEChat continueQuestion:_question answer:_text.string recipient:_service];
+        [EEChat continueQuestion:_question answer:_whole recipient:_service];
 }
 - (void)back:(id)sender {
     if (_closed || _origin.terminated || ![_origin.bundleIdentifier isEqual:_bundle] ||
@@ -75,7 +114,18 @@ static NSMutableSet<EEAnswerWindow *> *windows;
     hint.frame=NSMakeRect(185,298,340,20);
     hint.autoresizingMask=NSViewMinYMargin|NSViewWidthSizable;
     [p.contentView addSubview:hint];
-    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,55,512,229)];
+    _previous=[NSButton buttonWithTitle:@"上一页" target:self action:@selector(displayPage:)];
+    _next=[NSButton buttonWithTitle:@"下一页" target:self action:@selector(displayPage:)];
+    _location=[NSTextField labelWithString:@"等待完整回答…"];
+    _previous.frame=NSMakeRect(12,48,80,28);
+    _next.frame=NSMakeRect(92,48,80,28);
+    _location.frame=NSMakeRect(184,52,340,20);
+    _location.autoresizingMask=NSViewWidthSizable;
+    _previous.enabled=_next.enabled=NO;
+    [p.contentView addSubview:_previous];
+    [p.contentView addSubview:_next];
+    [p.contentView addSubview:_location];
+    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,82,512,202)];
     scroll.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
     scroll.hasVerticalScroller=YES;
     _text=[[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
@@ -92,10 +142,11 @@ static NSMutableSet<EEAnswerWindow *> *windows;
     _back=[NSButton buttonWithTitle:@"切回原应用" target:self action:@selector(back:)];
     _copy.enabled=NO; _follow.enabled=NO; _back.enabled=_origin!=nil;
     CGFloat x=12;
-    for (NSButton *b in @[_copy,_follow,_back]) {
-        b.frame=NSMakeRect(x,12,115,32);
+    NSButton *selection=[NSButton buttonWithTitle:@"复制选中" target:self action:@selector(copySelection:)];
+    for (NSButton *b in @[_copy,selection,_follow,_back]) {
+        b.frame=NSMakeRect(x,12,108,32);
         [p.contentView addSubview:b];
-        x+=117;
+        x+=109;
     }
     [p center];
     if (!EEVaultOffline()) [p orderFrontRegardless];
@@ -114,7 +165,8 @@ static NSMutableSet<EEAnswerWindow *> *windows;
 - (void)receive:(NSArray<NSString *> *)choices error:(NSString *)message {
     if (_closed || !_detached || ![_service isEqual:EERecipient()]) return;
     _running=nil;
-    _items=choices.copy;
+    _items=EEComposerValues(choices,_question,_bundle,nil).copy;
+    choices=_items;
     self.window.title=choices.count ? @"EEVEE · 独立预览" : @"EEVEE · 没有生成结果";
     [_choose removeAllItems];
     for (NSUInteger i=0;i<choices.count;++i)
@@ -122,13 +174,17 @@ static NSMutableSet<EEAnswerWindow *> *windows;
     _copy.enabled=choices.count>0;
     _choose.enabled=choices.count>1;
     if (choices.count) [self select:nil];
-    else _text.string=message.length ? message : @"本次生成未完成";
+    else {
+        _location.stringValue=@"未收到完整回答";
+        _text.string=message.length ? message : @"本次生成未完成";
+    }
 }
 - (void)windowWillClose:(NSNotification *)note {
     _closed=YES;
     [_timeout invalidate]; _timeout=nil;
     [_running cancel]; _running=nil;
     _items=nil; _question=nil; _text.string=@"";
+    _whole=nil; _pages=nil;
     [windows removeObject:self];
 }
 + (void)closeAll {
@@ -138,6 +194,10 @@ static NSMutableSet<EEAnswerWindow *> *windows;
 
 BOOL EETestAnswerWindow(void) {
     if (!EEVaultOffline()) return NO;
+    NSString *longItem=[[@"" stringByPaddingToLength:11999 withString:@"字" startingAtIndex:0] stringByAppendingString:@"🌕尾部"];
+    NSArray<NSValue *> *pages=EEAnswerPages(longItem);
+    if (pages.count!=2 || ![[longItem substringWithRange:pages[1].rangeValue] isEqual:@"尾部"] ||
+        NSMaxRange(pages[0].rangeValue)!=pages[1].rangeValue.location) return NO;
     EEAnswerWindow *w=[[EEAnswerWindow alloc] initWithQuestion:@"本地问题" bundle:@"org.example.Editor"];
     if (![w detachModel:nil choices:@[@"第一项",@"第二项"] selected:1] || !w.detached || ![windows containsObject:w]) return NO;
     NSTextView *text=[w valueForKey:@"text"];

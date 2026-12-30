@@ -6,6 +6,7 @@ BOOL safe(NSString *query);
 NSString *keywords(NSString *reply);
 NSString *menu(NSString *query, NSArray *rows);
 NSArray *ranked(NSString *reply, NSArray *rows);
+NSArray *codexResults(NSArray *evidence);
 NSArray *batch(NSArray *selected, NSArray *fresh, NSArray *excluded);
 NSString *siteName(NSString *query);
 NSDictionary *direct(NSString *name, BOOL allowMemory);

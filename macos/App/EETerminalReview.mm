@@ -1,5 +1,6 @@
 #import "EETerminalReview.h"
 #import "EETerminalJobs.h"
+#import "EECommandLimits.h"
 #import "EEVault.h"
 
 namespace EETerminalReview {
@@ -16,6 +17,8 @@ NSString *trim(NSString *s) {
 NSString *problem(NSString *script) {
     NSString *issue = EETerminalProblem(script,@"/");
     if (issue) return issue;
+    if (script.length>EECommandLimit()) return @"命令超过自定义长度上限，请缩短后重试。";
+    if (!EETerminalControls(script)) return @"实时参数声明无效，请核对参数名、类型、范围和初值。";
     if (match(script,@"(?m)^\\s*(?:\x60\x60\x60|~~~|<script\\b|PS[ >]|\\$ )"))
         return @"有代码围栏、提示符或非 zsh 标记。";
     BOOL executable = NO, escaped = NO, comment = NO;

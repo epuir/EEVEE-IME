@@ -18,6 +18,11 @@ NSString *EEPadFollowPrompt(NSArray<EEPadTurn *> *history, NSString *question, N
     for (EEPadTurn *turn in history) {
         if (![turn.recipient isEqual:recipient] || turn.index>=turn.answers.count) return nil;
         NSString *prior = EEPadQuestion(turn.prompt);
+        if (turn.rejected) {
+            if (!prior.length || prior.length>8000) return nil;
+            [selected addObject:@{@"问题":prior,@"反馈":@"此前候选均不合适，请按本次要求重新生成。"}];
+            continue;
+        }
         NSString *answer = turn.answers[turn.index];
         if (!prior.length || !answer.length || prior.length+answer.length>8000) return nil;
         [selected addObject:@{@"问题":prior,@"选中内容":answer}];

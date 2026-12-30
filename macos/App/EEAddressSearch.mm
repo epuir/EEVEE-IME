@@ -189,8 +189,35 @@ void remember(NSString *name, NSDictionary *row) {
         EEVaultWrite(memoryArea,@{@"enabled":@YES,@"rows":learned(data[@"rows"],name,url)});
 }
 
+NSArray *codexResults(NSArray *evidence) {
+    // Use the same public HTTPS and download checks as the fixed RSS index.
+    // Never accept a link extracted from the model's free-form answer.
+    NSMutableArray *rows=[NSMutableArray array];
+    NSMutableSet *seen=[NSMutableSet set];
+    for (NSDictionary *item in evidence) {
+        if (rows.count>=10) break;
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSString *url=item[@"url"], *title=item[@"title"], *excerpt=item[@"summary"];
+        if (![url isKindOfClass:NSString.class] || ![title isKindOfClass:NSString.class] ||
+            !clean(title).length || matches(title,@"[\\p{C}]") || !destination(url)) continue;
+        NSString *key=EESites::address(url);
+        if (!key.length || [seen containsObject:key]) continue;
+        [seen addObject:key];
+        if (![excerpt isKindOfClass:NSString.class] || matches(excerpt,@"[\\p{Cf}]")) excerpt=@"";
+        [rows addObject:@{@"url":url,@"title":EESites::clip(clean(title),120),@"summary":EESites::clip(excerpt,320) ?: @"",
+                          @"origin":@"Codex"}];
+    }
+    return rows.copy;
+}
+
 BOOL testSearch(void) {
     if (!EEVaultOffline()) return NO;
+    NSArray *approved=codexResults(@[@{@"url":@"http://127.0.0.1/",@"title":@"local"},
+        @{@"url":@"https://example.org/download.pkg",@"title":@"package"},
+        @{@"url":@"https://example.org/",@"title":@"原始结果",@"summary":@"摘要"},
+        @{@"url":@"https://example.org/",@"title":@"duplicate"}]);
+    if (approved.count!=1 || ![approved.firstObject[@"origin"] isEqual:@"Codex"] ||
+        ![approved.firstObject[@"summary"] isEqual:@"摘要"]) return NO;
     NSString *text = @"<rss><channel><item><title>甲站</title><link>https://example.org/</link><description>资料</description></item>"
         @"<item><title>乙站</title><link>https://example.net/guide</link></item>"
         @"<item><title>重复</title><link>https://example.org/</link></item>"

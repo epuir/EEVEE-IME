@@ -1,9 +1,15 @@
 #import "EETerminalJobs.h"
+#import "EECommandLimits.h"
+#import <CoreFoundation/CoreFoundation.h>
 #import "EETerminal.h"
 #import "EEVault.h"
 #import "EELogin.h"
 #import "EEEffects.h"
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <string.h>
+#include <libproc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <initializer_list>
@@ -13,6 +19,13 @@
 #include <unistd.h>
 
 NSString *const EETerminalChanged = @"EEVEE.Terminal.Changed";
+NSString *const EETerminalControlGuide =
+    @"若生成需要实时调节的持续效果，除非用户要求独立设置窗口，在脚本中用至多十六行注释声明参数。"
+    @"示例为 # EEVEE_PARAM speed number 1 100 20 或 # EEVEE_PARAM hue color #3399FF 或 "
+    @"# EEVEE_PARAM glow switch 1 或 # EEVEE_PARAM mode choice day night。"
+    @"参数名和模式使用英文字母开头的短标识，整数依次为最小、最大、初值，模式首项为默认值。"
+    @"自行设好初值，在循环中用 if read -r -t 0.01 -u 3 update; then ...; fi 接收每次一行的 name=value。"
+    @"只对已知参数分支赋值，禁止 eval 或执行输入。用户未要求调节且非持续效果时无需此功能。";
 
 namespace {
 constexpr NSUInteger maxActive = 4, maxRecent = 20, maxFavorites = 50;
@@ -103,32 +116,166 @@ NSString *EETerminalName(NSString *text) {
     return name.length <= 32 && plain(name,NO) ? name : nil;
 }
 
+namespace {
+BOOL shape(NSString *text,NSString *pattern) {
+    return [text isKindOfClass:NSString.class] && text.length && text.length<=24 &&
+        NSEqualRanges([text rangeOfString:pattern options:NSRegularExpressionSearch],NSMakeRange(0,text.length));
+}
+BOOL number(NSString *text) { return shape(text,@"-?(0|[1-9][0-9]{0,5})"); }
+BOOL identifier(NSString *text) { return shape(text,@"[A-Za-z][A-Za-z0-9_]*"); }
+BOOL accepts(NSDictionary *spec,NSString *value) {
+    NSString *type=spec[@"type"];
+    if (![value isKindOfClass:NSString.class]) return NO;
+    if ([type isEqual:@"switch"]) return [value isEqual:@"0"] || [value isEqual:@"1"];
+    if ([type isEqual:@"color"]) return shape(value,@"#[a-fA-F0-9]{6}");
+    if ([type isEqual:@"choice"]) return [spec[@"choices"] containsObject:value];
+    return [type isEqual:@"number"] && number(value) && value.integerValue>=[spec[@"min"] integerValue] &&
+        value.integerValue<=[spec[@"max"] integerValue];
+}
+}
+
+NSArray<NSDictionary *> *EETerminalControls(NSString *script) {
+    if (![script containsString:@"# EEVEE_PARAM"]) return @[];
+    NSMutableArray *controls=[NSMutableArray array];
+    NSMutableSet *names=[NSMutableSet set];
+    for (NSString *line in [script componentsSeparatedByString:@"\n"]) {
+        NSString *trimmed=[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (![trimmed hasPrefix:@"# EEVEE_PARAM "]) continue;
+        if (controls.count>=16 || trimmed.length>384) return nil;
+        NSArray<NSString *> *parts=[[trimmed substringFromIndex:14] componentsSeparatedByString:@" "];
+        if (parts.count<3 || !identifier(parts[0]) || [names containsObject:parts[0]]) return nil;
+        [names addObject:parts[0]];
+        NSMutableDictionary *spec=[@{@"name":parts[0],@"type":parts[1],@"initial":parts[2]} mutableCopy];
+        if ([parts[1] isEqual:@"number"]) {
+            if (parts.count!=5 || !number(parts[2]) || !number(parts[3]) || parts[2].integerValue>=parts[3].integerValue)
+                return nil;
+            spec[@"min"]=parts[2];
+            spec[@"max"]=parts[3];
+            spec[@"initial"]=parts[4];
+        } else if ([parts[1] isEqual:@"choice"]) {
+            if (parts.count<4 || parts.count>14) return nil;
+            NSArray *choices=[parts subarrayWithRange:NSMakeRange(2,parts.count-2)];
+            if ([NSSet setWithArray:choices].count!=choices.count) return nil;
+            for (NSString *item in choices) if (!identifier(item)) return nil;
+            spec[@"choices"]=choices;
+        } else if (parts.count!=3) return nil;
+        if (!accepts(spec,spec[@"initial"])) return nil;
+        [controls addObject:spec.copy];
+    }
+    return controls.copy;
+}
+
+namespace {
+NSDictionary *hostRequest(NSDictionary *receipt,NSString *action,NSDictionary *arguments);
+BOOL startHost(NSDictionary *receipt);
+BOOL validHost(NSDictionary *record);
+}
+@interface EETerminalJob ()
+@property(nonatomic,copy) NSDictionary *receipt;
+@end
+
 @implementation EETerminalJob {
     pid_t _pid;
-    int _fd, _errorFD;
+    int _fd, _errorFD, _controlFD;
+    NSMutableDictionary *_current;
     NSMutableData *_bytes, *_errorBytes;
     BOOL _clipped, _errorClipped;
     NSTimeInterval _deadline;
+    BOOL _remoteActive, _remoteControlsChanged;
+    NSTimeInterval _lastContact;
+    NSString *_remoteOutput, *_remoteError;
 }
 - (instancetype)initWithEntry:(NSDictionary *)entry {
     if (!(self = [super init])) return nil;
     _entry = [entry copy];
-    _fd = _errorFD = -1;
+    _fd = _errorFD = _controlFD = -1;
+    _controls=EETerminalControls(_entry[@"command"]);
+    _current=[NSMutableDictionary dictionary];
     _bytes = [NSMutableData data];
     _errorBytes = [NSMutableData data];
     _status = @"尚未启动";
     return self;
 }
-- (BOOL)active { return _pid > 1; }
+- (BOOL)active { return _receipt ? _remoteActive : _pid>1; }
+- (void)attach:(NSDictionary *)receipt {
+    self.receipt=receipt;
+    _remoteActive=YES;
+    _lastContact=NSProcessInfo.processInfo.systemUptime;
+    _status=@"正在连接独立后台";
+}
+- (BOOL)sync:(NSString *)action arguments:(NSDictionary *)arguments {
+    NSDictionary *reply=hostRequest(_receipt,action,arguments);
+    if (!reply) {
+        if (![action isEqual:@"state"]) return NO;
+        if (NSProcessInfo.processInfo.systemUptime-_lastContact>=10) {
+            _remoteActive=NO;
+            _status=@"独立后台未连接，请检查菜单栏中的任务";
+            return YES;
+        }
+        return NO;
+    }
+    _lastContact=NSProcessInfo.processInfo.systemUptime;
+    NSString *status=[@"独立后台 · " stringByAppendingString:reply[@"status"]];
+    _remoteControlsChanged=_paused!=[reply[@"paused"] boolValue] || _stopping!=[reply[@"stopping"] boolValue] ||
+        ![_current isEqual:reply[@"values"]];
+    BOOL redraw=![_remoteOutput isEqual:reply[@"output"]] || ![_current isEqual:reply[@"values"]] ||
+        ![_status isEqual:status] || _remoteActive!=[reply[@"active"] boolValue];
+    _remoteOutput=reply[@"output"];
+    _remoteError=reply[@"error"];
+    _current=[reply[@"values"] mutableCopy];
+    _remoteActive=[reply[@"active"] boolValue];
+    _paused=[reply[@"paused"] boolValue];
+    _stopping=[reply[@"stopping"] boolValue];
+    _succeeded=[reply[@"succeeded"] boolValue];
+    _status=status;
+    if ([action isEqual:@"state"]) return redraw;
+    changed();
+    return [reply[@"ok"] boolValue];
+}
+- (BOOL)remoteControlsChanged { return _remoteControlsChanged; }
+- (NSDictionary *)snapshot:(BOOL)ok {
+    return @{@"id":_entry[@"id"],@"active":@(self.active),@"paused":@(_paused),@"stopping":@(_stopping),
+        @"succeeded":@(_succeeded),@"output":self.output,@"error":self.errorOutput,@"values":_current.copy,
+        @"status":_status,@"ok":@(ok)};
+}
 - (BOOL)observedStopForTest {
-    if (!EEVaultOffline() || !self.active) return NO;
+    if (!EEVaultOffline() || !self.active || _receipt) return NO;
     siginfo_t info = {};
     return waitid(P_PID,_pid,&info,WSTOPPED|WNOWAIT|WNOHANG)==0 &&
         info.si_pid==_pid && info.si_code==CLD_STOPPED;
 }
+- (NSString *)valueForControl:(NSDictionary *)item { return _current[item[@"name"]] ?: item[@"initial"]; }
+- (BOOL)sendControlLines:(NSString *)text {
+    if (!self.active || _controlFD<0 || _stopping || _paused || !text.length) return NO;
+    NSData *line=[text dataUsingEncoding:NSUTF8StringEncoding];
+    ssize_t sent=send(_controlFD,line.bytes,line.length,MSG_DONTWAIT);
+    if (sent!=(ssize_t)line.length) {
+        if (sent>=0) { close(_controlFD); _controlFD=-1; }
+        return NO;
+    }
+    return YES;
+}
+- (BOOL)changeControl:(NSDictionary *)item value:(NSString *)value {
+    if ([_controls indexOfObjectIdenticalTo:item]==NSNotFound || !accepts(item,value)) return NO;
+    if (_receipt) return [self sync:@"parameter" arguments:@{@"name":item[@"name"],@"value":value}];
+    if (![self sendControlLines:[NSString stringWithFormat:@"%@=%@\n",item[@"name"],value]]) return NO;
+    _current[item[@"name"]]=value.copy;
+    changed();
+    return YES;
+}
+- (BOOL)resetControls {
+    if (_receipt) return [self sync:@"reset" arguments:@{}];
+    NSMutableString *updates=[NSMutableString string];
+    for (NSDictionary *spec in _controls) [updates appendFormat:@"%@=%@\n",spec[@"name"],spec[@"initial"]];
+    if (![self sendControlLines:updates]) return NO;
+    [_current removeAllObjects];
+    changed();
+    return YES;
+}
 - (BOOL)launch {
-    if (self.active || EETerminalProblem(_entry[@"command"],_entry[@"directory"])) return NO;
-    int ends[2], errors[2];
+    if (_receipt || self.active || EETerminalProblem(_entry[@"command"],_entry[@"directory"]) ||
+        [_entry[@"command"] length]>EECommandLimit()) return NO;
+    int ends[2], errors[2], controls[2]={-1,-1};
     if (pipe(ends) != 0) return NO;
     if (pipe(errors) != 0) { close(ends[0]); close(ends[1]); return NO; }
     // Do not pass through the input method's open files, keys or environment.
@@ -146,7 +293,14 @@ NSString *EETerminalName(NSString *text) {
     sigemptyset(&defaults);
     for (int signal : {SIGINT,SIGTERM,SIGPIPE,SIGCHLD,SIGHUP}) sigaddset(&defaults,signal);
     pid_t pid = 0;
-    int error = posix_spawn_file_actions_init(&files);
+    // Only opted-in scripts receive the private, one-way parameter channel.
+    // Parent writes are nonblocking. No files, eval or shared input stream.
+    int on=1;
+    int error=0;
+    if (_controls.count) error=socketpair(AF_UNIX,SOCK_STREAM,0,controls)!=0 ||
+        setsockopt(controls[0],SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof(on))!=0 ||
+        ::shutdown(controls[0],SHUT_RD)!=0 || ::shutdown(controls[1],SHUT_WR)!=0;
+    if (!error) error=posix_spawn_file_actions_init(&files);
     if (!error) {
         error = posix_spawnattr_init(&attrs);
         if (!error) {
@@ -159,6 +313,7 @@ NSString *EETerminalName(NSString *text) {
                 posix_spawn_file_actions_addchdir_np(&files,[_entry[@"directory"] fileSystemRepresentation]) ||
                 posix_spawn_file_actions_adddup2(&files,ends[1],STDOUT_FILENO) ||
                 posix_spawn_file_actions_adddup2(&files,errors[1],STDERR_FILENO) ||
+                (controls[1]>=0 && posix_spawn_file_actions_adddup2(&files,controls[1],3)) ||
                 posix_spawn_file_actions_addopen(&files,STDIN_FILENO,"/dev/null",O_RDONLY,0) ||
                 posix_spawn(&pid,argv[0],&files,&attrs,(char *const *)argv,(char *const *)env);
             posix_spawnattr_destroy(&attrs);
@@ -167,7 +322,13 @@ NSString *EETerminalName(NSString *text) {
     }
     close(ends[1]);
     close(errors[1]);
-    if (error || pid <= 1) { close(ends[0]); close(errors[0]); return NO; }
+    if (controls[1]>=0) close(controls[1]);
+    if (error || pid <= 1) {
+        close(ends[0]); close(errors[0]);
+        if (controls[0]>=0) close(controls[0]);
+        return NO;
+    }
+    _controlFD=controls[0];
     _pid = pid;
     _fd = ends[0];
     _errorFD = errors[0];
@@ -175,6 +336,7 @@ NSString *EETerminalName(NSString *text) {
     return YES;
 }
 - (BOOL)togglePause {
+    if (_receipt) return [self sync:_paused ? @"resume" : @"pause" arguments:@{}];
     if (_stopping || !signalActive(_pid,_paused ? SIGCONT : SIGSTOP)) return NO;
     _paused = !_paused;
     _status = _paused ? @"已暂停" : @"运行中";
@@ -182,6 +344,7 @@ NSString *EETerminalName(NSString *text) {
     return YES;
 }
 - (BOOL)stop {
+    if (_receipt) return [self sync:@"stop" arguments:@{}];
     if (_stopping || !signalActive(_pid,SIGTERM)) return NO;
     if (_paused) signalActive(_pid,SIGCONT);
     _paused = NO;
@@ -205,8 +368,8 @@ NSString *EETerminalName(NSString *text) {
     if (!text) text = @"输出包含二进制或非 UTF-8 数据。";
     return clipped ? [@"… 仅保留末尾 64 KiB …\n" stringByAppendingString:text] : text;
 }
-- (NSString *)output { return [self text:_bytes clipped:_clipped]; }
-- (NSString *)errorOutput { return [self text:_errorBytes clipped:_errorClipped]; }
+- (NSString *)output { return _remoteOutput ?: [self text:_bytes clipped:_clipped]; }
+- (NSString *)errorOutput { return _remoteError ?: [self text:_errorBytes clipped:_errorClipped]; }
 - (BOOL)drain:(int)fd {
     if (fd < 0) return NO;
     // Bound work per timer tick even if the process produces endless output.
@@ -239,13 +402,15 @@ NSString *EETerminalName(NSString *text) {
     [self drain];
     if (_fd >= 0) close(_fd);
     if (_errorFD >= 0) close(_errorFD);
-    _fd = _errorFD = -1;
+    if (_controlFD>=0) close(_controlFD);
+    _fd = _errorFD = _controlFD = -1;
     _pid = 0;
     _paused = _stopping = NO;
     _status = state;
 }
 - (BOOL)poll:(BOOL)shutdown {
     if (!self.active) return NO;
+    if (_receipt) return !shutdown && [self sync:@"state" arguments:@{}];
     BOOL output = [self drain];
     siginfo_t info = {};
     if (childState(_pid,&info) < 0) {
@@ -278,6 +443,8 @@ NSString *EETerminalName(NSString *text) {
 }
 @end
 
+#include "EETerminalHost.inc"
+
 @implementation EETerminalDesk {
     NSTimer *_timer;
     BOOL _unreadable, _ownsLogin;
@@ -308,7 +475,38 @@ NSString *EETerminalName(NSString *text) {
     _favorites = _unreadable ? @[] : (state[@"favorites"] ?: @[]);
     _ownsLogin = !_unreadable && [state[@"loginOwner"] isEqual:@YES];
     _problem = _unreadable ? @"本机记录读取失败，已暂停保存和运行。请检查资料库后重新打开输入法。" : @"";
+    NSArray *records=EEVaultRead(@"terminal-hosts")[@"active"];
+    if (!_unreadable && [records isKindOfClass:NSArray.class] && records.count<=maxActive) {
+        NSMutableArray *restored=[NSMutableArray array];
+        for (NSDictionary *receipt in records) {
+            if (!validHost(receipt)) continue;
+            EETerminalJob *job=[[EETerminalJob alloc] initWithEntry:receipt[@"entry"]];
+            [job attach:receipt];
+            [job poll:NO];
+            [restored addObject:job];
+        }
+        _jobs=restored.copy;
+        if (self.running) [self watch];
+    }
     return self;
+}
+- (void)watch {
+    if (_timer) return;
+    _timer=[NSTimer timerWithTimeInterval:0.10 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+- (BOOL)storeHostsAdding:(NSDictionary *)receipt {
+    NSMutableArray *active=[NSMutableArray array];
+    NSArray *records=EEVaultRead(@"terminal-hosts")[@"active"];
+    if (records && (![records isKindOfClass:NSArray.class] || records.count>maxActive)) return NO;
+    for (NSDictionary *record in records) {
+        if (!validHost(record)) return NO;
+        if (![self jobForEntry:record[@"entry"]]) [active addObject:record];
+    }
+    for (EETerminalJob *job in _jobs) if (job.active && job.receipt) [active addObject:job.receipt];
+    if (receipt) [active addObject:receipt];
+    if (active.count>maxActive) return NO;
+    return EEVaultWrite(@"terminal-hosts",@{@"active":active});
 }
 - (NSUInteger)running {
     NSUInteger count = 0;
@@ -456,23 +654,35 @@ NSString *EETerminalName(NSString *text) {
 - (void)tick:(NSTimer *)timer {
     NSUInteger previous = self.running;
     BOOL redraw = NO;
-    for (EETerminalJob *job in _jobs) if ([job poll:NO]) redraw = YES;
+    BOOL refreshHosts=NO, refreshControls=NO;
+    for (EETerminalJob *job in _jobs) if ([job poll:NO]) {
+        redraw=YES;
+        if (job.receipt && !job.active) refreshHosts=YES;
+        if (job.remoteControlsChanged) refreshControls=YES;
+    }
+    if (refreshHosts) [self storeHostsAdding:nil];
     if (!self.running) {
         [_timer invalidate];
         _timer = nil;
     }
     if (redraw) [NSNotificationCenter.defaultCenter postNotificationName:EETerminalChanged
-        object:previous == self.running ? self : nil];
+        object:previous == self.running && !refreshControls ? self : nil];
 }
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run {
     return [self record:command directory:directory name:name confirmedRun:run launched:nullptr];
 }
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
        launched:(EETerminalJob **)launched {
+    return [self record:command directory:directory name:name confirmedRun:run independent:NO launched:launched];
+}
+- (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
+     independent:(BOOL)independent launched:(EETerminalJob **)launched {
     if (launched) *launched=nil;
     if (_unreadable) return NO;
     _problem = EETerminalProblem(command,directory) ?: @"";
     if (_problem.length) return NO;
+    if (command.length>EECommandLimit()) { _problem=@"命令超过自定义长度上限，请缩短后重试。"; return NO; }
+    if (!EETerminalControls(command)) { _problem=@"实时参数格式错误。"; return NO; }
     if (run && self.running >= maxActive) { _problem = @"最多同时运行 4 条任务，含已暂停的任务。"; return NO; }
     if (name.length && !EETerminalName(name)) { _problem = @"标题限制为 1 至 32 个字符。"; return NO; }
     NSDictionary *entry = @{@"id":NSUUID.UUID.UUIDString, @"name":EETerminalName(name) ?: @"终端任务",
@@ -484,7 +694,21 @@ NSString *EETerminalName(NSString *text) {
     if (![self saveRecent:recent favorites:_favorites]) return NO;
     if (run) {
         EETerminalJob *job = [[EETerminalJob alloc] initWithEntry:entry];
-        if (![job launch]) {
+        if (independent) {
+            NSDictionary *receipt=@{@"entry":entry,@"endpoint":NSUUID.UUID.UUIDString,@"ticket":NSUUID.UUID.UUIDString};
+            BOOL stored=[self storeHostsAdding:receipt];
+            if (!stored || !startHost(receipt)) {
+                if (stored) {
+                    NSMutableArray *left=[EEVaultRead(@"terminal-hosts")[@"active"] mutableCopy];
+                    [left removeObject:receipt];
+                    if (left) EEVaultWrite(@"terminal-hosts",@{@"active":left});
+                }
+                _problem=@"无法启动独立后台，请核对菜单栏和系统权限。";
+                changed();
+                return NO;
+            }
+            [job attach:receipt];
+        } else if (![job launch]) {
             _problem = @"已记录本次尝试，但启动失败。请检查工作目录和访问权限。";
             changed();
             return NO;
@@ -495,10 +719,7 @@ NSString *EETerminalName(NSString *text) {
         for (EETerminalJob *old in _jobs) if (!old.active && ++finished > maxRecent) [jobs removeObject:old];
         _jobs = jobs;
         if (launched) *launched=job;
-        if (!_timer) {
-            _timer = [NSTimer timerWithTimeInterval:0.10 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-            [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
-        }
+        [self watch];
     }
     changed();
     return YES;
@@ -541,6 +762,40 @@ NSString *EETerminalName(NSString *text) {
 @end
 
 NSUInteger EETerminalRunning(void) { return sharedDesk.running; }
+
+static BOOL testIndependentHost(void) {
+    if (!EEVaultOffline() || EEVaultRead(@"terminal-hosts").count) return NO;
+    EETerminalDesk *original=[EETerminalDesk new], *restored=nil;
+    NSString *command=@"# EEVEE_PARAM level number 1 8 3\nprintf ready; read -r -u 3 -t 12 event && printf '%s' \"$event\"; /bin/sleep 5";
+    EETerminalJob *job=nil;
+    if (![original record:command directory:@"/" name:@"离线后台" confirmedRun:YES independent:YES launched:&job])
+        return NO;
+    auto wait=^BOOL(EETerminalJob *proxy,NSString *text) {
+        NSTimeInterval until=NSProcessInfo.processInfo.systemUptime+8;
+        while (proxy.active && NSProcessInfo.processInfo.systemUptime<until) {
+            [proxy poll:NO];
+            if (text && [proxy.output containsString:text]) return YES;
+            [NSThread sleepForTimeInterval:0.04];
+        }
+        return !text && !proxy.active && [proxy.status containsString:@"已停止"];
+    };
+    BOOL started=wait(job,@"ready");
+    NSMutableDictionary *invalid=job.receipt.mutableCopy;
+    invalid[@"ticket"]=NSUUID.UUID.UUIDString;
+    BOOL secure=started && !hostRequest(invalid,@"stop",@{}) && !hostRequest(job.receipt,@"launch",@{});
+    NSDictionary *identity=job.entry;
+    [original shutdown];
+    restored=[EETerminalDesk new];
+    EETerminalJob *same=[restored jobForEntry:identity];
+    BOOL ok=secure && same.active && same!=job && [same togglePause] && same.paused &&
+        [same togglePause] && !same.paused && [same changeControl:same.controls.firstObject value:@"6"] &&
+        wait(same,@"level=6");
+    BOOL stopped=[same stop] && wait(same,nil);
+    if (!ok || !stopped) NSLog(@"Independent terminal check failed (start %d, auth %d, reconnect %d, stop %d, status %@)",
+        started,secure,ok,stopped,same.status);
+    [restored shutdown];
+    return EEVaultWrite(@"terminal-hosts",@{}) && ok && stopped;
+}
 
 // Called only from --self-test, with the vault redirected to memory. The
 // scripts below are fixed literals, never loaded from the saved task list.
@@ -586,6 +841,19 @@ BOOL EETestTerminal(void) {
         job = desk.jobs.firstObject;
         if (!waitForExit(job) || !job.succeeded || job.errorOutput.length || ![job.output isEqual:@"完成"] ||
             ![job.status containsString:@"已完成"]) return failed(__LINE__);
+        NSString *tune=@"# EEVEE_PARAM speed number 1 20 5\n# EEVEE_PARAM theme choice light dark\n"
+            @"# EEVEE_PARAM hue color #112233\n# EEVEE_PARAM glow switch 1\n"
+            @"read -r -t 3 -u 3 update && printf '%s' \"$update\"";
+        if (EETerminalControls(@"# EEVEE_PARAM limit number 2 1 1") ||
+            EETerminalControls(@"# EEVEE_PARAM item choice a b;pwd") ||
+            EETerminalControls(@"# EEVEE_PARAM glow switch 1\n# EEVEE_PARAM glow switch 0") ||
+            EETerminalControls(@"# EEVEE_PARAM hue color red") ||
+            ![desk record:tune directory:@"/" name:@"调节" confirmedRun:YES launched:&job] ||
+            job.controls.count!=4 || [job changeControl:job.controls[1] value:@"bad"] ||
+            [job changeControl:job.controls[0] value:@"21"] || [job changeControl:job.controls[0] value:@"3\n"] ||
+            ![job changeControl:job.controls[0] value:@"11"] || !waitForExit(job) ||
+            !job.succeeded || ![job.output isEqual:@"speed=11"] || [job changeControl:job.controls[0] value:@"8"])
+            return failed(__LINE__);
         if (![desk record:@"for i in {1..1025}; do printf '%064d' 0; done; printf tail" directory:@"/"
                     name:@"输出上限" confirmedRun:YES]) return failed(__LINE__);
         job = desk.jobs.firstObject;
@@ -618,7 +886,7 @@ BOOL EETestTerminal(void) {
             if (![desk record:sleep directory:@"/" name:@"并发测试" confirmedRun:YES]) return failed(__LINE__);
         if ([desk record:sleep directory:@"/" name:@"超限" confirmedRun:YES]) return failed(__LINE__);
         [desk shutdown];
-        return desk.running == 0 && !desk.jobs.count;
+        return desk.running == 0 && !desk.jobs.count && testIndependentHost();
     }();
     [desk shutdown];
     return EEVaultWrite(@"terminal",before) && ok;

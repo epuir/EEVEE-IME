@@ -53,7 +53,7 @@ NSPopUpButton *menu(NSView *v,NSInteger index,NSString *label,NSArray *items,NSI
     field(v,index,label,pick);
     return pick;
 }
-void preview(NSView *v,NSString *value,CGFloat height) {
+NSTextView *preview(NSView *v,NSString *value,CGFloat height) {
     NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,NSWidth(v.frame),height)];
     scroll.hasVerticalScroller=YES;
     scroll.borderType=NSBezelBorder;
@@ -66,6 +66,7 @@ void preview(NSView *v,NSString *value,CGFloat height) {
     text.autoresizingMask=NSViewWidthSizable;
     scroll.documentView=text;
     [v addSubview:scroll];
+    return text;
 }
 
 // Save only the local binding. Neither the excerpt nor any question or answer is persisted.
@@ -211,6 +212,32 @@ void addLink(NSString *cursor) {
             EEOpenCodexLinks();
         }];
 }
+NSString *editedSummary(NSString *value) {
+    NSString *body=[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!body.length || body.length>3000 ||
+        [body rangeOfString:@"[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F]" options:NSRegularExpressionSearch].location!=NSNotFound)
+        return nil;
+    return body;
+}
+void editSummary(NSDictionary *row, NSString *reply, BOOL (^authorizedNow)(void)) {
+    NSAlert *a=dialog(@"编辑联通摘要",[describe(row) stringByAppendingString:
+        @"\n\n可编辑为 1 至 3000 字。确认后只复制框内正文到系统剪贴板，不写回原对话。请先移除敏感内容。"],
+        @[@"取消",@"复制摘要"]);
+    NSTextView *body=preview(form(a,0,260),reply,260);
+    body.editable=YES;
+    body.allowsUndo=YES;
+    [body setAccessibilityLabel:@"可编辑的联通摘要"];
+    a.window.initialFirstResponder=body;
+    while ([a runModal]==NSAlertSecondButtonReturn) {
+        if (!authorizedNow()) { note(@"联通或任务授权已变化，未复制。"); return; }
+        NSString *value=editedSummary(body.string);
+        if (!value) { note(@"请保留 1 至 3000 字，不含特殊控制符。"); continue; }
+        NSPasteboard *board=NSPasteboard.generalPasteboard;
+        [board clearContents];
+        if (![board setString:value forType:NSPasteboardTypeString]) note(@"无法复制摘要。");
+        return;
+    }
+}
 void ask(NSDictionary *row,NSString *excerpt,NSString *prefill,NSString *source,BOOL (^authorizedNow)(void)) {
     if (!authorizedNow()) { note(@"任务、联通或授权已变化，没有发送。"); return; }
     NSAlert *a=dialog(@"核对本次发送内容", [describe(row) stringByAppendingString:
@@ -239,9 +266,9 @@ void ask(NSDictionary *row,NSString *excerpt,NSString *prefill,NSString *source,
             stop();
             if (message.length) { note(message); return; }
             if (!valid()) { note(@"联通或任务授权已变化，已丢弃回答。"); return; }
-            NSAlert *result=dialog(@"Codex 回答",@"可选择文字复制，关闭后不保留本次问答。",@[@"关闭"]);
+            NSAlert *result=dialog(@"Codex 回答",@"可选中文字复制，或编辑成摘要。关闭后不保留本次问答。",@[@"关闭",@"编辑并复制摘要…"]);
             preview(form(result,0,320),reply,320);
-            [result runModal];
+            if ([result runModal]==NSAlertSecondButtonReturn && valid()) editSummary(row,reply,valid);
         }];
 }
 void readLink(NSDictionary *row,NSString *source,NSString *request) {
@@ -313,14 +340,14 @@ void EEOpenCodexLinks(void) {
     if (!rows) { note(@"本机联通记录不可用，无法读取。"); return; }
     NSAlert *a=dialog(@"Codex 对话 · 只读",
         @"点击「添加联通」才会请求本机当前账号的对话列表。读取和提问均需逐次确认。暂停或解除后停止后续访问，已发出的文字无法撤回。",
-        @[@"读取并提问",@"添加联通",@"暂停或恢复",@"解除",@"关闭"]);
+        @[@"读取并提问",@"添加联通",@"暂停或恢复",@"解除",@"生成摘要…",@"关闭"]);
     NSPopUpButton *pick=menu(form(a,1),0,@"已联通",rows.count ? titles(rows) : @[@"尚未联通"]);
-    a.buttons[0].enabled=a.buttons[2].enabled=a.buttons[3].enabled=rows.count>0;
+    a.buttons[0].enabled=a.buttons[2].enabled=a.buttons[3].enabled=a.buttons[4].enabled=rows.count>0;
     NSInteger action=[a runModal]-NSAlertFirstButtonReturn;
     if (action==1) { addLink(nil); return; }
     if (!rows.count || pick.indexOfSelectedItem<0) return;
     NSDictionary *row=rows[pick.indexOfSelectedItem];
-    if (action==0) readLink(row,[row[@"topic"] length] ? @"eevee.chat" : @"",@"");
+    if (action==0 || action==4) readLink(row,[row[@"topic"] length] ? @"eevee.chat" : @"",action==4 ? @"联通摘要" : @"");
     if (action==2 || action==3) {
         BOOL paused=[row[@"paused"] boolValue];
         NSString *verb=action==3 ? @"解除联通" : paused ? @"恢复联通" : @"暂停联通";
@@ -334,6 +361,8 @@ void EEOpenCodexLinks(void) {
 
 BOOL EETestProfiles(void) {
     if (!EEVaultOffline()) return NO;
+    if (![editedSummary(@"  一\n二  ") isEqual:@"一\n二"] || editedSummary(@"  ") || editedSummary(@"a\x01!")
+        || editedSummary([@"字" stringByPaddingToLength:3001 withString:@"字" startingAtIndex:0])) return NO;
     if (!EECodexLinkRequested(@"联通摘要") || ![EECodexLinkQuery(@"联通摘要：验收") containsString:@"验收"] ||
         ![EECodexLinkQuery(@"问联通 还有哪些问题") isEqual:@"还有哪些问题"] ||
         EECodexLinkRequested(@"介绍联通摘要") || EECodexLinkRequested(@"我问联通系统")) return NO;

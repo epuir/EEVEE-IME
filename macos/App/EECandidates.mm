@@ -142,6 +142,9 @@ NSInteger EESkinIndex(void) {
     else if (sender.tag == -32) { if (self.canContinue && self.continueChat) self.continueChat(); }
     else if (sender.tag == -33) { if (self.canDetach && self.detachResult) self.detachResult(); }
     else if (sender.tag == -34) { if (self.effortTitle.length && self.cycleEffort) self.cycleEffort(); }
+    else if (sender.tag == -35) { if (self.canFollow && self.reject) self.reject(); }
+    else if (sender.tag == -36) { if (self.canExplain && self.explain) self.explain(); }
+    else if (sender.tag == -37) { if (self.canFillBlender && self.fillBlender) self.fillBlender(); }
     else if (sender.tag <= -100) {
         if (self.canAttach && self.removeAttachment)
             self.removeAttachment(sender.tag > -200,(NSUInteger)((sender.tag > -200 ? -100 : -200)-sender.tag));
@@ -191,10 +194,12 @@ NSInteger EESkinIndex(void) {
     NSUInteger extra = self.suggestions.count;
     BOOL attachments = self.canAttach && (self.images.count || self.documents.count);
     CGFloat width = (self.canDetach || self.effortTitle.length) ? 486 : (preview || extra || self.canAttach) ? 424 : 356;
-    BOOL expanded = preview && items.count && (items[selected].length > 22 ||
+    BOOL expanded = preview && items.count && (self.canFillBlender || items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
     BOOL tools = preview && items.count && self.copyResult;
-    CGFloat top = 50 + (attachments ? 51 : tools ? 28 : 0);
+    BOOL alternatives = tools && self.canFollow && self.reject && !self.copyOnly && items.count>1;
+    BOOL detail = tools && self.canExplain && self.explain;
+    CGFloat top = 50 + (attachments ? 51 : tools ? 28 : 0) + ((alternatives || detail) ? 26 : 0);
     CGFloat bodyHeight = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
     CGFloat strip=self.feedback.preferredHeight, height=bodyHeight+strip;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
@@ -271,6 +276,20 @@ NSInteger EESkinIndex(void) {
     if (tools) {
         label(root,NSMakeRect(14,51,100,20),@"复制结果",p.accent,12,NSFontWeightMedium);
         [self addButton:root frame:NSMakeRect(9,46,96,30) tag:-31 label:@"复制所选结果"];
+        if (self.copyOnly && self.canFillBlender) {
+            // Shift confirmation away from the first click to prevent an
+            // accidental double-click from writing to the original field.
+            CGFloat x=self.confirmBlender ? 245 : 109;
+            NSString *caption=self.confirmBlender ? @"确认填入" : @"预览填入 Blender…";
+            if (self.confirmBlender) {
+                NSString *action=self.blenderReplacement ?
+                    [NSString stringWithFormat:@"替换选区 %lu 字",(unsigned long)self.blenderReplacement] : @"插入到原光标处";
+                label(root,NSMakeRect(108,51,133,20),action,p.ink,11);
+            }
+            label(root,NSMakeRect(x,51,135,20),caption,p.accent,12,NSFontWeightMedium);
+            [self addButton:root frame:NSMakeRect(x-4,46,self.confirmBlender ? 64 : 125,30)
+                tag:-37 label:caption];
+        }
         if (self.canFollow) {
             label(root,NSMakeRect(116,51,123,20),@"＋ 追问    ⌃↩",p.accent,12,NSFontWeightMedium);
             [self addButton:root frame:NSMakeRect(110,46,120,30) tag:-30 label:@"针对当前候选追问"];
@@ -278,6 +297,15 @@ NSInteger EESkinIndex(void) {
         if (self.canContinue) {
             label(root,NSMakeRect(221,51,59,20),@"转聊天",p.accent,12,NSFontWeightMedium);
             [self addButton:root frame:NSMakeRect(218,46,60,30) tag:-32 label:@"转到独立聊天"];
+        }
+        if (alternatives) {
+            label(root,NSMakeRect(14,78,184,20),@"都不是我想要的    0",p.accent,12,NSFontWeightMedium);
+            [self addButton:root frame:NSMakeRect(9,75,176,26) tag:-35 label:@"都不是我想要的，补充要求后再提交"];
+        }
+        if (detail) {
+            CGFloat x=alternatives ? 202 : 14;
+            label(root,NSMakeRect(x,78,140,20),@"在聊天中看说明",p.accent,12,NSFontWeightMedium);
+            [self addButton:root frame:NSMakeRect(x-5,75,136,26) tag:-36 label:@"在独立聊天中查看这次回答的原文"];
         }
         label(root,NSMakeRect(width-143,51,129,20),self.copyOnly ? @"回车仅复制" : self.child ? @"回车填回上层" : @"回车填入原输入框",
             p.accent,11).alignment=NSTextAlignmentRight;
@@ -297,11 +325,17 @@ NSInteger EESkinIndex(void) {
         NSString *item = items[start+i];
         NSString *oneLine = [[item componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
                               componentsJoinedByString:@" "];
-        NSTextField *word = label(root, NSMakeRect(40,y+4,width-60,22), oneLine, p.ink, 15,
+        NSString *info=preview ? self.captions[item] : nil;
+        CGFloat split=MIN(width-60,MAX(124.0,[oneLine sizeWithAttributes:@{NSFontAttributeName:
+            [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold]}].width+14));
+        if (!info.length) split=width-60;
+        if (split<width-100) label(root,NSMakeRect(40+split,y+6,width-60-split,20),info,p.accent,12);
+        NSTextField *word = label(root, NSMakeRect(40,y+4,split,22), oneLine, p.ink, 15,
               current ? NSFontWeightSemibold : NSFontWeightRegular);
         EEHitButton *hit = [self addButton:root frame:row tag:(NSInteger)(start+i)
-                  label:[NSString stringWithFormat:@"%@　%@", number, item]];
-        if (item.length>20 || ![oneLine isEqual:item]) {
+                  label:[NSString stringWithFormat:@"%@　%@　%@", number, item, info ?: @""]];
+        if (info.length) hit.toolTip=[NSString stringWithFormat:@"%@\n%@",item,info];
+        else if (item.length>20 || ![oneLine isEqual:item]) {
             NSRange excerpt=[item rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,MIN(item.length,500u))];
             hit.toolTip=[[item substringWithRange:excerpt] stringByAppendingString:item.length>500 ? @"…" : @""];
         }

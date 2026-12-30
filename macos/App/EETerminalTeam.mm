@@ -1,4 +1,5 @@
 #import "EETerminalReview.h"
+#import "EETerminalJobs.h"
 #import "EECompletion.h"
 #import "EEModel.h"
 #import "EESharing.h"
@@ -182,6 +183,7 @@ NSString *stage(Phase phase) {
         stage(phase),(unsigned long)slots.count];
     NSString *rules = [teamRules stringByAppendingString:phase==Phase::Plan ? (_automatic ? automaticPlanning : planning) :
         phase==Phase::Sync ? syncRules : phase==Phase::Build ? buildRules : reviewRules];
+    if (phase==Phase::Plan || phase==Phase::Build) rules=[rules stringByAppendingString:EETerminalControlGuide];
     NSMutableArray *payloads = [NSMutableArray array];
     for (NSNumber *slot in slots) {
         NSString *prompt = [self payload:phase slot:slot];

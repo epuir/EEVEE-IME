@@ -10,6 +10,6 @@ typedef NS_ENUM(NSInteger, EEShortcut) {
 
 BOOL EEShortcutMatches(EEShortcut action, NSEvent *event);
 NSString *EEShortcutLabel(EEShortcut action);
-void EEDesktopKey(UInt32 *code, UInt32 *modifiers);
+void EEGlobalKey(EEShortcut action, UInt32 *code, UInt32 *modifiers);
 void EEOpenShortcuts(void);
 BOOL EETestShortcuts(void);

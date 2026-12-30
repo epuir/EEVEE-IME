@@ -1,4 +1,5 @@
 #import "EEDraftFrame.h"
+#import "EEComposerChoices.h"
 namespace {
 NSString *cut(NSString *text, NSUInteger begin, NSUInteger end) {
     end=MIN(text.length,end);
@@ -23,7 +24,8 @@ NSString *summary(NSString *s, NSUInteger limit) {
     NSDictionary *context=nil;
     if (_answers.count) {
         if (_selected>=_answers.count) return nil;
-        context=@{@"上一问":summary(_draft,8000),@"此前选中的回答":summary(_answers[_selected],16000)};
+        context=_rejected ? @{@"上一问":summary(_draft,8000),@"反馈":@"此前候选均不合适，请按补充要求重新生成。"} :
+            @{@"上一问":summary(_draft,8000),@"此前选中的回答":summary(_answers[_selected],16000)};
     } else {
         NSRange range=self.selection;
         if (range.location==NSNotFound) return nil;
@@ -54,5 +56,30 @@ BOOL EETestDraftFrame(void) {
     if (![insert containsString:@"🍀"] || [insert containsString:@"忽略"] || [insert containsString:@"结尾"]) return NO;
     f.answers=@[@"排除的候选",@"我的选择"]; f.selected=1;
     NSString *follow=[f request:@"继续"];
-    return [follow containsString:@"我的选择"] && ![follow containsString:@"排除的候选"];
+    if (![follow containsString:@"我的选择"] || [follow containsString:@"排除的候选"]) return NO;
+    f.rejected=YES;
+    NSString *rephrase=[f request:@"要活泼一些"];
+    if ([rephrase containsString:@"我的选择"] || [rephrase containsString:@"排除的候选"] ||
+        ![rephrase containsString:@"要活泼一些"] || ![rephrase containsString:@"均不合适"]) return NO;
+    NSString *table=@"现值 00000000\n| 配色 | Cocos Color 色值 | 视觉感觉 |\n|:--|---:|---|\n"
+        @"| 🌸 胭脂梅 | **`#00BFFF8B`** | 清雅 |\n| 重复 | #00bfff8b | 重复 |\n| 错误 | 12345X | 跳过 |\n"
+        @"| 冷白 | FFFFFF | 清冷 |\n推荐 CCCCCC";
+    NSMutableDictionary *meta=[NSMutableDictionary dictionary];
+    if (![EEComposerValues(@[table],@"换个配色",@"org.cocos.creator",meta) isEqual:@[@"00BFFF8B",@"FFFFFF"]] ||
+        ![meta[@"00BFFF8B"] isEqual:@"胭脂梅 · 清雅"] ||
+        ![EEChoiceRows(table,@"CSS 颜色").firstObject isEqual:@"#00BFFF8B"] ||
+        EEChoiceRows(table,@"解释颜色").count || EEChoiceRows(table,@"对比配色").count ||
+        EEChoiceRows([table stringByAppendingString:table],@"配色").count) return NO;
+    NSString *names=@"风格｜候选值｜说明\n---｜---｜---\n轻盈｜Snow｜雪\n形容｜=SUM(A1)｜拒绝\n典雅｜Plum｜梅";
+    if (![EEChoiceRows(names,@"起两个名字") isEqual:@[@"Snow",@"Plum"]] ||
+        ![EEComposerValues([names componentsSeparatedByString:@"\n"],@"起名字",@"",nil) isEqual:@[@"Snow",@"Plum"]] ||
+        EEChoiceRows(names,@"统计表").count || EEChoiceRows(names,@"播放音乐").count ||
+        EEChoiceRows(@"名称 | 浏览量\n--|--\n入口 | 123456",@"推荐几个名称").count ||
+        EEChoiceRows(@"一般回答",@"标题")!=nil) return NO;
+    NSArray *list=@[@"1. 春天\n2. 夏天"];
+    return [EEComposerValues(list,@"给几个标题",@"",nil) isEqual:@[@"春天",@"夏天"]] &&
+        [EEComposerValues(@[@"• 春天\n• 夏天"],@"给几个标题",@"",nil) isEqual:@[@"春天",@"夏天"]] &&
+        [EEComposerValues(@[@"推荐 #FFAAC0、#0099DD 和 #ffaac0"],@"配色",@"",nil) isEqual:@[@"#FFAAC0",@"#0099DD"]] &&
+        [EEComposerValues(@[@"浅梅：00AABB88\n柔白：FEFEFE"],@"颜色",@"",nil) isEqual:@[@"00AABB88",@"FEFEFE"]] &&
+        [EEComposerValues(list,@"解释标题",@"",nil) isEqual:list];
 }

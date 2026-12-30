@@ -3,6 +3,8 @@
 
 @interface EEChat : NSWindowController <NSWindowDelegate>
 + (void)open;
++ (void)resumeLatestFrom:(NSString *)source;
++ (void)showExplanation:(NSString *)text question:(NSString *)question recipient:(NSString *)recipient;
 + (NSArray<EEChat *> *)activeRooms;
 /// Transfer an ordinary plain-text question and answer without starting a
 /// model call. The source must exclude screenshots, memory and tool results.

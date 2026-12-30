@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Wire formats only. EEModel owns the active account, transport, cancellation
 /// and per-turn grants. No provider stores credentials or performs network I/O.
 @interface EEProvider : NSObject
++ (nullable NSURL *)requestURL:(NSDictionary *)connection;
 + (nullable NSURL *)catalogURL:(NSDictionary *)connection;
 + (nullable NSURL *)catalogURL:(NSDictionary *)connection kind:(NSString *)kind;
 + (nullable NSArray<NSString *> *)validatedEfforts:(nullable NSArray *)levels;

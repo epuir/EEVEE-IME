@@ -122,7 +122,7 @@ static BOOL textOnly(NSDictionary *row, NSString *model) {
 
 static BOOL validService(NSString *provider, NSString *endpoint) {
     if ([provider isEqual:@"codex"]) return !endpoint.length;
-    if (endpoint.length>4096 || !apiURL(endpoint)) return NO;
+    if (![EEProvider requestURL:@{@"provider":provider ?: @"",@"endpoint":endpoint ?: @""}]) return NO;
     if ([provider isEqual:@"aioa"]) return [endpoint hasSuffix:@"/v1/responses"];
     return [@[@"compatible",@"openai",@"deepseek"] containsObject:provider];
 }
@@ -220,6 +220,7 @@ static NSDictionary *activeRoles(void) {
     NSDictionary *roles=dictionary(bindings[owner]);
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
     for (NSString *key in @[@"vision",@"review",@"team"]) {
+        if ([key isEqual:@"vision"] && [roles[@"primaryVisionOnly"] isEqual:@YES]) continue;
         if (!roles[key]) continue;
         NSDictionary *role=dictionary(roles[key]);
         result[key]=plainID(role[@"id"],64) && plainID(role[@"model"],512) &&

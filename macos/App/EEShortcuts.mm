@@ -2,6 +2,7 @@
 #import "EEVault.h"
 #import <Carbon/Carbon.h>
 #include <array>
+#include <algorithm>
 
 namespace {
 using Key = NSUInteger;
@@ -19,7 +20,7 @@ const Command commands[]={
     {@"center",@"打开控制中心",IME,ctrl|kVK_ANSI_Comma},
     {@"pad",@"打开输入面板",IME,ctrl|opt|kVK_ANSI_J},
     {@"projects",@"打开项目资料库",IME,ctrl|opt|kVK_ANSI_M},
-    {@"terminal",@"打开终端任务中心",IME,ctrl|opt|kVK_ANSI_T},
+    {@"terminal",@"打开终端任务中心",IME|Pad,ctrl|opt|kVK_ANSI_T},
     {@"sites",@"打开网站管理器",IME,ctrl|opt|kVK_ANSI_W},
     {@"memory",@"打开跨应用记忆",IME,ctrl|opt|kVK_ANSI_R},
     {@"desktop",@"桌面 AI 指令",IME|Pad,ctrl|opt|kVK_ANSI_K},
@@ -77,7 +78,7 @@ NSString *label(Key key) {
         key&shift ? @"⇧" : @"",key&cmd ? @"⌘" : @"",keyName(key&0xff)];
 }
 NSString *scene(int i) {
-    if (i==EEShortcutDesktop) return @"全局";
+    if (i==EEShortcutDesktop || i==EEShortcutTerminal) return @"全局";
     if (i<EEShortcutLatin) return @"输入法入口";
     switch (commands[i].scope) {
         case Pad: return @"输入面板";
@@ -129,6 +130,17 @@ Keys decode(id saved) {
         if (![raw isKindOfClass:NSNumber.class] || ![raw isEqual:@([raw unsignedIntegerValue])]) return defaults();
         keys[i]=[raw unsignedIntegerValue];
     }
+    // Previously the terminal and pad could share a key. Resolve only that collision.
+    for (int i=0;i<EEShortcutCount;++i) {
+        if (commands[i].scope!=Pad || keys[i]!=keys[EEShortcutTerminal]) continue;
+        for (Key k=0;k<128;++k) {
+            Key alternative=ctrl|opt|shift|k;
+            if (invalid(EEShortcutTerminal,alternative) ||
+                std::find(keys.begin(),keys.end(),alternative)!=keys.end()) continue;
+            keys[EEShortcutTerminal]=alternative;
+            break;
+        }
+    }
     // Preserve existing shortcuts on upgrade if another action already uses ⌃⌥K.
     if (!saved[@"desktop"] && validate(keys)) {
         for (Key k=0;k<128;++k) {
@@ -162,8 +174,8 @@ bool matches(int i, Key key, NSInteger group, NSString *term) {
 BOOL EEShortcutMatches(EEShortcut action, NSEvent *event) {
     return action>=0 && action<EEShortcutCount && event.type==NSEventTypeKeyDown && current()[action]==eventKey(event);
 }
-void EEDesktopKey(UInt32 *code,UInt32 *modifiers) {
-    Key value=current()[EEShortcutDesktop];
+void EEGlobalKey(EEShortcut action,UInt32 *code,UInt32 *modifiers) {
+    Key value=current()[action==EEShortcutTerminal ? EEShortcutTerminal : EEShortcutDesktop];
     *code=UInt32(value&0xff);
     *modifiers=(value&ctrl ? controlKey : 0) | (value&opt ? optionKey : 0) |
                (value&cmd ? cmdKey : 0) | (value&shift ? shiftKey : 0);
@@ -221,7 +233,7 @@ NSString *EEShortcutLabel(EEShortcut action) {
     _groups.action=@selector(filter:);
     [_groups setAccessibilityLabel:@"按场景筛选"];
     [base addSubview:_groups];
-    NSTextField *intro=[NSTextField labelWithString:@"点击后按下新组合，Esc 取消。桌面 AI 指令在全局生效，其他按键限输入法或面板。"];
+    NSTextField *intro=[NSTextField labelWithString:@"点击后按下新组合，Esc 取消。AI 指令和终端任务中心支持全局快捷键。"];
     intro.font=[NSFont systemFontOfSize:12];
     intro.textColor=NSColor.secondaryLabelColor;
     intro.frame=NSMakeRect(19,446,552,21);

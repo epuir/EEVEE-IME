@@ -5,12 +5,19 @@
 extern NSString *const EETerminalChanged;
 NSString *EETerminalProblem(NSString *command, NSString *directory);
 NSString *EETerminalName(NSString *text);
+// No declarations returns an empty list. Invalid declarations fail closed.
+NSArray<NSDictionary *> *EETerminalControls(NSString *script);
+extern NSString *const EETerminalControlGuide;
 
 @interface EETerminalJob : NSObject
 @property(nonatomic, readonly) NSDictionary *entry;
 @property(nonatomic, readonly) NSString *status;
 @property(nonatomic, readonly) NSString *output;
 @property(nonatomic, readonly) NSString *errorOutput;
+@property(nonatomic, readonly) NSArray<NSDictionary *> *controls;
+- (NSString *)valueForControl:(NSDictionary *)item;
+- (BOOL)changeControl:(NSDictionary *)item value:(NSString *)value;
+- (BOOL)resetControls;
 @property(nonatomic, readonly) BOOL active, paused, stopping, succeeded;
 - (BOOL)togglePause;
 - (BOOL)stop;
@@ -28,6 +35,9 @@ NSString *EETerminalName(NSString *text);
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run;
 - (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
        launched:(EETerminalJob **)launched;
+// Only the manual run confirmation may opt in. Login jobs never use this path.
+- (BOOL)record:(NSString *)command directory:(NSString *)directory name:(NSString *)name confirmedRun:(BOOL)run
+     independent:(BOOL)independent launched:(EETerminalJob **)launched;
 - (BOOL)favorite:(NSDictionary *)entry name:(NSString *)name; // Empty name removes a favorite.
 - (BOOL)setLogin:(BOOL)enabled forFavorite:(NSDictionary *)entry;
 - (BOOL)loginForEffect:(NSDictionary *)preset;

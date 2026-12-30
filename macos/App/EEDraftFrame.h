@@ -7,6 +7,9 @@
 @interface EEDraftFrame : NSObject
 @property(copy) NSString *draft, *recipient, *application, *attachmentRecipient;
 @property(copy) NSArray<NSString *> *answers;
+@property(copy) NSDictionary<NSString *,NSString *> *captions;
+@property(copy) NSString *explanation;
+@property BOOL rejected;
 @property NSUInteger caret, anchor, selected;
 @property BOOL latin, manual;
 @property(strong) EEAttachments *materials;

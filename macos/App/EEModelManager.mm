@@ -128,9 +128,9 @@ NSArray *legacyLevels(NSString *provider,NSString *model) {
     return @[];
 }
 BOOL needsCodexLogin(NSString *primary,NSDictionary *roles) {
-    if (!roles.count) return NO;
+    if (!roles.count || (roles.count==1 && roles[@"primaryVisionOnly"])) return NO;
     if ([primary isEqual:@"codex"]) return YES;
-    for (NSString *role in roles) if ([roles[role][@"id"] isEqual:@"codex"]) return YES;
+    for (NSString *role in @[@"vision",@"team",@"review"]) if ([roles[role][@"id"] isEqual:@"codex"]) return YES;
     return NO;
 }
 NSNumber *imageInput(NSDictionary *connection,NSString *uid,NSDictionary *settings) {
@@ -217,7 +217,8 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     effortOptions(_effort,concrete ? levels : @[],value,@"跟随服务默认");
     BOOL blocked=[_role isEqual:@"vision"] && [imageInput(row,uid,settings) isEqual:@NO];
     _consent.enabled=concrete && !blocked;
-    _consent.title=!row ? @"未启用独立协作连接" : !concrete ? @"协作需要指定具体模型，请从目录选择或输入 ID。" :
+    _consent.title=[selected(_connection) isEqual:@"eevee:primary"] ? @"只由当前主模型处理图片。若仅支持文字，手动图片将被拒绝。" :
+        !row ? @"未启用独立协作连接" : !concrete ? @"协作需要指定具体模型，请从目录选择或输入 ID。" :
         blocked ? @"所选模型仅支持文字，请改选支持图片的模型。" :
         [NSString stringWithFormat:@"允许「%@」将上述资料发送给所选模型，可能产生额外费用。",_title];
     _consent.toolTip=row ? connectionTitle(row,_connections) : nil;
@@ -251,6 +252,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _connections=rows;
     [_connection removeAllItems];
     option(_connection,_fallback,@"");
+    if ([_role isEqual:@"vision"]) option(_connection,@"仅当前模型",@"eevee:primary");
     for (NSDictionary *row in rows)
         if (![row[@"invalid"] boolValue]) option(_connection,connectionTitle(row,rows),row[@"id"]);
     NSString *identifier=choice[@"id"];
@@ -270,6 +272,10 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     if (valid) _consent.state=NSControlStateValueOn;
 }
 - (BOOL)collect:(NSMutableDictionary *)settings problem:(NSString **)problem {
+    if ([_role isEqual:@"vision"] && [selected(_connection) isEqual:@"eevee:primary"]) {
+        settings[@"primaryVisionOnly"]=@YES;
+        return YES;
+    }
     if (!selected(_connection).length) return YES;
     NSString *uid=normalizedModel(self.connection[@"provider"],clean(_model.stringValue));
     if (!self.connection || !uid.length || !_consent.enabled || !checked(_consent)) {
@@ -284,6 +290,13 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     return YES;
 }
 - (BOOL)checkTargets:(NSArray *)rows {
+    if ([_role isEqual:@"vision"]) {
+        [self load:@{@"id":@"eevee:primary"} connections:rows];
+        NSMutableDictionary *mode=[NSMutableDictionary dictionary];
+        NSString *issue=nil;
+        if (_consent.enabled || _model.enabled || ![self collect:mode problem:&issue] ||
+            ![mode[@"primaryVisionOnly"] isEqual:@YES] || mode[@"vision"]) return NO;
+    }
     [self load:@{@"id":@"business",@"model":@"",@"consent":@YES} connections:rows];
     if (_consent.enabled || checked(_consent) || !_model.enabled || _model.stringValue.length ||
         selectValue(_connection,@"codex") || selectValue(_models,@"") || selectValue(_models,@"AIOA")) return NO;
@@ -353,6 +366,8 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     NSPopUpButton *_connections, *_provider, *_catalog, *_images, *_instruction, *_chat, *_manual;
     NSButton *_save, *_test, *_cancel, *_revoke, *_enable, *_remove, *_refresh, *_manualModel, *_manualLevels;
     NSButton *_business, *_stream, *_summary;
+    NSButton *_accountChanged;
+    NSTextField *_keyHint;
     NSPopUpButton *_experts, *_connectors;
     NSArray<EEManagerRole *> *_editors;
     NSArray<NSView *> *_businessControls;
@@ -443,7 +458,9 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     _endpoint=edit(_main,@"完整 HTTPS 接口地址",self,102,128,540);
     label(_main,@"API 密钥",28,168,72);
     _key=edit(_main,@"API 密钥",self,102,164,540,YES);
-    label(_main,@"密钥保存在本机钥匙串，填好后自动读取目录。测试连接会发送短句，可能产生费用。",28,198,614,YES);
+    _keyHint=label(_main,@"密钥保存在本机钥匙串，填好后自动读取目录。测试连接会发送短句，可能产生费用。",28,198,614,YES);
+    _accountChanged=button(_main,@"我已更换 Codex 登录账号。保存后重新授权，保留本机原有资料。",self,
+        @selector(changedAccount:),28,195,614,YES);
 
     group(_main,@"模型与能力",241,173);
     label(_main,@"刷新后按 ID 保留所选项。没有目录时可手动填写。",167,255,470,YES);
@@ -497,7 +514,7 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     label(_roles,@"先在「模型连接」保存所需连接并启用主模型。要停用单个角色，请选其首项并保存。",20,35,637,YES);
     _editors=@[
         [[EEManagerRole alloc] initWithPage:_roles role:@"vision" title:@"识图助手"
-            detail:@"只接收本次获准的图片。识图记录交给主模型回答。" fallback:@"使用主模型的识图方式" top:62],
+            detail:@"助手只接收获准的图片。选「仅当前模型」关闭辅助识图。" fallback:@"自动 · 使用主模型的识图方式" top:62],
         [[EEManagerRole alloc] initWithPage:_roles role:@"review" title:@"回答复核"
             detail:@"接收问题和草稿。团队复核还会收到计划和模块代码。" fallback:@"关闭复核" top:230],
         [[EEManagerRole alloc] initWithPage:_roles role:@"team" title:@"团队开发"
@@ -740,13 +757,23 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
 }
 - (void)setService:(NSString *)kind {
     BOOL codex=[kind isEqual:@"codex"], business=[kind isEqual:@"aioa"];
+    _keyHint.hidden=codex;
+    _accountChanged.hidden=!codex;
+    _accountChanged.state=NSControlStateValueOff;
     _name.enabled=_endpoint.enabled=_key.enabled=!codex;
     _hint.stringValue=codex ? @"沿用本机 Codex 登录，无需填写 API 密钥。" :
-        business ? @"自行填写完整 HTTPS 地址，模型 ID 留空使用服务默认值。" : @"请核对密钥将要发送到的 HTTPS 地址。";
-    _endpoint.placeholderString=codex ? @"本机 Codex" : business ? @"https://…/v1/responses" : @"https://…/v1/chat/completions";
+        business ? @"自行填写完整 HTTPS 地址，模型 ID 留空使用服务默认值。" :
+        [kind isEqual:@"compatible"] ? @"支持 HTTPS 的 /v1 或完整地址。本机也可填 http://127.0.0.1:端口/v1。" :
+        @"请核对密钥将要发送到的 HTTPS 地址。可填 /v1 或完整接口地址。";
+    _endpoint.placeholderString=codex ? @"本机 Codex" : business ? @"https://…/v1/responses" : @"https://…/v1 或 …/v1/chat/completions";
     _model.placeholderString=codex || business ? @"留空使用服务默认模型" : @"服务商提供的模型 ID";
     for (NSView *view in _businessControls) view.hidden=!business;
     [_main setFrameSize:NSMakeSize(pageWidth,business ? 890 : 596)];
+}
+- (void)changedAccount:(id)sender {
+    if (!checked(_accountChanged) || ![selected(_provider) isEqual:@"codex"]) return;
+    [self stop];
+    [self report:@"保存后将重置当前 Codex 连接身份，原协作、截图和任务授权不再生效。请重新核对模型。" error:NO];
 }
 - (void)changeProvider:(id)sender {
     [self stop];
@@ -835,7 +862,8 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     _revoke.enabled=self.activeAvailable;
 }
 - (void)loadRoles {
-    NSDictionary *settings=EEModel.roleSettings;
+    NSMutableDictionary *settings=EEModel.roleSettings.mutableCopy;
+    if (EEModel.primaryVisionOnly) settings[@"vision"]=@{@"id":@"eevee:primary"};
     NSUInteger i=0;
     for (NSString *role in @[@"vision",@"review",@"team"]) [_editors[i++] load:settings[role] connections:_rows];
 }
@@ -859,6 +887,7 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
         values[key]=i==NSNotFound ? @0 : @(i+1);
     }
     if (checked(_manualLevels)) values[@"efforts"]=self.dynamicLevels;
+    if ([kind isEqual:@"codex"] && checked(_accountChanged)) values[@"accountChanged"]=@YES;
     if ([kind isEqual:@"aioa"]) {
         values[@"aioaStreaming"]=@(checked(_stream));
         values[@"aioaShowSummary"]=@(checked(_summary));
@@ -1059,7 +1088,7 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     NSDictionary *source=self.directorySource;
     if (!source) {
         [self stop];
-        [self report:@"请核对完整 HTTPS 地址和密钥。服务不提供目录时可手动填写模型 ID。" error:YES];
+        [self report:@"请核对接口地址和密钥。服务不提供目录时可手动填写模型 ID。" error:YES];
         return;
     }
     NSUInteger token=[self beginDirectories:kinds];
@@ -1082,7 +1111,7 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     NSDictionary *source=self.directorySource;
     if (!source) {
         if (_key.stringValue.length)
-            [self report:@"请核对完整 HTTPS 接口地址和密钥。也可手动填写模型 ID。" error:YES];
+            [self report:@"请核对接口地址和密钥。也可手动填写模型 ID。" error:YES];
         else if (![_editing[@"invalid"] boolValue])
             [self report:@"填写完整地址和密钥后将自动读取目录。也可手动填写模型 ID。" error:NO];
         return;
@@ -1206,6 +1235,10 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
         @"model":@"named",@"images":@"yes",@"instruction":@2,@"chat":@1,
         @"modelOptions":@[@{@"model":@"",@"images":@"no",@"instruction":@1,@"chat":@3}]};
     [self editRow:codex];
+    if (_accountChanged.hidden || checked(_accountChanged) || self.fields[@"accountChanged"]) return NO;
+    _accountChanged.state=NSControlStateValueOn;
+    if (![self.fields[@"accountChanged"] isEqual:@YES]) return NO;
+    _accountChanged.state=NSControlStateValueOff;
     if (![selected(_instruction) isEqual:@"medium"] || !selectValue(_catalog,@"")) return NO;
     [self pickModel:nil];
     if (![self.fields[@"model"] isEqual:@""] || ![selected(_images) isEqual:@"no"] ||
@@ -1279,7 +1312,8 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     if (_manual.enabled) return NO;
 
     NSDictionary *apiRoles=@{@"vision":@{@"id":@"sample"}};
-    if (needsCodexLogin(@"codex",@{}) || needsCodexLogin(@"sample",apiRoles) ||
+    if (needsCodexLogin(@"codex",@{}) || needsCodexLogin(@"codex",@{@"primaryVisionOnly":@YES}) ||
+        needsCodexLogin(@"sample",apiRoles) ||
         !needsCodexLogin(@"codex",apiRoles) || !needsCodexLogin(@"sample",@{@"review":@{@"id":@"codex"}})) return NO;
     _tabs.selectedSegment=1;
     [self changePage:nil];

@@ -18,6 +18,20 @@ static void checkDirectory(void) {
     REQUIRE([url.absoluteString isEqual:@"https://gateway.example.invalid:8443/project/v1/models"]);
     REQUIRE(![EEProvider catalogURL:gateway kind:@"experts"]);
     REQUIRE(![EEProvider catalogURL:@{@"provider":@"codex"}]);
+    for (NSString *base in @[@"http://127.0.0.1:11434",@"http://[::1]:8088",@"https://gateway.invalid/tenant"]) {
+        NSDictionary *local=@{@"provider":@"compatible",@"endpoint":[base stringByAppendingString:@"/v1/"]};
+        REQUIRE([[EEProvider requestURL:local].absoluteString isEqual:[base stringByAppendingString:@"/v1/chat/completions"]]);
+        REQUIRE([[EEProvider catalogURL:local].absoluteString isEqual:[base stringByAppendingString:@"/v1/models"]]);
+    }
+    for (NSString *bad in @[@"http://localhost/v1",@"http://127.0.0.1.example.invalid/v1",@"http://127.1/v1",
+                             @"http://127.0.0.1:65536/v1",@"http://[::1]@host.invalid/v1",@"http://127.0.0.1:0/v1",
+                             @"http://127.0.0.1/v1?secret",@"http://127.0.0.1%2f.example.invalid/v1",
+                             @"http://127.0.0.1@host.invalid/v1",@"http://127.0.0.1\\host.invalid/v1"]) {
+        NSDictionary *row=@{@"provider":@"compatible",@"endpoint":bad};
+        REQUIRE(![EEProvider requestURL:row] && ![EEProvider catalogURL:row]);
+    }
+    REQUIRE(![EEProvider requestURL:@{@"provider":@"aioa",@"endpoint":@"http://127.0.0.1/v1/responses"}]);
+    REQUIRE(![EEProvider requestURL:@{@"provider":@"openai",@"endpoint":@"http://127.0.0.1/v1"}]);
     for (NSString *value in @[@"http://service.invalid/chat/completions",
                              @"https://user@service.invalid/chat/completions",
                              @"https://service.invalid/chat/completions?key=test",

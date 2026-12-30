@@ -53,8 +53,11 @@ version=$(plutil -extract CFBundleShortVersionString raw macos/Info.plist)
 zip="EEVEE-$version-macOS-universal.zip"
 cp macos/{install,verify,manage}.sh "$work/dist/"
 chmod 755 "$work/dist/"{install,verify,manage}.sh
+cp "$work/dist/install.sh" "$work/dist/Install EEVEE.command"
 cp macos/README.md "$work/dist/README.md"
 cp macos/PARITY.md LICENSE.md "$work/dist/"
+mkdir -p "$work/dist/Model"
+cp macos/Model/README.md "$work/dist/Model/"
 ditto -c -k --norsrc "$work/dist" "$work/$zip"
 # Publish only the completed build. Do not merge old resources into a new app.
 if [[ -e "$out/EEVEE.app" || -L "$out/EEVEE.app" ]]; then

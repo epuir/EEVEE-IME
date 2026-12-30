@@ -1,6 +1,9 @@
 #import "EEPad.h"
 #import "EEScript.h"
 #import "EEPadCommand.h"
+#import "EEComposerChoices.h"
+#import "EEAttachments.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "EEPadCapture.h"
 #import "EECapture.h"
 #import "EEPadTarget.h"
@@ -22,6 +25,7 @@
 - (BOOL)commandKey:(NSEvent *)event;
 - (BOOL)moveChoice:(NSInteger)step;
 - (BOOL)ready;
+- (BOOL)pasteImages:(NSPasteboard *)board;
 - (void)choose:(NSButton *)sender;
 - (void)turn:(NSInteger)direction;
 - (void)insertWord:(NSString *)text;
@@ -40,6 +44,7 @@
 @property(copy) NSString *purpose, *question;
 @property(copy) NSNumber *usedEffort;
 @property(copy) NSArray<NSString *> *words;
+@property NSUInteger receivedImages;
 @end
 
 // Consume one explicit shortcut binding synchronously during showCenter.
@@ -56,7 +61,28 @@ void EEPadBindFocusedTarget(NSRunningApplication *origin) {
 @interface EEPadPrompt : NSTextView
 @property(weak) EEPad *pad;
 @end
+static NSArray<NSPasteboardType> *EEPadImageTypes(void) {
+    return @[NSPasteboardTypeFileURL,NSPasteboardTypePNG,NSPasteboardTypeTIFF,@"public.jpeg",@"public.heic",
+        @"com.compuserve.gif",@"com.microsoft.bmp"];
+}
 @implementation EEPadPrompt
+- (void)paste:(id)sender {
+    if (![_pad pasteImages:NSPasteboard.generalPasteboard]) [super paste:sender];
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if ([sender.draggingPasteboard availableTypeFromArray:EEPadImageTypes()]) return NSDragOperationCopy;
+    return [super draggingEntered:sender];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    if ([sender.draggingPasteboard availableTypeFromArray:EEPadImageTypes()]) return NSDragOperationCopy;
+    return [super draggingUpdated:sender];
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    return [sender.draggingPasteboard availableTypeFromArray:EEPadImageTypes()] || [super prepareForDragOperation:sender];
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    return [_pad pasteImages:sender.draggingPasteboard] || [super performDragOperation:sender];
+}
 - (void)keyDown:(NSEvent *)event {
     if (!self.hasMarkedText && [_pad commandKey:event]) return;
     [super keyDown:event];
@@ -157,6 +183,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     EEPadTarget *_target;
     EEPadCapture *_shot;
     NSButton *_shotButton;
+    NSButton *_addImage;
+    NSView *_strip;
+    EEAttachments *_manualImages;
     BOOL _returning, _command, _asking;
     NSButton *_fill, *_openCommand, *_back, *_submit, *_accept;
     NSButton *_follow, *_undoTurn, *_newCommand, *_roman;
@@ -168,6 +197,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     NSPopUpButton *_picker, *_effort;
     NSString *_effortIdentity;
     NSArray<NSString *> *_answers;
+    NSDictionary<NSString *,NSString *> *_captions;
     NSMutableArray<EEPadTurn *> *_history;
     NSString *_answerRecipient, *_reading;
     NSArray<NSString *> *_draftWords;
@@ -237,10 +267,15 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _newCommand=button(@"新指令",@selector(newCommand:));
     _submit=button(@"生成  >",@selector(ask:));
     _shotButton=button(@"原窗截图…",@selector(ask:));
+    _addImage=button(@"加图…",@selector(pickImages:));
+    _addImage.toolTip=@"可在指令框粘贴或拖入图片。最多四张，点缩略图移除。";
+    _strip=[[NSView alloc] initWithFrame:NSZeroRect];
+    [self addSubview:_strip];
     _accept=button(@"选用到输出",@selector(accept:));
     _promptBox=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,33,frame.size.width,66)];
     _prompt=(EEPadPrompt *)editor(_promptBox,NO,YES);
     _prompt.pad=self;
+    [_prompt registerForDraggedTypes:[(_prompt.registeredDraggedTypes ?: @[]) arrayByAddingObjectsFromArray:EEPadImageTypes()]];
     _prompt.delegate=self;
     [self addSubview:_promptBox];
     _previewBox=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,138,frame.size.width,97)];
@@ -257,7 +292,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _effort.toolTip=@"只用于下一次指令。高档位可能增加等待时间和费用，不影响拼音补全或全局设置。";
     [self addSubview:_effort];
     _commandViews=@[_commandLabel,_commandStatus,_back,_submit,_accept,_promptBox,_previewBox,_picker,
-        _follow,_undoTurn,_newCommand,_roman,_effort,_shotButton];
+        _follow,_undoTurn,_newCommand,_roman,_effort,_shotButton,_addImage,_strip];
     for (NSView *view in _commandViews) view.hidden=YES;
     _outputLabel = label(@"输出    可在这里直接编辑", NO);
     _copy = button(@"复制全文", @selector(copyOutput:));
@@ -307,9 +342,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _undoTurn.frame = NSMakeRect(w-273,101,74,32);
     _submit.frame = NSMakeRect(w-199,101,91,32);
     _accept.frame = NSMakeRect(w-108,101,108,32);
-    _previewBox.frame = NSMakeRect(0,138,w,97);
+    CGFloat band=_manualImages.images.count ? 44 : 0;
+    _strip.frame=NSMakeRect(0,138,w,band);
+    _previewBox.frame = NSMakeRect(0,138+band,w,97-band);
     _preview.minSize = _previewBox.contentSize;
-    _commandStatus.frame = NSMakeRect(0,241,w-108,22);
+    _commandStatus.frame = NSMakeRect(0,241,w-184,22);
+    _addImage.frame = NSMakeRect(w-182,235,76,30);
     _shotButton.frame = NSMakeRect(w-106,235,106,30);
     _outputLabel.frame = NSMakeRect(0,279,w-303,20);
     _fill.frame = NSMakeRect(w-295,272,115,32);
@@ -361,7 +399,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _commandLabel.toolTip = _commandLabel.stringValue;
     _effort.enabled = !_asking && _effort.numberOfItems>1;
     _commandStatus.toolTip = _commandStatus.stringValue;
-    _submit.title = _asking ? @"取消生成" : @"文字  >";
+    _submit.title = _asking ? @"取消生成" : _manualImages.images.count ? @"发图文  >" : @"文字  >";
+    _addImage.enabled=_command && !_asking && _manualImages.images.count<4;
+    _strip.hidden=!_command || !_manualImages.images.count;
+    for (NSButton *image in _strip.subviews) image.enabled=!_asking;
+    if (_manualImages.images.count) _commandLabel.stringValue=_commandLabel.toolTip=[NSString stringWithFormat:
+        @"%lu 图 → %@",(unsigned long)_manualImages.images.count,EERouting::destination(YES,!_history.count && EERouting::shareable(_prompt.string))];
     _shotButton.enabled = _command && !_asking && (_target.canCapture || _target.needsPermission);
     _shotButton.toolTip = _shotButton.enabled ? [NSString stringWithFormat:@"%@  仅这次截图，先核对原窗口和接收方，再裁剪确认。",EEShortcutLabel(EEShortcutVision)] :
         @"请从普通应用的可编辑文本框按面板快捷键。浏览器、终端、隐私窗口和无法复核的目标不截图。";
@@ -373,16 +416,75 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _accept.enabled = _answers.count>0 && !_asking;
     if (_command) for (NSView *view in _typingViews) view.hidden=YES;
 }
+- (void)setPictures:(EEAttachments *)images {
+    _manualImages=images.images.count ? images : nil;
+    for (NSView *view in _strip.subviews.copy) [view removeFromSuperview];
+    NSInteger i=0;
+    for (NSData *data in images.images) {
+        NSImage *picture=[[NSImage alloc] initWithData:data];
+        if (!picture) continue;
+        NSButton *b=[NSButton buttonWithTitle:@"×" image:picture target:self action:@selector(removeImage:)];
+        b.imagePosition=NSImageLeft;
+        b.imageScaling=NSImageScaleProportionallyUpOrDown;
+        b.bezelStyle=NSBezelStyleRegularSquare;
+        b.frame=NSMakeRect(i*85,0,82,40);
+        b.tag=i++;
+        b.accessibilityLabel=b.toolTip=[NSString stringWithFormat:@"移除第 %ld 张图片",(long)i];
+        [_strip addSubview:b];
+    }
+    [self setNeedsLayout:YES];
+}
+- (void)removeImage:(NSButton *)sender {
+    if (!_command || _asking || sender.superview!=_strip || (NSUInteger)sender.tag>=_manualImages.images.count) return;
+    EEAttachments *next=_manualImages.copy;
+    [next removeImage:sender.tag];
+    [self setPictures:next];
+    [self stop:nil];
+    [self.window makeFirstResponder:_prompt];
+}
+- (void)addImages:(NSArray<NSURL *> *)files board:(NSPasteboard *)board recipient:(NSString *)recipient {
+    if (!_command || _asking || _returning || ![self ready]) return;
+    NSString *error=[EEAttachments pictureErrorForRecipient:recipient] ?: _manualImages.pictureError;
+    EEAttachments *next=_manualImages.copy ?: [EEAttachments new];
+    if (!error) error=files.count ? [next addURLs:files] : [next addPasteboard:board];
+    if (!error && (next.texts.count || next.images.count<=_manualImages.images.count))
+        error=@"这里只接受图片。文本和代码文件可以放到独立聊天。";
+    if (error.length) { _commandStatus.stringValue=error; [self render]; return; }
+    if (_reading.length) [self commitReading:NO];
+    [self setPictures:next];
+    [self stop:nil];
+    [self.window makeFirstResponder:_prompt];
+}
+- (BOOL)pasteImages:(NSPasteboard *)board {
+    if (![board availableTypeFromArray:EEPadImageTypes()]) return NO;
+    [self addImages:nil board:board recipient:EEModel.pictureRecipient];
+    return YES;
+}
+- (void)pickImages:(id)sender {
+    if (!_command || _asking || ![self ready] || EEVaultOffline()) return;
+    NSString *recipient=EEModel.pictureRecipient;
+    NSString *error=[EEAttachments pictureErrorForRecipient:recipient] ?: _manualImages.pictureError;
+    if (error) { _commandStatus.stringValue=error; [self render]; return; }
+    NSOpenPanel *picker=NSOpenPanel.openPanel;
+    picker.allowedContentTypes=@[UTTypeImage];
+    picker.allowsMultipleSelection=YES;
+    picker.canChooseDirectories=NO;
+    picker.message=@"添加到本轮指令，发送前可移除。最多四张图片。";
+    if ([picker runModal]==NSModalResponseOK && picker.URLs.count)
+        [self addImages:picker.URLs board:nil recipient:recipient];
+}
 - (void)resetCommand {
     _asking=NO;
     _answers=nil;
+    _captions=nil;
     _answerRecipient=nil;
     _reading=nil;
     _draftWords=nil;
     _preview.string=@"";
     [_picker removeAllItems];
     [_picker addItemWithTitle:@"候选预览"];
-    _commandStatus.stringValue=@"按 > 或 Control + 回车只发文字。附图请点「原窗截图」。";
+    _commandStatus.stringValue=_manualImages.images.count ? @"按 > 预览本轮图文。点缩略图移除，原窗截图需另行确认。" :
+        @"按 > 发送文字。可以粘贴图片，或点「原窗截图」。";
 }
 - (void)cancelRequests {
     ++_generation;
@@ -401,6 +503,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     if (_shot.active && ([note.name isEqual:NSWindowDidResignKeyNotification] ||
         [note.name isEqual:NSApplicationDidResignActiveNotification])) return;
     BOOL pending=_asking;
+    if (!note || [note.name isEqual:NSWindowWillCloseNotification]) [self setPictures:nil];
     [self cancelRequests];
     [_visited removeAllObjects];
     _suggestions=@[];
@@ -482,22 +585,25 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
             [recipient isEqual:EERecipient()] && contextEnabled == EEContextEnabled() &&
             (manual || EEAutoEnabled(YES));
     };
-    [_model completeSpelling:EEReadingKeys(spelling,_strictInitials) context:context
-        candidates:EEReadingWords(spelling,_strictInitials,NO) valid:valid
-        completion:^(NSArray<NSString *> *choices, NSString *message) {
+    void (^update)(NSArray *,NSString *,BOOL)=^(NSArray<NSString *> *choices, NSString *message,BOOL partial) {
             EEPad *pad = weak;
-            if (!pad || pad->_generation != ticket) return;
+            if (!pad || pad->_generation != ticket || !pad->_busy) return;
             if (!valid()) { [pad stop:nil]; return; }
-            pad->_busy = NO;
+            if (!partial) pad->_busy = NO;
             NSMutableArray *skip = [pad->_words mutableCopy];
             for (NSNumber *offset in pad->_visited)
                 if (offset.unsignedIntegerValue!=pad->_offset) [skip addObjectsFromArray:pad->_visited[offset]];
             NSArray *extra = EEPagingUnique(choices,skip,spelling,pad->_strictInitials,nil);
+            if (partial && !extra.count) return;
             pad->_suggestions = extra.count>2 ? [extra subarrayWithRange:NSMakeRange(0,2)] : extra;
-            pad->_visited[@(pad->_offset)] = pad->_suggestions;
+            if (!partial) pad->_visited[@(pad->_offset)] = pad->_suggestions;
             pad->_notice.stringValue = message.length ? message : @"AI 没有补充其他候选";
             [pad render];
-        }];
+    };
+    _model.spellingPreview=^(NSString *word){ if (word.length) update(@[word],nil,YES); };
+    [_model completeSpelling:EEReadingKeys(spelling,_strictInitials) context:context
+        candidates:EEReadingWords(spelling,_strictInitials,NO) valid:valid
+        completion:^(NSArray *results, NSString *message){ update(results,message,NO); }];
 }
 - (void)request:(id)sender {
     [self.window makeFirstResponder:_keys];
@@ -511,6 +617,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [self.window makeFirstResponder:_prompt];
 }
 - (void)newCommand:(id)sender {
+    [self setPictures:nil];
     [_history removeAllObjects];
     [_effort selectItemAtIndex:0];
     _prompt.string=@"";
@@ -523,9 +630,13 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     for (NSString *s in _answers) {
         NSString *line=[s substringToIndex:[s lineRangeForRange:NSMakeRange(0,0)].length];
         if (line.length>48) line=[line substringToIndex:NSMaxRange([line rangeOfComposedCharacterSequenceAtIndex:47])];
-        [_picker addItemWithTitle:[NSString stringWithFormat:@"%lu　%@",(unsigned long)++n,
-            [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]]];
+        NSString *caption=_captions[s];
+        [_picker addItemWithTitle:[NSString stringWithFormat:@"%lu　%@%@",(unsigned long)++n,
+            [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet],
+            caption.length ? [@"  ·  " stringByAppendingString:caption] : @""]];
     }
+    if (_answers.count>1 && _history.count<8 && [_answerRecipient isEqual:EERecipient()])
+        [_picker addItemWithTitle:@"0　都不是我想要的…"];
     if (selected>=_answers.count) return;
     [_picker selectItemAtIndex:selected];
     [self selectAnswer:nil];
@@ -537,6 +648,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     turn.prompt=_prompt.string;
     turn.recipient=_answerRecipient;
     turn.answers=_answers;
+    turn.captions=_captions;
+    turn.rejected=sender==_picker;
     turn.index=index;
     NSArray *plan=[_history arrayByAddingObject:turn];
     if (!EEPadFollowPrompt(plan,@"问",EERecipient())) {
@@ -544,9 +657,11 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         return;
     }
     [_history addObject:turn];
+    [self setPictures:nil];
     [self stop:nil];
     _prompt.string=@"";
-    _preview.string=[NSString stringWithFormat:@"承接第 %lu 项\n%@",(unsigned long)index+1,turn.answers[index]];
+    _preview.string=turn.rejected ? @"此前候选均不合适。补充要求后再提交，不会附上本轮候选。" :
+        [NSString stringWithFormat:@"承接第 %lu 项\n%@",(unsigned long)index+1,turn.answers[index]];
     _commandStatus.stringValue=@"输入追问，提交前可核对所有将发送的内容。点「上一轮」可返回。";
     [self render];
     [self.window makeFirstResponder:_prompt];
@@ -554,11 +669,13 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 - (void)undoTurn:(id)sender {
     EEPadTurn *turn=_history.lastObject;
     if (!_command || !turn || _asking) return;
+    [self setPictures:nil];
     [self stop:nil];
     [_history removeLastObject];
     _prompt.string=turn.prompt;
     _answerRecipient=turn.recipient;
     _answers=turn.answers;
+    _captions=turn.captions;
     [self listAnswers:turn.index];
     [self.window makeFirstResponder:_prompt];
 }
@@ -619,6 +736,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         return YES;
     }
     if (flags && !(flags==NSEventModifierFlagShift && code==kVK_Tab)) return NO;
+    if ([key isEqual:@"0"] && _answers.count>1 && _follow.enabled) {
+        if (!event.isARepeat) [self follow:_picker];
+        return YES;
+    }
     NSUInteger count=_reading.length ? _draftWords.count : _answers.count;
     if (count) {
         NSInteger index=_picker.indexOfSelectedItem, to=index;
@@ -666,6 +787,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     return NO;
 }
 - (void)leaveCommand:(id)sender {
+    [self setPictures:nil];
     _command=NO;
     [_effort selectItemAtIndex:0];
     for (NSView *v in _typingViews) v.hidden=NO;
@@ -687,10 +809,15 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         [self render];
         return;
     }
+    if (index==_answers.count && _answers.count>1) {
+        [_picker selectItemAtIndex:0];
+        [self follow:_picker];
+        return;
+    }
     if (index>=_answers.count) return;
     _preview.string=_answers[index];
     [_preview scrollRangeToVisible:NSMakeRange(0,0)];
-    _commandStatus.stringValue=[NSString stringWithFormat:@"第 %lu / %lu 项　↑↓ 浏览　1–5 选中本页　回车选用　⌘↩ 追问",
+    _commandStatus.stringValue=_captions[_answers[index]] ?: [NSString stringWithFormat:@"第 %lu / %lu 项　↑↓ 浏览　1–5 选中本页　回车选用　⌘↩ 追问",
         (unsigned long)index+1,(unsigned long)_answers.count];
     [self render];
 }
@@ -707,15 +834,29 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     if (EEVaultOffline()) return [_model isKindOfClass:EEPadProbe.class];
     NSAlert *review=[NSAlert new];
     review.window.sharingType=NSWindowSharingNone;
-    review.messageText=[NSString stringWithFormat:@"将这次追问发送至 %@？",EEProviderLabel()];
-    review.informativeText=@"请核对下面的本次追问、历次问题和已选项。不会附加输出框、原窗口或其他候选。";
+    NSUInteger count=_manualImages.images.count;
+    review.messageText=[NSString stringWithFormat:@"将本轮内容发送至 %@？",
+        count ? EERouting::destination(YES,!_history.count && EERouting::shareable(prompt)) : EEProviderLabel()];
+    review.informativeText=count ? [NSString stringWithFormat:@"附加下方 %lu 张图片，不会截取原窗口。请核对问题、选项和图片中的信息。",(unsigned long)count] :
+        @"请核对下面的本次追问、历次问题和已选项。不会附加输出框、原窗口或其他候选。";
     NSScrollView *box=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,456,185)];
     NSTextView *content=editor(box,NO);
     content.editable=NO;
     content.string=prompt;
-    review.accessoryView=box;
+    if (count) {
+        NSView *body=[[NSView alloc] initWithFrame:NSMakeRect(0,0,456,275)];
+        [body addSubview:box];
+        NSInteger i=0;
+        for (NSData *data in _manualImages.images) {
+            NSImageView *thumb=[[NSImageView alloc] initWithFrame:NSMakeRect(114*i++,190,108,82)];
+            thumb.imageScaling=NSImageScaleProportionallyUpOrDown;
+            thumb.image=[[NSImage alloc] initWithData:data];
+            [body addSubview:thumb];
+        }
+        review.accessoryView=body;
+    } else review.accessoryView=box;
     [review addButtonWithTitle:@"取消"];
-    [review addButtonWithTitle:@"发送追问"];
+    [review addButtonWithTitle:count ? @"发送图文" : @"发送追问"];
     return [review runModal]==NSAlertSecondButtonReturn;
 }
 - (BOOL)confirmShot:(NSString *)request target:(EEPadTarget *)target {
@@ -778,6 +919,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     }
     NSString *recipient=EERecipient();
     NSString *routing=EEModel.collaborationIdentity;
+    EEAttachments *manual=_manualImages;
+    NSArray<NSData *> *photos=manual.images ?: @[];
+    if (manual.pictureError) {
+        _commandStatus.stringValue=manual.pictureError;
+        [self render]; return;
+    }
     if (_history.count && ![_history.lastObject.recipient isEqual:recipient]) {
         _commandStatus.stringValue=@"模型已切换，旧内容不会转发。请切回原模型或点「新指令」。";
         [self render];
@@ -789,11 +936,19 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         [self render];
         return;
     }
+    if (picture && photos.count>=4) {
+        _commandStatus.stringValue=@"手动附图和截图总计最多四张。先移除一张再截图。";
+        [self render]; return;
+    }
+    NSString *disclosure=photos.count ? [NSString stringWithFormat:
+        @"本轮还包含已选的 %lu 张手动附图。选择「仅发文字」将排除所有图片。\n\n%@",
+        (unsigned long)photos.count,request] : request;
     if (picture) {
-        if (![self confirmShot:request target:target] || _target!=target || !target.canCapture) return;
-    } else if (_history.count && ![self confirmFollow:request]) return;
+        if (![self confirmShot:disclosure target:target] || _target!=target || !target.canCapture) return;
+    } else if ((_history.count || photos.count) && ![self confirmFollow:request]) return;
     if (![self ready] || !_command || ![_prompt.string isEqual:raw] || ![recipient isEqual:EERecipient()] ||
-        ![request isEqual:EEPadFollowPrompt(_history,text,recipient)] || ![routing isEqual:EEModel.collaborationIdentity]) return;
+        manual!=_manualImages || manual.pictureError || ![request isEqual:EEPadFollowPrompt(_history,text,recipient)] ||
+        ![routing isEqual:EEModel.collaborationIdentity]) return;
     if (picture) {
         [self cancelRequests];
         _shot=[EEPadCapture new];
@@ -807,6 +962,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     BOOL (^attached)(void)=^BOOL{
         EEPad *pad=weak;
         return pad && pad->_command && pad->_asking && pad->_generation==ticket &&
+            pad->_manualImages==manual && !manual.pictureError &&
             (!picture || (session && pad->_shot==session && pad->_target==target && pad.window.isVisible &&
                 !pad.isHiddenOrHasHiddenAncestor && !pad.window.isMiniaturized)) &&
             [pad->_prompt.string isEqual:raw] && [recipient isEqual:EERecipient()] &&
@@ -831,18 +987,29 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         NSMutableOrderedSet *items=[NSMutableOrderedSet orderedSet];
         for (NSString *s in choices)
             if (s.length && s.length<=200000) [items addObject:s];
-        pad->_answers=items.array;
+        NSMutableDictionary *info=[NSMutableDictionary dictionary];
+        pad->_answers=EEComposerValues(items.array,text,pad->_target.bundle,info);
+        pad->_captions=info.copy;
         if (!items.count) {
             pad->_commandStatus.stringValue=message.length ? message : @"没有可用的候选，请修改要求。";
             [pad render];
             return;
         }
+        [pad setPictures:nil];
         pad->_answerRecipient=recipient;
         [pad listAnswers:0];
     };
     void (^submit)(NSArray<NSData *> *)=^(NSArray<NSData *> *images) {
         EEPad *pad=weak;
         if (!pad || !valid()) return;
+        if (!picture) images=photos;
+        else if (images.count && photos.count) {
+            if (images.count+photos.count>4) {
+                result(@[],@"手动图和截图总计超过四张，请减少选区后重试。");
+                return;
+            }
+            images=[photos arrayByAddingObjectsFromArray:images];
+        }
         [pad->_effort selectItemAtIndex:0];
         pad->_model.instructionThinkingOverride = level>0 && [pad->_effortIdentity isEqual:recipient] ? @(level-1) : nil;
         // This image came from the explicit capture button. A failure must
@@ -852,7 +1019,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         else [pad->_model answer:request application:@"" jpeg:nil valid:valid completion:result];
     };
     if (!picture) { submit(@[]); return; }
-    [_shot begin:target prompt:request mayReview:(!_history.count && EERouting::shareable(request))
+    [_shot begin:target prompt:disclosure mayReview:(!_history.count && EERouting::shareable(request))
         valid:attached ready:submit failed:^(NSString *message) {
         EEPad *pad=weak;
         if (!pad || pad->_generation!=ticket || pad->_shot!=session) return;
@@ -1014,6 +1181,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     else { _keys.string = @""; [self settings:nil]; }
 }
 - (void)clear:(id)sender {
+    [self setPictures:nil];
     _confirmed = nil;
     _suppressContext=NO;
     [_history removeAllObjects];
@@ -1208,7 +1376,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     PAD_CHECK(!_suggestions.count && !_output.string.length);
     key(@"g", kVK_ANSI_G, NSEventModifierFlagControl);
     PAD_CHECK(probe.valid());
+    auto preview=probe.spellingPreview;
+    PAD_CHECK(preview);
+    preview(@"面板候选甲");
+    PAD_CHECK(_busy && _suggestions.count==1 && !_output.string.length);
     probe.reply(@[@"面板候选甲", @"面板 候选甲！", @"面板候选乙"], @"");
+    preview(@"过期首项");
     PAD_CHECK(_suggestions.count == 2 && !_output.string.length);
     [self turn:1];
     PAD_CHECK(_offset==EEPageSize && !_suggestions.count && !_busy);
@@ -1309,6 +1482,44 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     commandKey(@"\r",kVK_Return,0);
     PAD_CHECK(!_command && !_confirmed.count && [_output.string isEqual:@"候选乙\n第二行"]);
     [self clear:nil];
+    [self openCommand:nil];
+    _prompt.string=@"给两个名字";
+    [self ask:nil];
+    PAD_CHECK(probe.valid());
+    probe.reply(@[@"风格 | 候选值 | 简介\n---|---|---\n简洁 | Snow | 雪\n古典 | Plum | 梅"],@"");
+    PAD_CHECK(_answers.count==2 && [_preview.string isEqual:@"Snow"] && [_commandStatus.stringValue containsString:@"简洁"]);
+    commandKey(@"0",kVK_ANSI_0,0);
+    PAD_CHECK(_history.lastObject.rejected && !_asking && !_answers.count && !_prompt.string.length);
+    NSString *retry=EEPadFollowPrompt(_history,@"要中文",EERecipient());
+    PAD_CHECK([retry containsString:@"均不合适"] && ![retry containsString:@"Plum"] && ![retry containsString:@"Snow"]);
+    [self undoTurn:nil];
+    commandKey(@"2",kVK_ANSI_2,0);
+    commandKey(@"\r",kVK_Return,0);
+    PAD_CHECK(!_command && [_output.string isEqual:@"Plum"]);
+    [self clear:nil];
+    [self openCommand:nil];
+    NSBitmapImageRep *pixel=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:8 pixelsHigh:8
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:32 bitsPerPixel:32];
+    PAD_CHECK(pixel && pixel.bitmapData);
+    memset(pixel.bitmapData,0xFF,256);
+    NSData *png=[pixel representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    NSPasteboard *board=[NSPasteboard pasteboardWithUniqueName];
+    [board clearContents];
+    BOOL pasted=png && [board setData:png forType:NSPasteboardTypePNG] && [self pasteImages:board];
+    [board releaseGlobally];
+    PAD_CHECK(pasted && _manualImages.images.count==1 && _strip.subviews.count==1);
+    [self removeImage:(NSButton *)_strip.subviews.firstObject];
+    PAD_CHECK(!_manualImages && !_strip.subviews.count);
+    EEAttachments *testImages=[EEAttachments new];
+    PAD_CHECK(![testImages addJPEG:png]);
+    [self setPictures:testImages];
+    _prompt.string=@"描述颜色";
+    [self ask:nil];
+    PAD_CHECK(probe.valid() && probe.receivedImages==1 && [probe.purpose isEqual:@"attachment"]);
+    probe.reply(@[@"白色"],@"");
+    PAD_CHECK(!_manualImages && !_strip.subviews.count && [_preview.string isEqual:@"白色"]);
+    [self newCommand:nil];
+    [self leaveCommand:nil];
     test[@"Learn"]=@YES;
     test[@"Picks"]=@{};
     [NSUserDefaults.standardUserDefaults removeVolatileDomainForName:NSArgumentDomain];
@@ -1330,6 +1541,11 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 NSView *EEPadPage(NSRect frame) { return [[EEPad alloc] initWithFrame:frame model:[EEModel new]]; }
 
 @implementation EEPadProbe
+- (void)answer:(NSString *)prompt application:(NSString *)application images:(NSArray<NSData *> *)images
+         valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *,NSString *))completion {
+    self.receivedImages=images.count;
+    [self answer:prompt application:application jpeg:nil valid:valid completion:completion];
+}
 - (void)answer:(NSString *)prompt application:(NSString *)application jpeg:(NSData *)jpeg
          valid:(BOOL (^)(void))valid completion:(void (^)(NSArray<NSString *> *,NSString *))completion {
     self.usedEffort=self.instructionThinkingOverride;

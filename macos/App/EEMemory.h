@@ -11,6 +11,9 @@ void EEMemoryRecordAnswer(NSString *source, NSString *question, NSString *answer
 // Empty when out of scope. Completion receives a brief, never the journal.
 NSString *EEMemoryContext(NSString *bundle, NSString *prompt, BOOL completion);
 NSUInteger EEMemoryRevision(void);
+// Snapshots have no authority of their own. Recheck on every follow-up.
+NSDictionary *EELatestSharedAnswer(NSString *source);
+BOOL EECanResumeAnswer(NSDictionary *snapshot);
 // Local project links use only stable identifiers. A link never grants access.
 NSArray<NSDictionary *> *EEMemoryTopics(void);
 BOOL EEPinMemoryTopic(NSString *identifier);

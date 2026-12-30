@@ -8,6 +8,7 @@
 @property(readonly) NSUInteger replaced;
 + (void)requestPermission;
 - (BOOL)matchesSelection:(NSRange)range;
+- (BOOL)blenderEditor;
 // An eligible shortcut binding records only the window identity, not pixels.
 @property(readonly) BOOL canCapture;
 - (void)prepareCapture;

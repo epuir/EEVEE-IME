@@ -1,4 +1,6 @@
 #import "EEComposer.h"
+#import "EEComposerChoices.h"
+#import "EEPadTarget.h"
 #import "EECandidates.h"
 #import "EEModel.h"
 #import "EEModelRouting.h"
@@ -156,7 +158,12 @@ BOOL EELoadPinyin(void) {
     NSUInteger _selectionAnchor;
     NSMutableArray<EEDraftFrame *> *_frames;
     NSString *_answerRecipient;
+    NSDictionary<NSString *,NSString *> *_choiceCaptions,*_pinCaptions;
+    NSString *_choiceExplanation;
     EEScriptKind _script;
+    EEPadTarget *_blenderTarget;
+    NSString *_blenderConfirmed;
+    BOOL _writingBlender;
     BOOL _mayContinue;
     NSUInteger _referenceCount;
     EEAnswerWindow *_floating;
@@ -202,6 +209,9 @@ BOOL EELoadPinyin(void) {
         _panel.page = ^(NSInteger d){ [weak page:d]; };
         _panel.dismiss = ^{ [weak dismissLayer]; };
         _panel.follow = ^{ [weak follow]; };
+        _panel.reject = ^{ [weak rejectChoices]; };
+        _panel.explain = ^{ [weak showExplanation]; };
+        _panel.fillBlender = ^{ [weak fillBlender]; };
         _panel.continueChat = ^{ [weak continueChat]; };
         _panel.detachResult = ^{ [weak detachResult]; };
         _panel.cycleEffort = ^{ [weak cycleEffort]; };
@@ -251,6 +261,7 @@ BOOL EELoadPinyin(void) {
     return EEPagingUnique(lockedWords(_spelling,words,_locks),nil,_spelling,_strictInitials,_locks);
 }
 - (void)modelChanged:(NSNotification *)note {
+    _blenderTarget=nil; _blenderConfirmed=nil;
     [_writingField forget]; _writingField=nil;
     [_crop close]; _crop=nil;
     _effort=nil;
@@ -294,6 +305,7 @@ BOOL EELoadPinyin(void) {
 }
 - (void)clearPin {
     _pinnedAnswers = nil;
+    _pinCaptions=nil;
     _pinnedPrompt = nil;
     _pinWindow = nil;
     _pinApp = nil;
@@ -454,11 +466,11 @@ BOOL EELoadPinyin(void) {
             }
         }
         if (!valid()) return;
-        void (^done)(NSArray *,NSString *) = ^(NSArray<NSString *> *results, NSString *error) {
+        void (^update)(NSArray *,NSString *,BOOL) = ^(NSArray<NSString *> *results, NSString *error,BOOL partial) {
                 EEComposer *owner = weak;
-                if (!owner || ticket != owner->_prediction) return;
-                owner->_predicting = NO;
-                if (!valid()) { owner->_predictionHint = nil; [owner refresh]; return; }
+                if (!owner || ticket != owner->_prediction || (partial && !owner->_predicting)) return;
+                if (!partial) owner->_predicting = NO;
+                if (!valid()) { owner->_panel.suggestions=@[]; owner->_predictionHint = nil; [owner refresh]; return; }
                 NSMutableArray *extra = [NSMutableArray array];
                 NSUInteger start = (owner->_index / EEPageSize) * EEPageSize;
                 NSArray *page = [owner->_choices subarrayWithRange:
@@ -469,13 +481,15 @@ BOOL EELoadPinyin(void) {
                     if (extra.count == 2) break;
                 }
                 NSArray *unique=EEPagingUnique(extra,owner->_seenSuggestions,spelling,strict,locks);
-                owner->_seenSuggestions=[(owner->_seenSuggestions ?: @[]) arrayByAddingObjectsFromArray:unique];
+                if (partial && !unique.count) return;
+                if (!partial) owner->_seenSuggestions=[(owner->_seenSuggestions ?: @[]) arrayByAddingObjectsFromArray:unique];
                 owner->_panel.suggestions = unique;
                 extra=unique.mutableCopy;
-                owner->_predictionHint = extra.count ? (extra.count == 1 ? @"按 6 选 AI 补全" : @"按 6 或 7 选 AI 补全") :
+                owner->_predictionHint = partial ? @"按 6 选首项 · 其余候选生成中" : extra.count ? (extra.count == 1 ? @"按 6 选 AI 补全" : @"按 6 或 7 选 AI 补全") :
                     (error.length ? error : @"AI 没有补充其他候选");
                 [owner refresh];
         };
+        void (^done)(NSArray *,NSString *)=^(NSArray *results,NSString *error){ update(results,error,NO); };
         void (^send)(NSData *,EEWritingMode) = ^(NSData *jpeg, EEWritingMode mode) {
             EEComposer *owner = weak;
             if (!owner || !valid() || (picture && !jpeg)) return;
@@ -486,6 +500,7 @@ BOOL EELoadPinyin(void) {
             if (!valid()) return;
             NSArray *words = picture ? @[] : lockedWords(spelling,EEReadingWords(spelling,strict,NO),locks);
             owner->_model.extendedPrefixOnce=field && prior.length>512;
+            owner->_model.spellingPreview=^(NSString *word) { if (word.length) update(@[word],nil,YES); };
             if (picture || locks.length || mode != EEWritingSelected)
                 [owner->_model completeSpelling:reading context:prior candidates:words locks:locks
                     jpeg:jpeg mode:mode valid:valid completion:done];
@@ -577,6 +592,7 @@ BOOL EELoadPinyin(void) {
     return NSMakeRange(MIN(_caret,_selectionAnchor),MAX(_caret,_selectionAnchor)-MIN(_caret,_selectionAnchor));
 }
 - (void)copyResult {
+    _blenderConfirmed=nil;
     NSString *text=nil;
     if (_mode==Mode::Answer && _index<_choices.count) text=_choices[_index];
     else if (_mode==Mode::Typing && _pinIndex<_pinnedAnswers.count && [self canFillPin]) text=_pinnedAnswers[_pinIndex];
@@ -587,6 +603,44 @@ BOOL EELoadPinyin(void) {
     _status=copied ? @"已复制" : @"复制失败";
     if (copied) [_panel.feedback note:EECompanionCopied];
     [self refresh];
+}
+- (BOOL)blenderReady {
+    if (!_blenderTarget || _mode!=Mode::Answer || _script!=EEScriptPython || _index>=_choices.count ||
+        ![_blenderTarget.bundle isEqual:[self clientID]] || ![self foreground:_blenderTarget.bundle] ||
+        !EEAllowedApp(_blenderTarget.bundle) || !EECanFillBlender(_choices[_index])) return NO;
+    @try {
+        return [_blenderTarget blenderEditor] && [_blenderTarget matchesSelection:_client.selectedRange];
+    } @catch (NSException *exception) { return NO; }
+}
+- (void)fillBlender {
+    if (!_panel.canFillBlender || _writingBlender) return;
+    if (![self blenderReady]) {
+        _blenderTarget=nil; _blenderConfirmed=nil;
+        _status=@"无法核对原 Blender 文本编辑器或选区，仅可复制。";
+        [self refresh]; return;
+    }
+    NSString *text=_choices[_index];
+    if (_blenderConfirmed!=text) {
+        _blenderConfirmed=text;
+        _status=@"请核对完整脚本。确认后只填入文字，不会运行。";
+        [self refresh]; return;
+    }
+    _writingBlender=YES;
+    EEPadTarget *target=_blenderTarget;
+    __weak EEComposer *weak=self;
+    [target write:text valid:^BOOL {
+        EEComposer *owner=weak;
+        return owner && owner->_blenderTarget==target && owner->_blenderConfirmed==text &&
+            owner->_index<owner->_choices.count && owner->_choices[owner->_index]==text && [owner blenderReady];
+    } completion:^(BOOL success,NSString *message) {
+        EEComposer *owner=weak;
+        if (!owner) return;
+        owner->_writingBlender=NO;
+        if (owner->_blenderTarget!=target) return;
+        owner->_blenderTarget=nil; owner->_blenderConfirmed=nil;
+        if (success) [owner finish:NO];
+        else { owner->_status=message; [owner refresh]; }
+    }];
 }
 - (void)saveFrame:(BOOL)answer {
     [self stopPrediction];
@@ -602,7 +656,13 @@ BOOL EELoadPinyin(void) {
     frame.attachmentRecipient=_attachmentRecipient;
     frame.application=[self clientID];
     frame.recipient=answer ? _answerRecipient : EERecipient();
-    if (answer) { frame.answers=_choices; frame.selected=_index; }
+    if (answer) {
+        frame.answers=_choices;
+        frame.selected=_index;
+        frame.captions=_choiceCaptions;
+        frame.explanation=_choiceExplanation;
+    }
+    _choiceCaptions=nil; _choiceExplanation=nil;
     [_frames addObject:frame];
     _mode=Mode::Draft; _status=nil; _draft=[NSMutableString string];
     _spelling=@""; _choices=@[]; _index=0; _caret=0; _selectionAnchor=NSNotFound;
@@ -648,6 +708,32 @@ BOOL EELoadPinyin(void) {
     [self saveFrame:YES];
     [_panel.feedback note:EECompanionFollow];
 }
+- (void)rejectChoices {
+    if (!_panel.canFollow || _mode!=Mode::Answer || _choices.count<2 || _script ||
+        ![self foreground:[self clientID]] || EEAddressProtectsDraft([self clientID])) return;
+    NSUInteger depth=_frames.count;
+    [self follow];
+    if (_frames.count==depth) return;
+    _frames.lastObject.rejected=YES;
+    _status=@"请补充要求，按 > 重新生成。Esc 返回原候选。";
+    [self refresh];
+}
+- (void)showExplanation {
+    if (_mode!=Mode::Answer || !_panel.canExplain || ![self foreground:[self clientID]] ||
+        !EEAllowedApp([self clientID]) || EEAddressProtectsDraft([self clientID])) return;
+    [EEChat showExplanation:_choiceExplanation question:_draft.copy recipient:_answerRecipient];
+}
+- (NSArray<NSString *> *)displayChoices:(NSArray<NSString *> *)choices question:(NSString *)question app:(NSString *)app {
+    _choiceExplanation=nil; _choiceCaptions=nil;
+    if (!choices.count || !EEAllowedApp(app) || EEAddressProtectsDraft(app)) return choices;
+    NSMutableDictionary *captions=[NSMutableDictionary dictionary];
+    NSArray *items=EEComposerValues(choices,question,app,captions);
+    if (items!=choices) {
+        _choiceCaptions=captions.copy;
+        _choiceExplanation=[choices componentsJoinedByString:@"\n"];
+    }
+    return items;
+}
 - (void)restoreFrame {
     EEDraftFrame *frame=_frames.lastObject;
     if (!frame) return;
@@ -658,6 +744,8 @@ BOOL EELoadPinyin(void) {
     _spelling=@""; _choices=frame.answers ?: @[]; _index=frame.selected;
     _mode=frame.answers.count ? Mode::Answer : Mode::Draft;
     _answerRecipient=frame.answers.count ? frame.recipient : nil;
+    _choiceCaptions=frame.captions;
+    _choiceExplanation=frame.explanation;
     _status=nil;
     [_frames removeLastObject];
 }
@@ -731,10 +819,17 @@ BOOL EELoadPinyin(void) {
         levels[_effort.unsignedIntegerValue] : @"跟随设置") : nil;
     _panel.canDetach = _floating && !_frames.count && (_mode==Mode::Waiting || _mode==Mode::Answer);
     _panel.copyOnly = _script!=EEScriptNone;
+    _panel.canFillBlender=[self blenderReady];
+    if (!_panel.canFillBlender || _blenderConfirmed!=_choices[_index]) _blenderConfirmed=nil;
+    _panel.confirmBlender=_blenderConfirmed!=nil;
+    _panel.blenderReplacement=_blenderTarget.replaced;
     _panel.canFollow = _mode==Mode::Answer && _answerRecipient && [_answerRecipient isEqual:EERecipient()] &&
         EEAllowedApp([self clientID]) && !EEAddressProtectsDraft([self clientID]);
     _panel.canContinue = _panel.canFollow && _mayContinue && !_script && !_frames.count && _index<_choices.count &&
         [EEChat canContinueQuestion:_draft answer:_choices[_index] recipient:_answerRecipient];
+    _panel.captions=_mode==Mode::Answer ? _choiceCaptions : (_mode==Mode::Typing && !_spelling.length ? _pinCaptions : nil);
+    _panel.canExplain=_panel.canFollow && _mayContinue && !_frames.count && !_script && _choiceExplanation.length &&
+        [EEChat canContinueQuestion:_draft answer:_choiceExplanation recipient:_answerRecipient];
     _panel.canAttach = [self mayAttach];
     _panel.images = _panel.canAttach ? _attachments.images : nil;
     _panel.documents = _panel.canAttach ? [_attachments.texts valueForKey:@"name"] : nil;
@@ -826,8 +921,10 @@ BOOL EELoadPinyin(void) {
     _floating=nil;
     _referenceCount=0;
     _script=EEScriptNone;
+    _blenderTarget=nil; _blenderConfirmed=nil;
     _mayContinue=NO;
     _frames=nil;
+    _choiceCaptions=nil; _choiceExplanation=nil; _panel.captions=nil;
     _answerRecipient=nil;
     _selectionAnchor=NSNotFound;
     _attachments = nil;
@@ -933,6 +1030,7 @@ BOOL EELoadPinyin(void) {
         if (_panel.pinned) {
             if (![self canFillPin]) { [self finish:NO]; return; }
             _pinnedAnswers = _choices;
+            _pinCaptions = _choiceCaptions;
             _pinnedPrompt = _draft.copy;
             _pinIndex = index;
         } else [self clearPin];
@@ -980,7 +1078,9 @@ BOOL EELoadPinyin(void) {
     [_crop close]; _crop=nil;
     [self clearPin];
     _floating=nil;
+    _choiceCaptions=nil; _choiceExplanation=nil;
     _script=EEScriptNone;
+    _blenderTarget=nil; _blenderConfirmed=nil;
     _mayContinue=NO;
     _generation++;
     [self cancelAddress];
@@ -1024,7 +1124,7 @@ BOOL EELoadPinyin(void) {
         EEComposer *owner=weak;
         if (!current()) return;
         if (!valid()) { [owner finish:NO]; return; }
-        owner->_choices=choices ?: @[];
+        owner->_choices=recent ? (choices ?: @[]) : [owner displayChoices:choices ?: @[] question:request app:app];
         owner->_mode=choices.count ? Mode::Answer : Mode::Draft;
         owner->_index=0;
         owner->_answerRecipient=recent ? nil : service;
@@ -1106,7 +1206,7 @@ BOOL EELoadPinyin(void) {
         EEComposer *owner=weak;
         if (!current()) return;
         if (!valid()) { [owner dismissLayer]; return; }
-        owner->_choices=choices ?: @[];
+        owner->_choices=[owner displayChoices:choices ?: @[] question:request app:app];
         owner->_index=0;
         owner->_answerRecipient=frame.recipient;
         owner->_status=choices.count ? nil : error.length ? error : @"没有可用的结果";
@@ -1219,6 +1319,12 @@ BOOL EELoadPinyin(void) {
         BOOL terminalApp=EEIsTerminal(identifier);
         EEScriptKind kind=EEScriptFor(identifier,request);
         if (kind && !terminalApp) {
+            if (kind==EEScriptPython && [identifier.lowercaseString isEqual:@"org.blenderfoundation.blender"] &&
+                [self foreground:identifier] && EEAllowedApp(identifier)) {
+                EEPadTarget *target=[EEPadTarget fromShortcut:NSWorkspace.sharedWorkspace.frontmostApplication];
+                [target prepareCapture];
+                if ([target blenderEditor]) _blenderTarget=target;
+            }
             BOOL (^valid)(void)=^BOOL {
                 return current() && EEAllowedApp(identifier) && [[weak clientID] isEqual:identifier] &&
                     [weak foreground:identifier] && [recipient isEqual:EERecipient()];
@@ -1232,6 +1338,7 @@ BOOL EELoadPinyin(void) {
                 owner->_mode=choices.count ? Mode::Answer : Mode::Draft;
                 owner->_status=status;
                 owner->_script=choices.count ? kind : EEScriptNone;
+                if (!choices.count) owner->_blenderTarget=nil;
                 owner->_answerRecipient=nil;
                 [owner refresh];
             });
@@ -1335,7 +1442,7 @@ BOOL EELoadPinyin(void) {
         if (remember && choices.count) EEMemoryRecordAnswer(source,request,choices.firstObject,version);
         if (dialogue && choices.count) [dialogue remember:request answer:choices.firstObject];
         if (adapt && choices.count) EECompanionAnswered(request,profile);
-        owner->_choices = choices;
+        owner->_choices = publicField ? [owner displayChoices:choices question:request app:identifier] : choices;
         owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
         owner->_index = 0;
         owner->_answerRecipient = recipient;
@@ -1510,6 +1617,7 @@ BOOL EELoadPinyin(void) {
         if (key == kVK_Space || (_mode == Mode::Answer && enter)) { [self choose:_index]; return YES; }
     }
     if (_mode == Mode::Answer) {
+        if (ch=='0' && _choices.count>1 && _panel.canFollow && !_script) { [self rejectChoices]; return YES; }
         if (key == kVK_Delete) [self edit];
         return YES;
     }

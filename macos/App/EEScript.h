@@ -13,3 +13,4 @@ EEScriptKind EEScriptFor(NSString *app, NSString *request);
 void EEPrepareScript(EEScriptKind kind, NSString *request, EEModel *model, BOOL (^valid)(void),
                      void (^completion)(NSArray<NSString *> *values, NSString *status));
 BOOL EETestScripts(void);
+BOOL EECanFillBlender(NSString *text);

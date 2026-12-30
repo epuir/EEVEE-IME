@@ -1,4 +1,5 @@
 #import "EEScript.h"
+#import "EECommandLimits.h"
 #import "EEModel.h"
 #import "EEReview.h"
 #import "EEWork.h"
@@ -19,6 +20,7 @@ BOOL safeText(NSString *s) {
         @"-----BEGIN(?:\\s+[A-Z0-9]+)*\\s+PRIVATE\\s+KEY|(?:sk-|ghp_|github[_]pat[_])[a-z0-9_-]{16,}");
 }
 NSString *javascriptIssue(NSString *s) {
+    if (s.length>EECommandLimit()) return @"命令超过自定义长度上限，请缩短后重试。";
     if (!safeText(s) || match(s,@"[\\r\\n\\u2028\\u2029]")) return @"Console 命令应为单行 JavaScript";
     if (match(s,@"\\A(?:[\\s;]+|[a-z_$][a-z0-9_$]*;?|//.*|/\\*.*\\*/|[0-9]+;?)\\z")) return @"未发现可用的 Console 操作";
     // Parse only. No JSEvaluateScript, no native objects, no embedded browser.
@@ -251,7 +253,7 @@ NSUInteger budget(EEScriptKind kind) { return kind==EEScriptPython ? 1 : 2; }
     }
     if (length>totalLimit) return;
     [self expire:time];
-    if ([self.item[@"scripts"] isEqual:scripts]) return;
+    if ([self.item[@"scripts"] isEqual:scripts] && [self.item[@"issue"] isEqual:(issue ?: @"")]) return;
     // A revision of an older result branches at that result.
     if (_rows.count>_index+1) [_rows removeObjectsInRange:NSMakeRange(_index+1,_rows.count-_index-1)];
     [_rows addObject:@{@"scripts":scripts.copy,@"issue":issue ?: @"",@"expires":@(time+lifetime),@"length":@(length)}];
@@ -311,7 +313,9 @@ void observe() {
 NSString *status(EEScriptHistory *history,NSString *issue) {
     NSString *position=history.rows.count ? [NSString stringWithFormat:@"版本 %lu/%lu · ",
         (unsigned long)history.index+1,(unsigned long)history.rows.count] : @"";
-    return [NSString stringWithFormat:@"%@%@ · 仅供复制",position,issue.length ? issue : @"语法已检查，运行前请审阅"];
+    return [NSString stringWithFormat:@"%@%@ · %@",position,issue.length ? issue : @"语法已检查，运行前请审阅",
+        !issue.length && [history.bundle.lowercaseString isEqual:@"org.blenderfoundation.blender"] ?
+        @"仅可在已核对的文本编辑器中确认填入" : @"仅供复制"];
 }
 NSString *instruction(EEScriptKind kind,BOOL repair) {
     NSString *role=kind==EEScriptPython ?
@@ -510,7 +514,22 @@ void EEPrepareScript(EEScriptKind kind,NSString *request,EEModel *model,BOOL (^v
     [run ask:request revision:intent==Operation::edit];
 }
 
+static BOOL eligibleScript(NSDictionary *item,NSString *text,NSTimeInterval time) {
+    return text.length && [item[@"expires"] doubleValue]>time && [item[@"issue"] isEqual:@""] &&
+        [item[@"scripts"] containsObject:text] && safeText(text);
+}
+BOOL EECanFillBlender(NSString *text) {
+    if (!NSThread.isMainThread) return NO;
+    EEScriptHistory *history=drafts[@(EEScriptPython)];
+    NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
+    return [app.bundleIdentifier.lowercaseString isEqual:@"org.blenderfoundation.blender"] &&
+        [history matches:app.bundleIdentifier process:app.processIdentifier service:EERecipient()] &&
+        eligibleScript(history.item,text,now());
+}
+
 BOOL EETestScripts(void) {
+    if (EECheckedLimit(511)!=200000 || EECheckedLimit(512)!=512 || EECheckedLimit(3000)!=3000 ||
+        EECheckedLimit(200001)!=200000) return NO;
     auto failed=[](int line)->BOOL { NSLog(@"EETestScripts failed at line %d",line); return NO; };
     // Synthetic input only. Never start Python, open a window, send a prompt
     // or evaluate a JavaScript expression here.
@@ -559,7 +578,10 @@ BOOL EETestScripts(void) {
     [h append:@[@"secret=fixture"] issue:nil at:0];
     if (h.rows.count) return failed(__LINE__);
     [h append:@[@"x=0"] issue:@"合成诊断" at:0];
+    if (eligibleScript(h.item,@"x=0",1)) return failed(__LINE__);
     [h append:@[@"x=1"] issue:nil at:5];
+    if (!eligibleScript(h.item,@"x=1",6) || eligibleScript(h.item,@"x=2",6) ||
+        eligibleScript(h.item,@"x=1",5+lifetime)) return failed(__LINE__);
     [h append:@[@"x=1"] issue:nil at:6];
     if (h.rows.count!=2 || h.index!=1) return failed(__LINE__);
     h.index=0;
