@@ -48,15 +48,16 @@ device shell svc data disable
 device install "$apk"
 device install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
-# DeviceChecks prints its own PASS/FAIL stream. adb may still return 0
-# for a failed instrumentation run, so require both the marker and RESULT_OK.
+# With a "stream" result, formatted output can hide the final status code.
+# Raw mode keeps both the test report and RESULT_OK. adb alone may exit 0
+# even on failure, so neither check is optional.
 report="$ANDROID_AVD_HOME/device-checks.txt"
-timeout 480 adb -s "$serial" shell am instrument -w \
+timeout 480 adb -s "$serial" shell am instrument -w -r \
     -e grayUi true -e creativeUi true -e webUi true ime.eevee.test/ime.eevee.DeviceChecks \
     | tr -d '\r' | tee "$report"
-grep -q '^PASS: ' "$report"
+grep -Eq '^(INSTRUMENTATION_RESULT: stream=)?PASS: ' "$report"
 grep -qx 'INSTRUMENTATION_CODE: -1' "$report"
-if grep -Eq '^(FAIL:|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$report"; then
+if grep -Eq '^((INSTRUMENTATION_RESULT: stream=)?FAIL:|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$report"; then
     exit 1
 fi
 check_apk
