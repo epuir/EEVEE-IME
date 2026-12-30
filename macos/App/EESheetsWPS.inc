@@ -272,7 +272,7 @@ BOOL wpsWrite(NSDictionary *snapshot,NSDictionary *plan,NSString *__autoreleasin
             NSColor *fill=inkColor([glyphs() indexOfObject:text]);
             field=CFSTR("AXBackgroundColor");
             payload=(__bridge id)fill.CGColor;
-            NSNumber *next=rgb(payload);
+            NSNumber *next=wps::rgb(payload);
             if (!next) { *error=@"目标颜色无法核对，请检查 WPS 后使用 XLSX。"; return NO; }
             if ([colors[i] isEqual:next]) continue;
             colors[i]=next;

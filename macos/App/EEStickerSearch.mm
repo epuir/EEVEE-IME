@@ -358,7 +358,7 @@ BOOL testSearch() {
     NSString *urlA=[NSString stringWithFormat:@"https://xiaoapi.cn/v1/meme.php?msg=%@&num=6&page=3",escaped];
     NSString *urlB=[NSString stringWithFormat:@"https://itapi.top/api/EmoticonPack?keyword=%@&limit=6&page=3",escaped];
     NSMutableArray *queries=[NSMutableArray array];
-    ReadSticker fake=^NSData *(NSString *url,NSUInteger limit,NSProgress *pending,NSTimeInterval deadline) {
+    ReadSticker fake=^NSData *(NSString *url,NSUInteger limit,__unused NSProgress *pending,__unused NSTimeInterval deadline) {
         if (limit==maxImage) return [url isEqual:one] || [url isEqual:two] ? item.bytes : nil;
         [queries addObject:url];
         if ([url isEqual:urlA]) return nil;

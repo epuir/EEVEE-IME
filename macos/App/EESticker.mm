@@ -371,7 +371,7 @@ static EEStickerWindow *activeWindow;
             stringByAppendingString:[EEStickers::reactions() componentsJoinedByString:@"、"]];
         EEModel *model=owner->_model=[EEModel new];
         model.requestPurpose=@"attachmentOnly";
-        [model chat:question instructions:rules images:images valid:valid completion:^(NSString *reply,NSString *message) {
+        [model chat:question instructions:rules images:images valid:valid completion:^(NSString *reply,__unused NSString *message) {
             done(EEStickers::reaction(reply));
         }];
     } failed:^(NSString *message) {
