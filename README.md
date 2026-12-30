@@ -17,12 +17,29 @@
 
 <!-- android-version-code: 62 -->
 <p align="center">
-  <a href="docs/guide.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
+  <a href="#第一次使用">快速上手</a> · <a href="#版本记录">三端更新日志</a> · <a href="docs/guide.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
 </p>
 
 <p align="center">
   非商业使用免费，<strong>商用须经作者书面同意。</strong>
 </p>
+
+## 试试连续联想
+
+用拼音打出「明天」，接着点「早上」和「几点」。想换句话说，直接输入下一段拼音就行。Windows、macOS 和 Android 共用内置词库，个人选词记录留在各自设备。
+
+<details>
+<summary>调整联想和选词习惯</summary>
+
+| 系统 | 关闭连续联想 | 忘记学到的词 |
+| --- | --- | --- |
+| Windows | 输入设置 → 输入辅助 → 选词上屏后显示连续联想 | 右键点候选序号，选择「忘记」 |
+| macOS | 输入法菜单 → 上屏后连续联想 | 右键点候选序号，选择「忘记这条本机选词」 |
+| Android | 伊布小屋 → 伊布键盘 → 打字与手感 → 上屏联想 | 长按学到的候选 |
+
+Windows 需要开启「参考前文」。Mac 需要辅助功能权限来确认输入框和光标位置。忘记选词习惯后，内置词仍然可选。
+
+</details>
 
 ## 一句话，两种结果
 
@@ -39,13 +56,13 @@
 
 **macOS 预览版**　适用于 macOS 13 及以上的 Apple 芯片和 Intel Mac。点击上方 macOS 按钮，完整解压 ZIP 后在解压目录运行 `bash install.sh`，再在键盘设置中添加 EEVEE。预览包未经 Apple 公证。[安装与验证](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md#安装)
 
-**Android 预览版**　支持 Android 8.0 及以上的 ARM64 和 x86_64 设备。点击上方 Android 按钮下载 APK，安装后在系统键盘设置中启用伊布输入法。旧调试版可能无法覆盖安装，请先备份数据。首个公开 APK 来自本机构建，安卓分支暂未同步这一版的全部源码。
+**Android 预览版**　支持 Android 8.0 及以上的 ARM64 和 x86_64 设备。点击上方 Android 按钮下载 APK，安装后在系统键盘设置中启用伊布输入法。本机调试版与公开预览版签名不同，切换版本前请先备份数据。[使用指南与源码](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md)
 
 ### Windows
 
 1. **安装 Windows 版。** 在 Windows 10 / 11 x64 上运行[安装包 2.99.36](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.36/EEVEE-Setup-2.99.36.exe)，阅读并勾选同意授权协议，点击「继续安装」，再确认管理员提示。安装包暂未签名。
 2. **试试本地拼音。** 按 <kbd>Win</kbd> + <kbd>空格</kbd> 切到 EEVEE，输入 `woxiangquly`，按空格选「我想去旅游」。全拼、简拼可以混着打，无需登录。
-3. **试试 AI 指令。** 登录 Windows 版 Codex，或在「AI 能力」配置 DeepSeek、OpenAI API 或兼容服务。输入 `<给周末徒步群起个名字>`，选中喜欢的名字填回原处。想连续选几个，先点「固定」。
+3. **试试 AI 指令。** 登录 Windows 版 Codex，或在「AI 能力」配置 DeepSeek、AIOA、OpenAI API 或兼容服务。输入 `<给周末徒步群起个名字>`，选中喜欢的名字填回原处。想连续选几个，先点「固定」。
 
 <p align="center">
   <a href="docs/mixed.png"><img src="docs/mixed.png" width="48%" alt="全拼和简拼混打，woxiangquly 的首选是我想去旅游"></a>
@@ -117,9 +134,11 @@
 
 </details>
 
-## 终端任务中心
+## Windows 指令中心
 
-按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>，从「窗沿接雨」等六个内置示例开始。可以直接调节风力，也能用一句话修改效果，把满意的版本另存下来。
+按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>K</kbd> 写下「让桌面飘雪，可以调节雪花的速度和密度」。先选方案，确认后运行。新建标签就能同时准备其他指令。
+
+按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> 管理任务、调整参数或收藏效果。自由编程作品可导出为 Windows EXE 和 Mac 应用，接收方无需安装 EEVEE。[查看导出说明](https://github.com/epuir/EEVEE-IME/blob/windows/docs/windows-scenes.md)
 
 <p align="center">
   <a href="docs/terminal-inline.png"><img src="docs/terminal-inline.png" width="48%" alt="在控制中心实时调整星光的速度、密度和风力"></a>
@@ -177,9 +196,15 @@
 
 ## 版本记录
 
-[Windows 2.99.10 更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10)
+| 系统 | 本轮更新 | 详细记录 |
+| --- | --- | --- |
+| Windows | 指令中心多标签、跨平台导出、学习中心与聊天脱敏 | [Windows 更新日志](https://github.com/epuir/EEVEE-IME/blob/windows/CHANGELOG.md) |
+| macOS | 根据前文调整排序、连续联想和本机组词 | [macOS 更新日志](https://github.com/epuir/EEVEE-IME/blob/macos/macos/CHANGELOG.md) |
+| Android | 本机词库、离线听写、网页中心、桌面特效和独立 APK 导出 | [Android 更新日志](https://github.com/epuir/EEVEE-IME/blob/android/android/CHANGELOG.md) |
 
-本版支持离线阅读授权协议。首次安装、升级和重装都需要勾选同意。取消不会更改已有安装。
+[全部发行版与 SHA-256 校验文件](https://github.com/epuir/EEVEE-IME/releases)
+
+从 [Windows 2.99.10](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10) 起，首次安装、升级和重装都需要勾选同意授权协议。取消不会更改已有安装。
 
 <details>
 <summary>展开 2.95.2 至 2.99.9 的功能与更新记录</summary>

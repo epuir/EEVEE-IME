@@ -1,6 +1,6 @@
 # EEVEE 输入法使用手册
 
-[返回项目首页](../README.md) · [下载 Windows 安装包 2.99.10](https://github.com/epuir/EEVEE-IME/releases/download/v2.99.10/EEVEE-Setup-2.99.10.exe) · [更新说明与校验值](https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.10) · [查看所有发行版](https://github.com/epuir/EEVEE-IME/releases)
+[返回项目首页](../README.md) · [下载最新版](https://github.com/epuir/EEVEE-IME#readme) · [Windows 使用说明](https://github.com/epuir/EEVEE-IME/blob/windows/src/guide.txt) · [macOS 指南](https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md) · [Android 指南](https://github.com/epuir/EEVEE-IME/blob/android/android/README.md)
 
 本手册适用于 **EEVEE 输入法 Windows 版 2.99.10**。首次使用请从[安装与切换](#安装与切换)开始。升级后如果还看到旧界面，可查看[更新何时生效](#更新何时生效)。
 
