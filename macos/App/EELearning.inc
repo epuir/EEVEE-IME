@@ -50,7 +50,7 @@ NSUInteger count() { NSUInteger n=0; for (NSInteger i=0;i<9;++i) if (done(i)) ++
 NSString *hint(NSInteger page) {
     if (EEVaultOffline() || [prefs() boolForKey:@"EEGuideHintsOff"]) return nil;
     NSString *tip=@{@(PadPage):@"试试输入 nihao 再按空格。更多练习在「学习中心」。",
-                    @(HomePage):@"第一次使用？点左侧「学习中心」试试三步离线体验。",
+                    @(HomePage):@"第一次使用？点右上角「帮助」中的「学习中心」试试三步入门。",
                     @(AI):@"先选主模型，再分别核对识图和复核的接收服务。",
                     @(ChatsPage):@"试试 /web 加公开关键词。发送前可以检查内容。",
                     @(TerminalPage):@"生成方案后先核对脚本，切换标签不会执行它。",
@@ -167,9 +167,9 @@ NSString *hint(NSInteger page) {
         [self choice:@"停止" x:160 y:358 w:83 tag:0 action:@selector(stop:)];
         [self choice:@"查看匹配课程" x:252 y:358 w:160 tag:0 action:@selector(related:)];
     } else {
-        text(self,@"2.99.21    ·    Mac 新版介绍",18,62,w-40,19);
+        text(self,[version() stringByAppendingString:@"    ·    Mac 新版介绍"],18,62,w-40,19);
         [self reading:104 height:184];
-        _article.string=@"三端共用词库\n输入 yibu 时，试试「往前一步」和「看了一部」。开启离线快选参考前文后，候选会按前文排序。\n\n连续联想\n选「明天」后可接着点「早上」「几点」。按 Esc 收起，在伊布记忆中可关闭。\n\n本机组词\n开启「记住本机选词」后可学习相邻短词。右键点候选序号可忘记。联想和组词需要辅助功能权限。";
+        _article.string=@"指令中心\n在「AI 指令」选「自由编程」并插入示例，打开绘图面板后点运行。可导出独立 Mac 或 Windows 应用。\n\n聊天与表情包\n输入 <表情 鼓掌> 搜图。聊天会遮盖能识别的敏感值，自动查证按窗口授权。\n\n工作空间与输入\n在工作空间打开伊布记忆，管理连续联想和本机组词。WPS 可新建工作簿，原选区写入取决于辅助功能支持。";
         NSButton *tips=[NSButton checkboxWithTitle:@"显示首次使用提示" target:self action:@selector(hints:)];
         tips.frame=rect(self,20,311,200,28); tips.autoresizingMask=NSViewMinYMargin;
         tips.state=[prefs() boolForKey:@"EEGuideHintsOff"] ? NSControlStateValueOff : NSControlStateValueOn;

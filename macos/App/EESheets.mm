@@ -649,12 +649,18 @@ BOOL EESheetsRequested(NSString *prompt) {
     ask.informativeText=@"先在目标应用中选中连续区域。本机核对工作簿或窗口名称、选区地址和单元格内容。读入会替换右侧输入和旧预览。WPS 需辅助功能权限，可能只提供显示值。写入前还会再次确认。";
     NSPopUpButton *apps=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,320,28) pullsDown:NO];
     [apps addItemsWithTitles:@[@"Microsoft Excel · 自动化",@"WPS 表格 · 辅助功能"]];
+    if (_active) [apps addItemWithTitle:@"WPS · 新建工作簿并打开…"];
     if ([_imported[@"wps"] boolValue]) [apps selectItemAtIndex:1];
     ask.accessoryView=apps;
     [ask addButtonWithTitle:@"读到编辑区"];
     [ask addButtonWithTitle:@"取消"];
     if (_active) [ask addButtonWithTitle:@"核对写入目标…"];
     NSInteger choice=[ask runModal];
+    if (apps.indexOfSelectedItem==2 && choice!=NSAlertSecondButtonReturn) {
+        if (choice==NSAlertThirdButtonReturn) [self exportGrid:apps];
+        else [self status:@"新建工作簿请选「核对写入目标…」，或切换到辅助功能读取选区。"];
+        return;
+    }
     BOOL writing=choice==NSAlertThirdButtonReturn;
     if (!writing && choice!=NSAlertFirstButtonReturn) return;
     if (writing && ![self currentRange]) return;
@@ -678,9 +684,6 @@ BOOL EESheetsRequested(NSString *prompt) {
     }
     NSDictionary *plan=_active;
     BOOL art=[plan[@"pixel"] boolValue];
-    if (wps && (art || [plan[@"count"] integerValue] || ![source[@"writable"] boolValue])) {
-        [self status:source[@"writeReason"] ?: @"WPS 仅支持已验证的普通值写入。公式和像素画请另存为 XLSX。"]; return;
-    }
     if (!sameImport(_imported,source,wps,app.processIdentifier)) {
         [self status:@"原工作簿、选区或内容发生变化，请重新读入再修改。"]; return;
     }
@@ -696,6 +699,15 @@ BOOL EESheetsRequested(NSString *prompt) {
             }
         }
         [self status:[NSString stringWithFormat:@"表格选区为 %@，请在原表中精确选中 %@ 后重试。",source[@"range"],plan[@"range"]]];
+        return;
+    }
+    if (wps && !wps::replacement(source,plan)) {
+        NSAlert *fallback=[NSAlert new];
+        fallback.messageText=@"WPS 未提供可核对的写入权限";
+        fallback.informativeText=source[@"writeReason"] ?: @"未能核对公式或底色的读写权限。可将当前预览另存为新工作簿并用 WPS 打开，原表不会改变。";
+        [fallback addButtonWithTitle:@"取消"];
+        [fallback addButtonWithTitle:@"新建 WPS 工作簿…"];
+        if ([fallback runModal]==NSAlertSecondButtonReturn && _active==plan) [self exportGrid:apps];
         return;
     }
     NSAlert *confirm=[NSAlert new];
@@ -714,7 +726,10 @@ BOOL EESheetsRequested(NSString *prompt) {
     body.string=[NSString stringWithFormat:@"原内容\n%@\n\n拟写入\n%@",source[@"text"],plan[@"tsv"]];
     scroll.documentView=body;
     NSButton *fit=nil;
-    if (art) {
+    if (art && wps) {
+        confirm.accessoryView=scroll;
+        confirm.informativeText=@"仅按色块覆盖选中单元格的底色。保留单元格内容、行高和列宽。请先备份，自动保存可能生效。";
+    } else if (art) {
         NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,490,244)];
         [scroll setFrameOrigin:NSMakePoint(0,34)];
         [view addSubview:scroll];
@@ -756,7 +771,19 @@ BOOL EESheetsRequested(NSString *prompt) {
 - (void)exportGrid:(id)sender {
     if (![self currentRange]) return;
     NSDictionary *plan=_active;
-    BOOL xlsx=sender==_workbook, formulas=NO;
+    BOOL openWPS=[sender isKindOfClass:NSPopUpButton.class];
+    BOOL xlsx=sender==_workbook || openWPS, formulas=NO;
+    NSURL *targetApp=nil;
+    if (openWPS) {
+        targetApp=wps::application().bundleURL;
+        if (!targetApp) for (NSString *identifier in @[@"com.kingsoft.wpsoffice.mac",@"com.kingsoft.wpsoffice.mac.global"]) {
+            targetApp=[NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:identifier];
+            if (targetApp) break;
+        }
+        if (!targetApp || !wps::applicationID([NSBundle bundleWithURL:targetApp].bundleIdentifier.lowercaseString)) {
+            [self status:@"未找到 WPS，请点「另存为 XLSX」后手动打开。"]; return;
+        }
+    }
     if ([plan[@"count"] integerValue]) {
         NSAlert *check=[NSAlert new];
         check.messageText=[NSString stringWithFormat:@"范围 %@ 包含 %@ 条公式",plan[@"range"],plan[@"count"]];
@@ -783,7 +810,8 @@ BOOL EESheetsRequested(NSString *prompt) {
     NSSavePanel *panel=[NSSavePanel savePanel];
     panel.allowedContentTypes=@[type];
     panel.nameFieldStringValue=[@"EEVEE" stringByAppendingPathExtension:suffix];
-    panel.message=@"请填写新文件名。只导出当前预览，不会覆盖现有文件。";
+    panel.message=openWPS?@"保存当前预览为新工作簿并用 WPS 打开。不会改动原工作簿。":
+        @"请填写新文件名。只导出当前预览，不会覆盖现有文件。";
     if ([panel runModal]!=NSModalResponseOK || _active!=plan || ![self currentRange]) return;
     NSURL *destination=panel.URL;
     if (!destination.isFileURL || ![destination.pathExtension.lowercaseString isEqual:suffix]) {
@@ -798,6 +826,15 @@ BOOL EESheetsRequested(NSString *prompt) {
     if (![data writeToURL:destination options:NSDataWritingWithoutOverwriting error:&error]) {
         [self status:error.code==NSFileWriteFileExistsError ? @"文件名已占用，请另起文件名。未覆盖原文件。" :
             @"未能写入新文件，请检查目录权限与可用空间。"];
+        return;
+    }
+    if (openWPS) {
+        [NSWorkspace.sharedWorkspace openURLs:@[destination] withApplicationAtURL:targetApp
+            configuration:NSWorkspaceOpenConfiguration.configuration completionHandler:^(NSRunningApplication *opened,NSError *failure) {
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (self->_active==plan) [self status:opened && !failure?@"已用 WPS 打开新工作簿，未更改原表。":@"已保存 XLSX，未能启动 WPS，请手动打开。"];
+            });
+        }];
         return;
     }
     [self status:xlsx ? ([_active[@"pixel"] boolValue] ? @"已导出单工作表 XLSX，保留方格和底色。" :

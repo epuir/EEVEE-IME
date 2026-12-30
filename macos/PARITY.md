@@ -1,5 +1,13 @@
 # Mac 版功能对照与验收
 
+## 2.99.22 增量验收
+
+对照 [Windows 2.99.36](https://github.com/epuir/EEVEE-IME/blob/0d282ff/CHANGELOG.md)。发布前在两种芯片上检查离线示例、导出包结构和本机数据隔离。实机复核请分别试用以下操作。
+
+- 在指令中心切换自动、自由编程与系统命令，收起专注模式，使用示例调节速度并导出 ZIP 和 EXE。在各目标系统打开后点击运行和停止。普通 zsh 脚本不转换成 Windows 程序。
+- 在普通窗口搜索表情并收藏，核对选词搜索、截图授权与拒绝流程。独立聊天用合成文本核对脱敏、断开历史写入和单窗口查证授权。
+- 核对精简导航的各入口、原终端单行预览回填和 WPS 新工作簿。原位读写受 WPS 公开的辅助功能属性限制，需在目标版本验证公式及底色。
+
 对照 [Windows 2.99.9 使用手册](https://github.com/epuir/EEVEE-IME/blob/0a1eef6/docs/guide.md) 和同次提交的实现。以用户实际操作为准。每批随 `macos` 分支提交，查看[两种芯片的原生测试](https://github.com/epuir/EEVEE-IME/actions?query=branch%3Amacos)。自动测试只用合成资料和临时数据。
 
 本次补齐以 [Windows 2.99.22](https://github.com/epuir/EEVEE-IME/blob/a46b03d/CHANGELOG.md) 的操作流程为基准，并同步 Windows 2.99.25 开发中的学习中心、桌面指令标签与并发队列。Mac 端独立使用 AppKit、钥匙串和本机 Codex CLI，见[模型连接与协作](Model/README.md)。

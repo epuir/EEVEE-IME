@@ -2,7 +2,7 @@
 // single running application. Do not focus windows, paste, simulate keys,
 // request accessibility permission, or fall back to another application.
 namespace wps {
-constexpr NSUInteger maxRead=128, maxWrite=16;
+constexpr NSUInteger maxRead=512, maxWrite=64;
 
 BOOL applicationID(NSString *identifier) {
     return [identifier isEqual:@"com.kingsoft.wpsoffice.mac"] ||
@@ -64,6 +64,19 @@ NSArray *selection(id table) {
     NSArray *cells=CFBridgingRelease(values);
     return cells.count && cells.count<=maxRead ? cells : nil;
 }
+BOOL settable(id cell,CFStringRef field) {
+    Boolean yes=false;
+    return AXUIElementIsAttributeSettable((__bridge AXUIElementRef)cell,field,&yes)==kAXErrorSuccess && yes;
+}
+NSNumber *rgb(id raw) {
+    if (!raw || CFGetTypeID((__bridge CFTypeRef)raw)!=CGColorGetTypeID()) return nil;
+    CGColorRef color=(__bridge CGColorRef)raw;
+    if (CGColorGetPattern(color) || CGColorGetAlpha(color)!=1) return nil;
+    NSColor *c=[[NSColor colorWithCGColor:color] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!c) return nil;
+    auto octet=[](CGFloat n) -> int { return (int)round(MAX(0,MIN(1,n))*255); };
+    return @((octet(c.redComponent)<<16)|(octet(c.greenComponent)<<8)|octet(c.blueComponent));
+}
 NSDictionary *record(id cell,id window,pid_t pid) {
     if (!element(cell,pid) || !same(attr(cell,@"AXWindow"),window) ||
         ![attr(cell,@"AXRole") isEqual:@"AXCell"] || !safe(cell)) return nil;
@@ -74,11 +87,17 @@ NSDictionary *record(id cell,id window,pid_t pid) {
     BOOL text=[value isKindOfClass:NSString.class];
     if ([value isKindOfClass:NSNumber.class]) value=[value stringValue];
     if (!scalar(value)) return nil;
-    Boolean settable=false;
-    BOOL editable=text && [attr(cell,@"AXEnabled") isEqual:@YES] &&
-        AXUIElementIsAttributeSettable((__bridge AXUIElementRef)cell,CFSTR("AXValue"),&settable)==kAXErrorSuccess &&
-        settable && literalCell(value,attr(cell,@"AXHasFormula"),attr(cell,@"AXFormula"));
-    return @{@"row":@(row),@"col":@(col),@"value":[value copy],@"cell":cell,@"editable":@(editable)};
+    id has=attr(cell,@"AXHasFormula"),expr=attr(cell,@"AXFormula");
+    BOOL enabled=[attr(cell,@"AXEnabled") isEqual:@YES];
+    BOOL expression=has==(__bridge id)kCFBooleanTrue && scalar(expr) && [expr hasPrefix:@"="] &&
+        [formula(expr,0,0) isEqual:expr];
+    BOOL plain=text && literalCell(value,has,expr);
+    BOOL canFormula=enabled && (expression || (plain && [expr isEqual:@""])) && settable(cell,CFSTR("AXFormula"));
+    BOOL canValue=enabled && plain && settable(cell,CFSTR("AXValue"));
+    NSNumber *color=enabled && settable(cell,CFSTR("AXBackgroundColor")) ? rgb(attr(cell,@"AXBackgroundColor")) : nil;
+    return @{@"row":@(row),@"col":@(col),@"value":expression?[expr copy]:[value copy],@"cell":cell,
+             @"editable":@(canValue || canFormula),@"canValue":@(canValue),@"canFormula":@(canFormula),
+             @"color":color?:@(-1)};
 }
 
 // Reconstruct row-major order; AXSelectedCells has no order guarantee.
@@ -103,7 +122,8 @@ NSDictionary *layout(NSArray *records,NSString *title,NSString *sheet) {
     Range range{top,left,bottom-top+1,right-left+1};
     if (!range.fits(range.height,range.width) || (NSUInteger)range.size()!=records.count) return nil;
     NSMutableString *text=[NSMutableString string];
-    NSMutableArray *cells=[NSMutableArray array], *values=[NSMutableArray array];
+    NSMutableArray *cells=[NSMutableArray array], *values=[NSMutableArray array], *colors=[NSMutableArray array];
+    NSMutableArray *valueOK=[NSMutableArray array],*formulaOK=[NSMutableArray array];
     for (int r=top;r<=bottom;++r) for (int c=left;c<=right;++c) {
         NSDictionary *item=byAddress[address(r,c)];
         if (!item) return nil;
@@ -113,13 +133,17 @@ NSDictionary *layout(NSArray *records,NSString *title,NSString *sheet) {
         if (text.length>200000) return nil;
         [cells addObject:item[@"cell"]];
         [values addObject:item[@"value"]];
+        [valueOK addObject:item[@"canValue"]?:item[@"editable"]];
+        [formulaOK addObject:item[@"canFormula"]?:@NO];
+        [colors addObject:item[@"color"]?:@(-1)];
     }
     NSString *location=target(range,range.height,range.width);
-    NSString *reason=editable ? @"" : records.count>maxWrite ? @"WPS 直接写入每次最多 16 格。请缩小范围或使用复制。" :
+    NSString *reason=editable ? @"" : records.count>maxWrite ? @"WPS 直接写入每次最多 64 格。请缩小范围或新建工作簿。" :
         !sheet.length ? @"无法核对工作表名称，仅可读取显示值。请使用复制。" :
-        @"WPS 未确认每格都为可写的无公式文本，仅可读取显示值。请使用复制或导出。";
+        @"WPS 未提供可核对的单元格写入权限。请复制或新建工作簿。";
     NSMutableDictionary *snapshot=[@{@"range":location,@"text":text.copy,@"cells":cells.copy,@"values":values.copy,
-        @"title":title,@"sheet":sheet ?: @"",@"writable":@(editable),
+        @"title":title,@"sheet":sheet ?: @"",@"writable":@(editable),@"colors":colors.copy,
+        @"valueOK":valueOK.copy,@"formulaOK":formulaOK.copy,
         @"label":[NSString stringWithFormat:@"%@ · %@ · %@",title,sheet.length ? sheet : @"未提供工作表名",location]} mutableCopy];
     if (!editable) snapshot[@"writeReason"]=reason;
     return snapshot.copy;
@@ -155,8 +179,9 @@ BOOL sameTarget(NSDictionary *snapshot,NSDictionary *state) {
     return YES;
 }
 NSArray *replacement(NSDictionary *snapshot,NSDictionary *plan) {
-    if (![snapshot[@"writable"] isEqual:@YES] || ![snapshot[@"range"] isEqual:plan[@"range"]] ||
-        ![plan[@"count"] isEqual:@0] || ![plan[@"pixel"] isEqual:@NO]) return nil;
+    if (![snapshot[@"writable"] isEqual:@YES] || ![snapshot[@"range"] isEqual:plan[@"range"]]) return nil;
+    BOOL art=[plan[@"pixel"] boolValue];
+    NSUInteger formulas=0;
     Range range;
     if (!parseTarget(snapshot[@"range"],range) || !range.fits(range.height,range.width) ||
         (NSUInteger)range.size()>maxWrite || range.size()!=(int)[snapshot[@"values"] count]) return nil;
@@ -166,12 +191,19 @@ NSArray *replacement(NSDictionary *snapshot,NSDictionary *plan) {
     for (NSArray *row in rows) {
         if (![row isKindOfClass:NSArray.class] || row.count!=(NSUInteger)range.width) return nil;
         for (NSString *s in row) {
-            if (!scalar(s) || ![plainCell(s) isEqual:s]) return nil;
+            if (!scalar(s)) return nil;
+            NSUInteger i=flat.count;
+            if (art) {
+                if (![glyphs() containsObject:s] || [snapshot[@"colors"][i] intValue]<0) return nil;
+            } else if ([s hasPrefix:@"="]) {
+                if (![snapshot[@"formulaOK"][i] boolValue] || ![formula(s,0,0) isEqual:s]) return nil;
+                ++formulas;
+            } else if (![snapshot[@"valueOK"][i] boolValue] || ![plainCell(s) isEqual:s]) return nil;
             [flat addObject:s.copy];
         }
         [lines addObject:[row componentsJoinedByString:@"\t"]];
     }
-    return [[lines componentsJoinedByString:@"\r\n"] isEqual:plan[@"tsv"]] ? flat.copy : nil;
+    return [plan[@"count"] isEqual:@(formulas)] && [[lines componentsJoinedByString:@"\r\n"] isEqual:plan[@"tsv"]] ? flat.copy : nil;
 }
 }
 
@@ -185,7 +217,7 @@ NSDictionary *wpsSelection(NSString *__autoreleasing *error) {
     if (!root) return nil;
     AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)root,0.4f);
     NSDictionary *state=wps::identity(app,root);
-    *error=@"WPS 未公开可核对的连续选区。请退出单元格编辑，最多选 128 格，不含合并单元格，或复制 TSV。";
+    *error=@"WPS 未公开可核对的连续选区。请退出单元格编辑，最多选 512 格，不含合并单元格，或复制 TSV。";
     if (!state) return nil;
     NSArray *cells=wps::selection(state[@"table"]);
     if (!cells.count) return nil;
@@ -214,31 +246,49 @@ BOOL wpsCurrent(NSDictionary *snapshot,NSDictionary *now,NSArray *expected) {
         [expected isEqual:now[@"values"]];
 }
 BOOL wpsWrite(NSDictionary *snapshot,NSDictionary *plan,NSString *__autoreleasing *error) {
-    *error=@"请先核对 WPS 原选区。仅可写入不含公式、前缀或底色的普通文字，最多 16 格。";
+    *error=@"请先核对 WPS 原选区和控件权限，最多 64 格。可改用新建 WPS 工作簿。";
     if (!NSThread.isMainThread || EEVaultOffline() || IsSecureEventInputEnabled() || !AXIsProcessTrusted()) return NO;
     NSArray *values=wps::replacement(snapshot,plan);
     if (!values.count || values.count!=[snapshot[@"cells"] count]) return NO;
     NSMutableArray *expected=[snapshot[@"values"] mutableCopy];
+    NSMutableArray *colors=[snapshot[@"colors"] mutableCopy];
+    BOOL art=[plan[@"pixel"] boolValue];
     NSUInteger confirmed=0;
     NSString *issue=nil;
     NSDictionary *current=wpsSelection(&issue);
     NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
     for (NSUInteger i=0;i<values.count;++i) {
-        if (!wpsCurrent(snapshot,current,expected) || IsSecureEventInputEnabled() ||
+        if (!wpsCurrent(snapshot,current,expected) || ![colors isEqual:current[@"colors"]] || IsSecureEventInputEnabled() ||
             NSProcessInfo.processInfo.systemUptime-start>8) {
             *error=confirmed ? [NSString stringWithFormat:@"选区、内容或权限已变化或超时。已确认写入 %lu 格，请检查 WPS，勿重复写入。",(unsigned long)confirmed] :
                 issue ?: @"WPS 工作表、选区、原内容或权限已变化，未写入。请重新预览。";
             return NO;
         }
-        if ([expected[i] isEqual:values[i]]) continue;
+        NSString *text=values[i];
+        BOOL expression=[text hasPrefix:@"="];
+        id payload=text;
+        CFStringRef field=expression?CFSTR("AXFormula"):CFSTR("AXValue");
+        if (art) {
+            NSColor *fill=inkColor([glyphs() indexOfObject:text]);
+            field=CFSTR("AXBackgroundColor");
+            payload=(__bridge id)fill.CGColor;
+            NSNumber *next=rgb(payload);
+            if (!next) { *error=@"目标颜色无法核对，请检查 WPS 后使用 XLSX。"; return NO; }
+            if ([colors[i] isEqual:next]) continue;
+            colors[i]=next;
+        } else {
+            if ([expected[i] isEqual:text]) continue;
+            if (![current[expression?@"formulaOK":@"valueOK"][i] boolValue]) {
+                *error=@"单元格可写性已变化，已停止。请核对 WPS 中的原内容。"; return NO;
+            }
+            expected[i]=text;
+        }
         id cell=current[@"cells"][i];
-        AXError result=AXUIElementSetAttributeValue((__bridge AXUIElementRef)cell,CFSTR("AXValue"),
-                                                     (__bridge CFTypeRef)values[i]);
-        expected[i]=values[i];
+        AXError result=AXUIElementSetAttributeValue((__bridge AXUIElementRef)cell,field,(__bridge CFTypeRef)payload);
         // Never retry a write or attempt rollback. WPS may already have
         // committed the edit, autoformatted the value, or moved the focus.
         current=result==kAXErrorSuccess ? wpsSelection(&issue) : nil;
-        if (!wpsCurrent(snapshot,current,expected)) {
+        if (!wpsCurrent(snapshot,current,expected) || ![colors isEqual:current[@"colors"]]) {
             *error=[NSString stringWithFormat:@"已确认写入 %lu 格，第 %lu 格写入未确认。可能只写入部分内容，已停止。请在 WPS 检查，勿重复操作。",
                 (unsigned long)confirmed,(unsigned long)i+1];
             return NO;
@@ -274,6 +324,16 @@ BOOL testWPSSelection(void) {
     if (![wps::replacement(snapshot,plan) isEqual:@[@"一",@"二",@"三",@"四"]] ||
         wps::replacement(snapshot,grid(@"=A1",area,Fill,2,2,0,0,&error)) ||
         wps::replacement(snapshot,grid(@"A",Range{},Grid,0,0,0,0,&error))) return NO;
+    NSDictionary *fill=grid(@"=A1",area,Fill,2,2,0,0,&error);
+    NSDictionary *pixels=grid(@"RB\nGO",area,Pixels,2,2,0,0,&error);
+    if (!fill || !pixels || wps::replacement(snapshot,pixels)) return NO;
+    snapshot[@"formulaOK"]=@[@YES,@YES,@YES,@YES];
+    snapshot[@"colors"]=@[@0,@1,@2,@3];
+    if (![wps::replacement(snapshot,fill) isEqual:@[@"=A1",@"=B1",@"=A2",@"=B2"]] ||
+        [wps::replacement(snapshot,pixels) count]!=4 ||
+        ![wps::rgb((__bridge id)inkColor(1).CGColor) isEqual:@(eesheets::xlsx::rgb[1])]) return NO;
+    snapshot[@"formulaOK"]=@[@YES,@NO,@YES,@YES];
+    if (wps::replacement(snapshot,fill)) return NO;
     [snapshot addEntriesFromDictionary:@{@"app":@"wps",@"pid":@1,@"window":@"w",@"table":@"t",@"identifier":@"sheet"}];
     if (!wpsCurrent(snapshot,snapshot,snapshot[@"values"])) return NO;
     for (NSString *field in @[@"app",@"pid",@"window",@"table",@"sheet",@"identifier",@"title",@"range",@"cells",@"values",@"writable"]) {

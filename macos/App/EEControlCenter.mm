@@ -2,6 +2,7 @@
 #import "EECandidates.h"
 #import "EECompletion.h"
 #import "EEChat.h"
+#import "EESticker.h"
 #import "EELexicon.h"
 #import "EEModel.h"
 #import "EEProfiles.h"
@@ -30,7 +31,17 @@ enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage
                         ProjectsPage, MemoryPage, TerminalPage, SitesPage, LearningPage };
 NSArray<NSString *> *titles() {
     return @[@"伊布小屋", @"输入面板", @"AI 对话", @"工作空间", @"伊布记忆",
-             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心", @"网站管理器", @"学习中心"];
+             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"指令中心", @"网站管理", @"学习中心"];
+}
+// Stable page identifiers are independent of where an entry is presented.
+NSArray<NSNumber *> *primaryPages() {
+    return @[@(HomePage),@(ChatsPage),@(TerminalPage),@(WorkspacePage),@(SitesPage)];
+}
+NSArray<NSNumber *> *workspacePages() {
+    return @[@(ProjectsPage),@(MemoryPage),@(LexiconPage)];
+}
+NSArray<NSNumber *> *settingsPages() {
+    return @[@(InputPage),@(AI),@(StylePage),@(GeneralPage)];
 }
 NSArray<NSString *> *symbols() {
     return @[@"house", @"keyboard", @"bubble.left.and.bubble.right", @"briefcase", @"books.vertical",
@@ -95,6 +106,8 @@ NSStatusItem *status;
     NSTextField *_heading, *_subtitle;
     NSMutableArray<NSButton *> *_navigation;
     NSPopUpButton *_excluded;
+    NSButton *_settings, *_stickers, *_newChat;
+    BOOL _settingsExpanded;
     NSInteger _index;
 }
 - (instancetype)init {
@@ -121,29 +134,70 @@ NSStatusItem *status;
     text(sidebar,@"EEVEE",70,18,106,18);
     text(sidebar,[@"Mac · " stringByAppendingString:version()],70,41,108,11,YES);
     _navigation = [NSMutableArray array];
-    const NSInteger slots[] = {0,1,2,3,8,9,10,11,12,4,6,7,5,13};
+    NSArray<NSNumber *> *primaryEntries=primaryPages(), *workspaceEntries=workspacePages(), *settingEntries=settingsPages();
     for (NSInteger i=0; i<(NSInteger)titles().count; ++i) {
-        NSInteger slot = slots[i];
-        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,70+29*slot+(slot>=9 ? 9:0),164,i);
-        b.frame=rect(sidebar,10,70+29*slot+(slot>=9 ? 9:0),164,28);
-        b.bezelStyle = NSBezelStyleRecessed;
+        NSButton *b=nil;
+        if (i==PadPage || i==LearningPage) {
+            BOOL help=i==LearningPage;
+            b=button(root,self,help ? @selector(moreHelp:) : @selector(navigate:),
+                     help ? @"帮助 ▾" : titles()[i],help ? 754 : 448,13,help ? 78 : 104,i);
+            b.autoresizingMask=NSViewMinYMargin|NSViewMinXMargin;
+            b.toolTip=help ? @"学习中心、任务示例、快捷键和使用帮助" : @"打开输入面板";
+            b.accessibilityLabel=help ? @"帮助菜单" : titles()[i];
+        } else {
+            NSUInteger slot=[primaryEntries indexOfObject:@(i)];
+            NSUInteger child=[workspaceEntries indexOfObject:@(i)];
+            NSUInteger setting=[settingEntries indexOfObject:@(i)];
+            BOOL primary=slot!=NSNotFound;
+            CGFloat x=primary ? 10 : 23;
+            b=button(sidebar,self,i==TerminalPage ? @selector(desktopCommand:) : @selector(navigate:),
+                     titles()[i],x,0,174-x,i);
+            if (primary) b.frame=rect(sidebar,x,77+34*slot,174-x,32);
+            else if (child!=NSNotFound) b.frame=rect(sidebar,x,257+30*child,174-x,28);
+            else if (setting!=NSNotFound) {
+                b.frame=NSMakeRect(x,49+31*(settingEntries.count-1-setting),174-x,29);
+                b.autoresizingMask=NSViewMaxYMargin|NSViewMaxXMargin;
+            }
+            b.hidden=!primary;
+            b.bezelStyle=NSBezelStyleRecessed;
+            b.alignment=NSTextAlignmentLeft;
+            b.font=[NSFont systemFontOfSize:primary ? 14 : 13 weight:primary ? NSFontWeightSemibold : NSFontWeightRegular];
+            if (i==TerminalPage) b.toolTip=@"打开 AI 指令、当前任务、最近记录和收藏";
+            if (i==WorkspacePage) b.toolTip=@"任务查询、项目资料库、跨应用记忆和伊布记忆";
+        }
         [b setButtonType:NSButtonTypePushOnPushOff];
-        b.alignment = NSTextAlignmentLeft;
-        b.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
-        b.image = [NSImage imageWithSystemSymbolName:symbols()[i] accessibilityDescription:titles()[i]];
-        b.imagePosition = NSImageLeading;
-        b.imageScaling = NSImageScaleProportionallyDown;
+        b.image=[NSImage imageWithSystemSymbolName:symbols()[i] accessibilityDescription:nil];
+        b.imagePosition=NSImageLeading;
+        b.imageScaling=NSImageScaleProportionallyDown;
         [_navigation addObject:b];
     }
-    NSButton *help = button(sidebar,self,@selector(help:),@"使用帮助",10,510,164);
-    help.autoresizingMask = NSViewMaxYMargin;
-    help.bezelStyle = NSBezelStyleRecessed;
-    _heading = text(root,@"",208,17,420,23);
-    _subtitle = text(root,@"",209,49,440,12,YES);
-    button(root,self,@selector(newChat:),@"新建独立聊天",698,19,134).autoresizingMask = NSViewMinYMargin|NSViewMinXMargin;
+    _settings=button(sidebar,self,@selector(toggleSettings:),@"设置",10,0,164);
+    _settings.frame=NSMakeRect(10,11,164,32);
+    _settings.autoresizingMask=NSViewMaxYMargin|NSViewMaxXMargin;
+    _settings.alignment=NSTextAlignmentLeft;
+    _settings.bezelStyle=NSBezelStyleRecessed;
+    _settings.font=[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    _settings.image=[NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
+    _settings.imagePosition=NSImageLeading;
+    [self expandSettings:NO];
+    _heading=text(root,@"",208,13,234,23);
+    _subtitle=text(root,@"",209,48,617,12,YES);
+    _stickers=button(root,self,@selector(stickers:),@"表情包",552,13,84);
+    _newChat=button(root,self,@selector(newChat:),@"新建聊天",636,13,118);
+    _stickers.autoresizingMask=_newChat.autoresizingMask=NSViewMinYMargin|NSViewMinXMargin;
+    _stickers.toolTip=@"查看本机收藏，按主题搜索表情包";
+    _newChat.toolTip=@"新建独立聊天";
     [w center];
     return self;
 }
+- (void)expandSettings:(BOOL)open {
+    _settingsExpanded=open;
+    _settings.title=open ? @"设置  ▾" : @"设置  ▸";
+    _settings.toolTip=open ? @"收起设置" : @"展开输入设置、AI 能力、外观与通用设置";
+    _settings.accessibilityLabel=open ? @"设置，已展开" : @"设置，已收起";
+    for (NSNumber *p in settingsPages()) _navigation[p.integerValue].hidden=!open;
+}
+- (void)toggleSettings:(id)sender { [self expandSettings:!_settingsExpanded]; }
 - (void)statusIcon {
     if ([prefs() boolForKey:@"EEHideMenuIcon"]) {
         if (status) [NSStatusBar.systemStatusBar removeStatusItem:status];
@@ -160,7 +214,48 @@ NSStatusItem *status;
     status.button.image = icon;
 }
 - (void)openHome:(id)sender { EEOpenCenter(NO); }
-- (void)desktopCommand:(id)sender { EEOpenDesktopCommand(); }
+- (void)desktopCommand:(id)sender {
+    // The command hub keeps its active editor and generation queue. Switching
+    // to it must not discard an in-progress workspace query or input draft.
+    _navigation[TerminalPage].state=_page && _index==TerminalPage ? NSControlStateValueOn : NSControlStateValueOff;
+    EEOpenDesktopCommand();
+}
+- (void)stickers:(id)sender { EEOpenStickers(@""); }
+- (void)quickPanel:(id)sender { EEOpenCenter(YES); }
+- (void)workspace:(id)sender { [self show:WorkspacePage]; [NSApp activateIgnoringOtherApps:YES]; [self.window makeKeyAndOrderFront:nil]; }
+- (void)sample:(NSMenuItem *)sender {
+    if (sender.tag==0) EEOpenEffects(@"飘雪");
+    else if (sender.tag==1) EEOpenEffects(@"倒计时 10 秒");
+    else if (sender.tag==2) EETerminalDraft(@"列出磁盘可用空间，不改动任何文件。");
+    else if (sender.tag==3) EETerminalDraft(@"统计当前目录中文件的数量和总大小，只显示结果。");
+}
+- (NSMenu *)helpMenu {
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"帮助"];
+    auto add=^(NSString *title,SEL action) {
+        NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
+        item.target=self;
+        return item;
+    };
+    add(@"学习中心",@selector(learn:));
+    NSMenu *samples=[[NSMenu alloc] initWithTitle:@"任务示例"];
+    NSArray *examples=@[@"预览桌面飘雪",@"预览倒计时",@"草稿 · 磁盘空间",@"草稿 · 文件统计"];
+    for (NSInteger i=0;i<(NSInteger)examples.count;i++) {
+        if (i==2) [samples addItem:NSMenuItem.separatorItem];
+        NSMenuItem *sample=[samples addItemWithTitle:examples[i] action:@selector(sample:) keyEquivalent:@""];
+        sample.target=self;
+        sample.tag=i;
+    }
+    add(@"任务示例",nullptr).submenu=samples;
+    add(@"快捷键…",@selector(shortcuts:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"使用帮助",@selector(help:));
+    add(@"项目指南 ↗",@selector(guide:));
+    return menu;
+}
+- (void)moreHelp:(NSButton *)sender {
+    sender.state=_index==LearningPage ? NSControlStateValueOn : NSControlStateValueOff;
+    [[self helpMenu] popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
+}
 - (void)terminalList:(id)sender { EEOpenTerminal(nil); }
 - (void)recentAnswer:(id)sender {
     NSString *source=[sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : nil;
@@ -182,16 +277,21 @@ NSStatusItem *status;
         return item;
     };
     add(@"打开控制中心",@selector(openHome:));
-    add(@"学习中心",@selector(learn:));
+    add(@"输入面板",@selector(quickPanel:));
+    add(@"表情包与收藏…",@selector(stickers:));
     [menu addItem:NSMenuItem.separatorItem];
-    add(EEDesktopMenuTitle(),@selector(desktopCommand:));
-    add(EETerminalMenuTitle(),@selector(terminalList:));
     add(@"新建独立聊天…",@selector(newChat:));
     add(@"继续最近的任务问答",@selector(recentAnswer:)).representedObject=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
     [menu addItem:NSMenuItem.separatorItem];
+    add(EEDesktopMenuTitle(),@selector(desktopCommand:));
+    add(EETerminalMenuTitle(),@selector(terminalList:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"工作空间",@selector(workspace:));
     add(@"项目资料库…",@selector(quickProjects:));
     add(@"网站管理器…",@selector(quickSites:));
     add(@"跨应用记忆…",@selector(quickMemory:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"帮助",nullptr).submenu=[self helpMenu];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(sender.bounds)) inView:sender];
 }
 - (void)help:(id)sender { EEShowHelp(); }
@@ -209,18 +309,28 @@ NSStatusItem *status;
 }
 - (void)show:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)titles().count) index = HomePage;
+    BOOL setting=[settingsPages() containsObject:@(index)];
+    if (!_page || index!=_index) [self expandSettings:setting];
     _index = index;
-    for (NSButton *b in _navigation) b.state = b.tag==index ? NSControlStateValueOn : NSControlStateValueOff;
+    BOOL workspace=index==WorkspacePage || [workspacePages() containsObject:@(index)];
+    for (NSNumber *p in workspacePages()) _navigation[p.integerValue].hidden=!workspace;
+    for (NSButton *b in _navigation) {
+        b.state=b.tag==index ? NSControlStateValueOn : NSControlStateValueOff;
+        b.contentTintColor=b.tag==index || (workspace && b.tag==WorkspacePage) ? NSColor.controlAccentColor : nil;
+    }
+    _settings.contentTintColor=setting ? NSColor.controlAccentColor : nil;
     _heading.stringValue = titles()[index];
+    _heading.toolTip=_heading.stringValue;
     _subtitle.stringValue = @[@"输入与服务概览", @"可复制输出，快捷键打开时可确认回填到原输入框",
         @"仅显示仍然打开的会话，关闭窗口后丢弃内容", @"只读查询 · 手动查询仅在本机显示",
         @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"⌃G 文字补全 · ⌃⇧G 预览窗口，确认后再发送",
         @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",
         @"绑定资料后可本机检索，发送命中片段前会请你确认", @"只在授权的应用间使用同一任务的摘要和近期记录",
-        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行", @"收藏、拼接网页或生成文档，导出前请核对内容",
+        @"点「AI 指令」创建绘图程序或 zsh 任务，运行前请核对脚本", @"收藏、拼接网页或生成文档，导出前请核对内容",
         @"从三步入门开始，也可以直接查教程或做练习"][index];
     NSString *firstTip=teach::hint(index);
     if (firstTip) _subtitle.stringValue=firstTip;
+    _subtitle.toolTip=_subtitle.stringValue;
     _portrait.image = skin(EESkinIndex());
     [_page removeFromSuperview];
     _excluded = nil;
@@ -513,14 +623,45 @@ NSStatusItem *status;
 - (void)guide:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/epuir/EEVEE-IME/blob/macos/macos/README.md"]];
 }
+- (BOOL)checkNavigation {
+    // Validate the default, workspace and expanded drawer together, including
+    // the smallest supported window. Opening menus does not run their actions.
+    if (_navigation.count!=14 || primaryPages().count!=5 || _stickers.action!=@selector(stickers:) ||
+        _navigation[TerminalPage].action!=@selector(desktopCommand:)) return NO;
+    NSMenu *menu=[self helpMenu];
+    if (![menu itemWithTitle:@"学习中心"] || ![menu itemWithTitle:@"快捷键…"] ||
+        [menu itemWithTitle:@"任务示例"].submenu.numberOfItems<4) return NO;
+    [self show:HomePage];
+    if (_settingsExpanded) return NO;
+    for (NSNumber *p in primaryPages()) if (_navigation[p.integerValue].hidden) return NO;
+    for (NSNumber *p in workspacePages()) if (!_navigation[p.integerValue].hidden) return NO;
+    for (NSNumber *p in settingsPages()) if (!_navigation[p.integerValue].hidden) return NO;
+    [self show:WorkspacePage];
+    [self toggleSettings:nil];
+    for (NSNumber *p in workspacePages()) if (_navigation[p.integerValue].hidden) return NO;
+    for (NSNumber *p in settingsPages()) if (_navigation[p.integerValue].hidden) return NO;
+    NSArray<NSButton *> *buttons=[_navigation arrayByAddingObjectsFromArray:@[_settings,_newChat,_stickers]];
+    for (NSButton *b in buttons) {
+        if (!NSContainsRect(NSInsetRect(b.superview.bounds,-1,-1),b.frame)) return NO;
+        for (NSButton *other in buttons) {
+            if (b!=other && b.superview==other.superview && NSIntersectsRect(b.frame,other.frame)) {
+                NSLog(@"Overlapping control center entries %@ and %@",b.title,other.title);
+                return NO;
+            }
+        }
+    }
+    [self toggleSettings:nil];
+    return !_settingsExpanded && _index==WorkspacePage && _navigation[GeneralPage].hidden;
+}
 - (BOOL)checkPagesAtSize:(NSSize)size {
     [self.window setContentSize:size];
+    if (![self checkNavigation]) return NO;
     for (NSInteger i=0;i<(NSInteger)titles().count;++i) {
         [self show:i];
         [_page setNeedsLayout:YES];
         [_page layoutSubtreeIfNeeded];
         if (!_page.subviews.count || !NSEqualRects(_page.frame,NSMakeRect(208,20,size.width-232,size.height-94)) ||
-            _navigation[i].state!=NSControlStateValueOn) return NO;
+            _navigation[i].hidden || _navigation[i].state!=NSControlStateValueOn) return NO;
         if (i==LearningPage && ![(EELearningView *)_page checks]) return NO;
         for (NSView *v in _page.subviews) {
             if (!v.hidden && !NSContainsRect(NSInsetRect(_page.bounds,-2,-2),v.frame)) {
