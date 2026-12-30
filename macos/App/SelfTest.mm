@@ -526,7 +526,12 @@ NSInteger EESelfTest(void) {
     VERIFY([EEInputController.inputMenu itemWithTitle:@"项目资料库…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"网站管理器…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"跨应用记忆…"]);
-    VERIFY([EEInputController.inputMenu itemWithTitle:@"终端任务中心…"]);
+    NSMenuItem *terminalItem = [EEInputController.inputMenu itemWithTitle:EETerminalMenuTitle()];
+    VERIFY([terminalItem.title hasPrefix:@"终端任务中心…"] && terminalItem.action == NSSelectorFromString(@"terminal:"));
+    VERIFY([EEInputController instancesRespondToSelector:terminalItem.action]);
+    NSMenuItem *desktopItem = [EEInputController.inputMenu itemWithTitle:EEDesktopMenuTitle()];
+    VERIFY([desktopItem.title hasPrefix:@"桌面 AI 指令…"] && desktopItem.action == NSSelectorFromString(@"desktopCommand:"));
+    VERIFY([EEInputController instancesRespondToSelector:desktopItem.action]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"输入面板…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"新建独立聊天…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"指令附当前窗口"].state == NSControlStateValueOff);
