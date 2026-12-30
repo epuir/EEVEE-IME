@@ -1036,7 +1036,8 @@ BOOL confirm(NSWindow *window, NSString *title, NSString *action) {
         [owner append:@"我  ·  公开检索" text:keyword];
         [owner append:@"已联网  ·  请核对来源和日期" text:body];
         owner->_status.stringValue=@"已带回结果。输入 /web 可修改关键词再查，结果不会自动转交模型。";
-        [owner.window makeKeyAndOrderFront:nil];
+        // Returning a search result must not reopen a hidden or minimized chat.
+        if ([owner.window isVisible] && ![owner.window isMiniaturized]) [owner.window makeKeyAndOrderFront:nil];
     })) _status.stringValue=@"请在公开检索中核对关键词，搜索后点「带回聊天」。";
     else _status.stringValue=@"暂时无法打开公开检索，请检查任务或关闭多余的检索窗口。";
 }

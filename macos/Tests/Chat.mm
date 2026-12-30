@@ -733,6 +733,7 @@ int main() {
         CHECK(webValid && webValid() && !model.calls);
         webDeliver(@"城市天气",@"气象资料");
         CHECK(!draft.string.length && [log.string containsString:@"气象资料"]);
+        CHECK(![room.window isVisible] && ![room.window isKeyWindow]);
         [room setValue:@"different-task" forKey:@"taskAtOpen"];
         draft.string=@"不能带到其他任务";
         [room send:nil];
