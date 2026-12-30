@@ -1,4 +1,5 @@
 #import "EEProfiles.h"
+#import "EEWork.h"
 #import "EEMemory.h"
 #import "EEModel.h"
 #import "EEModelManager.h"

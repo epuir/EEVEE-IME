@@ -43,7 +43,7 @@ NSString *label(id value) {
 int coordinate(id data,int limit) {
     CFRange span={};
     if (!data || CFGetTypeID((__bridge CFTypeRef)data)!=AXValueGetTypeID() ||
-        !AXValueGetValue((__bridge AXValueRef)data,kAXValueCFRangeType,&span) ||
+        !AXValueGetValue((__bridge AXValueRef)data,kAXValueTypeCFRange,&span) ||
         span.length!=1 || span.location<0 || span.location>=limit) return 0;
     return (int)span.location+1;
 }
@@ -255,8 +255,8 @@ BOOL testWPSSelection(void) {
         return @{@"row":@(row),@"col":@(col),@"value":value,@"cell":address(row,col),@"editable":@(writable)};
     };
     CFRange unit={2,1}, merged={2,2};
-    id one=CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&unit));
-    id multi=CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&merged));
+    id one=CFBridgingRelease(AXValueCreate(kAXValueTypeCFRange,&unit));
+    id multi=CFBridgingRelease(AXValueCreate(kAXValueTypeCFRange,&merged));
     if (wps::coordinate(one,5)!=3 || wps::coordinate(multi,5) || wps::coordinate(one,2) ||
         wps::applicationID(@"com.other.wps") || !wps::applicationID(@"com.kingsoft.wpsoffice.mac") ||
         !wps::literalCell(@"正常",@NO,nil) || wps::literalCell(@"未知",nil,nil) ||

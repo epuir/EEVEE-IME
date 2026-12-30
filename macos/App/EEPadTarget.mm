@@ -7,6 +7,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #include <cmath>
+#include <initializer_list>
 
 namespace {
 NSString *const changed = @"原窗口、控件或选区已变化，未回填。请复制全文。";

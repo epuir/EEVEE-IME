@@ -153,7 +153,7 @@
              NSWorkspaceWillSleepNotification])
         [center addObserver:self selector:@selector(closeSaved:) name:name object:nil];
     __weak EEComposer *weak=self;
-    _expiry=[NSTimer timerWithTimeInterval:900 repeats:NO block:^(NSTimer *timer){ [weak closeSaved:nil]; }];
+    _expiry=[NSTimer timerWithTimeInterval:900 repeats:NO block:^(__unused NSTimer *timer){ [weak closeSaved:nil]; }];
     [NSRunLoop.mainRunLoop addTimer:_expiry forMode:NSRunLoopCommonModes];
     return YES;
 }

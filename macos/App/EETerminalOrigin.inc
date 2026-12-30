@@ -19,7 +19,7 @@ BOOL caret(id field, CFIndex *location) {
     id data=attr(field,@"AXSelectedTextRange");
     CFRange r={};
     if (!data || CFGetTypeID((__bridge CFTypeRef)data)!=AXValueGetTypeID() ||
-        !AXValueGetValue((__bridge AXValueRef)data,kAXValueCFRangeType,&r) || r.location<0 || r.length) return NO;
+        !AXValueGetValue((__bridge AXValueRef)data,kAXValueTypeCFRange,&r) || r.location<0 || r.length) return NO;
     *location=r.location;
     return YES;
 }
@@ -87,7 +87,7 @@ BOOL test() {
     if (![self check:NO rereading:YES] || _caret<=0) return nil;
     CFIndex count=MIN(_caret,32768);
     CFRange span=CFRangeMake(_caret-count,count);
-    id parameter=CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&span));
+    id parameter=CFBridgingRelease(AXValueCreate(kAXValueTypeCFRange,&span));
     CFTypeRef result=nullptr;
     if (!parameter || AXUIElementCopyParameterizedAttributeValue((__bridge AXUIElementRef)_field,
         CFSTR("AXStringForRange"),(__bridge CFTypeRef)parameter,&result)!=kAXErrorSuccess) return nil;
