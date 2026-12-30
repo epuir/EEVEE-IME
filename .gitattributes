@@ -11,6 +11,7 @@ android/gradlew text eol=lf
 android/gradlew.bat text eol=crlf
 android/gradle/wrapper/gradle-wrapper.jar binary
 android/**/*.go text eol=lf
+android/app/src/main/assets/effects/*.js text eol=lf
 *.icns binary
 *.tiff binary
 *.mm text eol=lf

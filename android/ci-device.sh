@@ -20,14 +20,32 @@ if adb -s "$serial" get-state >/dev/null 2>&1; then
 fi
 avdmanager create avd --name eevee_ci --package "$DEVICE_IMAGE" --device pixel_6 <<< no
 log="$ANDROID_AVD_HOME/emulator.log"
+# Exercise the WebGL scenes with software GLES on this headless runner.
+# Keep the guest renderer independent of the host's Vulkan support.
+df -h "$ANDROID_AVD_HOME"
+free -h
 "$ANDROID_HOME/emulator/emulator" -avd eevee_ci -port 5580 -accel on -cores 2 -memory 3072 \
     -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none \
-    -gpu swiftshader_indirect -no-metrics > "$log" 2>&1 &
+    -gpu swiftshader -feature -Vulkan -no-metrics > "$log" 2>&1 &
 pid=$!
 cleanup() {
+    local status=$?
+    if (( status != 0 )); then
+        echo "Device checks exited with status $status"
+        df -h "$ANDROID_AVD_HOME" || true
+        free -h || true
+        if kill -0 "$pid" 2>/dev/null; then
+            timeout 8 adb -s "$serial" get-state || true
+            timeout 8 adb -s "$serial" logcat -d -t 80 'AndroidRuntime:E' 'libc:F' '*:S' || true
+        else
+            wait "$pid" || echo "Emulator process exited with status $?"
+        fi
+        tail -60 "$log" || true
+    fi
     if kill -0 "$pid" 2>/dev/null; then
         kill "$pid" || true
     fi
+    return "$status"
 }
 trap cleanup EXIT
 device() { timeout 150 adb -s "$serial" "$@"; }
