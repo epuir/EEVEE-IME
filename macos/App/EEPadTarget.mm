@@ -143,7 +143,7 @@ BOOL cocosArea(NSString *bundle,NSString *role,NSString *metadata) {
 }
 
 @implementation EEPadTarget {
-    BOOL _compatible;
+    BOOL _compatible, _typing;
     NSRunningApplication *_origin;
     pid_t _pid;
     id _app, _window, _field;
@@ -156,6 +156,18 @@ BOOL cocosArea(NSString *bundle,NSString *role,NSString *metadata) {
     EEPadTarget *target=[self new];
     [target bind:origin];
     return target;
+}
++ (instancetype)afterTyping:(NSRunningApplication *)origin caret:(NSRange)caret {
+    if (caret.location==NSNotFound || caret.length || !EEAllowedApp(origin.bundleIdentifier)) return nil;
+    EEPadTarget *target=[self new];
+    target->_typing=YES;
+    [target bind:origin];
+    return target.bundle.length && (NSUInteger)target->_range.location==caret.location ? target : nil;
+}
+- (BOOL)immediatelyAfter:(EEPadTarget *)previous added:(NSUInteger)length {
+    return previous && _typing && previous->_typing && _bundle.length && previous->_bundle.length &&
+        _pid==previous->_pid && same(_window,previous->_window) && same(_field,previous->_field) &&
+        _range.location-previous->_range.location==(CFIndex)length && _length-previous->_length==(CFIndex)length;
 }
 + (instancetype)fromCompatibility:(NSRunningApplication *)origin {
     EEPadTarget *target=[self new];
@@ -188,6 +200,7 @@ BOOL cocosArea(NSString *bundle,NSString *role,NSString *metadata) {
     if (!owned(_window,_pid) || !owned(_field,_pid)) return;
     AXUIElementSetMessagingTimeout(element(_field),0.10f);
     if (![self focusOK] || !selection(_field,_range,_length)) return;
+    if (_typing && _range.length) return;
     // Never read AXValue or fetch surrounding text. Only compare an explicit
     // selection, if present, in memory until this binding is used or dropped.
     id selected=_range.length ? readAX(_field,@"AXSelectedText") : @"";
@@ -235,6 +248,7 @@ BOOL cocosArea(NSString *bundle,NSString *role,NSString *metadata) {
     CFRange range{};
     CFIndex count=0;
     if (![self focusOK] || !selection(_field,range,count)) return NO;
+    if (_typing && range.length) return NO;
     NSString *selected=range.length ? readAX(_field,@"AXSelectedText") : @"";
     return sameSelection(range,count,selected,_range,_length,_selected);
 }

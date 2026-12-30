@@ -583,7 +583,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     NSArray *first = spelling.length ? EEReadingWords(spelling,_strictInitials,YES) : @[];
     if (!_suppressContext && !_compatibility && EEUsesLocalPrefix(spelling) && !_output.hasMarkedText && !_output.selectedRange.length &&
         _output.selectedRange.location<=_output.string.length) {
-        first=EEContextWords(spelling,prefix(_output.string,_output.selectedRange.location),first);
+        first=EEContextWords(spelling,prefix(_output.string,_output.selectedRange.location),first,_strictInitials);
     }
     if (spelling.length && !_compatibility) first=EECompanionWords(_target.bundle ?: EECompanionPad,spelling,_strictInitials,first);
     _words = EEPagingUnique(first,nil,spelling,_strictInitials,nil);

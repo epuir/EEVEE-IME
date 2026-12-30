@@ -160,7 +160,19 @@ NSMutableArray<EEComposer *> *parked;
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+// Short-lived, field-bound state. No application text or model response is
+// used to build a word, and no selection is ever made automatically.
+@interface EETypingChain : NSObject
+@property(nonatomic,strong) EEPadTarget *field;
+@property(nonatomic,copy) NSString *prefix,*keys,*word;
+@property(nonatomic,copy) NSArray<NSString *> *nextWords;
+@property(nonatomic) NSUInteger pieces;
+@end
+@implementation EETypingChain
+@end
+
 @implementation EEComposer {
+    EETypingChain *_chain;
     id<IMKTextInput, NSObject> _client;
     EECandidates *_panel;
     EEModel *_model;
@@ -225,6 +237,12 @@ NSMutableArray<EEComposer *> *parked;
         _choices = @[];
         __weak EEComposer *weak = self;
         _panel.choose = ^(NSUInteger n){ [weak choose:n]; };
+        _panel.forget = ^(NSString *key,NSString *word){
+            EEComposer *c=weak;
+            if (c && c->_mode==Mode::Typing && !c->_parked && ![c secureInput] &&
+                [key isEqual:c->_spelling] && [c->_choices containsObject:word])
+                EEForgetWord(key,word);
+        };
         _panel.chooseSuggestion = ^(NSUInteger n){ [weak chooseSuggestion:n]; };
         _panel.page = ^(NSInteger d){ [weak page:d]; };
         _panel.dismiss = ^{ [weak dismissLayer]; };
@@ -288,7 +306,7 @@ NSMutableArray<EEComposer *> *parked;
         if (EEAllowedApp(app) && [self foreground:app] && !_parked) {
             if (!_locks.length && EEUsesLocalPrefix(_spelling) && ![self secureInput] &&
                 !EEAddressProtectsDraft(app) && !EEIsTerminal(app))
-                words=EEContextWords(_spelling,EEPrefix(_client),words);
+                words=EEContextWords(_spelling,EEPrefix(_client),words,_strictInitials);
             words = EECompanionWords(app,_spelling,_strictInitials,words);
         }
     }
@@ -317,6 +335,7 @@ NSMutableArray<EEComposer *> *parked;
     [self refresh];
 }
 - (void)preferences:(NSNotification *)note {
+    [self endTypingChain];
     if (_parked) {
         if (![prefs() boolForKey:@"EERetainCompositions"] || !EEAllowedApp(_originApp.bundleIdentifier)) [self finish:NO];
         return;
@@ -852,6 +871,8 @@ NSMutableArray<EEComposer *> *parked;
 }
 - (void)refresh {
     if (_parked) { [self updateCard]; return; }
+    _panel.continuation=_mode==Mode::Typing && !_spelling.length && _chain.nextWords.count && !_pinnedAnswers.count;
+    _panel.learningSpelling=_mode==Mode::Typing && !_locks.length ? _spelling : nil;
     _panel.editText=_mode==Mode::Draft && !_spelling.length ? _draft : nil;
     _panel.editCaret=_caret;
     _panel.editAnchor=_selectionAnchor;
@@ -884,6 +905,9 @@ NSMutableArray<EEComposer *> *parked;
         if (_pinnedAnswers.count && [self canFillPin]) {
             [_panel presentAt:[self anchor] title:@"AI 指令  ·  连续填入" draft:_pinnedPrompt
                 items:_pinnedAnswers selected:_pinIndex hint:_panel.pinned ? @"点选填入    可以继续打字    Esc 关闭" : @"下次填入后关闭" preview:YES];
+        } else if (_panel.continuation) {
+            [_panel presentAt:[self anchor] title:@"EEVEE   ·   连续联想" draft:@"接着输入"
+                items:_chain.nextWords selected:0 hint:@"点选继续输入    Esc 关闭" preview:NO];
         } else { [self clearPin]; [_panel hide]; }
         return;
     }
@@ -952,6 +976,7 @@ NSMutableArray<EEComposer *> *parked;
     [self resetInput:commitSpelling];
 }
 - (void)resetInput:(BOOL)commitSpelling {
+    _chain=nil;
     _originApp=nil; _sessionTarget=nil;
     _resumed=_requested=_backgroundAnswer=NO;
     [_crop close]; _crop=nil;
@@ -1003,9 +1028,66 @@ NSMutableArray<EEComposer *> *parked;
     [_client insertText:value replacementRange:replacement()];
     if (_pinnedAnswers.count) [self refresh];
 }
+- (void)endTypingChain {
+    if (_chain.nextWords.count && _mode==Mode::Typing && !_spelling.length && !_pinnedAnswers.count) [_panel hide];
+    _chain=nil;
+}
+- (BOOL)atTypingCaret {
+    NSString *app=[self clientID];
+    if (!_chain || ![app isEqual:_chain.field.bundle] || ![self foreground:app] ||
+        !EEAllowedApp(app) || EEAddressProtectsDraft(app)) return NO;
+    @try { return [_chain.field matchesSelection:_client.selectedRange]; }
+    @catch (NSException *exception) { return NO; }
+}
+- (void)afterLocalWord:(NSString *)value learnedKey:(NSString *)key previous:(EETypingChain *)previous {
+    BOOL suggest=[prefs() boolForKey:@"EEContinuation"];
+    if ((!suggest && !key.length) || _parked || _resumed || _pinnedAnswers.count ||
+        _mode!=Mode::Typing || _spelling.length || !alignedWord(value,value.length)) return;
+    // Avoid querying the host on a normal commit without a likely continuation.
+    if (!key.length && !previous && !EEContinuationWords(value).count) return;
+    NSString *app=[self clientID];
+    if (![self foreground:app] || !EEAllowedApp(app) || EEIsTerminal(app) || EEAddressProtectsDraft(app)) return;
+    EETypingChain *chain=[EETypingChain new];
+    @try {
+        chain.field=[EEPadTarget afterTyping:NSWorkspace.sharedWorkspace.frontmostApplication caret:_client.selectedRange];
+    } @catch (NSException *exception) { return; }
+    if (![app isEqual:chain.field.bundle]) return;
+    if (![chain.field immediatelyAfter:previous.field added:value.length]) previous=nil;
+    if (key.length && value.length<=6) {
+        if (previous.keys.length && previous.pieces<3 && previous.word.length+value.length<=6) {
+            chain.keys=[previous.keys stringByAppendingString:key];
+            chain.word=[previous.word stringByAppendingString:value];
+            chain.pieces=previous.pieces+1;
+            EERememberJoined(chain.keys,chain.word);
+            NSString *initials=EEJoinedInitials(chain.keys,chain.word);
+            if (initials.length && ![initials isEqual:chain.keys]) EERememberJoined(initials,chain.word);
+        } else {
+            chain.keys=key;
+            chain.word=value;
+            chain.pieces=1;
+        }
+    }
+    if (suggest) {
+        NSString *prefix=[(previous.prefix ?: @"") stringByAppendingString:value];
+        chain.prefix=prefix.length>20 ? [prefix substringFromIndex:prefix.length-20] : prefix;
+        chain.nextWords=EEContinuationWords(chain.prefix);
+    }
+    _chain=chain;
+    if (chain.nextWords.count) [self refresh];
+    __weak EEComposer *weak=self;
+    __weak EETypingChain *token=chain;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        EEComposer *c=weak;
+        if (c && c->_chain && c->_chain==token) [c endTypingChain];
+    });
+}
 - (void)spell:(NSString *)value {
     if (value.length > maxSpelling) { NSBeep(); return; }
-    if (_mode==Mode::Typing && !_spelling.length && value.length) [self rememberOrigin];
+    if (_mode==Mode::Typing && !_spelling.length && value.length) {
+        if (_chain && ![self atTypingCaret]) [self endTypingChain];
+        [self rememberOrigin];
+    }
+    if (!value.length) [self endTypingChain];
     if (value.length>_spelling.length) [_panel.feedback note:EECompanionTyping];
     _status = nil;
     _selecting = NO;
@@ -1051,10 +1133,13 @@ NSMutableArray<EEComposer *> *parked;
             NSString *spelling = _spelling, *app = [self clientID];
             BOOL initials = _strictInitials;
             BOOL learn = EEAllowedApp(app) && [self foreground:app];
+            BOOL continueTyping=!_parked && !_resumed && !_pinnedAnswers.count;
+            EETypingChain *previous=_chain;
             [self commitWord:value];
             if (learn && [self foreground:app]) {
-                EERememberWord(spelling,value);
+                BOOL learned=EERememberWord(spelling,value);
                 EECompanionPicked(app,spelling,initials,value);
+                if (continueTyping) [self afterLocalWord:value learnedKey:learned ? spelling : nil previous:previous];
             }
         }
     }
@@ -1062,6 +1147,16 @@ NSMutableArray<EEComposer *> *parked;
 }
 - (void)choose:(NSUInteger)index {
     if ([self secureInput]) { [self finish:NO]; return; }
+    if (_mode==Mode::Typing && !_spelling.length && !_pinnedAnswers.count && _chain.nextWords.count) {
+        if (index>=_chain.nextWords.count || ![prefs() boolForKey:@"EEContinuation"] || ![self atTypingCaret]) {
+            [self endTypingChain]; return;
+        }
+        EETypingChain *previous=_chain;
+        NSString *value=previous.nextWords[index];
+        [self commitWord:value];
+        [self afterLocalWord:value learnedKey:nil previous:previous];
+        return;
+    }
     if (_pinnedAnswers.count && !_spelling.length && _mode == Mode::Typing) {
         if (index >= _pinnedAnswers.count || ![self canFillPin]) { [self finish:NO]; return; }
         _pinIndex = index;
@@ -1575,6 +1670,12 @@ NSMutableArray<EEComposer *> *parked;
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagControl | NSEventModifierFlagShift | NSEventModifierFlagCapsLock);
     BOOL composing = _mode != Mode::Typing || _spelling.length;
+    if (!composing && _chain) {
+        BOOL escape=key==kVK_Escape && _chain.nextWords.count && !flags;
+        unichar letter=event.characters.length==1 ? [event.characters characterAtIndex:0] : 0;
+        if (flags || letter<'a' || letter>'z' || [prefs() boolForKey:@"Latin"]) [self endTypingChain];
+        if (escape) return YES;
+    }
     BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
     if (_preview || _capturing) {
         [self stopPrediction];
@@ -1754,6 +1855,7 @@ NSMutableArray<EEComposer *> *parked;
             return YES;
         }
         if (![self resolveSpelling:NO]) return YES;
+        [self endTypingChain];
     }
     if (_mode == Mode::Draft) {
         if (enter && (flags & NSEventModifierFlagShift)) { [self write:@"\n"]; [self refresh]; return YES; }

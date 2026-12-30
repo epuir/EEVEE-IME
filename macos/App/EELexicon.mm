@@ -4,6 +4,7 @@
 namespace {
 NSString *const manualKey = @"CustomWords";
 NSString *const learnedKey = @"Picks";
+NSString *const joinedKey = @"EEJoinedSpellings";
 constexpr NSUInteger maxLearned = 256, maxCustom = 1024;
 
 #ifdef EE_LEXICON_TESTS
@@ -37,6 +38,18 @@ BOOL validWord(NSString *word) {
         [word rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
 }
 NSDictionary *entries(NSString *key) { return [prefs() dictionaryForKey:key] ?: @{}; }
+NSArray *joinedKeys() { return [prefs() stringArrayForKey:joinedKey] ?: @[]; }
+void savePicks(NSDictionary *picks,NSString *key,BOOL joined) {
+    // Keep the original single bounded table for editing and deletion. Only
+    // verified local compounds may appear outside a standard dictionary page.
+    NSMutableSet *allowed=[NSMutableSet setWithArray:joinedKeys()];
+    [allowed intersectSet:[NSSet setWithArray:picks.allKeys]];
+    if (joined) [allowed addObject:key]; else [allowed removeObject:key];
+    if (allowed.count) [prefs() setObject:allowed.allObjects forKey:joinedKey];
+    else [prefs() removeObjectForKey:joinedKey];
+    if (picks.count) [prefs() setObject:picks forKey:learnedKey];
+    else [prefs() removeObjectForKey:learnedKey];
+}
 
 // Bound learning to the most recent local lookup. Raw input, model responses
 // and a custom phrase absent from the engine never become learned records.
@@ -68,7 +81,7 @@ NSArray<NSString *> *EEPreferredWords(NSString *spelling, NSArray<NSString *> *s
         lastSpelling = [key copy];
         lastLocal = [standard copy];
         NSString *favorite = entries(learnedKey)[key];
-        if (validWord(favorite) && [standard containsObject:favorite]) picked = favorite;
+        if (validWord(favorite) && ([standard containsObject:favorite] || [joinedKeys() containsObject:key])) picked = favorite;
     }
     if (!validWord(custom)) custom = nil;
     if (!custom && !picked) return standard;
@@ -104,21 +117,49 @@ NSArray<NSString *> *EERankPrefix(NSString *spelling,NSString *prefix,NSString *
     return order.array;
 }
 
-void EERememberWord(NSString *spelling, NSString *word) {
+BOOL EERememberWord(NSString *spelling, NSString *word) {
     NSString *key = code(spelling);
     BOOL eligible = [lastSpelling isEqual:key] && validWord(word) && [lastLocal containsObject:word];
     resetLookup();
-    if (!eligible || ![prefs() boolForKey:@"Learn"] || [word isEqual:entries(manualKey)[key]]) return;
+    if (!eligible || ![prefs() boolForKey:@"Learn"] || [word isEqual:entries(manualKey)[key]]) return NO;
     NSMutableDictionary *picks = [entries(learnedKey) mutableCopy];
-    if ([word isEqual:picks[key]]) return;
+    if ([word isEqual:picks[key]]) return YES;
     if (!picks[key] && picks.count >= maxLearned) [picks removeObjectForKey:picks.allKeys.firstObject];
     picks[key] = word;
-    [prefs() setObject:picks forKey:learnedKey];
+    savePicks(picks,key,NO);
+    return YES;
+}
+
+void EERememberJoined(NSString *spelling, NSString *word) {
+    NSString *key=code(spelling);
+    if (!key || ![prefs() boolForKey:@"Learn"] || !validWord(word) || word.length<2 || word.length>6 ||
+        [word rangeOfString:@"\\A[\\u3400-\\u9fff]+\\z" options:NSRegularExpressionSearch].location==NSNotFound ||
+        entries(manualKey)[key]) return;
+    NSMutableDictionary *picks=[entries(learnedKey) mutableCopy];
+    if (picks[key]) return;
+    if (picks.count>=maxLearned) [picks removeObjectForKey:picks.allKeys.firstObject];
+    picks[key]=word;
+    savePicks(picks,key,YES);
+}
+
+BOOL EELearnedWord(NSString *spelling, NSString *word) {
+    NSString *key=code(spelling);
+    return key && [prefs() boolForKey:@"Learn"] && [entries(learnedKey)[key] isEqual:word];
+}
+void EEForgetWord(NSString *spelling, NSString *word) {
+    if (!EELearnedWord(spelling,word)) return;
+    NSString *key=code(spelling);
+    NSMutableDictionary *picks=[entries(learnedKey) mutableCopy];
+    [picks removeObjectForKey:key];
+    for (NSString *other in joinedKeys()) if ([picks[other] isEqual:word]) [picks removeObjectForKey:other];
+    savePicks(picks,key,NO);
+    refreshCandidates();
 }
 
 void EEClearLearning(void) {
     resetLookup();
     [prefs() removeObjectForKey:learnedKey];
+    [prefs() removeObjectForKey:joinedKey];
 }
 
 // The page owns both actions and table data. No auxiliary controller needs
@@ -127,7 +168,7 @@ void EEClearLearning(void) {
 @end
 
 @implementation EELexiconView {
-    NSButton *_learn, *_clear, *_save, *_remove;
+    NSButton *_learn, *_continuation, *_clear, *_save, *_remove;
     NSTextField *_privacy, *_count, *_message, *_empty, *_codeTitle, *_wordTitle, *_code, *_word;
     NSSegmentedControl *_section;
     NSSearchField *_search;
@@ -146,7 +187,9 @@ void EEClearLearning(void) {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     _learn = [NSButton checkboxWithTitle:@"记住本机选词" target:self action:@selector(toggle:)];
-    _learn.toolTip = @"开启后，同一拼音最近选中的本地候选会排在常用词之后。关闭时保留已有记录。";
+    _learn.toolTip = @"只学习本地候选。能核对输入框时，相邻选词也可组成短词。关闭时保留已有记录。";
+    _continuation = [NSButton checkboxWithTitle:@"上屏后连续联想" target:self action:@selector(continuation:)];
+    _continuation.toolTip = @"能核对同一输入框时，按本机词库显示可点选的后续词。不会自动填入或联网。";
     _clear = [NSButton buttonWithTitle:@"清空选词记录…" target:self action:@selector(clear:)];
     _privacy = [NSTextField labelWithString:@"常用词和选词记录仅保存在本机。请勿保存密码、密钥等敏感信息。"];
     _separator = [NSBox new];
@@ -210,7 +253,7 @@ void EEClearLearning(void) {
         label.textColor = NSColor.secondaryLabelColor;
         label.lineBreakMode = NSLineBreakByTruncatingTail;
     }
-    for (NSView *v in @[_learn,_clear,_privacy,_separator,_section,_count,_search,_scroll,_empty,_message,
+    for (NSView *v in @[_learn,_continuation,_clear,_privacy,_separator,_section,_count,_search,_scroll,_empty,_message,
                         _codeTitle,_wordTitle,_code,_word,_save,_remove]) [self addSubview:v];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(preferencesChanged:)
         name:NSUserDefaultsDidChangeNotification object:prefs()];
@@ -222,7 +265,8 @@ void EEClearLearning(void) {
     [super layout];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     BOOL edit = [self manual];
-    _learn.frame = NSMakeRect(0,0,w-160,25);
+    _learn.frame = NSMakeRect(0,0,150,25);
+    _continuation.frame = NSMakeRect(155,0,w-310,25);
     _clear.frame = NSMakeRect(w-145,0,145,28);
     _privacy.frame = NSMakeRect(0,30,w,19);
     _separator.frame = NSMakeRect(0,57,w,1);
@@ -252,6 +296,7 @@ void EEClearLearning(void) {
         return;
     }
     _learn.state = [prefs() boolForKey:@"Learn"] ? NSControlStateValueOn : NSControlStateValueOff;
+    _continuation.state = [prefs() boolForKey:@"EEContinuation"] ? NSControlStateValueOn : NSControlStateValueOff;
     _clear.enabled = entries(learnedKey).count>0;
     if (![_values isEqual:entries([self storageKey])]) [self filter:nil];
 }
@@ -326,6 +371,10 @@ void EEClearLearning(void) {
     [prefs() setBool:_learn.state == NSControlStateValueOn forKey:@"Learn"];
     refreshCandidates();
 }
+- (void)continuation:(id)sender {
+    [prefs() setBool:_continuation.state == NSControlStateValueOn forKey:@"EEContinuation"];
+    refreshCandidates();
+}
 - (void)clear:(id)sender {
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"清空本机选词记录？";
@@ -366,7 +415,8 @@ void EEClearLearning(void) {
     NSMutableDictionary *items = [entries(storage) mutableCopy];
     if (![items[key] isEqual:_values[key]]) { [self filter:nil]; return; }
     [items removeObjectForKey:key];
-    if (items.count) [prefs() setObject:items forKey:storage];
+    if (![self manual]) savePicks(items,key,NO);
+    else if (items.count) [prefs() setObject:items forKey:storage];
     else [prefs() removeObjectForKey:storage];
     refreshCandidates();
     if ([self manual] && [_code.stringValue isEqual:key]) _code.stringValue = _word.stringValue = @"";

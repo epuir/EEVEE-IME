@@ -10,7 +10,10 @@ NSArray<NSString *> *EEPreferredWords(NSString *spelling, NSArray<NSString *> *s
 // Rerank a single local page without touching the lookup cache or learning
 // state. Call only after filtering the current field's prefix.
 NSArray<NSString *> *EERankPrefix(NSString *spelling,NSString *prefix,NSString *topic,NSArray<NSString *> *page);
-void EERememberWord(NSString *spelling, NSString *word);
+BOOL EERememberWord(NSString *spelling, NSString *word);
+void EERememberJoined(NSString *spelling, NSString *word);
+BOOL EELearnedWord(NSString *spelling, NSString *word);
+void EEForgetWord(NSString *spelling, NSString *word);
 void EEClearLearning(void);
 
 #ifdef EE_LEXICON_TESTS

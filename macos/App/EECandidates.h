@@ -8,6 +8,9 @@ NSInteger EESkinIndex(void);
 @interface EECandidates : NSObject
 @property(nonatomic,readonly) EECompanionFeedback *feedback;
 @property (nonatomic, copy) void (^choose)(NSUInteger index);
+@property (nonatomic, copy) void (^forget)(NSString *spelling,NSString *word);
+@property (nonatomic, copy) NSString *learningSpelling;
+@property (nonatomic) BOOL continuation;
 @property (nonatomic, copy) void (^chooseSuggestion)(NSUInteger index);
 @property (nonatomic, copy) NSArray<NSString *> *suggestions;
 @property (nonatomic, copy) void (^page)(NSInteger direction);

@@ -42,6 +42,16 @@ int main(int argc, char **argv) try {
           eevee::paging::lookup(base,std::string(129,'a'),false,120).words.empty(),"paging changed explicit boundaries");
     auto start=std::chrono::steady_clock::now();
     check(quick.load(argv[1]),"quick dictionary unavailable");
+    check(quick.abbreviation("xingbaomao","星宝猫")=="xbm" &&
+        quick.abbreviation("xingbm","星宝猫")=="xbm" &&
+        quick.abbreviation("yingbaomao","星宝猫").empty(),"compound initials");
+    check(quick.linked("yibu","再往前")=="一步" && quick.linked("yibu","看了")=="一部" &&
+        quick.linked("baobao","今天买了")=="包包" && quick.linked("baobao","给你一个")=="抱抱" &&
+        quick.linked("zai","下次")=="再" && quick.linked("yibu","看了",true).empty() &&
+        quick.linked("yi'bu","看了").empty(),"shared previous-word ranking");
+    auto next=quick.predict("我们明天");
+    check(!next.empty() && next.front()=="早上" && next.size()<=8 &&
+        quick.predict("明天早上").at(0)=="几点" && quick.predict("").empty(),"continual suggestions");
     auto loaded=std::chrono::steady_clock::now();
     check(!quick.load(std::string(argv[1])+"/dictionary.tsv"),"file accepted as dictionary directory");
     size_t total=0;
@@ -58,6 +68,7 @@ int main(int argc, char **argv) try {
         ++total;
     };
     for (std::string pair:{"llq 浏览器","zfb 支付宝","dkwx 打开微信","nhsj 你好世界","dn 电脑",
+            "xswl 笑死我了","bingmeishi 冰美式","pofangle 破防了","shekong 社恐","baobao 宝宝",
             "bwkyx 帮我看一下","bwkanyixia 帮我看一下","bwxgyx 帮我修改一下","bwyouhuayixia 帮我优化一下",
             "chongxinaz 重新安装","lianxiangllq 联想浏览器","zywqiehuan 中英文切换","xiexien 谢谢你",
             "ybsrf 伊布输入法","wmmtj 我们明天见","woxhni 我喜欢你","nihaosj 你好世界",

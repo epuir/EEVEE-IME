@@ -32,6 +32,7 @@ test "$(plutil -extract TISIntendedLanguage raw "$plist")" = zh-Hans
 test -s "$resources/EEVEE.icns"
 test -s "$resources/Menu.tiff"
 test -s "$resources/pinyin/licenses/jieba-LICENSE.txt"
+test -s "$resources/pinyin/SharedChat.tsv"
 
 xcrun --sdk macosx clang++ -std=c++17 -mmacosx-version-min=13.0 -O2 \
     -Iportable/pinyin portable/pinyin/Engine.cpp portable/pinyin/Tests.cpp \

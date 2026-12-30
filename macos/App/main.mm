@@ -163,6 +163,7 @@ void EEConfigureAPI(void) {
     option(menu, @"同一输入框续问", @selector(continuity:), EESameFieldEnabled());
     option(menu, @"手动补全参考较长前文", @selector(longPrefix:), EELongPrefixEnabled());
     option(menu, @"离线快选参考前文", @selector(localPrefix:), [settings() boolForKey:@"EELocalPrefix"]);
+    option(menu, @"上屏后连续联想", @selector(continuation:), [settings() boolForKey:@"EEContinuation"]);
     option(menu, @"切换窗口时保留输入", @selector(keepCompositions:), [settings() boolForKey:@"EERetainCompositions"]);
     option(menu, @"面板首轮指令预览原窗", @selector(padOrigin:), [settings() boolForKey:@"EEPadAutoOrigin"]);
     option(menu, @"清空临时记录…", @selector(clearTemporary:));
@@ -237,6 +238,9 @@ void EEConfigureAPI(void) {
 }
 - (void)localPrefix:(id)sender {
     [self toggleLocalSetting:@"EELocalPrefix" details:@"遇到可能有多种含义的简拼时，读取普通输入框或面板光标前最多 512 字，在本机调整候选。此功能不会保存或发送前文。"];
+}
+- (void)continuation:(id)sender {
+    [self toggleLocalSetting:@"EEContinuation" details:@"仅在能核对输入框时，根据刚选中的汉字推荐后续词。点选才会上屏，不占用空格和数字键。"];
 }
 - (void)keepCompositions:(id)sender {
     [self toggleLocalSetting:@"EERetainCompositions" details:@"在内存中保留最多 8 份拼音、指令草稿或普通文字问答，15 分钟后清除。仅在辅助功能可核对原窗口和选区时恢复，否则可手动复制。"];
@@ -346,6 +350,7 @@ int main(int argc, const char *argv[]) {
             return EERunActivation(!strcmp(argv[1], "--enable-input-source"));
         }
         if (!EELoadPinyin()) { fprintf(stderr, "Missing EEVEE dictionary\n"); return 1; }
+        [settings() registerDefaults:@{@"EEContinuation":@YES}];
         editingCommands();
         if (argc == 2 && !strcmp(argv[1], "--self-test")) return (int)EESelfTest();
         [NSNotificationCenter.defaultCenter addObserverForName:EEModelProfileChanged object:nil

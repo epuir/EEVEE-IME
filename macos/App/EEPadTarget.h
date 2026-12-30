@@ -3,6 +3,8 @@
 
 @interface EEPadTarget : NSObject
 + (instancetype)fromShortcut:(NSRunningApplication *)origin;
++ (instancetype)afterTyping:(NSRunningApplication *)origin caret:(NSRange)caret;
+- (BOOL)immediatelyAfter:(EEPadTarget *)previous added:(NSUInteger)length;
 + (instancetype)fromCompatibility:(NSRunningApplication *)origin;
 @property(readonly) NSString *bundle, *name, *reason;
 @property(readonly) BOOL needsPermission;

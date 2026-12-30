@@ -63,7 +63,22 @@ static int run(NSUserDefaults *defaults) {
     [defaults setBool:NO forKey:@"Learn"];
     CHECK([EEPreferredWords(@"NI",standard) isEqual:@[@"泥",@"你",@"拟"]]);
     CHECK([EEPreferredWords(@"nhao",standard) isEqual:standard]);
+    EERememberJoined(@"xingbaomao",@"星宝猫");
+    CHECK(!EEPreferredWords(@"xingbaomao",@[]).count);
+    [defaults setBool:YES forKey:@"Learn"];
+    EERememberJoined(@"xingbaomao",@"星宝猫");
+    EERememberJoined(@"xbm",@"星宝猫");
+    EERememberJoined(@"nh",@"霓虹");
+    EERememberJoined(@"badkey",@"无效1");
+    CHECK([EEPreferredWords(@"xbm",@[@"小白猫"]) isEqual:@[@"星宝猫",@"小白猫"]]);
+    CHECK(EELearnedWord(@"xingbaomao",@"星宝猫") && !EELearnedWord(@"nh",@"霓虹") &&
+          !EELearnedWord(@"badkey",@"无效1"));
+    EEForgetWord(@"xbm",@"星宝猫");
+    CHECK(!EEPreferredWords(@"xingbaomao",@[]).count && !EELearnedWord(@"xbm",@"星宝猫"));
+    CHECK([EEPreferredWords(@"nh",@[]) isEqual:@[@"你好"]]);
+    EERememberJoined(@"xingbaomao",@"星宝猫");
     EEClearLearning();
+    CHECK(![defaults objectForKey:@"EEJoinedSpellings"]);
     CHECK(![defaults objectForKey:@"Picks"] && [defaults dictionaryForKey:@"CustomWords"].count==5);
 
     // Make older learned rows available, then verify the existing 256-entry cap.
@@ -90,6 +105,14 @@ static int run(NSUserDefaults *defaults) {
     NSButton *save = button(page,NSSelectorFromString(@"save:"));
     NSButton *remove = button(page,NSSelectorFromString(@"remove:"));
     NSButton *toggle = button(page,NSSelectorFromString(@"toggle:"));
+    NSButton *continuation=button(page,NSSelectorFromString(@"continuation:"));
+    CHECK(continuation);
+    continuation.state=NSControlStateValueOn;
+    invoke(continuation);
+    CHECK([defaults boolForKey:@"EEContinuation"]);
+    continuation.state=NSControlStateValueOff;
+    invoke(continuation);
+    CHECK(![defaults boolForKey:@"EEContinuation"]);
     CHECK(spelling && word && tabs && search && table && save && remove && toggle);
     CHECK(save.target==page && table.dataSource==(id)page && table.numberOfRows==0 && !remove.enabled);
     const CGFloat widths[] = {580,620,820};

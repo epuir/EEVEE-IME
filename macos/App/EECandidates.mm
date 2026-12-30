@@ -1,4 +1,5 @@
 #import "EECandidates.h"
+#import "EELexicon.h"
 #import "EEDraftFrame.h"
 #import "EECompanion.h"
 #import <QuartzCore/QuartzCore.h>
@@ -129,6 +130,7 @@ NSInteger EESkinIndex(void) {
 @end
 
 @interface EEHitButton : NSButton
+@property (copy) void (^forget)(void);
 @property (copy) void (^selectRange)(NSRange);
 @property NSUInteger letters;
 @property CGFloat advance;
@@ -144,7 +146,14 @@ NSInteger EESkinIndex(void) {
 - (void)rightMouseDown:(NSEvent *)event {
     NSInteger i = [self position:event];
     if (self.selectRange && i >= 0) self.selectRange(NSMakeRange(i,1));
+    else if (self.forget) {
+        NSMenu *menu=[NSMenu new];
+        NSMenuItem *item=[menu addItemWithTitle:@"忘记这条本机选词" action:@selector(forgetWord:) keyEquivalent:@""];
+        item.target=self;
+        [NSMenu popUpContextMenu:menu withEvent:event forView:self];
+    }
 }
+- (void)forgetWord:(id)sender { if (self.forget) self.forget(); }
 - (void)mouseDown:(NSEvent *)event {
     NSInteger start = [self position:event];
     if (!self.selectRange || start < 0) { [super mouseDown:event]; return; }
@@ -177,6 +186,8 @@ NSInteger EESkinIndex(void) {
     [_feedback reset];
     [_panel orderOut:nil];
     _panel.contentView = nil;
+    self.learningSpelling=nil;
+    self.continuation=NO;
     self.images = nil;
     self.documents = nil;
     self.canAttach = NO;
@@ -394,7 +405,7 @@ NSInteger EESkinIndex(void) {
         NSView *bg = [[NSView alloc] initWithFrame:row];
         tint(bg, current ? p.selected : p.wash, 7);
         [root addSubview:bg];
-        NSString *number = [NSString stringWithFormat:@"%lu", (unsigned long)i+1];
+        NSString *number = self.continuation ? @"›" : [NSString stringWithFormat:@"%lu", (unsigned long)i+1];
         label(root, NSMakeRect(17,y+6,19,20), number, p.accent, 13, NSFontWeightSemibold);
         NSString *item = items[start+i];
         NSString *oneLine = [[item componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
@@ -412,6 +423,12 @@ NSInteger EESkinIndex(void) {
         else if (item.length>20 || ![oneLine isEqual:item]) {
             NSRange excerpt=[item rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,MIN(item.length,500u))];
             hit.toolTip=[[item substringWithRange:excerpt] stringByAppendingString:item.length>500 ? @"…" : @""];
+        }
+        if (self.forget && self.learningSpelling.length && EELearnedWord(self.learningSpelling,item)) {
+            NSString *spelling=self.learningSpelling;
+            void (^forget)(NSString *,NSString *)=self.forget;
+            hit.forget=^{ forget(spelling,item); };
+            hit.toolTip=@"右键点候选序号，可忘记这条本机选词。";
         }
         if (self.initialCount && item.length == self.initialCount && self.lockRange &&
             [item rangeOfString:@"\\A[\\u3400-\\u9fff]+\\z" options:NSRegularExpressionSearch].location != NSNotFound) {

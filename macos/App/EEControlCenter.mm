@@ -394,7 +394,7 @@ NSStatusItem *status;
 - (void)input {
     [self setting:0 title:@"英文直通" detail:@"英文模式仍可输入 < 发起 AI 指令" key:@"Latin" on:[prefs() boolForKey:@"Latin"]];
     [self setting:65 title:@"中文标点" detail:@"使用中文逗号、句号、括号和其他常用符号" key:@"ChinesePunctuation" on:[prefs() boolForKey:@"ChinesePunctuation"]];
-    [self setting:130 title:@"记住本机选词" detail:@"只学习确认过的词库候选，在「伊布记忆」中管理" key:@"Learn" on:[prefs() boolForKey:@"Learn"]];
+    [self setting:130 title:@"记住本机选词" detail:@"在「伊布记忆」中管理选词、组词和连续联想" key:@"Learn" on:[prefs() boolForKey:@"Learn"]];
     [self setting:195 title:@"点击输入框时提示用途" detail:@"需辅助功能授权。仅本机识别控件，不读取输入内容" key:@"fieldHint" on:EEFieldHintEnabled()];
     button(_page,self,@selector(navigate:),@"管理词库",0,261,150,LexiconPage);
     button(_page,self,@selector(companion:),@"主人记忆与偏好…",153,261,198);

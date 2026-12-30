@@ -103,14 +103,45 @@ struct Word {
 
 class Engine {
     Grammar grammar;
+    Readings readings;
     std::unordered_set<std::string> syllables, shortcuts;
     std::array<std::vector<Word>,26> groups;
+    // Only immutable dictionary entries live here. User choices and the
+    // previous field's text must never be cached with the ordinary page.
+    std::unordered_map<std::string,Word> chatWords;
+    std::unordered_map<std::string,std::vector<std::string>> preferred, continuations;
+    size_t longest=0;
+
+    bool readChat(const std::filesystem::path& root) {
+        std::ifstream file(root/"SharedChat.tsv");
+        if (!file) return true; // Older portable dictionaries still work.
+        std::string line;
+        while (std::getline(file,line)) {
+            std::istringstream row(line);
+            std::string kind, word;
+            if (!(row>>kind>>word)) return false;
+            if (kind=="N") {
+                auto& values=continuations[word];
+                longest=std::max(longest,word.size());
+                for (std::string text;row>>text;) if (values.size()<8) values.push_back(text);
+                if (values.empty()) return false;
+            } else if (kind=="R" || kind=="W") {
+                Word entry;
+                entry.text=word;
+                for (std::string sound;row>>sound;) if (!entry.append(sound)) return false;
+                if (!entry.count || entry.count*3!=word.size()) return false;
+                if (kind=="W") preferred[entry.full].push_back(word);
+                chatWords.emplace(word,std::move(entry));
+            } else return false;
+        }
+        return !file.bad();
+    }
 
     bool read(const std::filesystem::path& root) {
         std::ifstream keys(root/"readings.tsv"), syntax(root/"grammar.txt"), common(root/"everyday.txt"),
             dictionary(root/"dictionary.tsv");
         if (!keys || !syntax || !common || !dictionary) return false;
-        Readings table;
+        Readings& table=readings;
         std::string line;
         while (std::getline(keys,line)) {
             if (line.empty() || line[0]=='#') continue;
@@ -217,11 +248,53 @@ public:
     using Page=std::vector<std::string>;
     bool load(const std::string& directory) {
         Engine next;
-        if (!next.read(std::filesystem::u8path(directory))) return false;
+        auto root=std::filesystem::u8path(directory);
+        if (!next.read(root) || !next.readChat(root)) return false;
         *this=std::move(next);
         return true;
     }
     std::string sentence(const std::string& key, bool strict=false) const { return grammar.parse(key,strict); }
+
+    // Derive an abbreviation only if each syllable can be aligned with
+    // what was actually typed. Never guess a polyphone or learn a typo.
+    std::string abbreviation(const std::string& key,const std::string& word) const {
+        if (word.size()<6 || word.size()>18 || word.size()%3 || key.size()>42 || !letters(key)) return {};
+        std::unordered_map<size_t,std::string> paths{{0,{}}};
+        for (size_t i=0;i<word.size();i+=3) {
+            auto it=readings.find(word.substr(i,3));
+            if (it==readings.end()) return {};
+            std::unordered_map<size_t,std::string> next;
+            for (const auto& path:paths) for (const auto& sound:it->second) {
+                size_t start=path.first;
+                if (start==key.size() || key[start]!=sound.front()) continue;
+                auto add=[&](size_t n) { next.emplace(start+n,path.second+sound.front()); };
+                add(1);
+                if (!key.compare(start,sound.size(),sound)) add(sound.size());
+                if (sound.size()>1 && sound[1]=='h' && start+1<key.size() && key[start+1]=='h') add(2);
+            }
+            paths=std::move(next);
+        }
+        auto match=paths.find(key.size());
+        return match!=paths.end() && !syllables.count(match->second) && !shortcuts.count(match->second)
+            ? match->second : std::string{};
+    }
+
+    Page predict(std::string_view prefix) const {
+        for (size_t n=std::min(prefix.size(),longest);n>0;--n) {
+            auto it=continuations.find(std::string(prefix.substr(prefix.size()-n)));
+            if (it!=continuations.end()) return it->second;
+        }
+        return {};
+    }
+    std::string linked(const std::string& key,std::string_view prefix,bool strict=false) const {
+        if (key.empty() || key.size()>40 || !letters(key) || shortcuts.count(key)) return {};
+        for (const auto &word:predict(prefix)) {
+            auto it=chatWords.find(word);
+            if (it!=chatWords.end() && it->second.match(key,strict,false)==Word::Exact &&
+                (key==it->second.full || (!syllables.count(key) && !preferred.count(key)))) return word;
+        }
+        return {};
+    }
 
     Page rank(const std::string& key, bool strict, bool locked, Page page) const {
         if (locked || key.size()<2 || key.size()>40 || !letters(key) || shortcuts.count(key)) return page;
@@ -283,6 +356,11 @@ public:
             }
         }
         offer(parsed,familiar?1:0);
+        if (!strict) {
+            auto found=preferred.find(key);
+            if (found!=preferred.end())
+                for (auto i=found->second.rbegin();i!=found->second.rend();++i) offer(*i,0);
+        }
         return page;
     }
 };
