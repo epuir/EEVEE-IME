@@ -57,6 +57,8 @@ if [[ $accepted != yes ]]; then
 fi
 
 # Stage outside Input Methods so macOS sees only the finished bundle.
+fresh=no
+if [[ ! -e "$destination" && ! -e "$support" ]]; then fresh=yes; fi
 mkdir -p "$HOME/Library/Input Methods" "$support"
 work=$(mktemp -d "$support/.install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -75,6 +77,7 @@ if ! mv "$work/EEVEE.app" "$destination"; then
     fi
     exit 1
 fi
+if [[ $fresh == yes ]]; then mkdir "$support/Welcome" || true; fi
 echo "已安装到 $destination"
 if [[ $activate == no ]]; then
     echo "已按要求跳过输入法注册和启用。"

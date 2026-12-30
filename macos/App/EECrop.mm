@@ -60,6 +60,12 @@ BOOL legal(NSRect area,NSSize size) {
     return NSWidth(area)>=8 && NSHeight(area)>=8 && NSEqualRects(area,NSIntegralRect(area)) &&
         NSContainsRect(NSMakeRect(0,0,size.width,size.height),area);
 }
+NSRect focusPixels(NSRect area,NSSize size,BOOL header) {
+    if (header || NSIsEmptyRect(area) || !NSContainsRect(NSMakeRect(0,0,1,1),area)) return NSZeroRect;
+    NSRect box=NSIntegralRect(NSMakeRect(NSMinX(area)*size.width,NSMinY(area)*size.height,
+        NSWidth(area)*size.width,NSHeight(area)*size.height));
+    return legal(box,size) ? box : NSZeroRect;
+}
 CGContextRef bitmap(NSUInteger w,NSUInteger h) {
     if (!w || !h || w>maxEdge || h>maxEdge) return nullptr;
     CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -230,7 +236,7 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
     NSTextField *_note,*_timerLabel;
     NSTimer *_timer;
     NSTimeInterval _deadline;
-    BOOL _header,_single,_includeFull,_busy,_attempted;
+    BOOL _header,_single,_includeFull,_busy,_attempted,_focused;
     NSUInteger _selected,_revision;
     BOOL (^_valid)(void);
     void (^_reply)(NSArray<NSData *> *);
@@ -255,7 +261,7 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
     _areas=nil;
     _checked=nil;
     _ready=nil;
-    _includeFull=_busy=_attempted=NO;
+    _includeFull=_busy=_attempted=_focused=NO;
     _selected=0;
     _reply=nil;
     _valid=nil;
@@ -328,7 +334,8 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
     }
     for (NSUInteger i=0;i<_areas.count;++i) {
         NSRect box=_areas[i].rectValue;
-        NSString *name=[NSString stringWithFormat:@"%lu   %.0f × %.0f",(unsigned long)i+1,NSWidth(box),NSHeight(box)];
+        NSString *name=_focused && !i ? @"光标或选区附近" :
+            [NSString stringWithFormat:@"%lu   %.0f × %.0f",(unsigned long)i+1,NSWidth(box),NSHeight(box)];
         NSButton *check=[self button:name parent:_tools frame:NSMakeRect(1,top-31*(i+1),137,24) action:@selector(toggle:)];
         [check setButtonType:NSButtonTypeSwitch];
         check.tag=i;
@@ -349,6 +356,7 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
     _note.stringValue=_busy ? @"仅在内存中准备已勾选的画面。完成后请核对。" :
         !_attempted ? @"可以直接发送整窗，或在图上拖动框选 1 到 4 处。框选后默认仅发送局部。" :
         !_checked.count ? @"请框选或勾选一个区域。如需发送整窗，请明确点击「重置为整窗」。" :
+        _includeFull && _focused && [_checked containsIndex:0] ? @"已定位输入位置。请核对整窗和同帧局部，也可取消勾选或移除局部。" :
         _includeFull ? @"整窗和局部都会发送。请核对标题、侧栏和未发送的草稿。" :
         _single ? @"只发送勾选区域。多个局部会组合为一张图片，请先预览。" :
         @"只发送勾选的局部。图上的粉色边框和序号不会发送。";
@@ -375,6 +383,7 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
 - (void)remove:(NSButton *)sender {
     NSUInteger index=sender.tag;
     if (index>=_areas.count || _busy) return;
+    if (!index) _focused=NO;
     [_areas removeObjectAtIndex:index];
     [_checked removeIndex:index];
     [_checked shiftIndexesStartingAtIndex:index+1 by:-1];
@@ -387,7 +396,7 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
 }
 - (void)reset:(id)sender {
     if (_busy || _header) return;
-    _attempted=_includeFull=NO;
+    _attempted=_includeFull=_focused=NO;
     [_areas removeAllObjects];
     [_checked removeAllIndexes];
     [self refresh];
@@ -452,6 +461,13 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
     _full=display(input.image);
     _areas=[NSMutableArray array];
     _checked=[NSMutableIndexSet indexSet];
+    NSRect focus=focusPixels(self.focusArea,_full.size,_header);
+    self.focusArea=NSZeroRect;
+    if (!NSIsEmptyRect(focus)) {
+        _focused=_attempted=_includeFull=YES;
+        [_areas addObject:[NSValue valueWithRect:focus]];
+        [_checked addIndex:0];
+    }
     _reply=[reply copy];
     _valid=[valid copy];
     _deadline=NSProcessInfo.processInfo.systemUptime+timeout;
@@ -521,6 +537,10 @@ NSArray<NSData *> *prepare(NSData *source,NSArray<NSValue *> *areas,BOOL overvie
 // Synthetic quadrants validate flipped coordinates and isolation of the
 // chosen region. The test never opens a panel or requests capture access.
 BOOL EETestCrop(void) {
+    NSRect focus=NSMakeRect(0.25,0.5,0.5,0.25);
+    if (!NSEqualRects(focusPixels(focus,NSMakeSize(800,400),NO),NSMakeRect(200,200,400,100)) ||
+        !NSIsEmptyRect(focusPixels(focus,NSMakeSize(800,400),YES)) ||
+        !NSIsEmptyRect(focusPixels(NSZeroRect,NSMakeSize(800,400),NO))) return NO;
     NSRect viewport=fit(NSMakeSize(320,240),NSMakeRect(0,0,320,320));
     if (!NSEqualRects(viewport,NSMakeRect(0,40,320,240))) return NO;
     NSRect upper=pixels(NSMakePoint(134,140),NSMakePoint(10,50),viewport,NSMakeSize(320,240));

@@ -36,7 +36,8 @@ inline NSString *destination(BOOL image, BOOL mayReview) {
     NSString *reader=image ? [EEModel roleLabel:@"vision"] : nil;
     NSString *label=primary;
     if (reader.length)
-        label=[NSString stringWithFormat:@"%@ 识图，%@ 根据笔记回答",reader,primary];
+        label=[NSString stringWithFormat:@"%@ 识图%@，%@ 根据笔记回答",reader,
+            [EEModel.roleSettings[@"vision"][@"includeQuestion"] isEqual:@YES] ? @"（可附本轮问题）" : @"",primary];
     else if (image && EEModel.deepSeekWriting)
         label=@"DeepSeek Flash 识图，Pro 根据笔记回答";
     if (mayReview && (!image || [EEModel.roleSettings[@"review"][@"includeImageDraft"] boolValue])) {

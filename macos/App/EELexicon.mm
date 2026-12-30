@@ -79,6 +79,31 @@ NSArray<NSString *> *EEPreferredWords(NSString *spelling, NSArray<NSString *> *s
     return result.array;
 }
 
+NSArray<NSString *> *EERankPrefix(NSString *spelling,NSString *prefix,NSString *topic,NSArray<NSString *> *page) {
+    if (!prefix.length || prefix.length>512 || !code(spelling)) return page;
+    NSUInteger latest=NSNotFound;
+    NSString *recent=nil;
+    for (NSString *word in page) {
+        if (word.length<2 || word.length>prefix.length ||
+            [word rangeOfComposedCharacterSequenceAtIndex:0].length==word.length) continue;
+        NSRange match=[prefix rangeOfString:word options:NSBackwardsSearch|NSLiteralSearch];
+        if (match.location!=NSNotFound && (latest==NSNotFound || match.location>latest ||
+            (match.location==latest && word.length>recent.length))) {
+            latest=match.location; recent=word;
+        }
+    }
+    if (!recent && !topic.length) return page;
+    NSString *custom=entries(manualKey)[spelling];
+    NSString *picked=[prefs() boolForKey:@"Learn"] ? entries(learnedKey)[spelling] : nil;
+    NSMutableOrderedSet *order=[NSMutableOrderedSet orderedSet];
+    if (validWord(custom) && [page containsObject:custom]) [order addObject:custom];
+    if (validWord(picked) && [page containsObject:picked]) [order addObject:picked];
+    if (topic.length) [order addObject:topic];
+    if (recent) [order addObject:recent];
+    [order addObjectsFromArray:page];
+    return order.array;
+}
+
 void EERememberWord(NSString *spelling, NSString *word) {
     NSString *key = code(spelling);
     BOOL eligible = [lastSpelling isEqual:key] && validWord(word) && [lastLocal containsObject:word];

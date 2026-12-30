@@ -4,10 +4,12 @@
 #import "EELogin.h"
 #import "EEPixelFilter.h"
 #import "EEAudio.h"
+#import "EETerminal.h"
 #import <CoreGraphics/CoreGraphics.h>
 #include <cstdlib>
 
 using namespace EEWeather;
+NSNotificationName const EEEffectsChanged=@"EEEffectsChanged";
 namespace {
 NSArray<NSString *> *names() { return @[@"飘雪",@"雨幕",@"星光",@"彩纸",@"樱花",@"流萤",@"鼠标光影",@"彩虹粒子",@"双人舞"]; }
 NSString *titleFor(Settings s) {
@@ -247,7 +249,12 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 }
 }
 
+#include "EEEffectsTasks.inc"
+
 @interface EEEffectsManager : NSWindowController <NSWindowDelegate,NSTextFieldDelegate>
+- (NSArray<NSDictionary *> *)tasks;
+- (BOOL)control:(NSDictionary *)task action:(EEEffectAction)action;
+- (BOOL)apply:(NSDictionary *)changes to:(NSDictionary *)task;
 - (void)openRequest:(NSString *)request;
 - (BOOL)startFavorite:(Settings)s;
 - (NSUInteger)count;
@@ -273,6 +280,7 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     NSButton *_rows[maxScenes];
     NSButton *_pixel, *_audio;
     NSArray<NSDictionary *> *_saved;
+    NSArray<NSDictionary *> *_lastTasks;
 }
 - (instancetype)init {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,740,554)
@@ -567,6 +575,11 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
     else [self notice:@"左侧是预览。启动后显示在所有屏幕上，鼠标可以穿透。"];
     [self frame:0];
     [self updateClock];
+    NSArray *tasks=[self tasks];
+    if (![_lastTasks isEqual:tasks]) {
+        _lastTasks=tasks;
+        [NSNotificationCenter.defaultCenter postNotificationName:EEEffectsChanged object:self];
+    }
 }
 - (void)kind:(id)sender {
     Settings s = [self settings];
@@ -740,6 +753,46 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
         "可单独授权最多 6 组收藏在登录时启动。载入原收藏并取消勾选即可撤销授权。";
     [a runModal];
 }
+- (NSArray<NSDictionary *> *)tasks {
+    NSMutableArray *rows=[NSMutableArray array];
+    for (const Scene &s:_scenes.list) [rows addObject:effectRow(s)];
+    return rows.copy;
+}
+- (BOOL)control:(NSDictionary *)task action:(EEEffectAction)action {
+    Scene *s=_scenes.find([task[@"scene"] intValue]);
+    if (!s || ![effectRow(*s) isEqual:task]) return NO;
+    if (action==EEEffectOpen) { _selected=s->id; [self openRequest:@""]; return YES; }
+    if (action==EEEffectAudio) {
+        int key=s->id;
+        EEOpenAudio(key,titleFor(s->settings));
+        Scene *current=_scenes.find(key);
+        if (current && current->paused) EEPauseAudio(key,YES);
+        return YES;
+    }
+    if (action==EEEffectToggle) {
+        s->paused=!s->paused;
+        EEPauseAudio(s->id,s->paused);
+    } else if (action==EEEffectStop) {
+        int key=s->id;
+        if (_selected==key) { _draft=s->settings; _selected=0; }
+        EEUnlinkAudio(key);
+        _scenes.stop(key);
+        if (!self.count) [self removeDisplays];
+    } else return NO;
+    [self refresh];
+    return YES;
+}
+- (BOOL)apply:(NSDictionary *)changes to:(NSDictionary *)task {
+    Scene *s=_scenes.find([task[@"scene"] intValue]);
+    if (!s || ![effectRow(*s) isEqual:task]) return NO;
+    Scene updated=*s;
+    if (!effectChange(changes,updated)) return NO;
+    BOOL pauseChanged=s->paused!=updated.paused;
+    *s=updated;
+    if (pauseChanged) EEPauseAudio(s->id,s->paused);
+    [self refresh];
+    return YES;
+}
 - (void)shutdown {
     _open = NO;
     [_clock invalidate];
@@ -753,8 +806,63 @@ NSPopUpButton *menu(NSView *base, NSArray<NSString *> *items, id target, SEL act
 @end
 
 static EEEffectsManager *manager;
+NSArray<NSDictionary *> *EEEffectTasks(void) {
+    NSMutableArray *tasks=[NSMutableArray arrayWithArray:[manager tasks] ?: @[]];
+    if (EEPixelActive()) [tasks addObject:@{@"id":@"pixel-filter",@"effect":@"pixel",@"name":@"像素滤镜",
+        @"state":@"已开启",@"details":@"仅在本机内存中处理画面。录屏或共享可能显示原画面。按 ⌃⌥Esc 可关闭。"}];
+    NSDictionary *audio=EEAudioTask();
+    if (audio) [tasks addObject:audio];
+    return tasks.copy;
+}
+BOOL EEControlEffect(NSDictionary *task, EEEffectAction action) {
+    if (![EEEffectTasks() containsObject:task]) return NO;
+    if ([task[@"effect"] isEqual:@"player"]) {
+        if (action==EEEffectOpen) { EEOpenAudio(0,@""); return YES; }
+        return (action==EEEffectToggle || action==EEEffectStop) && EEChangeAudioTask(task,action==EEEffectStop);
+    }
+    if ([task[@"effect"] isEqual:@"pixel"]) {
+        if (action==EEEffectOpen) { EEOpenEffects(@"像素滤镜"); return YES; }
+        if (action==EEEffectStop) { EEStopPixelFilter(); return YES; }
+        return NO;
+    }
+    return [manager control:task action:action];
+}
+BOOL EEApplyEffectChange(NSDictionary *task, NSDictionary *changes) { return [manager apply:changes to:task]; }
 void EEOpenEffects(NSString *request) {
     if (!manager) manager = [EEEffectsManager new];
+    if (request.length && [request rangeOfString:@"暂停|继续|恢复|调整|调节|跟随音乐|音乐联动|刚才|正在运行|当前|改成|变成|调成|(?:让|把|将).{0,12}(?:一点|速度|密度|风力|颜色|堆积)|[#＃]\\s*[0-9]{1,6}(?![a-fA-F0-9])"
+        options:NSRegularExpressionSearch].location!=NSNotFound && ![request isEqual:@"音乐联动"]) {
+        NSArray *tasks=[manager tasks];
+        if (tasks.count) {
+            [NSApp activateIgnoringOtherApps:YES];
+            NSAlert *a=[NSAlert new];
+            a.window.sharingType=NSWindowSharingNone;
+            a.messageText=@"选择要调节的现有特效";
+            a.informativeText=request;
+            [a addButtonWithTitle:@"取消"];
+            BOOL audio=[request containsString:@"跟随音乐"] || [request containsString:@"音乐联动"];
+            [a addButtonWithTitle:audio ? @"设置音乐联动…" : @"预览 AI 调节…"];
+            [a addButtonWithTitle:@"新建预览"];
+            NSPopUpButton *menu=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,330,30) pullsDown:NO];
+            for (NSDictionary *task in tasks) [menu addItemWithTitle:[NSString stringWithFormat:@"%@　·　%@",task[@"name"],task[@"state"]]];
+            [menu selectItemAtIndex:(NSInteger)tasks.count-1];
+            NSRange key=[request rangeOfString:@"[#＃]\\s*[0-9]{1,6}(?![a-fA-F0-9])" options:NSRegularExpressionSearch];
+            if (key.location!=NSNotFound) {
+                NSInteger idNumber=[[[request substringWithRange:key] substringFromIndex:1] integerValue];
+                [menu selectItemAtIndex:-1];
+                for (NSDictionary *task in tasks) if ([task[@"scene"] integerValue]==idNumber)
+                    [menu selectItemAtIndex:(NSInteger)[tasks indexOfObject:task]];
+            }
+            a.accessoryView=menu;
+            NSModalResponse action=[a runModal];
+            if (action==NSAlertSecondButtonReturn && menu.indexOfSelectedItem>=0) {
+                NSDictionary *task=tasks[(NSUInteger)menu.indexOfSelectedItem];
+                if (audio) EEControlEffect(task,EEEffectAudio); else EEAdjustEffectTask(task,request);
+                return;
+            }
+            if (action!=NSAlertThirdButtonReturn) return;
+        }
+    }
     [manager openRequest:request];
 }
 NSUInteger EEActiveEffects(void) { return manager.count + (EEPixelActive() ? 1u : 0u); }
@@ -877,7 +985,7 @@ static bool interactionChecks() {
 }
 
 BOOL EETestEffects(void) {
-    if (!NSThread.isMainThread || !EEVaultOffline() || EEActiveEffects() || !motionChecks() ||
+    if (!NSThread.isMainThread || !EEVaultOffline() || EEActiveEffects() || !motionChecks() || !effectTaskChecks() ||
         !interactionChecks() || !EETestEffectPixels()) return NO;
     NSArray<NSString *> *samples = @[@"大雪，底部堆积",@"雨幕向右",@"蓝色星光",@"彩纸",@"樱花雨",@"萤火虫",@"鼠标光影",@"彩虹粒子",@"双人舞"];
     if (names().count!=Kinds || samples.count!=Kinds) return NO;

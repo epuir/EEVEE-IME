@@ -44,7 +44,11 @@ static NSString *const exampleThread=@"11111111-2222-3333-4444-555555555555";
 static int fakeThreads(NSDictionary *options) {
     CHECK([options[@"currentAccountOnly"] isEqual:@YES] && [options[@"useStateDbOnly"] isEqual:@YES]);
     CHECK([options[@"archived"] isEqual:@NO] && [options[@"limit"] isEqual:@30]);
-    NSDictionary *row=@{@"id":exampleThread,@"ephemeral":@NO,@"name":@"测试  对话",
+    NSString *selected=[options[@"includedThreadIds"] firstObject] ?: exampleThread;
+    NSInteger scenario=selected.integerValue;
+    BOOL fixture=scenario>=33333333 && scenario<=77777777;
+    NSDictionary *row=@{@"id":fixture ? selected : exampleThread,@"ephemeral":@NO,@"name":@"测试  对话",
+        @"status":@{@"type":scenario==33333333 ? @"active" : @"idle"},
         @"preview":@"private first message",@"cwd":@"/private/module"};
     if (!options[@"includedThreadIds"]) {
         NSDictionary *child=@{@"id":exampleThread,@"ephemeral":@NO,@"parentThreadId":@"parent"};
@@ -53,8 +57,28 @@ static int fakeThreads(NSDictionary *options) {
         return 0;
     }
     sendJSON(@{@"id":@4,@"result":@{@"data":@[row]}});
-    if (![options[@"includedThreadIds"] isEqual:@[exampleThread]]) return 0;
+    if (![selected isEqual:exampleThread] && (!fixture || scenario==33333333)) return 0;
     NSDictionary *params=readRequest(@"thread/turns/list");
+    if ([params[@"itemsView"] isEqual:@"notLoaded"]) {
+        CHECK([params[@"threadId"] isEqual:selected] && [params[@"limit"] isEqual:@1] && [params[@"deferImages"] isEqual:@YES]);
+        sendJSON(@{@"id":@5,@"result":@{@"data":@[@{@"status":scenario==44444444 ? @"inProgress" : @"completed"}]}});
+        if (scenario==44444444) return 0;
+        NSDictionary *resume=readRequest(@"thread/resume");
+        CHECK(resume.count==2 && [resume[@"threadId"] isEqual:selected] && [resume[@"excludeTurns"] isEqual:@YES]);
+        sendJSON(@{@"id":@6,@"result":@{@"thread":@{@"id":scenario==55555555 ? exampleThread : selected,
+            @"ephemeral":@NO,@"canAcceptDirectInput":@(scenario!=66666666),@"status":@{@"type":@"idle"}}}});
+        if (scenario==55555555 || scenario==66666666) return 0;
+        NSDictionary *write=readRequest(@"thread/inject_items");
+        NSDictionary *message=[write[@"items"] firstObject], *part=[message[@"content"] firstObject];
+        CHECK(write.count==2 && [write[@"threadId"] isEqual:selected] && [write[@"items"] count]==1 &&
+            message.count==3 && [message[@"type"] isEqual:@"message"] && [message[@"role"] isEqual:@"user"] &&
+            [message[@"content"] count]==1 && part.count==2 && [part[@"type"] isEqual:@"input_text"] &&
+            [part[@"text"] isEqual:@"离线确认摘要"]);
+        if (scenario==77777777) sendJSON(@{@"id":@7,@"error":@{@"code":@(-32601)}});
+        else sendJSON(@{@"id":@7,@"result":@{}});
+        CHECK([readRequest(@"thread/unsubscribe")[@"threadId"] isEqual:selected]);
+        return 0;
+    }
     CHECK([params[@"threadId"] isEqual:exampleThread] && [params[@"limit"] isEqual:@6] &&
         [params[@"itemsView"] isEqual:@"summary"] && [params[@"deferImages"] isEqual:@YES]);
     NSArray *items=@[
@@ -82,7 +106,7 @@ static int fakeServer(void) {
     sendJSON(@{@"id":@1, @"result":@{}});
     readRequest(@"initialized");
     readRequest(@"account/read");
-    sendJSON(@{@"id":@2, @"result":@{@"account":@{@"type":@"chatgpt"}}});
+    sendJSON(@{@"id":@2, @"result":@{@"account":@{@"type":@"chatgpt",@"accountId":@"offline-test"}}});
     readRequest(@"config/read");
     NSMutableDictionary *features=[NSMutableDictionary dictionary];
     for (NSString *arg in args) if ([arg hasPrefix:@"features."]) {
@@ -566,6 +590,19 @@ static void checkParagraphs(EEModel *model) {
 static void checkReader(void) {
     EECodexReader *reader=[EECodexReader new];
     __block BOOL done=NO;
+    for (int i=0;i<=8;++i) {
+        done=NO;
+        NSString *target=i<3 || i==8 ? exampleThread :
+            [NSString stringWithFormat:@"%08d-2222-3333-4444-555555555555",11111111*i];
+        NSString *body=i==1 ? @"密码不可发送" : i==8 ? [@"" stringByPaddingToLength:3001 withString:@"字" startingAtIndex:0] :
+            @"离线确认摘要";
+        [reader appendSummary:body toThread:target valid:^BOOL{ return i!=2; }
+            completion:^(BOOL ok,NSString *message) {
+                CHECK(ok==(i==0) && ok==!message.length);
+                done=YES;
+            }];
+        waitFor(^BOOL{ return done; });
+    }
     for (int i=0;i<3;++i) {
         done=NO;
         [reader searchPublic:i==1 ? @"账号密码" : @"公开示例" valid:^BOOL{ return i!=2; }

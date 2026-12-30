@@ -1,4 +1,5 @@
 #import "EEFieldHint.h"
+#import "EEPad.h"
 #import "EEAddressTarget.h"
 #import "EECompletion.h"
 #import "EEVault.h"
@@ -26,6 +27,9 @@ NSArray *describe(NSString *bundle, NSString *role, NSString *subrole, NSString 
     if (matches(metadata,@"secure|password|passcode|passwd|protected|secret|captcha|credential|token|api[ _-]?key|credit[ _-]?card|"
         "card[ _-]?number|one[ _-]?time|verification|pin|otp|cvv|cvc|2fa|mfa|socialsecurity|securitycode|"
         "密码|密碼|密钥|密鑰|口令|令牌|验证码|驗證碼|动态码|安全码|银行卡|信用卡|身份证|身分證|私钥|支付码|授权码")) return nil;
+    if (![EEAddressTarget browser:bundle] &&
+        matches(metadata,@"(?:^|\\s)(?:game-text-input|webview-input|AXContentEditable|contenteditable)(?:$|\\s)"))
+        return @[@"内嵌输入框",@"若直接显示拼音，可使用兼容输入。"];
     if (toolbar && [EEAddressTarget browser:bundle] && matches(identifier,
         @"^(webBrowserAddressAndSearchField|addressAndSearchBar|urlbar-input|omnibox(view)?|locationBar(TextField)?|kOmniboxElementId|addressBar)$"))
         return @[@"地址栏",@"输入网址或搜索关键词。"];
@@ -157,6 +161,7 @@ EEFieldSnapshot *inspect(pid_t pid, NSString *bundle, NSPoint click, CGFloat scr
     id _clicks;
     dispatch_queue_t _queue;
     EEFieldHintBubble *_bubble;
+    EEFieldSnapshot *_compatible;
     NSUInteger _generation;
 }
 - (instancetype)init {
@@ -179,6 +184,7 @@ EEFieldSnapshot *inspect(pid_t pid, NSString *bundle, NSPoint click, CGFloat scr
 }
 - (void)cancel {
     ++_generation;
+    _compatible=nil;
     [_bubble orderOut:nil];
     _bubble=nil;
 }
@@ -242,6 +248,16 @@ EEFieldSnapshot *inspect(pid_t pid, NSString *bundle, NSPoint click, CGFloat scr
         });
     });
 }
+- (void)compatibility:(NSButton *)sender {
+    if (!_compatible || sender.window!=_bubble || !_bubble.visible || IsSecureEventInputEnabled() ||
+        !sameFocus(_compatible.app,_compatible.field)) { [self cancel]; return; }
+    NSRunningApplication *origin=NSWorkspace.sharedWorkspace.frontmostApplication;
+    pid_t pid=0;
+    BOOL valid=AXUIElementGetPid(element(_compatible.app),&pid)==kAXErrorSuccess &&
+        [self valid:_generation pid:pid] && origin.processIdentifier==pid;
+    [self cancel];
+    if (valid) EEOpenCompatibility(origin);
+}
 - (void)show:(EEFieldSnapshot *)hit {
     _bubble=[[EEFieldHintBubble alloc] initWithContentRect:hit.frame
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
@@ -272,6 +288,13 @@ EEFieldSnapshot *inspect(pid_t pid, NSString *bundle, NSPoint click, CGFloat scr
     detail.font=[NSFont systemFontOfSize:12];
     [surface addSubview:title];
     [surface addSubview:detail];
+    if ([hit.message[0] isEqual:@"内嵌输入框"] || [hit.message[0] isEqual:@"消息框"]) {
+        _compatible=hit;
+        _bubble.ignoresMouseEvents=NO;
+        NSButton *button=[NSButton buttonWithTitle:@"兼容输入" target:self action:@selector(compatibility:)];
+        button.frame=NSMakeRect(208,29,99,28);
+        [surface addSubview:button];
+    }
     [_bubble orderFrontRegardless];
 }
 @end
@@ -317,6 +340,8 @@ BOOL EETestFieldHint(void) {
         return describe(@"com.example.Editor",role,sub,key,placeholder,editable,false);
     };
     if (![purpose(@"AXTextField",@"AXSearchField",@"",@"").firstObject isEqual:@"搜索框"] ||
+        ![purpose(@"AXTextArea",@"",@"game-text-input",@"").firstObject isEqual:@"内嵌输入框"] ||
+        purpose(@"AXTextArea",@"",@"game-text-input",@"验证码") ||
         ![purpose(@"AXTextArea",@"",@"messageInput",@"").firstObject isEqual:@"消息框"] ||
         ![purpose(@"AXTextField",@"",@"",@"邮件主题").firstObject isEqual:@"邮件主题"]) return NO;
     if (purpose(@"AXTextField",@"AXSecureTextField",@"search",@"") ||

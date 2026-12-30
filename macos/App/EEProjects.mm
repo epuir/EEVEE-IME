@@ -1,4 +1,5 @@
 #import "EEProjects.h"
+#import "EEModel.h"
 #import "EEPageCapture.h"
 #import "EEProjectAssets.h"
 #import "EEProjectDocuments.h"
@@ -663,6 +664,8 @@ NSArray *pickRanges(NSArray *items,NSDictionary *initial,BOOL local,NSString *so
     return nil;
 }
 }
+
+#include "EEProjectPeer.inc"
 
 void EEProjectAnswer(NSWindow *window, EEModel *model, NSString *source, NSString *query, Check valid,
                      Reply progress, void (^done)(NSString *,NSString *)) {
@@ -1534,7 +1537,7 @@ BOOL EETestProjects(void) {
     @try {
         PROJECT_CHECK(EETestWeb() && EETestPageCapture());
         PROJECT_CHECK(EETestProjectDocuments() && EETestProjectAssets());
-        PROJECT_CHECK(EETestProjectPeople() && EETestProjectGit() && EETestProjectResearch());
+        PROJECT_CHECK(EETestProjectPeople() && EETestProjectGit() && EETestProjectResearch() && testPeerHistory());
         PROJECT_CHECK(gitPath(@"src/index.cpp") && !gitPath(@"../outside.cpp") &&
             !gitPath(@"project/.env") && !gitPath(@"config/token.json") && !gitPath(@"images/data.skel"));
         EEStartProjectWeb();

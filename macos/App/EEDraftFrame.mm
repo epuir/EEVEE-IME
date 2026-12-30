@@ -13,6 +13,16 @@ NSString *summary(NSString *s, NSUInteger limit) {
     return [NSString stringWithFormat:@"%@\n…中间省略…\n%@",cut(s,0,limit/2),cut(s,s.length-limit/2,s.length)];
 }
 }
+NSUInteger EEDraftBoundary(NSString *draft,NSUInteger position) {
+    if (position>=draft.length) return draft.length;
+    return [draft rangeOfComposedCharacterSequenceAtIndex:position].location;
+}
+NSUInteger EEDraftLineEdge(NSString *draft,NSUInteger caret,BOOL end) {
+    NSUInteger start=0,contents=0;
+    [draft getLineStart:&start end:nullptr contentsEnd:&contents
+        forRange:NSMakeRange(EEDraftBoundary(draft,caret),0)];
+    return end ? contents : start;
+}
 @implementation EEDraftFrame
 - (NSRange)selection {
     if (_caret>_draft.length) return NSMakeRange(NSNotFound,0);
@@ -42,6 +52,11 @@ NSString *summary(NSString *s, NSUInteger limit) {
 @end
 
 BOOL EETestDraftFrame(void) {
+    NSString *sample=@"甲\r\n乙🍀丙\n丁";
+    if (EEDraftBoundary(sample,5)!=4 || EEDraftBoundary(sample,NSNotFound)!=sample.length ||
+        EEDraftLineEdge(sample,0,YES)!=1 || EEDraftLineEdge(sample,6,NO)!=3 ||
+        EEDraftLineEdge(sample,4,YES)!=7 || EEDraftLineEdge(sample,8,NO)!=8 ||
+        EEDraftLineEdge(sample,9,YES)!=9) return NO;
     EEDraftFrame *f=[EEDraftFrame new];
     f.draft=@"不应发送🍀保留🌞右侧";
     f.caret=6; f.anchor=8;

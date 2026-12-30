@@ -6,6 +6,28 @@
 #include <unordered_set>
 
 namespace eevee::quick {
+// Keep field-dependent results out of the shared page cache. The most recent
+// topic wins, even if an older sentence contains a different clue.
+inline bool hasContextRule(std::string_view key) {
+    return key=="gj" || key=="zhyb" || key=="kyxskjjm";
+}
+inline std::string contextWord(std::string_view key,std::string_view prefix) {
+    if (prefix.empty() || !hasContextRule(key)) return {};
+    size_t last=0;
+    std::string result;
+    auto topic=[&](const char *word,std::initializer_list<const char *> hints) {
+        for (const auto *hint:hints) {
+            auto position=prefix.rfind(hint);
+            if (position!=prefix.npos && position>=last) { last=position; result=word; }
+        }
+    };
+    if (key=="gj") {
+        topic("股价",{"股","行情","大盘","证券"});
+        topic("国家",{"国际","出国","世界","旅游","国旗"});
+    } else if (key=="zhyb") topic("最后一把",{"打游戏","排位","开黑","队友"});
+    else if (key=="kyxskjjm") topic("可以显示快捷键吗",{"UI","ui","界面","菜单","工具栏","按键"});
+    return result;
+}
 // Only explore edits at the first mismatch. The caller permits at most two
 // operations, so even unrelated long spellings need no distance matrix.
 inline int edits(std::string_view a, std::string_view b, int remaining) {

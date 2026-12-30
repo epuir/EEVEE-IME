@@ -4,6 +4,7 @@
 #import "EEVault.h"
 #import <Carbon/Carbon.h>
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <cmath>
 
@@ -176,6 +177,14 @@ NSDictionary *grid(NSString *raw,Range to,Mode mode,int expectedRows,int expecte
 }
 
 #include "EESheetsExcel.inc"
+#include "EESheetsWPS.inc"
+
+BOOL sameImport(NSDictionary *bound,NSDictionary *selection,BOOL wps,pid_t pid) {
+    if (!bound) return YES;
+    return [bound[@"wps"] boolValue]==wps && (wps || [bound[@"pid"] intValue]==pid) &&
+        [bound[@"label"] isEqual:selection[@"label"]] && [bound[@"range"] isEqual:selection[@"range"]] &&
+        [bound[@"text"] isEqual:selection[@"text"]];
+}
 
 NSData *workbookData(NSDictionary *plan,Range to,BOOL formulas) {
     NSArray *rows=plan[@"rows"];
@@ -290,7 +299,7 @@ BOOL EESheetsRequested(NSString *prompt) {
     NSButton *_copyCell, *_copyAll, *_save, *_workbook, *_artwork, *_generate, *_preview, *_move;
     EEModel *_model;
     NSArray<NSDictionary *> *_options;
-    NSDictionary *_active;
+    NSDictionary *_active,*_imported;
     Range _origin, _placed;
     Mode _prepared;
     NSString *_selected;
@@ -341,6 +350,7 @@ BOOL EESheetsRequested(NSString *prompt) {
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     _panel.title=@"EEVEE · Excel / WPS 表格预览";
     _panel.delegate=self;
+    _panel.sharingType=NSWindowSharingNone;
     _panel.releasedWhenClosed=NO;
     _panel.hidesOnDeactivate=NO;
     [_panel center];
@@ -386,8 +396,8 @@ BOOL EESheetsRequested(NSString *prompt) {
     _save=[self button:@"导出 TSV…" action:@selector(exportGrid:) x:284 y:39 width:121];
     _workbook=[self button:@"另存为 XLSX…" action:@selector(exportGrid:) x:414 y:39 width:147];
     _artwork=[self button:@"预览整幅像素画" action:@selector(showArtwork:) x:570 y:39 width:154];
-    [self button:@"Excel 选区…" action:@selector(excel:) x:731 y:39 width:115];
-    NSTextField *foot=[self label:@"Excel 可按次读取或写入所选区域。其他应用可使用复制或导出。XLSX 默认把公式作为文字保存。"
+    [self button:@"应用选区…" action:@selector(excel:) x:731 y:39 width:115];
+    NSTextField *foot=[self label:@"「应用选区」可核对 Excel 或 WPS。XLSX 默认将公式另存为文字，像素画可保留底色。"
         frame:NSMakeRect(18,11,830,21)];
     foot.textColor=NSColor.secondaryLabelColor;
 }
@@ -438,6 +448,7 @@ BOOL EESheetsRequested(NSString *prompt) {
     [self display:nil];
 }
 - (void)windowWillClose:(NSNotification *)note {
+    _imported=nil;
     [self reset];
     _question.string=_input.string=@"";
     _target.stringValue=@"A1";
@@ -446,6 +457,7 @@ BOOL EESheetsRequested(NSString *prompt) {
 - (void)modeChanged:(id)sender {
     [self reset];
     Mode mode=(Mode)_mode.indexOfSelectedItem;
+    if (mode!=Edit || !sender) _imported=nil;
     [_count selectItemAtIndex:defaultCount(_question.string,mode)-1];
     _tip.stringValue=@[
         @"可以在右侧粘贴等宽 TSV 直接预览。AI 新建只发送左侧要求和目标范围，不带右侧数据。",
@@ -632,8 +644,13 @@ BOOL EESheetsRequested(NSString *prompt) {
 - (void)excel:(id)sender {
     if (!_mode.enabled || EEVaultOffline()) return;
     NSAlert *ask=[NSAlert new];
-    ask.messageText=@"使用已打开的 Microsoft Excel 选区";
-    ask.informativeText=@"请先在 Excel 选中连续区域。只在本机读取当前工作簿名称、工作表、选区地址和公式或值。读取到编辑区会替换右侧输入和旧预览。写入前还会再次确认。";
+    ask.window.sharingType=NSWindowSharingNone;
+    ask.messageText=@"核对已打开的表格选区";
+    ask.informativeText=@"先在目标应用中选中连续区域。本机核对工作簿或窗口名称、选区地址和单元格内容。读入会替换右侧输入和旧预览。WPS 需辅助功能权限，可能只提供显示值。写入前还会再次确认。";
+    NSPopUpButton *apps=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,320,28) pullsDown:NO];
+    [apps addItemsWithTitles:@[@"Microsoft Excel · 自动化",@"WPS 表格 · 辅助功能"]];
+    if ([_imported[@"wps"] boolValue]) [apps selectItemAtIndex:1];
+    ask.accessoryView=apps;
     [ask addButtonWithTitle:@"读到编辑区"];
     [ask addButtonWithTitle:@"取消"];
     if (_active) [ask addButtonWithTitle:@"核对写入目标…"];
@@ -641,27 +658,49 @@ BOOL EESheetsRequested(NSString *prompt) {
     BOOL writing=choice==NSAlertThirdButtonReturn;
     if (!writing && choice!=NSAlertFirstButtonReturn) return;
     if (writing && ![self currentRange]) return;
-    NSRunningApplication *app=excelApplication();
-    if (!app) { [self status:@"请打开一个 Excel 实例并选中单元格，或使用 TSV 复制。"]; return; }
+    BOOL wps=apps.indexOfSelectedItem==1;
+    NSRunningApplication *app=wps ? nil : excelApplication();
+    if (!wps && !app) { [self status:@"请打开一个 Excel 实例并选中单元格，或使用 TSV 复制。"]; return; }
     NSString *error=nil;
-    NSAppleEventDescriptor *snapshot=excelOperation(app,nil,nil,&error);
-    NSDictionary *source=excelSelection(snapshot);
+    NSAppleEventDescriptor *snapshot=wps ? nil : excelOperation(app,nil,nil,&error);
+    NSDictionary *source=wps ? wpsSelection(&error) : excelSelection(snapshot);
     if (!source) { [self status:error ?: @"选区不受支持，请选择单一连续区域，最多 500 行、64 列、8000 格。"]; return; }
     if (!writing) {
         [_mode selectItemAtIndex:Edit];
         [self modeChanged:nil];
         _target.stringValue=source[@"range"];
         _input.string=source[@"text"];
-        [self status:[NSString stringWithFormat:@"已读取 %@，仅在本机。请核对右侧内容。",source[@"label"]]];
+        _imported=@{@"wps":@(wps),@"pid":@(app.processIdentifier),@"range":source[@"range"],
+            @"text":source[@"text"],@"label":source[@"label"],@"snapshot":source};
+        [self status:[NSString stringWithFormat:@"已在本机读取 %@。%@",source[@"label"],
+            wps && ![source[@"writable"] boolValue] ? (source[@"writeReason"] ?: @"仅可读。") : @"请核对右侧内容。"]];
         return;
     }
     NSDictionary *plan=_active;
+    BOOL art=[plan[@"pixel"] boolValue];
+    if (wps && (art || [plan[@"count"] integerValue] || ![source[@"writable"] boolValue])) {
+        [self status:source[@"writeReason"] ?: @"WPS 仅支持已验证的普通值写入。公式和像素画请另存为 XLSX。"]; return;
+    }
+    if (!sameImport(_imported,source,wps,app.processIdentifier)) {
+        [self status:@"原工作簿、选区或内容发生变化，请重新读入再修改。"]; return;
+    }
     if (![plan[@"range"] isEqual:source[@"range"]]) {
-        [self status:[NSString stringWithFormat:@"Excel 选区为 %@，请在原表中精确选中 %@ 后重试。",source[@"range"],plan[@"range"]]];
+        if (!_imported && _prepared!=Edit) {
+            NSAlert *move=[NSAlert new];
+            move.messageText=@"按当前选区重新定位预览？";
+            move.informativeText=[NSString stringWithFormat:@"当前选区为 %@。以左上角为起点重新计算相对公式后，请复核完整范围。此步不会写入。",source[@"label"]];
+            [move addButtonWithTitle:@"取消"]; [move addButtonWithTitle:@"重新定位"];
+            if ([move runModal]==NSAlertSecondButtonReturn && _active==plan) {
+                _target.stringValue=[source[@"range"] componentsSeparatedByString:@":"].firstObject;
+                [self moveGrid:nil]; return;
+            }
+        }
+        [self status:[NSString stringWithFormat:@"表格选区为 %@，请在原表中精确选中 %@ 后重试。",source[@"range"],plan[@"range"]]];
         return;
     }
     NSAlert *confirm=[NSAlert new];
-    confirm.messageText=[@"写入 Excel · " stringByAppendingString:source[@"label"]];
+    confirm.window.sharingType=NSWindowSharingNone;
+    confirm.messageText=[(wps ? @"写入 WPS · " : @"写入 Excel · ") stringByAppendingString:source[@"label"]];
     confirm.informativeText=[NSString stringWithFormat:@"将替换选区，含 %@ 条公式。公式可能重新计算，自动保存可能生效。请先备份，避开隐藏、合并或受保护的单元格。下方显示原内容和拟写入内容。",plan[@"count"]];
     [confirm addButtonWithTitle:@"取消"];
     [confirm addButtonWithTitle:@"确认写入"];
@@ -674,14 +713,30 @@ BOOL EESheetsRequested(NSString *prompt) {
     body.textContainer.widthTracksTextView=YES;
     body.string=[NSString stringWithFormat:@"原内容\n%@\n\n拟写入\n%@",source[@"text"],plan[@"tsv"]];
     scroll.documentView=body;
-    confirm.accessoryView=scroll;
+    NSButton *fit=nil;
+    if (art) {
+        NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,490,244)];
+        [scroll setFrameOrigin:NSMakePoint(0,34)];
+        [view addSubview:scroll];
+        fit=[NSButton checkboxWithTitle:@"另将所在整行、整列调整为方格（会影响选区之外）" target:nil action:NULL];
+        fit.frame=NSMakeRect(0,0,490,28); [view addSubview:fit];
+        confirm.accessoryView=view;
+        confirm.informativeText=@"将覆盖选中单元格的内容和底色。请先备份，自动保存可能生效。默认保留原行高与列宽。";
+    } else confirm.accessoryView=scroll;
     confirm.showsSuppressionButton=YES;
     confirm.suppressionButton.title=@"我已核对工作簿和选区，允许替换原内容";
     if ([confirm runModal]!=NSAlertSecondButtonReturn || confirm.suppressionButton.state!=NSControlStateValueOn) {
         [self status:@"未确认覆盖，未写入。"]; return;
     }
     if (_active!=plan || ![self currentRange]) return;
-    NSAppleEventDescriptor *result=excelOperation(app,snapshot,plan[@"rows"],&error);
+    if (wps) {
+        BOOL applied=wpsWrite(_imported[@"snapshot"] ?: source,plan,&error);
+        if (applied) _imported=nil;
+        [self status:applied ? @"WPS 已接收写入，请核对。本次没有发出保存命令。" : (error ?: @"写入未确认，请先检查原表。")];
+        return;
+    }
+    NSAppleEventDescriptor *result=excelOperation(app,snapshot,plan,&error,fit.state==NSControlStateValueOn);
+    if (result.booleanValue) _imported=nil;
     [self status:result.booleanValue ? @"Excel 已接收写入，请核对结果。EEVEE 没有发出保存命令。" :
         error ?: @"写入未确认，请先核对 Excel，勿重复操作。"];
 }
@@ -760,7 +815,11 @@ void EEOpenSheets(NSString *prompt) {
 
 BOOL EETestSheets(void) {
     auto failed=[](int line)->BOOL { NSLog(@"EETestSheets failed at line %d",line); return NO; };
-    if (!testExcelSelection() || !eesheets::testFormulas() || !eesheets::xlsx::testWorkbook() || !EESheetsRequested(@"Excel：创建表格") ||
+    NSDictionary *originalCell=@{@"label":@"test",@"range":@"A2",@"text":@"1",@"pid":@12,@"wps":@NO};
+    if (!testExcelSelection() || !testWPSSelection() || !sameImport(originalCell,originalCell,NO,12) ||
+        sameImport(originalCell,originalCell,NO,14) || sameImport(originalCell,originalCell,YES,12) ||
+        sameImport(originalCell,@{@"label":@"test",@"range":@"A2",@"text":@"2"},NO,12) ||
+        !eesheets::testFormulas() || !eesheets::xlsx::testWorkbook() || !EESheetsRequested(@"Excel：创建表格") ||
         EESheetsRequested(@"帮我解释这个表格") || chosenMode(@"用 24 行 24 列画一只橘猫")!=Pixels ||
         ![literal(@"填充公式 =B2*$C$1") isEqual:@"=B2*$C$1"] || defaultCount(@"五种公式",Fill)!=5) return failed(__LINE__);
     Range range;

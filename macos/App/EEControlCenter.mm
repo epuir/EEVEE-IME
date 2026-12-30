@@ -18,19 +18,23 @@
 #import "EEMemory.h"
 #import "EETerminal.h"
 #import "EEEffects.h"
+#import "EEEffectsCanvas.h"
+#import "EEVault.h"
+#import "EESheets.h"
+#import "EESharing.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 namespace {
 // Stored start-page indices must remain stable across upgrades.
 enum Page : NSInteger { HomePage, PadPage, ChatsPage, WorkspacePage, LexiconPage, InputPage, AI, StylePage, GeneralPage,
-                        ProjectsPage, MemoryPage, TerminalPage, SitesPage };
+                        ProjectsPage, MemoryPage, TerminalPage, SitesPage, LearningPage };
 NSArray<NSString *> *titles() {
     return @[@"伊布小屋", @"输入面板", @"AI 对话", @"工作空间", @"伊布记忆",
-             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心", @"网站管理器"];
+             @"输入设置", @"AI 能力", @"外观", @"通用设置", @"项目资料库", @"跨应用记忆", @"终端任务中心", @"网站管理器", @"学习中心"];
 }
 NSArray<NSString *> *symbols() {
     return @[@"house", @"keyboard", @"bubble.left.and.bubble.right", @"briefcase", @"books.vertical",
-             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape", @"folder", @"rectangle.connected.to.line.below", @"terminal", @"globe"];
+             @"character.cursor.ibeam", @"sparkles", @"paintpalette", @"gearshape", @"folder", @"rectangle.connected.to.line.below", @"terminal", @"globe", @"graduationcap"];
 }
 NSUserDefaults *prefs() { return NSUserDefaults.standardUserDefaults; }
 NSString *version() { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]; }
@@ -77,6 +81,7 @@ NSButton *button(NSView *base, id target, SEL action, NSString *title,
 }
 NSStatusItem *status;
 }
+#include "EELearning.inc"
 
 @interface EEHub : NSWindowController <NSWindowDelegate>
 - (void)show:(NSInteger)index;
@@ -116,10 +121,11 @@ NSStatusItem *status;
     text(sidebar,@"EEVEE",70,18,106,18);
     text(sidebar,[@"Mac · " stringByAppendingString:version()],70,41,108,11,YES);
     _navigation = [NSMutableArray array];
-    const NSInteger slots[] = {0,1,2,3,8,9,10,11,12,4,6,7,5};
+    const NSInteger slots[] = {0,1,2,3,8,9,10,11,12,4,6,7,5,13};
     for (NSInteger i=0; i<(NSInteger)titles().count; ++i) {
         NSInteger slot = slots[i];
-        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,72+30*slot+(slot>=9 ? 11:0),164,i);
+        NSButton *b = button(sidebar,self,@selector(navigate:),titles()[i],10,70+29*slot+(slot>=9 ? 9:0),164,i);
+        b.frame=rect(sidebar,10,70+29*slot+(slot>=9 ? 9:0),164,28);
         b.bezelStyle = NSBezelStyleRecessed;
         [b setButtonType:NSButtonTypePushOnPushOff];
         b.alignment = NSTextAlignmentLeft;
@@ -176,6 +182,7 @@ NSStatusItem *status;
         return item;
     };
     add(@"打开控制中心",@selector(openHome:));
+    add(@"学习中心",@selector(learn:));
     [menu addItem:NSMenuItem.separatorItem];
     add(EEDesktopMenuTitle(),@selector(desktopCommand:));
     add(EETerminalMenuTitle(),@selector(terminalList:));
@@ -188,6 +195,7 @@ NSStatusItem *status;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(sender.bounds)) inView:sender];
 }
 - (void)help:(id)sender { EEShowHelp(); }
+- (void)learn:(id)sender { EEOpenLearning(); }
 - (void)navigate:(NSButton *)sender { [self show:sender.tag]; }
 - (void)newChat:(id)sender { [EEChat open]; }
 - (void)windowWillClose:(NSNotification *)notification {
@@ -209,7 +217,10 @@ NSStatusItem *status;
         @"个人词库与选词记录保存在这台 Mac 上", @"键盘行为与补全例外", @"⌃G 文字补全 · ⌃⇧G 预览窗口，确认后再发送",
         @"选择候选窗主题和应用配色", @"启动、快捷键与应用信息",
         @"绑定资料后可本机检索，发送命中片段前会请你确认", @"只在授权的应用间使用同一任务的摘要和近期记录",
-        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行", @"收藏、拼接网页或生成文档，导出前请核对内容"][index];
+        @"本机 zsh 任务、登录自启与桌面特效 · 命令以你的权限执行", @"收藏、拼接网页或生成文档，导出前请核对内容",
+        @"从三步入门开始，也可以直接查教程或做练习"][index];
+    NSString *firstTip=teach::hint(index);
+    if (firstTip) _subtitle.stringValue=firstTip;
     _portrait.image = skin(EESkinIndex());
     [_page removeFromSuperview];
     _excluded = nil;
@@ -226,6 +237,12 @@ NSStatusItem *status;
     else if (index==SitesPage) _page = EESitesPage(frame);
     else if (index==MemoryPage) _page = EEMemoryPage(frame);
     else if (index==TerminalPage) _page = EETerminalPage(frame);
+    else if (index==LearningPage) {
+        EELearningView *learning=[[EELearningView alloc] initWithFrame:frame];
+        __weak EEHub *weak=self;
+        learning.openPage=^(NSInteger destination) { [weak show:destination]; };
+        _page=learning;
+    }
     else _page = [[NSView alloc] initWithFrame:frame];
     _page.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     [base addSubview:_page];
@@ -504,6 +521,7 @@ NSStatusItem *status;
         [_page layoutSubtreeIfNeeded];
         if (!_page.subviews.count || !NSEqualRects(_page.frame,NSMakeRect(208,20,size.width-232,size.height-94)) ||
             _navigation[i].state!=NSControlStateValueOn) return NO;
+        if (i==LearningPage && ![(EELearningView *)_page checks]) return NO;
         for (NSView *v in _page.subviews) {
             if (!v.hidden && !NSContainsRect(NSInsetRect(_page.bounds,-2,-2),v.frame)) {
                 NSLog(@"Control center page %ld contains an out-of-bounds %@ at %@",(long)i,v.class,NSStringFromRect(v.frame));
@@ -540,7 +558,17 @@ static void showCenter(NSInteger page) {
     [NSApp activateIgnoringOtherApps:YES];
     [hub.window makeKeyAndOrderFront:nil];
 }
-void EEOpenCenter(BOOL inputPad) { showCenter(inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]); }
+void EEOpenCenter(BOOL inputPad) {
+    if (!inputPad && ![prefs() boolForKey:@"EEGuideWelcomed"] && !EEVaultOffline()) {
+        [prefs() setBool:YES forKey:@"EEGuideWelcomed"];
+        NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/EEVEE/Welcome"];
+        if (![prefs() objectForKey:@"EEStartPage"] && [NSFileManager.defaultManager fileExistsAtPath:marker]) {
+            showCenter(LearningPage); return;
+        }
+    }
+    showCenter(inputPad ? (NSInteger)PadPage : [prefs() integerForKey:@"EEStartPage"]);
+}
+void EEOpenLearning(void) { showCenter(LearningPage); }
 void EEOpenProjects(void) { showCenter(ProjectsPage); }
 void EEOpenSites(void) { showCenter(SitesPage); }
 void EEOpenMemory(void) { showCenter(MemoryPage); }

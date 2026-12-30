@@ -1,4 +1,5 @@
 #import "EEAnswerWindow.h"
+#import "EEComposer.h"
 #import "EEComposerChoices.h"
 #import "EEChat.h"
 #import "EEModel.h"
@@ -193,7 +194,7 @@ static NSArray<NSValue *> *EEAnswerPages(NSString *item) {
 @end
 
 BOOL EETestAnswerWindow(void) {
-    if (!EEVaultOffline()) return NO;
+    if (!EEVaultOffline() || ![EEComposer testParkedSessions]) return NO;
     NSString *longItem=[[@"" stringByPaddingToLength:11999 withString:@"字" startingAtIndex:0] stringByAppendingString:@"🌕尾部"];
     NSArray<NSValue *> *pages=EEAnswerPages(longItem);
     if (pages.count!=2 || ![[longItem substringWithRange:pages[1].rangeValue] isEqual:@"尾部"] ||

@@ -224,6 +224,9 @@ void notify() {
 }
 
 @interface EEAudioPanel : NSWindowController <NSWindowDelegate, AVAudioPlayerDelegate>
+- (NSDictionary *)task;
+- (void)toggle:(id)sender;
+- (void)removePlayer:(id)sender;
 - (void)open:(NSInteger)scene name:(NSString *)name;
 - (void)refresh;
 - (void)unlink:(NSInteger)scene;
@@ -241,6 +244,7 @@ void notify() {
     NSSlider *_gain;
     NSProgressIndicator *_level;
     NSURL *_file;
+    NSString *_taskID;
     AVAudioPlayer *_player;
     Playback _state;
     EEAudioMeter *_meter;
@@ -504,6 +508,7 @@ void notify() {
             return;
         }
         self->_file=url;
+        self->_taskID=NSUUID.UUID.UUIDString;
         [self replay:nil];
     }];
 }
@@ -543,9 +548,18 @@ void notify() {
     notify();
 }
 - (void)removePlayer:(id)sender {
+    _taskID=nil;
     _file=nil;
     mixer.clear(Local);
     [self stopPlayer:nil];
+}
+- (NSDictionary *)task {
+    if (!_file || !_taskID) return nil;
+    NSString *state=_state==Playback::Playing ? @"播放中" : _state==Playback::Paused ? @"已暂停" :
+        _state==Playback::Failed ? @"播放失败" : _state==Playback::Finished ? @"已播完" : @"已停止";
+    return @{@"id":[@"player-" stringByAppendingString:_taskID],@"name":@"本地音乐",@"effect":@"player",
+        @"state":state,@"toggle":_state==Playback::Playing ? @"暂停" : _state==Playback::Paused ? @"继续" : @"重播",
+        @"details":@"只在本机播放。关闭会移除文件、解除本地音乐联动，其他特效继续运行。"};
 }
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)success {
     dispatch_async(dispatch_get_main_queue(),^{
@@ -561,6 +575,12 @@ void notify() {
 @end
 
 static EEAudioPanel *panel;
+NSDictionary *EEAudioTask(void) { return [panel task]; }
+BOOL EEChangeAudioTask(NSDictionary *snapshot, BOOL close) {
+    if (![[panel task] isEqual:snapshot]) return NO;
+    if (close) [panel removePlayer:nil]; else [panel toggle:nil];
+    return YES;
+}
 void EEOpenAudio(NSInteger sceneID, NSString *name) {
     if (!panel) panel=[EEAudioPanel new];
     [panel open:std::max<NSInteger>(0,sceneID) name:name ?: @""];

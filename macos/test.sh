@@ -90,6 +90,7 @@ test_home="$work/test user"
 if HOME="$test_home" bash "$package/install.sh" --no-activate </dev/null >/dev/null; then exit 1; fi
 test ! -e "$test_home/Library"
 printf 'y\n' | HOME="$test_home" bash "$package/Install EEVEE.command" --no-activate >/dev/null
+test -d "$test_home/Library/Application Support/EEVEE/Welcome"
 if printf 'n\n' | HOME="$test_home" bash "$package/install.sh" --no-activate >/dev/null; then exit 1; fi
 test ! -e "$test_home/Library/Application Support/EEVEE/Backups"
 HOME="$test_home" bash "$package/install.sh" --no-activate --accept-license

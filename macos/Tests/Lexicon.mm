@@ -24,6 +24,18 @@ static void invoke(NSControl *control) {
 }
 
 static int run(NSUserDefaults *defaults) {
+    NSArray *base=@[@"项目",@"小米",@"下面",@"新梅",@"新"];
+    CHECK([EERankPrefix(@"xm",@"小米的下面是新梅花",@"",base) isEqual:@[@"新梅",@"项目",@"小米",@"下面",@"新"]]);
+    CHECK([EERankPrefix(@"xm",@"新梅和小米",@"",base).firstObject isEqual:@"小米"]);
+    CHECK([EERankPrefix(@"xm",@"新",@"",base) isEqual:base] && EERankPrefix(@"xm",@"",@"",base)==base);
+    [defaults setObject:@{@"xm":@"小米"} forKey:@"CustomWords"];
+    [defaults setObject:@{@"xm":@"下面"} forKey:@"Picks"];
+    [defaults setBool:YES forKey:@"Learn"];
+    NSArray *personal=EEPreferredWords(@"xm",base);
+    CHECK([EERankPrefix(@"xm",@"新梅",@"夏末",personal) isEqual:@[@"小米",@"下面",@"夏末",@"新梅",@"项目",@"新"]]);
+    EERememberWord(@"xm",@"夏末");
+    CHECK([[defaults dictionaryForKey:@"Picks"][@"xm"] isEqual:@"下面"] && [base.firstObject isEqual:@"项目"]);
+    [defaults removeObjectForKey:@"CustomWords"];
     NSArray *standard = @[@"你",@"泥",@"拟"];
     [defaults setObject:@{@"ni":@"泥",@"old":@"过期"} forKey:@"Picks"];
     [defaults setBool:NO forKey:@"Learn"];

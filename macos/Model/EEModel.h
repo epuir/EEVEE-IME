@@ -13,6 +13,8 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 /// tools, private material and model-to-model calls on the original connection.
 @property(nullable,copy) NSString *requestPurpose;
 @property(nullable,copy) NSString *reviewQuestion;
+/// Current user text only. Consumed once and never used for composite requests.
+@property(nullable,copy) NSString *visionQuestion;
 /// One plainChat or explicit chat image turn. Display-only snapshots on the main
 /// thread. Only the final completion may become a message or follow-up.
 @property(nullable,copy) void (^chatProgress)(NSString *text, NSString *summary);
@@ -119,8 +121,11 @@ typedef NS_ENUM(NSInteger, EEWritingMode) {
 #endif
 @end
 
-/// Runs a separate read-only stdio connection, only after an explicit gesture.
+/// Separate stdio connection per gesture. Only appendSummary can modify a thread.
 @interface EECodexReader : NSObject
+/// One explicitly confirmed context item, never a new turn. Do not retry on error.
+- (void)appendSummary:(NSString *)body toThread:(NSString *)identifier valid:(BOOL (^)(void))valid
+           completion:(void (^)(BOOL success,NSString *message))completion;
 /// Starts a dedicated ephemeral web search. Only pass user-confirmed public
 /// keywords. Never returns model prose, tools or linked conversation data.
 - (void)searchPublic:(NSString *)query valid:(BOOL (^)(void))valid

@@ -13,6 +13,13 @@ static void check(bool ok, const std::string& message) {
 int main(int argc, char **argv) try {
     check(argc==2,"Usage: Quick DICTIONARY_DIRECTORY");
     using eevee::quick::edits;
+    using eevee::quick::contextWord;
+    check(contextWord("gj","这只股票的")=="股价" && contextWord("gj","出国旅游你最想去哪个")=="国家" &&
+          contextWord("gj","国际证券")=="股价" && contextWord("gj","股票和国旗")=="国家" &&
+          contextWord("zhyb","今晚一起开黑")=="最后一把" &&
+          contextWord("kyxskjjm","主要是UI上")=="可以显示快捷键吗" &&
+          contextWord("gj","").empty() && contextWord("gj","这个").empty() &&
+          contextWord("g'j","股").empty(),"offline contextual choices");
     check(edits("abdc","abcd",1)==1 && edits("abdc","abcd",0)>0 &&
           edits("abccdde","abcde",2)==2 && edits("abf","abg",1)==1 &&
           edits("abcd","bcd",1)==1 && edits("abcdef","acdf",1)>1,"bounded spelling edits");

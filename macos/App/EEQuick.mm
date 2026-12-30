@@ -1,4 +1,5 @@
 #import "EEQuick.h"
+#import "EELexicon.h"
 #include "EEQuickEngine.h"
 
 namespace {
@@ -11,6 +12,17 @@ BOOL EELoadQuick(NSString *directory) {
     recent=[NSCache new];
     recent.countLimit=96;
     return YES;
+}
+
+BOOL EEUsesLocalPrefix(NSString *spelling) {
+    return spelling.length>=2 && spelling.length<=40 && ![spelling containsString:@"'"] &&
+        [NSUserDefaults.standardUserDefaults boolForKey:@"EELocalPrefix"];
+}
+
+NSArray<NSString *> *EEContextWords(NSString *spelling,NSString *prefix,NSArray<NSString *> *standard) {
+    if (!prefix.length || !EEUsesLocalPrefix(spelling)) return standard;
+    std::string word=eevee::quick::contextWord(spelling.UTF8String,prefix.UTF8String);
+    return EERankPrefix(spelling,prefix,[NSString stringWithUTF8String:word.c_str()],standard);
 }
 
 NSArray<NSString *> *EEQuickWords(NSString *spelling, BOOL initials, NSString *locks, NSArray<NSString *> *standard) {

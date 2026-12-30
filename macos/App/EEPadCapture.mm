@@ -116,6 +116,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
     _deadline=NSProcessInfo.processInfo.systemUptime+30;
     __weak EEPadCapture *weak=self;
     BOOL (^valid)(void)=^BOOL { return [weak current]; };
+    NSRect focus=[_target focusArea];
     [EECapture captureApplication:_target.bundle headerOnly:NO valid:valid completion:^(NSData *image,NSString *error) {
         EEPadCapture *owner=weak;
         if (!owner || owner->_stage!=Stage::Capturing) return;
@@ -126,6 +127,7 @@ bool reviewed(Stage stage,NSArray<NSData *> *images) {
         owner->_stage=Stage::Reviewing;
         owner->_deadline=NSProcessInfo.processInfo.systemUptime+180;
         owner->_crop=[EECrop new];
+        if (NSEqualRects(focus,[owner->_target focusArea])) owner->_crop.focusArea=focus;
         NSString *destination=EERouting::cropRecipients(owner->_mayReview);
         [owner->_crop preview:image details:owner->_prompt recipient:destination headerOnly:NO singleImage:NO valid:valid
             reply:^(NSArray<NSData *> *images) {

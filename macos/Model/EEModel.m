@@ -449,6 +449,8 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
 // both pending reads and writes without changing the IME's SIGPIPE disposition.
 @interface EECodexSession : NSObject
 @property BOOL publicSearch;
+@property(copy) NSString *approvedSummary;
+@property BOOL injectionAttempted;
 @property(copy) void (^preview)(NSString *word);
 @property(copy) NSDictionary *reading;
 @property(copy) NSString *rules;
@@ -571,8 +573,13 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     // Recheck after the CLI handshake and potentially expensive image
     // encoding. No user content travels in the earlier setup frames.
     if (([frame[@"method"] isEqual:@"thread/start"] || [frame[@"method"] isEqual:@"turn/start"] ||
-         [frame[@"method"] isEqual:@"thread/list"] || [frame[@"method"] isEqual:@"thread/turns/list"]) &&
+         [frame[@"method"] isEqual:@"thread/list"] || [frame[@"method"] isEqual:@"thread/turns/list"] ||
+         [frame[@"method"] isEqual:@"thread/resume"] || [frame[@"method"] isEqual:@"thread/inject_items"]) &&
         !self.canSend()) return NO;
+    if ([frame[@"method"] isEqual:@"thread/inject_items"]) {
+        if (self.injectionAttempted || !self.approvedSummary.length) return NO;
+        self.injectionAttempted=YES;
+    }
     [data appendBytes:"\n" length:1];
     for (NSUInteger sent = 0; sent < data.length;) {
         ssize_t size = write(_fd, (const char *)data.bytes+sent, data.length-sent);
@@ -615,7 +622,10 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
         @autoreleasepool {
             NSDictionary *frame = [self readFrame];
             if (!frame || frame[@"error"]) return nil;
-            if ([seq isEqual:frame[@"id"]]) return dictionary(frame[@"result"]);
+            if ([seq isEqual:frame[@"id"]]) {
+                if ([method isEqual:@"thread/inject_items"] && ![frame[@"result"] isKindOfClass:NSDictionary.class]) return nil;
+                return dictionary(frame[@"result"]);
+            }
         }
     }
 }
@@ -632,6 +642,38 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     if (self.threadID && (items.count!=1 ||
         ![self.threadID isEqual:threadDescriptor(items.firstObject)[@"id"]])) return nil;
     return page;
+}
+
+// This branch is only reachable via the separate, confirmed write API.
+// Never start a turn, supply a workspace, or enable tools to deliver context.
+- (NSString *)appendContext:(NSString **)message {
+    if (!self.threadID || !self.identified || !self.approvedSummary.length || self.cursor ||
+        self.images.count || self.browsing || self.publicSearch || self.listModels) return nil;
+    *message=@"无法确认目标仍属于当前账号。请检查对话及 CLI 版本。";
+    NSDictionary *page=[self threadPage:@4];
+    if (!page) return nil;
+    NSDictionary *item=page[@"data"][0];
+    NSString *state=stringValue(dictionary(item[@"status"])[@"type"]);
+    *message=@"目标正在运行、状态不明或 CLI 不支持写入。未发送摘要。";
+    if (![state isEqual:@"idle"] && ![state isEqual:@"notLoaded"]) return nil;
+    NSDictionary *recent=[self rpc:@"thread/turns/list" sequence:@5 params:@{@"threadId":self.threadID,
+        @"limit":@1,@"sortDirection":@"desc",@"itemsView":@"notLoaded",@"deferImages":@YES}];
+    NSArray *turns=recent[@"data"];
+    if (![turns isKindOfClass:NSArray.class] || turns.count>1) return nil;
+    for (id turn in turns)
+        if (![@[@"completed",@"interrupted",@"failed"] containsObject:stringValue(dictionary(turn)[@"status"])]) return nil;
+    NSDictionary *reply=[self rpc:@"thread/resume" sequence:@6 params:@{@"threadId":self.threadID,@"excludeTurns":@YES}];
+    NSDictionary *target=dictionary(reply[@"thread"]);
+    if (![threadDescriptor(target)[@"id"] isEqual:self.threadID] ||
+        ![dictionary(target[@"status"])[@"type"] isEqual:@"idle"] ||
+        (target[@"canAcceptDirectInput"] && target[@"canAcceptDirectInput"]!=(__bridge id)kCFBooleanTrue)) return nil;
+    NSDictionary *record=@{@"role":@"user",@"type":@"message",
+        @"content":@[@{@"type":@"input_text",@"text":self.approvedSummary}]};
+    *message=@"无法确认是否写入，可能是 CLI 不支持或连接中断。请先检查原对话，勿重复提交。";
+    NSDictionary *ack=[self rpc:@"thread/inject_items" sequence:@7 params:@{@"threadId":self.threadID,@"items":@[record]}];
+    // A lost unsubscribe response must never cause a retry or conceal a successful write.
+    [self sendFrame:@{@"method":@"thread/unsubscribe",@"id":@8,@"params":@{@"threadId":self.threadID}}];
+    return ack ? @"ok" : nil;
 }
 
 // No thread/start, resume, tool invocation or model call in this branch.
@@ -678,6 +720,13 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     NSDictionary *config = [self rpc:@"config/read" sequence:@3 params:@{}];
     NSDictionary *settings=dictionary(config[@"config"]);
     if (![settings[@"web_search"] isEqual:self.publicSearch ? @"live" : @"disabled"]) return nil;
+    if (self.approvedSummary) {
+        NSDictionary *features=dictionary(settings[@"features"]);
+        if (![features[@"hooks"] isEqual:@NO] || ![features[@"shell_tool"] isEqual:@NO] ||
+            ![features[@"plugins"] isEqual:@NO] || ![features[@"apps"] isEqual:@NO] ||
+            (settings[@"mcp_servers"] && ![settings[@"mcp_servers"] isEqual:@{}])) return nil;
+        return [self appendContext:message];
+    }
     if (self.publicSearch) {
         // Built-in search requires the native tool set. Only a separate CLI
         // with disabled local tools and no configured MCP servers may use it.
@@ -836,13 +885,20 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
 }
 - (void)dealloc { [_active cancel]; }
 
-- (void)begin:(NSString *)identifier cursor:(NSString *)cursor search:(NSString *)query valid:(BOOL (^)(void))valid
+- (void)begin:(NSString *)identifier cursor:(NSString *)cursor search:(NSString *)query
+       summary:(NSString *)body valid:(BOOL (^)(void))valid
    completion:(void (^)(NSDictionary *,NSString *,NSString *))completion {
 #ifdef EE_CHAT_TESTS
     fprintf(stderr,"Unexpected Codex call in the offline chat harness\n");
     abort();
 #endif
     [self cancel];
+    if (body && (!identifier || query || cursor || !trim(body).length || !EEAllowsSharing(body,3000) ||
+        [body rangeOfString:@"[\\p{Cf}\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F]|<(?:system|developer|tool|permissions|environment_context)|# AGENTS\\.md"
+                    options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound)) {
+        completion(@{},@"",@"仅支持 1 至 3000 字的普通摘要，请移除敏感信息及特殊标记。");
+        return;
+    }
     if (EEModel.usesAPI || !valid() || (identifier && !threadIdentifier(identifier)) || cursor.length>4096 ||
         (query && (identifier || cursor || !EEAllowedSearchKeywords(query) || !connection(@"codex")))) {
         completion(@{},@"",EEChanged);
@@ -851,7 +907,9 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     NSUInteger version=EEConfigurationVersion;
     EECodexSession *session=[EECodexSession new];
     _active=session;
-    session.browsing=query==nil;
+    session.browsing=query==nil && body==nil;
+    session.approvedSummary=body;
+    session.requireIdentity=body!=nil;
     if (query) {
         session.publicSearch=YES;
         session.modelID=connection(@"codex")[@"model"];
@@ -884,29 +942,39 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
             if (!reader || reader->_active!=session) return;
             BOOL allowed=current();
             [reader cancel];
-            if (!allowed || !result) completion(@{},@"",allowed ? message : EEChanged);
+            if (!allowed && session.injectionAttempted)
+                completion(@{},@"",@"授权在发送期间发生变化，无法确认写入状态。请先检查原对话，勿重复提交。");
+            else if (!allowed || !result) completion(@{},@"",allowed ? message : EEChanged);
             else completion(session.page ?: @{},result,@"");
         });
     });
 }
 
+- (void)appendSummary:(NSString *)body toThread:(NSString *)identifier valid:(BOOL (^)(void))valid
+           completion:(void (^)(BOOL,NSString *))completion {
+    [self begin:identifier.copy ?: @"" cursor:nil search:nil summary:body.copy ?: @"" valid:valid
+        completion:^(NSDictionary *page,NSString *text,NSString *error) {
+            (void)page;
+            completion([text isEqual:@"ok"],error);
+        }];
+}
 - (void)searchPublic:(NSString *)query valid:(BOOL (^)(void))valid
          completion:(void (^)(NSArray<NSDictionary *> *,NSString *))completion {
-    [self begin:nil cursor:nil search:query.copy ?: @"" valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
+    [self begin:nil cursor:nil search:query.copy ?: @"" summary:nil valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
         (void)text;
         completion(page[@"rows"] ?: @[],error);
     }];
 }
 - (void)list:(NSString *)cursor valid:(BOOL (^)(void))valid
   completion:(void (^)(NSArray<NSDictionary *> *,NSString *,NSString *))completion {
-    [self begin:nil cursor:cursor search:nil valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
+    [self begin:nil cursor:cursor search:nil summary:nil valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
         (void)text;
         completion(page[@"rows"] ?: @[],page[@"next"] ?: @"",error);
     }];
 }
 - (void)read:(NSString *)identifier valid:(BOOL (^)(void))valid
   completion:(void (^)(NSString *,NSString *))completion {
-    [self begin:identifier ?: @"" cursor:nil search:nil valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
+    [self begin:identifier ?: @"" cursor:nil search:nil summary:nil valid:valid completion:^(NSDictionary *page,NSString *text,NSString *error) {
         (void)page;
         completion(text,error);
     }];
@@ -935,6 +1003,7 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
 @property BOOL retried, chat, plain;
 @property EEWritingMode writingMode;
 @property(copy) NSString *owner, *purpose, *question, *probeKey, *directory, *pollID;
+@property(copy) NSString *visionQuestion;
 @property(copy) NSDictionary *probe;
 @property(strong) NSMutableArray *rows;
 @property(strong) NSMutableSet *cursors;
@@ -979,6 +1048,7 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     self.valid = nil;
     self.probeKey = nil;
     self.question = nil;
+    self.visionQuestion = nil;
     self.fallback = nil;
     [self.helper cancel];
     self.helper = nil;
@@ -1738,7 +1808,8 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
             return optionError(error,@"请为协作模型重新选择思考档位。");
         verified[key]=@{@"id":row[@"id"],@"identity":row[@"identity"],@"model":model,
                         @"effort":effort,@"consent":@YES,
-                        @"includeImageDraft":@([key isEqual:@"review"] && [item[@"includeImageDraft"] isEqual:@YES])};
+                        @"includeImageDraft":@([key isEqual:@"review"] && [item[@"includeImageDraft"] isEqual:@YES]),
+                        @"includeQuestion":@([key isEqual:@"vision"] && [item[@"includeQuestion"] isEqual:@YES])};
     }
     NSMutableDictionary *all=dictionary(setting(EERolesKey)).mutableCopy;
     all[self.profileIdentity]=verified.count ? verified.copy : nil;
@@ -1810,6 +1881,7 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     NSNumber *windowLevel=chat ? self.chatThinkingOverride :
         (!reading && [rules isEqual:EERules] ? self.instructionThinkingOverride : nil);
     NSString *purpose=self.requestPurpose, *question=self.reviewQuestion;
+    NSString *vision=self.visionQuestion ?: question;
     void (^progress)(NSString *,NSString *)=self.chatProgress;
     void (^spellingPreview)(NSString *)=self.spellingPreview;
     [self cancel];
@@ -1837,6 +1909,11 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
     request.profile=connection(EEModel.selectedProfile);
     if (!request.profile) { [request finish:@[] message:EEChanged]; return; }
     request.purpose=sourceThread || reading ? nil : purpose;
+    if (frozen.count && ([request.purpose isEqual:@"attachment"] || [request.purpose isEqual:@"screenshot"]) &&
+        EEAllowsSharing(vision,2000) &&
+        [vision rangeOfString:@"[\\p{C}]|://|/private/|/tmp/|/home/|~/|<\\w+>|\\[\\["
+                      options:NSRegularExpressionSearch].location==NSNotFound)
+        request.visionQuestion=vision;
     if (!chat && !question && [rules isEqual:EERules])
         question=stringValue(dictionary(decode([text dataUsingEncoding:NSUTF8StringEncoding]))[@"request"]);
     request.question=question;
@@ -1985,6 +2062,7 @@ static NSString *firstReading(NSString *text,NSDictionary *reading) {
 - (void)cancel {
     _requestPurpose=nil;
     _reviewQuestion=nil;
+    _visionQuestion=nil;
     _chatProgress=nil;
     _spellingPreview=nil;
     _instructionThinkingOverride=nil;

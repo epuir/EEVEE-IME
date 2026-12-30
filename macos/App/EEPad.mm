@@ -1,4 +1,5 @@
 #import "EEPad.h"
+#import "EEQuick.h"
 #import "EEScript.h"
 #import "EEPadCommand.h"
 #import "EEComposerChoices.h"
@@ -20,6 +21,7 @@
 #import <Carbon/Carbon.h>
 
 @interface EEPad : NSView <NSTextViewDelegate>
+- (void)useCompatibility:(EEPadTarget *)target;
 - (instancetype)initWithFrame:(NSRect)frame model:(EEModel *)model;
 - (BOOL)shortcut:(NSEvent *)event;
 - (BOOL)commandKey:(NSEvent *)event;
@@ -50,6 +52,7 @@
 // Consume one explicit shortcut binding synchronously during showCenter.
 // If the page fails to attach, the next turn cannot inherit the target.
 static EEPadTarget *pendingTarget;
+static NSMutableSet<NSPanel *> *compatibilityWindows;
 void EEPadBindFocusedTarget(NSRunningApplication *origin) {
     if (!NSThread.isMainThread || EEVaultOffline()) return;
     EEPadTarget *target=[EEPadTarget fromShortcut:origin];
@@ -187,6 +190,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     NSView *_strip;
     EEAttachments *_manualImages;
     BOOL _returning, _command, _asking;
+    BOOL _compatibility;
     NSButton *_fill, *_openCommand, *_back, *_submit, *_accept;
     NSButton *_follow, *_undoTurn, *_newCommand, *_roman;
     NSArray<NSView *> *_typingViews, *_commandViews;
@@ -311,6 +315,13 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (void)useCompatibility:(EEPadTarget *)target {
+    _compatibility=YES;
+    _target=target;
+    _suppressContext=YES;
+    _localInput=YES;
+    [self settings:nil];
+}
 - (void)layout {
     [super layout];
     CGFloat w = NSWidth(self.bounds);
@@ -399,7 +410,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _commandLabel.toolTip = _commandLabel.stringValue;
     _effort.enabled = !_asking && _effort.numberOfItems>1;
     _commandStatus.toolTip = _commandStatus.stringValue;
-    _submit.title = _asking ? @"取消生成" : _manualImages.images.count ? @"发图文  >" : @"文字  >";
+    _submit.title = _asking ? @"取消生成" : _manualImages.images.count ? @"发图文  >" :
+        [self previewOrigin] ? @"预览原窗…" : @"文字  >";
     _addImage.enabled=_command && !_asking && _manualImages.images.count<4;
     _strip.hidden=!_command || !_manualImages.images.count;
     for (NSButton *image in _strip.subviews) image.enabled=!_asking;
@@ -414,6 +426,15 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _follow.enabled = _answers.count && !_asking && _history.count<8 && [_answerRecipient isEqual:EERecipient()];
     _picker.enabled = (_answers.count || _draftWords.count) && !_asking;
     _accept.enabled = _answers.count>0 && !_asking;
+    if (_compatibility) {
+        _automatic.enabled=_request.enabled=_follow.enabled=_undoTurn.enabled=_addImage.enabled=_shotButton.enabled=NO;
+        _automatic.state=NSControlStateValueOff;
+        _automatic.hidden=_request.hidden=_cancel.hidden=_addImage.hidden=_shotButton.hidden=YES;
+        _follow.hidden=_undoTurn.hidden=YES;
+        _privacy.stringValue=_privacy.toolTip=@"兼容输入使用本机拼音。AI 指令只发送本轮文字，不附截图、文件或历史。";
+        _notice.stringValue=_target.bundle ? @"选词后请核对并确认回填。关闭窗口后保留原输入框内容。" : @"无法核对原输入框时，请复制输出。";
+        _commandLabel.stringValue=_commandLabel.toolTip=[NSString stringWithFormat:@"仅本轮文字 → %@",EEProviderLabel()];
+    }
     if (_command) for (NSView *view in _typingViews) view.hidden=YES;
 }
 - (void)setPictures:(EEAttachments *)images {
@@ -443,6 +464,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [self.window makeFirstResponder:_prompt];
 }
 - (void)addImages:(NSArray<NSURL *> *)files board:(NSPasteboard *)board recipient:(NSString *)recipient {
+    if (_compatibility) { _commandStatus.stringValue=@"兼容输入仅支持文字。"; return; }
     if (!_command || _asking || _returning || ![self ready]) return;
     NSString *error=[EEAttachments pictureErrorForRecipient:recipient] ?: _manualImages.pictureError;
     EEAttachments *next=_manualImages.copy ?: [EEAttachments new];
@@ -461,6 +483,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     return YES;
 }
 - (void)pickImages:(id)sender {
+    if (_compatibility) return;
     if (!_command || _asking || ![self ready] || EEVaultOffline()) return;
     NSString *recipient=EEModel.pictureRecipient;
     NSString *error=[EEAttachments pictureErrorForRecipient:recipient] ?: _manualImages.pictureError;
@@ -483,7 +506,8 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _preview.string=@"";
     [_picker removeAllItems];
     [_picker addItemWithTitle:@"候选预览"];
-    _commandStatus.stringValue=_manualImages.images.count ? @"按 > 预览本轮图文。点缩略图移除，原窗截图需另行确认。" :
+    _commandStatus.stringValue=_compatibility ? @"按 > 仅发送本轮指令，选用候选后确认回填。" :
+        _manualImages.images.count ? @"按 > 预览本轮图文。点缩略图移除，原窗截图需另行确认。" :
         @"按 > 发送文字。可以粘贴图片，或点「原窗截图」。";
 }
 - (void)cancelRequests {
@@ -498,6 +522,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _asking = NO;
 }
 - (void)suspend:(NSNotification *)note {
+    if (_compatibility && [note.name isEqual:NSWindowWillCloseNotification]) {
+        _target=nil;
+        [compatibilityWindows removeObject:note.object];
+    }
     // The reviewed capture intentionally foregrounds the original window.
     // Its session independently rejects every unrelated activation.
     if (_shot.active && ([note.name isEqual:NSWindowDidResignKeyNotification] ||
@@ -552,8 +580,12 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [_paging cancel];
     _paging = [[EEPaging alloc] initWithSpelling:spelling initials:_strictInitials locks:nil];
     _visited = [NSMutableDictionary dictionary];
-    NSArray *first = spelling.length ? EECompanionWords(_target.bundle ?: EECompanionPad,spelling,_strictInitials,
-        EEReadingWords(spelling,_strictInitials,YES)) : @[];
+    NSArray *first = spelling.length ? EEReadingWords(spelling,_strictInitials,YES) : @[];
+    if (!_suppressContext && !_compatibility && EEUsesLocalPrefix(spelling) && !_output.hasMarkedText && !_output.selectedRange.length &&
+        _output.selectedRange.location<=_output.string.length) {
+        first=EEContextWords(spelling,prefix(_output.string,_output.selectedRange.location),first);
+    }
+    if (spelling.length && !_compatibility) first=EECompanionWords(_target.bundle ?: EECompanionPad,spelling,_strictInitials,first);
     _words = EEPagingUnique(first,nil,spelling,_strictInitials,nil);
     _offset = 0;
     if (_command && (_answers.count || _reading.length)) {
@@ -568,6 +600,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 }
 - (BOOL)ready { return self.window.isKeyWindow && self.window.isVisible && !self.isHiddenOrHasHiddenAncestor; }
 - (void)predict:(BOOL)manual {
+    if (_compatibility) return;
     NSString *spelling = _keys.string.lowercaseString;
     if (_command || _returning || ![self ready] || !EECanPredict(spelling, manual) || (!manual && !EEAutoEnabled(YES))) return;
     [self stop:nil];
@@ -635,13 +668,14 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
             [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet],
             caption.length ? [@"  ·  " stringByAppendingString:caption] : @""]];
     }
-    if (_answers.count>1 && _history.count<8 && [_answerRecipient isEqual:EERecipient()])
+    if (!_compatibility && _answers.count>1 && _history.count<8 && [_answerRecipient isEqual:EERecipient()])
         [_picker addItemWithTitle:@"0　都不是我想要的…"];
     if (selected>=_answers.count) return;
     [_picker selectItemAtIndex:selected];
     [self selectAnswer:nil];
 }
 - (void)follow:(id)sender {
+    if (_compatibility) return;
     NSUInteger index=_picker.indexOfSelectedItem;
     if (!_command || !_follow.enabled || index>=_answers.count || ![_answerRecipient isEqual:EERecipient()]) return;
     EEPadTurn *turn=[EEPadTurn new];
@@ -829,6 +863,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     _prompt.string=@"";
     [self leaveCommand:nil];
     [self insertWord:word];
+    if (_compatibility && _target.bundle) [self fill:nil];
 }
 - (BOOL)confirmFollow:(NSString *)prompt {
     if (EEVaultOffline()) return [_model isKindOfClass:EEPadProbe.class];
@@ -891,13 +926,20 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     [alert addButtonWithTitle:@"切回并预览"];
     return [alert runModal]==NSAlertSecondButtonReturn;
 }
+- (BOOL)previewOrigin {
+    return !_compatibility && !_history.count && !_manualImages.images.count && _target.canCapture &&
+        [NSUserDefaults.standardUserDefaults boolForKey:@"EEPadAutoOrigin"];
+}
 - (void)ask:(id)sender {
     if (!_command || ![self ready] || _returning || _prompt.hasMarkedText) return;
     if (_asking) {
         if (sender==_submit) [self stop:nil];
         return;
     }
-    BOOL picture=sender==_shotButton;
+    BOOL picture=sender==_shotButton || [self previewOrigin];
+    if (_compatibility && (picture || _history.count || _manualImages.images.count)) {
+        _commandStatus.stringValue=@"兼容输入只发送本轮文字。"; return;
+    }
     EEPadTarget *target=picture ? _target : nil;
     if (picture && !target.canCapture && !target.needsPermission) {
         _commandStatus.stringValue=@"无法核对安全的原输入框，请从普通文本框用面板快捷键打开。";
@@ -1012,9 +1054,9 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         }
         [pad->_effort selectItemAtIndex:0];
         pad->_model.instructionThinkingOverride = level>0 && [pad->_effortIdentity isEqual:recipient] ? @(level-1) : nil;
-        // This image came from the explicit capture button. A failure must
-        // not silently turn an image request into an ordinary text question.
-        EERouting::prepare(pad->_model,text,pad->_history.count>0,images.count>0,NO);
+        // Explicitly reviewed images must never silently turn into text.
+        EERouting::prepare(pad->_model,text,pad->_compatibility || pad->_history.count>0,images.count>0,NO);
+        if (images.count) pad->_model.visionQuestion=text;
         if (images.count) [pad->_model answer:request application:@"" images:images valid:valid completion:result];
         else [pad->_model answer:request application:@"" jpeg:nil valid:valid completion:result];
     };
@@ -1052,7 +1094,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         [self stop:nil]; return;
     }
     [self settings:nil];
-    if (_command || _returning || ![self ready] || !EEAutoEnabled(YES) || !EECanPredict(_keys.string.lowercaseString, NO)) return;
+    if (_compatibility || _command || _returning || ![self ready] || !EEAutoEnabled(YES) || !EECanPredict(_keys.string.lowercaseString, NO)) return;
     __weak EEPad *weak = self;
     NSUInteger ticket = _generation;
     NSString *recipient = EERecipient();
@@ -1131,6 +1173,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         NSString *word = _words[_offset+n];
         NSString *spelling = _keys.string.lowercaseString;
         [self insertWord:word];
+        if (_compatibility) {
+            if (_target.bundle) [self fill:nil];
+            return;
+        }
         BOOL learn=[NSUserDefaults.standardUserDefaults boolForKey:@"Learn"], companion=EECompanionHabitsEnabled();
         if (learn || companion) {
             if (!_confirmed) _confirmed = [NSMutableArray array];
@@ -1183,7 +1229,7 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 - (void)clear:(id)sender {
     [self setPictures:nil];
     _confirmed = nil;
-    _suppressContext=NO;
+    _suppressContext=_compatibility;
     [_history removeAllObjects];
     [_effort selectItemAtIndex:0];
     _keys.string = _output.string = _prompt.string = @"";
@@ -1252,6 +1298,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
         if (success) [pad confirmPicksFor:target.bundle];
         pad->_notice.stringValue=message;
         [pad render];
+        if (pad->_compatibility) {
+            if (success) [pad.window close];
+            else pad->_notice.stringValue=message;
+        }
     }];
 }
 - (void)dealloc {
@@ -1279,8 +1329,10 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
     if (self.window && !self.isHiddenOrHasHiddenAncestor) {
-        _target=pendingTarget;
-        pendingTarget=nil;
+        if (!_compatibility) {
+            _target=pendingTarget;
+            pendingTarget=nil;
+        }
         if (_target) {
             _detached=NO;
             if (_output.string.length) _suppressContext=YES;
@@ -1533,12 +1585,50 @@ NSTextView *editor(NSScrollView *scroll, BOOL raw, BOOL command=NO) {
     PAD_CHECK(!_fill.enabled && _target.reason.length);
     [self viewDidHide];
     PAD_CHECK(!_target && !_returning);
+    [self useCompatibility:[EEPadTarget fromCompatibility:nil]];
+    PAD_CHECK(!_request.enabled && !_automatic.enabled && !_follow.enabled && !_shotButton.enabled && !_addImage.enabled);
+    [self openCommand:nil];
+    _prompt.string=@"只传这一问";
+    [self ask:_shotButton];
+    PAD_CHECK(!_asking && !_shot && !_history.count);
+    [self ask:nil];
+    PAD_CHECK(_asking && [probe.prompt isEqual:@"只传这一问"] && !probe.question.length);
+    probe.reply(@[@"第一条",@"第二条"],@"");
+    PAD_CHECK(!_follow.enabled && _picker.numberOfItems==2);
+    [self accept:nil];
+    PAD_CHECK([_output.string isEqual:@"第一条"] && !_returning);
 #undef PAD_CHECK
     return YES;
 }
 @end
 
 NSView *EEPadPage(NSRect frame) { return [[EEPad alloc] initWithFrame:frame model:[EEModel new]]; }
+
+void EEOpenCompatibility(NSRunningApplication *origin) {
+    if (EEVaultOffline() || !NSThread.isMainThread || IsSecureEventInputEnabled()) return;
+    EEPadTarget *target=[EEPadTarget fromCompatibility:origin];
+    if (!compatibilityWindows) compatibilityWindows=[NSMutableSet set];
+    if (compatibilityWindows.count>=4) {
+        [NSApp activateIgnoringOtherApps:YES];
+        [compatibilityWindows.anyObject makeKeyAndOrderFront:nil];
+        NSBeep(); return;
+    }
+    NSRect size=NSMakeRect(0,0,694,468);
+    NSPanel *window=[[NSPanel alloc] initWithContentRect:size
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    window.title=@"EEVEE · 兼容输入";
+    window.contentMinSize=NSMakeSize(632,405);
+    window.sharingType=NSWindowSharingNone;
+    window.releasedWhenClosed=NO; window.hidesOnDeactivate=NO; window.restorable=NO;
+    EEPad *pad=[[EEPad alloc] initWithFrame:NSInsetRect(size,14,14) model:[EEModel new]];
+    [pad useCompatibility:target];
+    [window.contentView addSubview:pad];
+    [compatibilityWindows addObject:window];
+    [window center];
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:nil];
+}
 
 @implementation EEPadProbe
 - (void)answer:(NSString *)prompt application:(NSString *)application images:(NSArray<NSData *> *)images

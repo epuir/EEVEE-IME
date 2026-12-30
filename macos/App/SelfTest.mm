@@ -523,6 +523,7 @@ NSInteger EESelfTest(void) {
     VERIFY([EEInputController instancesRespondToSelector:@selector(handleEvent:client:)]);
     VERIFY(EEInputController.inputMenu.numberOfItems > 5);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"控制中心…"]);
+    VERIFY([EEInputController.inputMenu itemWithTitle:@"学习中心…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"项目资料库…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"网站管理器…"]);
     VERIFY([EEInputController.inputMenu itemWithTitle:@"跨应用记忆…"]);

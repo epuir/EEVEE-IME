@@ -7,6 +7,9 @@ NSView *EELexiconPage(NSRect frame);
 // Main thread, ordinary local pinyin only. Pass the engine's unmodified
 // candidates before combining with any suggestions from another source.
 NSArray<NSString *> *EEPreferredWords(NSString *spelling, NSArray<NSString *> *standard);
+// Rerank a single local page without touching the lookup cache or learning
+// state. Call only after filtering the current field's prefix.
+NSArray<NSString *> *EERankPrefix(NSString *spelling,NSString *prefix,NSString *topic,NSArray<NSString *> *page);
 void EERememberWord(NSString *spelling, NSString *word);
 void EEClearLearning(void);
 

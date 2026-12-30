@@ -182,7 +182,8 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     if (!(self=[super init])) return nil;
     _role=role; _title=title; _fallback=fallback;
     BOOL review=[role isEqual:@"review"];
-    group(page,title,y,review ? 186 : 156);
+    BOOL vision=[role isEqual:@"vision"];
+    group(page,title,y,review || vision ? 186 : 156);
     label(page,detail,163,y+14,481,YES);
     label(page,@"连接",28,y+48,52);
     _connection=popup(page,[title stringByAppendingString:@"连接"],self,@selector(pickConnection:),82,y+43,306);
@@ -192,11 +193,13 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _model.placeholderString=@"请选择或输入具体模型 ID";
     label(page,@"思考",404,y+82,46);
     _effort=popup(page,[title stringByAppendingString:@"思考强度"],self,@selector(requireConsent:),448,y+78,198);
-    if (review) {
-        _includeImages=button(page,@"允许复核带图指令的文字草稿，草稿可能包含图中信息。原图不会转发。",self,
+    if (review || vision) {
+        _includeImages=button(page,vision ?
+            @"允许助手同时接收本轮独立问题，聚焦相关画面。不附历史、文字附件或任务资料。" :
+            @"允许复核带图指令的文字草稿，草稿可能包含图中信息。原图不会转发。",self,
                               @selector(requireConsent:),28,y+112,612,YES);
     }
-    _consent=button(page,@"",self,@selector(didChange:),28,y+(review ? 145 : 115),612,YES);
+    _consent=button(page,@"",self,@selector(didChange:),28,y+(review || vision ? 145 : 115),612,YES);
     return self;
 }
 - (NSDictionary *)connection {
@@ -223,7 +226,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
         [NSString stringWithFormat:@"允许「%@」将上述资料发送给所选模型，可能产生额外费用。",_title];
     _consent.toolTip=row ? connectionTitle(row,_connections) : nil;
     [_consent setAccessibilityLabel:_consent.title];
-    _includeImages.enabled=concrete;
+    _includeImages.enabled=concrete && !blocked;
     _includeImages.state=NSControlStateValueOff;
     [self requireConsent:nil];
 }
@@ -268,7 +271,9 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     _model.stringValue=uid;
     [self updateEffort:choice[@"effort"]];
     BOOL valid=_consent.enabled && [choice[@"consent"] boolValue] && [selected(_effort) isEqual:choice[@"effort"] ?: @""];
-    if (valid && [choice[@"includeImageDraft"] boolValue]) _includeImages.state=NSControlStateValueOn;
+    NSString *optionKey=[_role isEqual:@"vision"] ? @"includeQuestion" : @"includeImageDraft";
+    if (valid && [choice[optionKey] isEqual:@YES])
+        _includeImages.state=NSControlStateValueOn;
     if (valid) _consent.state=NSControlStateValueOn;
 }
 - (BOOL)collect:(NSMutableDictionary *)settings problem:(NSString **)problem {
@@ -284,7 +289,8 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     }
     NSMutableDictionary *choice=[@{@"id":selected(_connection),@"model":uid,
         @"effort":selected(_effort),@"consent":@YES} mutableCopy];
-    if (_includeImages) choice[@"includeImageDraft"]=@(checked(_includeImages));
+    NSString *optionKey=[_role isEqual:@"vision"] ? @"includeQuestion" : @"includeImageDraft";
+    if (_includeImages) choice[optionKey]=@(checked(_includeImages));
     choice[@"identity"]=self.connection[@"identity"];
     settings[_role]=choice.copy;
     return YES;
@@ -311,6 +317,7 @@ void effortOptions(NSPopUpButton *p,NSArray *values,NSString *value,NSString *fa
     NSString *problem=nil;
     NSMutableDictionary *out=[NSMutableDictionary dictionary];
     if (![self collect:out problem:&problem] || ![out[_role][@"model"] isEqual:@"visible"]) return NO;
+    if ([_role isEqual:@"vision"] && (![out[_role][@"includeQuestion"] isEqual:@YES] || out[_role][@"includeImageDraft"])) return NO;
     selectValue(_models,@"text");
     [self pickModel:nil];
     if (checked(_consent) || [self collect:out problem:&problem] || checked(_includeImages)) return NO;
@@ -412,7 +419,7 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     _scroll.borderType=NSNoBorder;
     [base addSubview:_scroll];
     _main=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,890)];
-    _roles=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,596)];
+    _roles=[[EEManagerPage alloc] initWithFrame:NSMakeRect(0,0,pageWidth,626)];
     [self buildConnections];
     [self buildRoles];
     _status=[NSTextField wrappingLabelWithString:@""];
@@ -514,11 +521,11 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     label(_roles,@"先在「模型连接」保存所需连接并启用主模型。要停用单个角色，请选其首项并保存。",20,35,637,YES);
     _editors=@[
         [[EEManagerRole alloc] initWithPage:_roles role:@"vision" title:@"识图助手"
-            detail:@"助手只接收获准的图片。选「仅当前模型」关闭辅助识图。" fallback:@"自动 · 使用主模型的识图方式" top:62],
+            detail:@"默认只发送图片。选「仅当前模型」关闭辅助识图。" fallback:@"自动 · 使用主模型的识图方式" top:62],
         [[EEManagerRole alloc] initWithPage:_roles role:@"review" title:@"回答复核"
-            detail:@"接收问题和草稿。团队复核还会收到计划和模块代码。" fallback:@"关闭复核" top:230],
+            detail:@"接收问题和草稿。团队复核还会收到计划和模块代码。" fallback:@"关闭复核" top:260],
         [[EEManagerRole alloc] initWithPage:_roles role:@"team" title:@"团队开发"
-            detail:@"接收开发计划、接口和模块代码。主模型负责规划。" fallback:@"跟随主模型" top:428]
+            detail:@"接收开发计划、接口和模块代码。主模型负责规划。" fallback:@"跟随主模型" top:458]
     ];
     __weak EEManagerWindow *weak=self;
     for (EEManagerRole *editor in _editors) editor.onChange=^{
@@ -1318,7 +1325,8 @@ BOOL toolUnavailable(NSArray *directory,NSString *uid) {
     _tabs.selectedSegment=1;
     [self changePage:nil];
     for (EEManagerRole *editor in _editors) {
-        [editor load:@{@"id":@"sample",@"model":@"visible",@"effort":@"light",@"consent":@YES,@"includeImageDraft":@YES}
+        [editor load:@{@"id":@"sample",@"model":@"visible",@"effort":@"light",@"consent":@YES,
+            @"includeImageDraft":@YES,@"includeQuestion":@YES}
             connections:_rows];
         NSUInteger pending=[self begin:@"模拟核对"];
         if (_revoke.hidden || !_save.hidden || _cancel.hidden || ![editor check]) return NO;

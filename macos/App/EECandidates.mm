@@ -1,4 +1,5 @@
 #import "EECandidates.h"
+#import "EEDraftFrame.h"
 #import "EECompanion.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -78,6 +79,55 @@ NSInteger EESkinIndex(void) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+// A read-only TextKit view handles wrapping and hit testing. The host keeps
+// keyboard focus; a drag updates the private draft, never the host selection.
+@interface EEDraftPreview : NSTextView
+@property NSUInteger anchor,caret;
+@property(copy) void (^moved)(NSString *,NSUInteger,NSUInteger);
+@end
+@implementation EEDraftPreview
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)acceptsFirstResponder { return NO; }
+- (void)resetCursorRects { [self addCursorRect:self.visibleRect cursor:NSCursor.IBeamCursor]; }
+- (NSUInteger)offset:(NSEvent *)event {
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+    return EEDraftBoundary(self.string,[self characterIndexForInsertionAtPoint:p]);
+}
+- (void)highlight {
+    NSLayoutManager *layout=self.layoutManager;
+    [layout removeTemporaryAttribute:NSBackgroundColorAttributeName forCharacterRange:NSMakeRange(0,self.string.length)];
+    if (_anchor!=_caret) {
+        NSRange range=NSMakeRange(MIN(_anchor,_caret),MAX(_anchor,_caret)-MIN(_anchor,_caret));
+        [layout addTemporaryAttribute:NSBackgroundColorAttributeName
+            value:[NSColor.controlAccentColor colorWithAlphaComponent:0.35] forCharacterRange:range];
+    }
+    [self scrollRangeToVisible:NSMakeRange(_caret,0)];
+    self.needsDisplay=YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    if (!self.window || _caret>self.string.length || _anchor!=_caret) return;
+    NSRect screen=[self firstRectForCharacterRange:NSMakeRange(_caret,0) actualRange:nullptr];
+    NSRect rect=[self convertRect:[self.window convertRectFromScreen:screen] fromView:nil];
+    if (NSHeight(rect)>0) {
+        [NSColor.controlAccentColor setFill];
+        NSRectFill(NSMakeRect(NSMinX(rect),NSMinY(rect),2,NSHeight(rect)));
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!(event.modifierFlags & NSEventModifierFlagShift)) _anchor=[self offset:event];
+    _caret=[self offset:event]; [self highlight];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    [self autoscroll:event]; _caret=[self offset:event]; [self highlight];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.window.visible || !self.moved) return;
+    _caret=[self offset:event];
+    self.moved(self.string,_anchor,_caret);
+}
+@end
+
 @interface EEHitButton : NSButton
 @property (copy) void (^selectRange)(NSRange);
 @property NSUInteger letters;
@@ -144,7 +194,7 @@ NSInteger EESkinIndex(void) {
     else if (sender.tag == -34) { if (self.effortTitle.length && self.cycleEffort) self.cycleEffort(); }
     else if (sender.tag == -35) { if (self.canFollow && self.reject) self.reject(); }
     else if (sender.tag == -36) { if (self.canExplain && self.explain) self.explain(); }
-    else if (sender.tag == -37) { if (self.canFillBlender && self.fillBlender) self.fillBlender(); }
+    else if (sender.tag == -37) { if (self.canFillScript && self.fillScript) self.fillScript(); }
     else if (sender.tag <= -100) {
         if (self.canAttach && self.removeAttachment)
             self.removeAttachment(sender.tag > -200,(NSUInteger)((sender.tag > -200 ? -100 : -200)-sender.tag));
@@ -194,12 +244,14 @@ NSInteger EESkinIndex(void) {
     NSUInteger extra = self.suggestions.count;
     BOOL attachments = self.canAttach && (self.images.count || self.documents.count);
     CGFloat width = (self.canDetach || self.effortTitle.length) ? 486 : (preview || extra || self.canAttach) ? 424 : 356;
-    BOOL expanded = preview && items.count && (self.canFillBlender || items[selected].length > 22 ||
+    BOOL expanded = preview && items.count && (self.canFillScript || items[selected].length > 22 ||
         [items[selected] rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound);
     BOOL tools = preview && items.count && self.copyResult;
     BOOL alternatives = tools && self.canFollow && self.reject && !self.copyOnly && items.count>1;
     BOOL detail = tools && self.canExplain && self.explain;
     CGFloat top = 50 + (attachments ? 51 : tools ? 28 : 0) + ((alternatives || detail) ? 26 : 0);
+    BOOL editing=self.editText.length && self.selectDraft && !preview;
+    if (editing) top+=76;
     CGFloat bodyHeight = top + (count + extra) * 32 + (expanded ? 92 : 0) + 32;
     CGFloat strip=self.feedback.preferredHeight, height=bodyHeight+strip;
     NSRect frame = panelFrame(cursor, NSMakeSize(width, height));
@@ -225,6 +277,27 @@ NSInteger EESkinIndex(void) {
     CGFloat titleWidth = width - ((pin || self.canAttach) ? 151 : 90) - (self.canDetach || self.effortTitle.length ? 84 : 0);
     label(root, NSMakeRect(53,5,titleWidth,16), title, p.accent, 11, NSFontWeightSemibold);
     NSTextField *line = label(root, NSMakeRect(53,21,titleWidth,24), draft, p.ink, 15, NSFontWeightMedium);
+    if (editing) {
+        line.stringValue=@"点击定位    拖选文字    ⌘X 剪切";
+        line.font=[NSFont systemFontOfSize:12];
+        NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(12,top-76,width-24,70)];
+        scroll.hasVerticalScroller=YES;
+        scroll.drawsBackground=NO;
+        tint(scroll,p.wash,6);
+        EEDraftPreview *view=[[EEDraftPreview alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,70)];
+        view.editable=NO; view.selectable=NO; view.drawsBackground=NO;
+        view.verticallyResizable=YES;
+        view.autoresizingMask=NSViewWidthSizable;
+        view.textContainer.widthTracksTextView=YES;
+        view.font=[NSFont systemFontOfSize:15]; view.textColor=color(p.ink);
+        view.string=self.editText;
+        view.caret=MIN(self.editCaret,view.string.length);
+        view.anchor=self.editAnchor<=view.string.length ? self.editAnchor : view.caret;
+        view.moved=self.selectDraft;
+        scroll.documentView=view;
+        [root addSubview:scroll];
+        [view highlight];
+    }
     if (self.canAttach) {
         root.drop = self.attach;
         [root registerForDraggedTypes:@[NSPasteboardTypeFileURL,NSPasteboardTypePNG,NSPasteboardTypeTIFF,@"public.jpeg"]];
@@ -276,18 +349,19 @@ NSInteger EESkinIndex(void) {
     if (tools) {
         label(root,NSMakeRect(14,51,100,20),@"复制结果",p.accent,12,NSFontWeightMedium);
         [self addButton:root frame:NSMakeRect(9,46,96,30) tag:-31 label:@"复制所选结果"];
-        if (self.copyOnly && self.canFillBlender) {
+        if (self.copyOnly && self.canFillScript) {
             // Shift confirmation away from the first click to prevent an
             // accidental double-click from writing to the original field.
-            CGFloat x=self.confirmBlender ? 245 : 109;
-            NSString *caption=self.confirmBlender ? @"确认填入" : @"预览填入 Blender…";
-            if (self.confirmBlender) {
-                NSString *action=self.blenderReplacement ?
-                    [NSString stringWithFormat:@"替换选区 %lu 字",(unsigned long)self.blenderReplacement] : @"插入到原光标处";
+            CGFloat x=self.confirmScript ? 245 : 109;
+            NSString *caption=self.confirmScript ? @"确认填入" :
+                self.cocosScript ? @"预览填入 Console…" : @"预览填入 Blender…";
+            if (self.confirmScript) {
+                NSString *action=self.scriptReplacement ?
+                    [NSString stringWithFormat:@"替换选区 %lu 字",(unsigned long)self.scriptReplacement] : @"插入到原光标处";
                 label(root,NSMakeRect(108,51,133,20),action,p.ink,11);
             }
             label(root,NSMakeRect(x,51,135,20),caption,p.accent,12,NSFontWeightMedium);
-            [self addButton:root frame:NSMakeRect(x-4,46,self.confirmBlender ? 64 : 125,30)
+            [self addButton:root frame:NSMakeRect(x-4,46,self.confirmScript ? 64 : 125,30)
                 tag:-37 label:caption];
         }
         if (self.canFollow) {

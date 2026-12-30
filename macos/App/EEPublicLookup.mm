@@ -59,13 +59,15 @@ NSString *EEPublicQuery(NSString *request) {
 
 @interface EEPublicWindow : NSWindowController <NSWindowDelegate,NSTextFieldDelegate>
 - (void)prepare:(NSString *)query;
+@property(copy) BOOL (^validRoom)(void);
+@property(copy) void (^deliver)(NSString *,NSString *);
 @end
 static NSMutableSet<EEPublicWindow *> *lookups;
 
 @implementation EEPublicWindow {
     NSTextField *_query,*_status;
     NSTextView *_body;
-    NSButton *_search,*_next,*_ask,*_back,*_stop,*_copy,*_web;
+    NSButton *_search,*_next,*_ask,*_back,*_stop,*_copy,*_web,*_return;
     EECodexReader *_publicReader;
     NSString *_recipient,*_term,*_summary;
     NSArray *_rows;
@@ -86,6 +88,16 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     _stop.enabled=_pending;
     _copy.enabled=freeNow && found;
     _back.enabled=freeNow && found && _summary.length;
+    _return.enabled=freeNow && found && _body.string.length && [self authorized];
+}
+- (BOOL)authorized {
+    return !_closed && (!_validRoom || _validRoom()) && [_recipient isEqual:EERecipient()] && !IsSecureEventInputEnabled();
+}
+- (void)returnToChat:(id)sender {
+    if (!_deliver || ![self authorized] || _pending || !_rows.count || !_body.string.length ||
+        ![_term isEqual:clean(_query.stringValue)]) { _status.stringValue=@"聊天已变化，请从聊天中重新发起。"; return; }
+    _deliver(_term,_body.string.copy);
+    [self close];
 }
 - (void)display:(NSString *)body status:(NSString *)status {
     _body.string=body ?: @"";
@@ -103,6 +115,7 @@ static NSMutableSet<EEPublicWindow *> *lookups;
 }
 - (void)windowWillClose:(NSNotification *)note {
     _closed=YES;
+    _validRoom=nil; _deliver=nil;
     [self stop:nil];
     _term=_summary=nil;
     _rows=nil;
@@ -124,12 +137,12 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     [self display:@"" status:help];
 }
 - (BOOL)current:(NSUInteger)serial {
-    return !_closed && _pending && _serial==serial && !IsSecureEventInputEnabled() &&
+    return [self authorized] && _pending && _serial==serial &&
         [_term isEqual:clean(_query.stringValue)] && allowed(_term) && [_recipient isEqual:EERecipient()];
 }
 - (void)searchCodex:(id)sender {
     NSString *keywords=clean(_query.stringValue);
-    if (sender!=_web || _web.hidden || !_web.enabled || _pending || _closed || EEModel.usesAPI ||
+    if (sender!=_web || _web.hidden || !_web.enabled || _pending || ![self authorized] || EEModel.usesAPI ||
         ![_recipient isEqual:EERecipient()] || !allowed(keywords) || !EEAllowedSearchKeywords(keywords) ||
         EEVaultOffline() || IsSecureEventInputEnabled()) return;
     [self stop:nil];
@@ -157,7 +170,7 @@ static NSMutableSet<EEPublicWindow *> *lookups;
 - (void)search:(id)sender {
     NSString *term=clean(_query.stringValue);
     if (_closed || _pending || !allowed(term) || IsSecureEventInputEnabled() || EEVaultOffline()) return;
-    if (![_recipient isEqual:EERecipient()]) { [self display:@"" status:@"服务已切换，请重开公开检索。"]; return; }
+    if (![self authorized]) { [self display:@"" status:@"服务或聊天已切换，请重开公开检索。"]; return; }
     NSUInteger page=sender==_next ? _page : 0;
     if (page>=3 || (page && ![term isEqual:_term])) return;
     [self stop:nil];
@@ -210,7 +223,7 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     review.accessoryView=scroll;
     [review addButtonWithTitle:@"取消"];
     [review addButtonWithTitle:@"确认发送"];
-    if ([review runModal]!=NSAlertSecondButtonReturn || _closed || _serial!=before ||
+    if ([review runModal]!=NSAlertSecondButtonReturn || ![self authorized] || _serial!=before ||
         ![_term isEqual:clean(_query.stringValue)] || ![_recipient isEqual:EERecipient()] || IsSecureEventInputEnabled()) return;
     [self stop:nil];
     _pending=YES;
@@ -291,6 +304,10 @@ static NSMutableSet<EEPublicWindow *> *lookups;
     _copy=[self button:@"复制全文" x:407 width:112 selector:@selector(copyAll:)];
     _ask=[self button:@"AI 整理…" x:524 width:123 selector:@selector(ask:)];
     _copy.autoresizingMask=_ask.autoresizingMask=NSViewMinXMargin;
+    if (_deliver) {
+        _return=[self button:@"带回聊天" x:338 width:98 selector:@selector(returnToChat:)];
+        _copy.frame=NSMakeRect(439,13,81,31);
+    }
     [self queryEdited];
     if (!EEVaultOffline()) {
         [p center];
@@ -302,11 +319,17 @@ static NSMutableSet<EEPublicWindow *> *lookups;
 @end
 
 void EEOpenPublicLookup(NSString *query) {
-    if (!query || EEVaultOffline() || IsSecureEventInputEnabled() || lookups.count>=8) { NSBeep(); return; }
+    EEChatPublicLookup(query,nil,nil);
+}
+BOOL EEChatPublicLookup(NSString *query,BOOL (^valid)(void),void (^deliver)(NSString *,NSString *)) {
+    if (!query || EEVaultOffline() || IsSecureEventInputEnabled() || lookups.count>=8 || (valid && !valid())) { NSBeep(); return NO; }
     if (!lookups) lookups=[NSMutableSet set];
     EEPublicWindow *panel=[[EEPublicWindow alloc] initWithWindow:nil];
+    panel.validRoom=valid;
+    panel.deliver=deliver;
     [lookups addObject:panel];
     [panel prepare:query];
+    return YES;
 }
 
 BOOL EETestPublicLookup(void) {

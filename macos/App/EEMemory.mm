@@ -30,6 +30,7 @@ NSMutableDictionary<NSString *,NSData *> *lastSent;
 NSTimeInterval nextSend;
 constexpr NSUInteger dialogueLimit=12;
 constexpr NSUInteger extendedLimit=80, extendedChars=32000;
+constexpr NSUInteger originalChars=200000, originalPool=600000, originalSlice=12000;
 
 NSString *excerpt(NSString *s,NSUInteger limit) {
     if (s.length<=limit) return s;
@@ -77,11 +78,17 @@ BOOL validSources(NSArray *sources) {
         [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound) return NO;
     return YES;
 }
+NSString *answerLine(NSString *answer) {
+    return trim([[answer componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "]);
+}
 BOOL validSharing(NSDictionary *sharing) {
     if (![sharing isKindOfClass:NSDictionary.class] ||
         (sharing[@"extended"] && ![sharing[@"extended"] isKindOfClass:NSNumber.class])) return NO;
     BOOL extended=[sharing[@"extended"] isEqual:@YES];
-    NSUInteger length=0;
+    for (NSString *key in @[@"cross",@"originals"])
+        if (sharing[key] && CFGetTypeID((__bridge CFTypeRef)sharing[key])!=CFBooleanGetTypeID()) return NO;
+    if ([sharing[@"originals"] isEqual:@YES] && !extended) return NO;
+    NSUInteger length=0, originals=0, count=0;
     if (![sharing isKindOfClass:NSDictionary.class] || ![sharing[@"service"] isKindOfClass:NSString.class] ||
         ![sharing[@"service"] length] || !validSources(sharing[@"apps"]) || ![sharing[@"apps"] count] ||
         ![sharing[@"turns"] isKindOfClass:NSArray.class] || [sharing[@"turns"] count]>(extended ? extendedLimit : dialogueLimit)) return NO;
@@ -92,6 +99,14 @@ BOOL validSharing(NSDictionary *sharing) {
             ![row[@"time"] isKindOfClass:NSNumber.class]) return NO;
         length+=[row[@"question"] length]+[row[@"answer"] length];
         if (length>extendedChars) return NO;
+        if (row[@"original"]) {
+            if (![sharing[@"originals"] isEqual:@YES] || ![row[@"original"] isKindOfClass:NSString.class] ||
+                [row[@"original"] length]>originalChars) return NO;
+            NSString *line=answerLine(row[@"original"]);
+            if (!validText(line,originalChars) || ![excerpt(line,3200) isEqual:row[@"answer"]]) return NO;
+            originals+=[row[@"original"] length];
+            if (++count>6 || originals>originalPool) return NO;
+        }
     }
     return YES;
 }
@@ -276,6 +291,10 @@ BOOL usable(NSDictionary *entry) {
 }
 BOOL sharingAllowed(NSDictionary *entry,NSString *bundle) {
     NSDictionary *sharing=entry[@"sharing"];
+    // Cross-app replies may quote earlier turns. Suspend the whole grant
+    // after revocation until the selected applications have been reconciled.
+    if ([sharing[@"cross"] isEqual:@YES])
+        for (NSString *app in sharing[@"apps"]) if (!allowed(app)) return NO;
     return sharing && [book[@"fixed"] isEqual:entry[@"id"]] && usable(entry) && ![book[@"paused"] boolValue] &&
         [sharing[@"service"] isEqual:EERecipient()] && [sharing[@"apps"] containsObject:bundle] && allowed(bundle);
 }
@@ -592,6 +611,38 @@ BOOL clearRows(NSString *identifier) {
     changed();
     return YES;
 }
+BOOL canReference(NSDictionary *entry,NSString *source,NSDictionary *row) {
+    return sharingAllowed(entry,source) && ([row[@"source"] isEqual:source] ||
+        ([entry[@"sharing"][@"cross"] isEqual:@YES] && sharingAllowed(entry,row[@"source"])));
+}
+NSDictionary *withoutOriginal(NSDictionary *row) {
+    if (!row[@"original"]) return row;
+    NSMutableDictionary *trimmed=row.mutableCopy;
+    [trimmed removeObjectForKey:@"original"];
+    return trimmed.copy;
+}
+// Require an explicit prefix. Neither keyword matching nor a model can request
+// a larger excerpt. Offsets are one-based UTF-16 positions in the saved text.
+NSDictionary *requestedOriginal(NSDictionary *entry,NSString *source,NSString *prompt) {
+    if (![entry[@"sharing"][@"originals"] isEqual:@YES] || ![prompt hasPrefix:@"引用上次原文"]) return nil;
+    NSRegularExpression *command=[NSRegularExpression regularExpressionWithPattern:
+        @"\\A引用上次原文(?:从第([1-9][0-9]{0,5})字起)?(?:[\\s，。,:：]|$)" options:0 error:NULL];
+    NSTextCheckingResult *match=[command firstMatchInString:prompt options:0 range:NSMakeRange(0,prompt.length)];
+    if (!match) return nil;
+    NSRange position=[match rangeAtIndex:1];
+    NSUInteger start=position.location==NSNotFound ? 0 : [prompt substringWithRange:position].integerValue-1;
+    for (NSDictionary *row in [entry[@"sharing"][@"turns"] reverseObjectEnumerator]) {
+        NSString *text=row[@"original"];
+        if (!text.length || !canReference(entry,source,row)) continue;
+        if (start>=text.length) return nil;
+        if (start && CFStringIsSurrogateLowCharacter([text characterAtIndex:start])) --start;
+        NSUInteger end=MIN(text.length,start+originalSlice);
+        if (CFStringIsSurrogateHighCharacter([text characterAtIndex:end-1])) --end;
+        return @{@"提问":row[@"question"],@"起始":@(start+1),@"全文长度":@(text.length),
+                 @"仅供参考的回答":[text substringWithRange:NSMakeRange(start,end-start)]};
+    }
+    return nil;
+}
 NSArray *shareableTurns(NSDictionary *entry,NSString *source,NSString *prompt=nil) {
     if (!sharingAllowed(entry,source)) return @[];
     NSMutableArray *rows=[NSMutableArray array];
@@ -599,7 +650,7 @@ NSArray *shareableTurns(NSDictionary *entry,NSString *source,NSString *prompt=ni
     BOOL extended=[entry[@"sharing"][@"extended"] isEqual:@YES];
     NSMutableArray<NSDictionary *> *pool=[NSMutableArray array];
     for (NSDictionary *row in [entry[@"sharing"][@"turns"] reverseObjectEnumerator]) {
-        if (![row[@"source"] isEqual:source]) continue;
+        if (!canReference(entry,source,row)) continue;
         [pool addObject:row];
     }
     // Keep the most recent six, then prefer earlier turns that match the topic.
@@ -626,7 +677,7 @@ NSArray *shareableTurns(NSDictionary *entry,NSString *source,NSString *prompt=ni
     }];
     return rows.copy;
 }
-BOOL configureSharing(NSString *identifier,NSArray *apps,BOOL clear,BOOL extended=NO) {
+BOOL configureSharing(NSString *identifier,NSArray *apps,BOOL clear,BOOL extended=NO,BOOL cross=NO,BOOL originals=NO) {
     NSMutableDictionary *entry=task(identifier).mutableCopy;
     if (!entry || !validSources(apps)) return NO;
     NSDictionary *old=entry[@"sharing"];
@@ -635,15 +686,23 @@ BOOL configureSharing(NSString *identifier,NSArray *apps,BOOL clear,BOOL extende
         if (!clear && (![book[@"fixed"] isEqual:identifier] || !usable(entry) || [book[@"paused"] boolValue])) return NO;
         for (NSString *app in apps) if (!clear && !allowed(app)) return NO;
         NSMutableArray *turns=[NSMutableArray array];
-        if (!clear && [old[@"service"] isEqual:EERecipient()])
+        BOOL reduced=[old[@"cross"] isEqual:@YES] && (!cross ||
+            ![[NSSet setWithArray:old[@"apps"]] isSubsetOfSet:[NSSet setWithArray:apps]]);
+        if (!clear && !reduced && [old[@"service"] isEqual:EERecipient()])
             for (NSDictionary *row in old[@"turns"]) if ([apps containsObject:row[@"source"]] &&
-                (extended || ([row[@"question"] length]<=200 && [row[@"answer"] length]<=640))) [turns addObject:row];
-        if (clear) extended=[old[@"extended"] isEqual:@YES];
+                (extended || ([row[@"question"] length]<=200 && [row[@"answer"] length]<=640)))
+                [turns addObject:extended && originals ? row : withoutOriginal(row)];
+        if (clear) {
+            extended=[old[@"extended"] isEqual:@YES];
+            cross=[old[@"cross"] isEqual:@YES];
+            originals=[old[@"originals"] isEqual:@YES];
+        }
         if (!extended && turns.count>dialogueLimit)
             [turns removeObjectsInRange:NSMakeRange(0,turns.count-dialogueLimit)];
         NSString *service=clear ? old[@"service"] : EERecipient();
         if (!service || (clear && ![old[@"apps"] isEqual:apps])) return NO;
-        entry[@"sharing"]=@{@"service":service,@"apps":apps.copy,@"turns":turns.copy,@"extended":@(extended)};
+        entry[@"sharing"]=@{@"service":service,@"apps":apps.copy,@"turns":turns.copy,@"extended":@(extended),
+                            @"cross":@(cross),@"originals":@(extended && originals)};
     }
     if (!updateTask(identifier,entry.copy)) return NO;
     for (NSDictionary *row in journal.reverseObjectEnumerator.allObjects)
@@ -689,7 +748,11 @@ NSString *EEMemoryTopicForSearch(NSString *bundle, NSString *query) {
 }
 
 NSString *EEAllowedCodexTopic(NSString *source, NSString *query) {
-    if (!NSThread.isMainThread || EEModel.usesAPI || !allowed(source) || (query.length && !validText(query,8000))) return nil;
+    if (!NSThread.isMainThread || EEModel.usesAPI || (query.length && !validText(query,8000))) return nil;
+    return EECurrentConversationTask(source);
+}
+NSString *EECurrentConversationTask(NSString *source) {
+    if (!NSThread.isMainThread || !allowed(source)) return nil;
     reconcile();
     if (!load() || [book[@"paused"] boolValue] || ![book[@"fixed"] length]) return nil;
     NSDictionary *entry=task(book[@"fixed"]);
@@ -713,15 +776,18 @@ NSDictionary *EELatestSharedAnswer(NSString *source) {
     NSDictionary *entry=task(book[@"fixed"]);
     if (!sharingAllowed(entry,source)) return nil;
     for (NSDictionary *row in [entry[@"sharing"][@"turns"] reverseObjectEnumerator]) {
-        if ([row[@"source"] isEqual:source])
-            return @{@"id":entry[@"id"],@"service":EERecipient(),@"turn":row};
+        if (canReference(entry,source,row))
+            return @{@"id":entry[@"id"],@"service":EERecipient(),@"turn":withoutOriginal(row),@"requestedBy":source};
     }
     return nil;
 }
 BOOL EECanResumeAnswer(NSDictionary *snapshot) {
     if (!NSThread.isMainThread || ![snapshot[@"service"] isEqual:EERecipient()] || !load()) return NO;
     NSDictionary *entry=task(snapshot[@"id"]), *row=snapshot[@"turn"];
-    return sharingAllowed(entry,row[@"source"]) && [entry[@"sharing"][@"turns"] containsObject:row];
+    if (!canReference(entry,snapshot[@"requestedBy"],row)) return NO;
+    for (NSDictionary *item in entry[@"sharing"][@"turns"])
+        if ([withoutOriginal(item) isEqual:row]) return YES;
+    return NO;
 }
 void EEMemoryRecordAnswer(NSString *source,NSString *question,NSString *answer,NSUInteger expectedRevision) {
     if (!NSThread.isMainThread || expectedRevision!=EEMemoryRevision() || !allowed(source)) return;
@@ -734,17 +800,27 @@ void EEMemoryRecordAnswer(NSString *source,NSString *question,NSString *answer,N
     }
     NSUInteger limit=extended ? 200000 : 640;
     if (![answer isKindOfClass:NSString.class] || !answer.length || answer.length>limit) return;
-    NSString *plain=trim([[answer componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "]);
+    NSString *plain=answerLine(answer);
     NSString *pair=[question stringByAppendingString:plain];
     if (!validText(plain,limit) || !validText(pair,limit+question.length) ||
         [pair rangeOfString:@"(?i)(?:/Volumes/|/private/|/tmp/|/home/|/etc/|/var/|~/|\\p{Cf}|\\bssh[- ])"
             options:NSRegularExpressionSearch].location!=NSNotFound) return;
     // Screen the entire answer before making a local excerpt.
+    NSString *original=extended && [entry[@"sharing"][@"originals"] isEqual:@YES] && plain.length>3200 ? answer : nil;
     if (extended) plain=excerpt(plain,3200);
     NSMutableDictionary *next=entry.mutableCopy, *settings=[entry[@"sharing"] mutableCopy];
     NSMutableArray *turns=[settings[@"turns"] mutableCopy];
-    [turns addObject:@{@"source":source.copy,@"question":trim(question).copy,@"answer":plain.copy,
-        @"time":@((NSInteger)NSDate.date.timeIntervalSince1970)}];
+    NSMutableDictionary *latest=[@{@"source":source.copy,@"question":trim(question).copy,@"answer":plain.copy,
+        @"time":@((NSInteger)NSDate.date.timeIntervalSince1970)} mutableCopy];
+    if (original) latest[@"original"]=original.copy;
+    [turns addObject:latest.copy];
+    NSUInteger characters=0;
+    for (NSUInteger n=0;n<turns.count;++n) {
+        NSUInteger index=turns.count-1-n;
+        NSDictionary *row=turns[index];
+        characters+=[row[@"original"] length];
+        if (n>=6 || characters>originalPool) turns[index]=withoutOriginal(row);
+    }
     NSUInteger total=0;
     for (NSDictionary *row in turns) total+=[row[@"question"] length]+[row[@"answer"] length];
     while (turns.count>(extended ? extendedLimit : dialogueLimit) || total>extendedChars) {
@@ -786,7 +862,9 @@ NSString *EEMemoryContext(NSString *bundle, NSString *prompt, BOOL completion) {
         }
         if (recent.count) result[@"短期记录"] = recent;
         NSArray *turns=shareableTurns(entry,bundle,prompt);
-        if (turns.count) result[@"同来源任务问答"]=turns;
+        if (turns.count) result[[entry[@"sharing"][@"cross"] isEqual:@YES] ? @"已授权任务问答" : @"同来源任务问答"]=turns;
+        NSDictionary *original=requestedOriginal(entry,bundle,prompt);
+        if (original) result[@"指定的长文节选"]=original;
     }
     NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
     return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
@@ -1213,14 +1291,18 @@ BOOL previewDialog(NSString *title, NSString *hint, NSString *content, NSString 
     NSArray *apps=enable ? appChoices(NO) : @[];
     NSString *title=[NSString stringWithFormat:@"任务问答 · %@",entry[@"title"]];
     NSString *hint=apps.count ? [NSString stringWithFormat:
-        @"服务为 %@。勾选要启用的来源。问答只在固定此任务、同一来源和同一服务下引用。仅记录普通文字指令，补全不使用问答。取消来源会删除对应记录。",EEProviderLabel()] :
+        @"服务为 %@。只记录固定任务的普通文字问答，补全不使用问答。默认仅在同一应用引用。关闭跨应用或缩小跨应用范围会清空本任务问答。",EEProviderLabel()] :
         @"请先固定此任务，开启短期记录，并在「使用权限」授权应用和当前服务。";
     NSAlert *a=dialog(title,hint,@"保存授权");
     NSMutableArray<NSButton *> *items=[NSMutableArray array];
     for (NSString *app in apps) [items addObject:toggle(app,current && [sharing[@"apps"] containsObject:app])];
     NSButton *expand=toggle(@"扩展问答记录 · 最多保留 80 轮，引用 20 轮及长文节选",
         current && [sharing[@"extended"] isEqual:@YES]);
-    if (items.count) a.accessoryView=checklist([@[expand] arrayByAddingObjectsFromArray:items]);
+    NSButton *cross=toggle(@"允许下方应用在本任务中相互引用问答（含已有记录）",
+        current && [sharing[@"cross"] isEqual:@YES]);
+    NSButton *originals=toggle(@"保留长回答原文，按指令引用 · 需开启扩展记录",
+        current && [sharing[@"originals"] isEqual:@YES]);
+    if (items.count) a.accessoryView=checklist([@[expand,cross,originals] arrayByAddingObjectsFromArray:items]);
     a.buttons.firstObject.enabled=items.count>0;
     if (sharing) {
         [a addButtonWithTitle:@"查看问答…"];
@@ -1237,7 +1319,7 @@ BOOL previewDialog(NSString *title, NSString *hint, NSString *content, NSString 
         for (NSDictionary *row in sharing[@"turns"]) {
             NSString *at=[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[row[@"time"] doubleValue]]
                 dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
-            [text appendFormat:@"%@ · %@\n提问　%@\n回答　%@\n\n",at,row[@"source"],row[@"question"],row[@"answer"]];
+            [text appendFormat:@"%@ · %@\n提问　%@\n回答　%@\n\n",at,row[@"source"],row[@"question"],row[@"original"] ?: row[@"answer"]];
         }
         previewDialog(title,@"仅在本机查看已保留的文字问答，不调用模型。",
             text.length ? text : @"还没有符合条件的问答。",@"完成");
@@ -1252,15 +1334,24 @@ BOOL previewDialog(NSString *title, NSString *hint, NSString *content, NSString 
     } else if (action==NSAlertThirdButtonReturn+1 && sharing) [selection addObjectsFromArray:sharing[@"apps"]];
     else if (action!=NSAlertThirdButtonReturn+2 || !sharing) return;
     BOOL extended=expand.state==NSControlStateValueOn;
+    BOOL shareApps=cross.state==NSControlStateValueOn;
+    BOOL keepText=originals.state==NSControlStateValueOn;
+    if (!clear && keepText && !extended) { [self error:@"保留长回答原文需同时开启扩展记录。"]; return; }
+    if (!clear && shareApps && selection.count<2) { [self error:@"跨应用引用需勾选至少两个来源。"]; return; }
     NSString *message=clear ? @"会删除本任务的全部问答及内存中的短期记录。手填资料、摘要和项目关联仍会保留。" :
         [NSString stringWithFormat:@"普通文字指令的提问和首个回答会加密保存在本机。%@"
-         @"可能包含私人信息。更换服务、移除来源或缩小范围会删除超出授权的问答。",extended ?
-         @"本任务最多保留 80 轮、共 32,000 字，长回答仅保留首尾节选。后续提问可将同来源最多 20 轮、共 12,000 字发送给所选服务。" :
-         @"本任务最多保留 12 轮，引用同来源最近最多 6 轮、共 2,400 字。"];
+         @"可能包含私人信息。更换服务或缩小范围会删除超出授权的问答。%@\n\n%@",
+         extended ? @"保留 80 轮节选、共 32,000 字。提问时最多引用 20 轮、共 12,000 字。" :
+                    @"保留 12 轮，提问时最多引用 6 轮、共 2,400 字。",
+         shareApps ? [@"以下来源可互相引用已有和新增问答，并发给所选服务\n" stringByAppendingString:
+            [selection componentsJoinedByString:@"、"]] :
+            [sharing[@"cross"] isEqual:@YES] ? @"关闭跨应用将清空本任务问答。" : @"仅在同一来源引用。",
+         keepText ? @"另存最近 6 轮的长回答，合计最多 60 万字。输入「引用上次原文，…」可额外提交最近的长回答前 12,000 字，或用「引用上次原文从第500字起，…」指定起点。" :
+                    @"不保留长回答原文。"];
     NSString *confirm=clear ? (selection.count ? @"清空问答并保留授权" : @"停止共享并清空") : @"确认授权";
     if (!confirmed(confirm,message,confirm)) return;
     if (version!=EEMemoryRevision() || access!=EEAccessRevision() || ![owner isEqual:EERecipient()] ||
-        !configureSharing(identifier,selection.copy,clear,extended)) { [self failed]; return; }
+        !configureSharing(identifier,selection.copy,clear,extended,shareApps,keepText)) { [self failed]; return; }
     _message.stringValue=clear ? @"已清空本任务的问答和短期记录。" : @"已保存任务问答授权。";
 }
 - (void)automatic:(id)sender {
@@ -1617,6 +1708,21 @@ BOOL EETestMemory(void) {
             [resume[@"turn"][@"answer"] hasSuffix:@"收尾"] && [resume[@"turn"][@"answer"] containsString:@"节选"]);
         CHECK_MEMORY(configureSharing(a,@[editor],NO) && !EECanResumeAnswer(resume) &&
             [task(a)[@"sharing"][@"turns"] count]==dialogueLimit);
+        CHECK_MEMORY([EECurrentConversationTask(editor) isEqual:a] && !EECurrentConversationTask(other));
+        CHECK_MEMORY(configureSharing(a,@[editor,messenger],NO,YES,YES,YES));
+        NSString *full=[NSString stringWithFormat:@"%@中间标记%@",longBody,longBody];
+        EEMemoryRecordAnswer(editor,@"整理原稿",full,EEMemoryRevision());
+        NSDictionary *across=EELatestSharedAnswer(messenger);
+        CHECK_MEMORY(EECanResumeAnswer(across) && !across[@"turn"][@"original"] &&
+            ![EEMemoryContext(messenger,@"继续",NO) containsString:@"中间标记"] &&
+            [EEMemoryContext(messenger,@"引用上次原文从第3601字起，概括",NO) containsString:@"中间标记"] &&
+            ![EEMemoryContext(messenger,@"请勿引用上次原文",NO) containsString:@"中间标记"]);
+        CHECK_MEMORY(save(@{@"excluded":@[editor]}) && !EECanResumeAnswer(across) &&
+            ![EEMemoryContext(messenger,@"引用上次原文",NO) containsString:@"中间标记"] && save(@{@"excluded":@[]}));
+        CHECK_MEMORY(configureSharing(a,@[editor,messenger],NO,YES,YES) &&
+            ![EEMemoryContext(messenger,@"引用上次原文",NO) containsString:@"中间标记"]);
+        CHECK_MEMORY(configureSharing(a,@[editor],NO,YES) && !EECanResumeAnswer(across) &&
+            ![task(a)[@"sharing"][@"turns"] count]);
         CHECK_MEMORY(configureSharing(a,@[],YES) && !task(a)[@"sharing"] && !journal.count);
         // Classifier is separately granted. It can neither see private notes
         // nor create a topic after settings change or a stale reply arrives.

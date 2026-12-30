@@ -6,6 +6,7 @@
 #import "../App/EETasks.h"
 #import "../App/EEVault.h"
 #import "../App/EEMemory.h"
+#import "../App/EEPublicLookup.h"
 #import "../App/EEControlCenter.h"
 #import "../App/EEEffects.h"
 #import <stdio.h>
@@ -37,6 +38,17 @@
 - (BOOL)importURLs:(NSArray<NSURL *> *)urls recipient:(NSString *)recipient;
 @end
 // These tests never launch the control center or a command.
+static BOOL (^webValid)(void);
+static void (^webDeliver)(NSString *,NSString *);
+NSString *EEPublicQuery(NSString *prompt) {
+    return [prompt hasPrefix:@"/web "] ? [prompt substringFromIndex:5] : nil;
+}
+BOOL EEChatPublicLookup(NSString *keywords,BOOL (^valid)(void),void (^deliver)(NSString *,NSString *)) {
+    CHECK([keywords isEqual:@"城市天气"] && valid());
+    webValid=valid;
+    webDeliver=deliver;
+    return YES;
+}
 void EEOpenTerminal(NSString *request) { CHECK(false); }
 void EEOpenMemory(void) { CHECK(false); }
 static NSString *effectRequest;
@@ -716,6 +728,20 @@ int main() {
         NSTextView *log = [room valueForKey:@"logView"];
         CHECK([log isKindOfClass:NSTextView.class] && ![room.window isVisible]);
         NSTextView *draft = [room valueForKey:@"draft"];
+        draft.string=@"/web 城市天气";
+        [room send:nil];
+        CHECK(webValid && webValid() && !model.calls);
+        webDeliver(@"城市天气",@"气象资料");
+        CHECK(!draft.string.length && [log.string containsString:@"气象资料"]);
+        [room setValue:@"different-task" forKey:@"taskAtOpen"];
+        draft.string=@"不能带到其他任务";
+        [room send:nil];
+        CHECK(!webValid() && !model.calls && draft.string.length);
+        [room clear:nil];
+        webDeliver(@"城市天气",@"迟到的资料");
+        CHECK(![log.string containsString:@"迟到的资料"]);
+        webDeliver=nil;
+        webValid=nil;
         draft.string = @"我想要屏幕下雪";
         [room send:nil];
         CHECK(!model.calls && !tasks.calls && [effectRequest containsString:@"下雪"] && !draft.string.length);

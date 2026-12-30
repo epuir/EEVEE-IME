@@ -18,3 +18,5 @@
 @end
 
 BOOL EETestDraftFrame(void);
+NSUInteger EEDraftBoundary(NSString *draft,NSUInteger position);
+NSUInteger EEDraftLineEdge(NSString *draft,NSUInteger caret,BOOL end);

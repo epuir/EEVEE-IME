@@ -91,6 +91,7 @@ void EEConfigureAPI(void) {
                 else if (desktop) EEOpenDesktopCommand();
                 else if (sites) EEOpenSites();
                 else if (memory) EEOpenMemory();
+                else if (pad && [settings() boolForKey:@"EECompatiblePad"]) EEOpenCompatibility(origin);
                 else {
                     if (pad) EEPadBindFocusedTarget(origin);
                     EEOpenCenter(pad);
@@ -99,11 +100,17 @@ void EEConfigureAPI(void) {
         }
         return YES;
     }
+    if (!_composer || _composer.idle) {
+        EEComposer *saved=[EEComposer resumeForClient:sender onActivation:NO];
+        if (saved) _composer=saved;
+    }
     if (!_composer) {
         _composer = [[EEComposer alloc] initWithClient:sender model:[EEModel new] panel:[EECandidates new]];
     }
     @try {
-        return [_composer handle:event];
+        BOOL handled=[_composer handle:event];
+        if (_composer.parked) _composer=nil;
+        return handled;
     } @catch (NSException *exception) {
         // A client can disappear between an IMK event and a text operation.
         _composer = nil;
@@ -115,17 +122,29 @@ void EEConfigureAPI(void) {
     _composer = nil;
     @try { [old finish:YES]; } @catch (NSException *exception) {}
 }
+- (void)pauseSession {
+    EEComposer *old=_composer;
+    _composer=nil;
+    @try { if (old && ![old park]) [old finish:YES]; } @catch (NSException *exception) {}
+}
+- (void)activateServer:(id)sender {
+    [super activateServer:sender];
+    if (!_composer || _composer.idle) {
+        EEComposer *saved=[EEComposer resumeForClient:sender onActivation:YES];
+        if (saved) _composer=saved;
+    }
+}
 - (void)deactivateServer:(id)sender {
-    [self endSession];
+    [self pauseSession];
     [super deactivateServer:sender];
 }
 - (void)inputControllerWillClose {
-    [self endSession];
+    [self pauseSession];
     [super inputControllerWillClose];
 }
-- (void)commitComposition:(id)sender { [self endSession]; }
+- (void)commitComposition:(id)sender { [self pauseSession]; }
 - (void)hidePalettes {
-    [self endSession];
+    [self pauseSession];
     [super hidePalettes];
 }
 + (NSMenu *)inputMenu {
@@ -133,6 +152,8 @@ void EEConfigureAPI(void) {
     menu.autoenablesItems = NO;
     option(menu, @"控制中心…", @selector(center:));
     option(menu, @"输入面板…", @selector(pad:));
+    option(menu, @"兼容输入…", @selector(compatiblePad:));
+    option(menu, @"面板快捷键打开兼容输入", @selector(preferCompatible:), [settings() boolForKey:@"EECompatiblePad"]);
     option(menu, @"项目资料库…", @selector(projects:));
     option(menu, @"表格与公式…", @selector(sheets:));
     option(menu, @"网站管理器…", @selector(sites:));
@@ -141,6 +162,9 @@ void EEConfigureAPI(void) {
     option(menu, @"网页短期记忆…", @selector(recentPages:));
     option(menu, @"同一输入框续问", @selector(continuity:), EESameFieldEnabled());
     option(menu, @"手动补全参考较长前文", @selector(longPrefix:), EELongPrefixEnabled());
+    option(menu, @"离线快选参考前文", @selector(localPrefix:), [settings() boolForKey:@"EELocalPrefix"]);
+    option(menu, @"切换窗口时保留输入", @selector(keepCompositions:), [settings() boolForKey:@"EERetainCompositions"]);
+    option(menu, @"面板首轮指令预览原窗", @selector(padOrigin:), [settings() boolForKey:@"EEPadAutoOrigin"]);
     option(menu, @"清空临时记录…", @selector(clearTemporary:));
     option(menu, @"主人记忆与偏好…", @selector(companion:));
     option(menu, @"快捷键…", @selector(shortcuts:));
@@ -175,12 +199,21 @@ void EEConfigureAPI(void) {
     option(menu, @"新增 API 连接…", @selector(apiSettings:));
     if (EEModel.usesAPI && EEModel.apiEndpoint.length) option(menu, @"移除当前 API 连接…", @selector(forget:));
     [menu addItem:NSMenuItem.separatorItem];
+    option(menu, @"学习中心…", @selector(learning:));
     option(menu, @"输入帮助…", @selector(help:));
     return menu;
 }
 - (NSMenu *)menu { return [EEInputController inputMenu]; }
 - (void)center:(id)sender { [self endSession]; EEOpenCenter(NO); }
 - (void)pad:(id)sender { [self endSession]; EEOpenCenter(YES); }
+- (void)compatiblePad:(id)sender {
+    NSRunningApplication *origin=NSWorkspace.sharedWorkspace.frontmostApplication;
+    [self endSession];
+    EEOpenCompatibility(origin);
+}
+- (void)preferCompatible:(id)sender {
+    [settings() setBool:![settings() boolForKey:@"EECompatiblePad"] forKey:@"EECompatiblePad"];
+}
 - (void)projects:(id)sender { [self endSession]; EEOpenProjects(); }
 - (void)sheets:(id)sender { [self endSession]; EEOpenSheets(@""); }
 - (void)sites:(id)sender { [self endSession]; EEOpenSites(); }
@@ -189,15 +222,37 @@ void EEConfigureAPI(void) {
 - (void)recentPages:(id)sender { [self endSession]; EEManageRecentPages(); }
 - (void)continuity:(id)sender { [self endSession]; EEToggleSameField(); }
 - (void)longPrefix:(id)sender { [self endSession]; EEToggleLongPrefix(); }
+- (void)toggleLocalSetting:(NSString *)key details:(NSString *)details {
+    [self endSession];
+    BOOL enable=![settings() boolForKey:key];
+    if (enable) {
+        NSAlert *a=[NSAlert new];
+        a.messageText=details;
+        [a addButtonWithTitle:@"取消"]; [a addButtonWithTitle:@"开启"];
+        if ([a runModal]!=NSAlertSecondButtonReturn) return;
+    }
+    [settings() setBool:enable forKey:key];
+    if (!enable && [key isEqual:@"EERetainCompositions"]) [EEComposer closeParked];
+    EEPreferencesChanged();
+}
+- (void)localPrefix:(id)sender {
+    [self toggleLocalSetting:@"EELocalPrefix" details:@"遇到可能有多种含义的简拼时，读取普通输入框或面板光标前最多 512 字，在本机调整候选。此功能不会保存或发送前文。"];
+}
+- (void)keepCompositions:(id)sender {
+    [self toggleLocalSetting:@"EERetainCompositions" details:@"在内存中保留最多 8 份拼音、指令草稿或普通文字问答，15 分钟后清除。仅在辅助功能可核对原窗口和选区时恢复，否则可手动复制。"];
+}
+- (void)padOrigin:(id)sender {
+    [self toggleLocalSetting:@"EEPadAutoOrigin" details:@"从普通输入框用快捷键打开面板时，首轮无手动配图的指令会先询问是否切回原窗截图。核对预览后可发送裁剪图、仅发文字或取消。"];
+}
 - (void)clearTemporary:(id)sender {
     [self endSession];
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *a=[NSAlert new];
-    a.messageText=@"关闭独立预览，清空补全前文、同框问答和网页短期记忆？";
+    a.messageText=@"关闭独立预览和跨窗口保留的输入，清空补全前文、同框问答和网页短期记忆？";
     a.informativeText=@"已保存的任务问答和独立聊天窗口仍会保留。";
     [a addButtonWithTitle:@"取消"]; [a addButtonWithTitle:@"清空"];
     if ([a runModal]==NSAlertSecondButtonReturn) {
-        [EEAnswerWindow closeAll]; EEClearTemporaryHistory();
+        [EEAnswerWindow closeAll]; [EEComposer closeParked]; EEClearTemporaryHistory();
     }
 }
 - (void)companion:(id)sender { [self endSession]; EEManageCompanion(); }
@@ -254,6 +309,7 @@ void EEConfigureAPI(void) {
 - (void)apiSettings:(id)sender { [self endSession]; EEConfigureAPI(); }
 - (void)forget:(id)sender { [self endSession]; EEForgetAPI(); }
 - (void)help:(id)sender { EEShowHelp(); }
+- (void)learning:(id)sender { EEOpenLearning(); }
 @end
 
 void EEForgetAPI(void) {

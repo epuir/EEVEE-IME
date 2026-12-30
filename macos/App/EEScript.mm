@@ -526,6 +526,20 @@ BOOL EECanFillBlender(NSString *text) {
         [history matches:app.bundleIdentifier process:app.processIdentifier service:EERecipient()] &&
         eligibleScript(history.item,text,now());
 }
+BOOL EECocosHost(NSString *bundle) {
+    return match(bundle,@"\\A(?:org|com)\\.(?:cocos|cocos2d|cocos2d-x)\\.(?:cocos)?creator(?:\\.3d)?\\z");
+}
+static BOOL currentCommand(NSDictionary *item,NSString *text,NSTimeInterval time) {
+    return eligibleScript(item,text,time) && !javascriptIssue(text);
+}
+BOOL EECanFillCocos(NSString *text) {
+    if (!NSThread.isMainThread) return NO;
+    NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
+    EEScriptHistory *history=drafts[@(EEScriptJavaScript)];
+    return EECocosHost(app.bundleIdentifier) &&
+        [history matches:app.bundleIdentifier process:app.processIdentifier service:EERecipient()] &&
+        currentCommand(history.item,text,now());
+}
 
 BOOL EETestScripts(void) {
     if (EECheckedLimit(511)!=200000 || EECheckedLimit(512)!=512 || EECheckedLimit(3000)!=3000 ||
@@ -580,6 +594,10 @@ BOOL EETestScripts(void) {
     [h append:@[@"x=0"] issue:@"合成诊断" at:0];
     if (eligibleScript(h.item,@"x=0",1)) return failed(__LINE__);
     [h append:@[@"x=1"] issue:nil at:5];
+    if (!EECocosHost(@"org.cocos.creator") || !EECocosHost(@"com.cocos.CocosCreator") ||
+        EECocosHost(@"org.example.cocos") || EECocosHost(@"com.cocos.creator.helper") ||
+        !currentCommand(h.item,@"x=1",6) || currentCommand(h.item,@"x=2",6) ||
+        currentCommand(h.item,@"x=1",5+lifetime)) return failed(__LINE__);
     if (!eligibleScript(h.item,@"x=1",6) || eligibleScript(h.item,@"x=2",6) ||
         eligibleScript(h.item,@"x=1",5+lifetime)) return failed(__LINE__);
     [h append:@[@"x=1"] issue:nil at:6];

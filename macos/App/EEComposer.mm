@@ -11,6 +11,7 @@
 #import "EEVision.h"
 #import "EEAddress.h"
 #import "EEPublicLookup.h"
+#import "EEProjects.h"
 #import "EEAddressTarget.h"
 #import "EEAddressRecent.h"
 #import "EEAttachments.h"
@@ -28,6 +29,7 @@
 #import "EECompletion.h"
 #import "EELexicon.h"
 #import "EEControlCenter.h"
+#import "EETerminal.h"
 #import "EEContext.h"
 #import "EEEffects.h"
 #import "EEVault.h"
@@ -147,6 +149,17 @@ BOOL EELoadPinyin(void) {
     return path.length && engine.load(path.fileSystemRepresentation) && EELoadQuick(path) && EEPagingUseEngine(engine);
 }
 
+namespace {
+NSMutableArray<EEComposer *> *parked;
+}
+
+@interface EESavedPanel : NSPanel
+@end
+@implementation EESavedPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
 @implementation EEComposer {
     id<IMKTextInput, NSObject> _client;
     EECandidates *_panel;
@@ -161,9 +174,9 @@ BOOL EELoadPinyin(void) {
     NSDictionary<NSString *,NSString *> *_choiceCaptions,*_pinCaptions;
     NSString *_choiceExplanation;
     EEScriptKind _script;
-    EEPadTarget *_blenderTarget;
-    NSString *_blenderConfirmed;
-    BOOL _writingBlender;
+    EEPadTarget *_scriptTarget;
+    NSString *_scriptConfirmed;
+    BOOL _writingScript;
     BOOL _mayContinue;
     NSUInteger _referenceCount;
     EEAnswerWindow *_floating;
@@ -195,7 +208,14 @@ BOOL EELoadPinyin(void) {
     BOOL _capturing;
     BOOL _address;
     EEWritingField *_writingField;
+    EEPadTarget *_sessionTarget;
+    NSRunningApplication *_originApp;
+    BOOL _parked, _requested, _resumed, _backgroundAnswer;
+    EESavedPanel *_card;
+    NSTextField *_cardTitle, *_cardInfo;
+    NSTimer *_expiry;
 }
+#include "EEComposerSessions.inc"
 - (instancetype)initWithClient:(id)client model:(EEModel *)model panel:(EECandidates *)panel {
     if ((self = [super init])) {
         _client = client;
@@ -211,11 +231,21 @@ BOOL EELoadPinyin(void) {
         _panel.follow = ^{ [weak follow]; };
         _panel.reject = ^{ [weak rejectChoices]; };
         _panel.explain = ^{ [weak showExplanation]; };
-        _panel.fillBlender = ^{ [weak fillBlender]; };
+        _panel.fillScript = ^{ [weak fillScript]; };
         _panel.continueChat = ^{ [weak continueChat]; };
         _panel.detachResult = ^{ [weak detachResult]; };
         _panel.cycleEffort = ^{ [weak cycleEffort]; };
         _panel.copyResult = ^{ [weak copyResult]; };
+        _panel.selectDraft=^(NSString *text,NSUInteger anchor,NSUInteger caret) {
+            EEComposer *owner=weak;
+            if (!owner || owner->_parked || owner->_mode!=Mode::Draft || owner->_spelling.length ||
+                ![owner->_draft isEqual:text] || ![owner foreground:[owner clientID]] || [owner secureInput] ||
+                (owner->_resumed && ![owner matchesOriginal:owner->_client])) return;
+            owner->_caret=EEDraftBoundary(text,caret);
+            owner->_selectionAnchor=anchor==caret ? NSNotFound : EEDraftBoundary(text,anchor);
+            owner->_status=nil;
+            [owner refresh];
+        };
         _panel.togglePin = ^{ [weak togglePin]; };
         _panel.attach = ^BOOL(NSPasteboard *board){ return [weak attach:board]; };
         _panel.removeAttachment = ^(BOOL photo, NSUInteger i){ [weak removePhoto:photo index:i]; };
@@ -255,13 +285,18 @@ BOOL EELoadPinyin(void) {
     if (personal) {
         if (_locks.length) words = EEPreferredWords(_spelling,words);
         NSString *app = [self clientID];
-        if (EEAllowedApp(app) && [self foreground:app])
+        if (EEAllowedApp(app) && [self foreground:app] && !_parked) {
+            if (!_locks.length && EEUsesLocalPrefix(_spelling) && ![self secureInput] &&
+                !EEAddressProtectsDraft(app) && !EEIsTerminal(app))
+                words=EEContextWords(_spelling,EEPrefix(_client),words);
             words = EECompanionWords(app,_spelling,_strictInitials,words);
+        }
     }
     return EEPagingUnique(lockedWords(_spelling,words,_locks),nil,_spelling,_strictInitials,_locks);
 }
 - (void)modelChanged:(NSNotification *)note {
-    _blenderTarget=nil; _blenderConfirmed=nil;
+    if (_parked) { [self finish:NO]; return; }
+    _scriptTarget=nil; _scriptConfirmed=nil;
     [_writingField forget]; _writingField=nil;
     [_crop close]; _crop=nil;
     _effort=nil;
@@ -282,6 +317,10 @@ BOOL EELoadPinyin(void) {
     [self refresh];
 }
 - (void)preferences:(NSNotification *)note {
+    if (_parked) {
+        if (![prefs() boolForKey:@"EERetainCompositions"] || !EEAllowedApp(_originApp.bundleIdentifier)) [self finish:NO];
+        return;
+    }
     [_writingField forget]; _writingField=nil;
     if (!_spelling.length) return;
     [self stopPrediction];
@@ -592,7 +631,7 @@ BOOL EELoadPinyin(void) {
     return NSMakeRange(MIN(_caret,_selectionAnchor),MAX(_caret,_selectionAnchor)-MIN(_caret,_selectionAnchor));
 }
 - (void)copyResult {
-    _blenderConfirmed=nil;
+    _scriptConfirmed=nil;
     NSString *text=nil;
     if (_mode==Mode::Answer && _index<_choices.count) text=_choices[_index];
     else if (_mode==Mode::Typing && _pinIndex<_pinnedAnswers.count && [self canFillPin]) text=_pinnedAnswers[_pinIndex];
@@ -604,40 +643,43 @@ BOOL EELoadPinyin(void) {
     if (copied) [_panel.feedback note:EECompanionCopied];
     [self refresh];
 }
-- (BOOL)blenderReady {
-    if (!_blenderTarget || _mode!=Mode::Answer || _script!=EEScriptPython || _index>=_choices.count ||
-        ![_blenderTarget.bundle isEqual:[self clientID]] || ![self foreground:_blenderTarget.bundle] ||
-        !EEAllowedApp(_blenderTarget.bundle) || !EECanFillBlender(_choices[_index])) return NO;
+- (BOOL)scriptReady {
+    if (!_scriptTarget || _mode!=Mode::Answer || _script==EEScriptNone || _index>=_choices.count ||
+        ![_scriptTarget.bundle isEqual:[self clientID]] || ![self foreground:_scriptTarget.bundle] ||
+        !EEAllowedApp(_scriptTarget.bundle)) return NO;
     @try {
-        return [_blenderTarget blenderEditor] && [_blenderTarget matchesSelection:_client.selectedRange];
+        BOOL ready=_script==EEScriptJavaScript ?
+            ([_scriptTarget cocosConsole] && EECanFillCocos(_choices[_index])) :
+            ([_scriptTarget blenderEditor] && EECanFillBlender(_choices[_index]));
+        return ready && [_scriptTarget matchesSelection:_client.selectedRange];
     } @catch (NSException *exception) { return NO; }
 }
-- (void)fillBlender {
-    if (!_panel.canFillBlender || _writingBlender) return;
-    if (![self blenderReady]) {
-        _blenderTarget=nil; _blenderConfirmed=nil;
-        _status=@"无法核对原 Blender 文本编辑器或选区，仅可复制。";
+- (void)fillScript {
+    if (!_panel.canFillScript || _writingScript) return;
+    if (![self scriptReady]) {
+        _scriptTarget=nil; _scriptConfirmed=nil;
+        _status=@"无法核对原编辑器、选区或脚本版本，仅可复制。";
         [self refresh]; return;
     }
     NSString *text=_choices[_index];
-    if (_blenderConfirmed!=text) {
-        _blenderConfirmed=text;
+    if (_scriptConfirmed!=text) {
+        _scriptConfirmed=text;
         _status=@"请核对完整脚本。确认后只填入文字，不会运行。";
         [self refresh]; return;
     }
-    _writingBlender=YES;
-    EEPadTarget *target=_blenderTarget;
+    _writingScript=YES;
+    EEPadTarget *target=_scriptTarget;
     __weak EEComposer *weak=self;
     [target write:text valid:^BOOL {
         EEComposer *owner=weak;
-        return owner && owner->_blenderTarget==target && owner->_blenderConfirmed==text &&
-            owner->_index<owner->_choices.count && owner->_choices[owner->_index]==text && [owner blenderReady];
+        return owner && owner->_scriptTarget==target && owner->_scriptConfirmed==text &&
+            owner->_index<owner->_choices.count && owner->_choices[owner->_index]==text && [owner scriptReady];
     } completion:^(BOOL success,NSString *message) {
         EEComposer *owner=weak;
         if (!owner) return;
-        owner->_writingBlender=NO;
-        if (owner->_blenderTarget!=target) return;
-        owner->_blenderTarget=nil; owner->_blenderConfirmed=nil;
+        owner->_writingScript=NO;
+        if (owner->_scriptTarget!=target) return;
+        owner->_scriptTarget=nil; owner->_scriptConfirmed=nil;
         if (success) [owner finish:NO];
         else { owner->_status=message; [owner refresh]; }
     }];
@@ -809,6 +851,10 @@ BOOL EELoadPinyin(void) {
     [self refresh];
 }
 - (void)refresh {
+    if (_parked) { [self updateCard]; return; }
+    _panel.editText=_mode==Mode::Draft && !_spelling.length ? _draft : nil;
+    _panel.editCaret=_caret;
+    _panel.editAnchor=_selectionAnchor;
     if (_preview || _crop || _address) { [_panel hide]; return; }
     _panel.initialCount = [self initials] ? _spelling.length : 0;
     _panel.locks = _locks;
@@ -819,10 +865,11 @@ BOOL EELoadPinyin(void) {
         levels[_effort.unsignedIntegerValue] : @"跟随设置") : nil;
     _panel.canDetach = _floating && !_frames.count && (_mode==Mode::Waiting || _mode==Mode::Answer);
     _panel.copyOnly = _script!=EEScriptNone;
-    _panel.canFillBlender=[self blenderReady];
-    if (!_panel.canFillBlender || _blenderConfirmed!=_choices[_index]) _blenderConfirmed=nil;
-    _panel.confirmBlender=_blenderConfirmed!=nil;
-    _panel.blenderReplacement=_blenderTarget.replaced;
+    _panel.canFillScript=[self scriptReady];
+    _panel.cocosScript=_script==EEScriptJavaScript;
+    if (!_panel.canFillScript || _scriptConfirmed!=_choices[_index]) _scriptConfirmed=nil;
+    _panel.confirmScript=_scriptConfirmed!=nil;
+    _panel.scriptReplacement=_scriptTarget.replaced;
     _panel.canFollow = _mode==Mode::Answer && _answerRecipient && [_answerRecipient isEqual:EERecipient()] &&
         EEAllowedApp([self clientID]) && !EEAddressProtectsDraft([self clientID]);
     _panel.canContinue = _panel.canFollow && _mayContinue && !_script && !_frames.count && _index<_choices.count &&
@@ -898,11 +945,15 @@ BOOL EELoadPinyin(void) {
                  hint:hint preview:_mode == Mode::Answer];
 }
 - (void)finish:(BOOL)commitSpelling {
+    if (_parked) { _marked=NO; [self removeCard]; }
+    if (_resumed && _marked && ![self matchesOriginal:_client]) _marked=NO;
     [_writingField forget]; _writingField=nil;
     [self clearPin];
     [self resetInput:commitSpelling];
 }
 - (void)resetInput:(BOOL)commitSpelling {
+    _originApp=nil; _sessionTarget=nil;
+    _resumed=_requested=_backgroundAnswer=NO;
     [_crop close]; _crop=nil;
     [self stopPrediction];
     [_paging cancel]; _paging=nil; _seenSuggestions=nil;
@@ -917,11 +968,12 @@ BOOL EELoadPinyin(void) {
     _marked = NO;
     _mode = Mode::Typing;
     _draft = nil;
+    _panel.editText=nil;
     _effort=nil;
     _floating=nil;
     _referenceCount=0;
     _script=EEScriptNone;
-    _blenderTarget=nil; _blenderConfirmed=nil;
+    _scriptTarget=nil; _scriptConfirmed=nil;
     _mayContinue=NO;
     _frames=nil;
     _choiceCaptions=nil; _choiceExplanation=nil; _panel.captions=nil;
@@ -943,6 +995,9 @@ BOOL EELoadPinyin(void) {
     }
 }
 - (void)commit:(NSString *)value {
+    if (_parked || (_resumed && ![self matchesOriginal:_client])) {
+        _status=@"原输入框已变化，未填入。可复制后手动粘贴。"; [self refresh]; return;
+    }
     _marked = NO;
     [self resetInput:NO];
     [_client insertText:value replacementRange:replacement()];
@@ -950,6 +1005,7 @@ BOOL EELoadPinyin(void) {
 }
 - (void)spell:(NSString *)value {
     if (value.length > maxSpelling) { NSBeep(); return; }
+    if (_mode==Mode::Typing && !_spelling.length && value.length) [self rememberOrigin];
     if (value.length>_spelling.length) [_panel.feedback note:EECompanionTyping];
     _status = nil;
     _selecting = NO;
@@ -1074,13 +1130,14 @@ BOOL EELoadPinyin(void) {
     [self refresh];
 }
 - (void)edit {
+    _backgroundAnswer=NO;
     [_panel.feedback note:EECompanionEdit];
     [_crop close]; _crop=nil;
     [self clearPin];
     _floating=nil;
     _choiceCaptions=nil; _choiceExplanation=nil;
     _script=EEScriptNone;
-    _blenderTarget=nil; _blenderConfirmed=nil;
+    _scriptTarget=nil; _scriptConfirmed=nil;
     _mayContinue=NO;
     _generation++;
     [self cancelAddress];
@@ -1149,6 +1206,7 @@ BOOL EELoadPinyin(void) {
             stringByAppendingString:text];
         _model.instructionThinkingOverride=_effort; _effort=nil;
         EERouting::prepare(_model,request,frozen.texts.count>0,frozen.images.count>0,NO);
+        if (frozen.images.count) _model.visionQuestion=request;
         [_model answer:text application:[self application] images:frozen.images valid:valid completion:result];
     }
 }
@@ -1160,10 +1218,17 @@ BOOL EELoadPinyin(void) {
         return valid() && [EECapture authorized] && window() && EEAttachWindow() &&
             [[weak clientID] isEqual:app] && [weak foreground:app];
     };
+    EEPadTarget *target=nil;
+    if (!header && active() && EEAllowedApp(app) && !EEAddressProtectsDraft(app) && !EEIsTerminal(app)) {
+        target=[EEPadTarget fromShortcut:NSWorkspace.sharedWorkspace.frontmostApplication];
+        if ([target.bundle isEqual:app]) [target prepareCapture];
+    }
+    NSRect focus=[target focusArea];
     [EECapture captureApplication:app headerOnly:header valid:active completion:^(NSData *image,NSString *error) {
         EEComposer *owner=weak;
         if (!active() || !image.length) { ready(nil,error ?: @"截图目标已变化"); return; }
         owner->_crop=[EECrop new];
+        if (target && NSEqualRects(focus,[target focusArea])) owner->_crop.focusArea=focus;
         [owner refresh];
         NSString *recipient=header ? EEProviderLabel() :
             EERouting::cropRecipients(!owner->_frames.count && EERouting::shareable(request));
@@ -1218,6 +1283,7 @@ BOOL EELoadPinyin(void) {
         if (!valid() || (picture && !images)) { done(@[],error); return; }
         owner->_model.instructionThinkingOverride=owner->_effort; owner->_effort=nil;
         EERouting::prepare(owner->_model,request,YES,images.count>0,YES);
+        if (images.count) owner->_model.visionQuestion=request;
         [owner->_model answer:input application:[owner application] images:images ?: @[]
             valid:valid completion:done];
     };
@@ -1277,14 +1343,17 @@ BOOL EELoadPinyin(void) {
     NSString *terminal = explicitScript ? nil : EETerminalTerms(request);
     NSString *effect = explicitScript ? nil : EEEffectTerms(request);
     if (terminal || effect) {
+        id origin=_client;
         [self finish:NO];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (effect) EEOpenEffects(effect);
+            else if (terminal.length && EEIsTerminal(clientBundle)) EEOpenTerminalSource(terminal,clientBundle,origin);
             else EEOpenTerminal(terminal);
         });
         return;
     }
-    NSString *project = explicitScript ? nil : EEProjectTerms(request);
+    BOOL peerGit=!explicitScript && EEProjectPeerRequest(request);
+    NSString *project = explicitScript ? nil : peerGit ? request : EEProjectTerms(request);
     NSString *identifier = [self clientID];
     BOOL (^current)(void) = ^BOOL {
         EEComposer *owner = weak;
@@ -1319,11 +1388,12 @@ BOOL EELoadPinyin(void) {
         BOOL terminalApp=EEIsTerminal(identifier);
         EEScriptKind kind=EEScriptFor(identifier,request);
         if (kind && !terminalApp) {
-            if (kind==EEScriptPython && [identifier.lowercaseString isEqual:@"org.blenderfoundation.blender"] &&
+            if (((kind==EEScriptPython && [identifier.lowercaseString isEqual:@"org.blenderfoundation.blender"]) ||
+                (kind==EEScriptJavaScript && EECocosHost(identifier))) &&
                 [self foreground:identifier] && EEAllowedApp(identifier)) {
                 EEPadTarget *target=[EEPadTarget fromShortcut:NSWorkspace.sharedWorkspace.frontmostApplication];
                 [target prepareCapture];
-                if ([target blenderEditor]) _blenderTarget=target;
+                if (kind==EEScriptJavaScript ? [target cocosConsole] : [target blenderEditor]) _scriptTarget=target;
             }
             BOOL (^valid)(void)=^BOOL {
                 return current() && EEAllowedApp(identifier) && [[weak clientID] isEqual:identifier] &&
@@ -1338,7 +1408,7 @@ BOOL EELoadPinyin(void) {
                 owner->_mode=choices.count ? Mode::Answer : Mode::Draft;
                 owner->_status=status;
                 owner->_script=choices.count ? kind : EEScriptNone;
-                if (!choices.count) owner->_blenderTarget=nil;
+                if (!choices.count) owner->_scriptTarget=nil;
                 owner->_answerRecipient=nil;
                 [owner refresh];
             });
@@ -1354,8 +1424,9 @@ BOOL EELoadPinyin(void) {
             return;
         }
         if (terminalApp && ![EEInquiry parse:request] && !EERecentPageRequested(request)) {
+            id origin=_client;
             [self finish:NO];
-            dispatch_async(dispatch_get_main_queue(),^{ EEOpenTerminal(request); });
+            dispatch_async(dispatch_get_main_queue(),^{ EEOpenTerminalSource(request,identifier,origin); });
             return;
         }
     }
@@ -1403,10 +1474,12 @@ BOOL EELoadPinyin(void) {
     }
     EEWork *work = query ? [EEWork loadConnection] : nil;
     BOOL publicField = !page || page.ordinary;
-    BOOL capture = publicField && !_manualMedia && !project && EEAttachWindow() && (!query ||
-        (work.allowed && query.contact && [EEInquiry isMessenger:identifier]));
+    BOOL gitTitle=peerGit && [EEInquiry isMessenger:identifier] && EEProjectsEnabled() &&
+        EEAccessAllowed(@"projects",identifier) && [self foreground:identifier];
+    BOOL capture = publicField && !_manualMedia && EEAttachWindow() &&
+        (peerGit ? gitTitle : (!project && (!query || (work.allowed && query.contact && [EEInquiry isMessenger:identifier]))));
     BOOL eligible = publicField && !capture && !query && [self foreground:identifier];
-    NSString *source = eligible ? identifier : @"";
+    NSString *source = (eligible || (capture && gitTitle)) ? identifier : @"";
     BOOL remember = !project && !chat && eligible && EEAccessAllowed(@"memory",source);
     BOOL adapt = !project && !chat && eligible && EEAllowedApp(identifier);
     NSUInteger profile = adapt ? EECompanionRevision() : 0;
@@ -1427,7 +1500,8 @@ BOOL EELoadPinyin(void) {
         return current() && ![weak secureInput] && [recipient isEqual:EERecipient()] &&
             (!page || [page validPage]) &&
             (!dialogue || [dialogue current]) &&
-            (!adapt || (profile==EECompanionRevision() && [weak foreground:identifier] && EEAllowedApp(identifier))) &&
+            (!adapt || (profile==EECompanionRevision() && EEAllowedApp(identifier) &&
+                ([weak foreground:identifier] || (floating && weak.parked)))) &&
             (!remember || (EEAccessRevision()==access && EEAccessAllowed(@"memory",source) &&
                 EEMemoryRevision()==version && [weak foreground:source])) &&
             (!capture || (EEAttachWindow() && (!query || work.allowed)));
@@ -1441,7 +1515,7 @@ BOOL EELoadPinyin(void) {
         if (remember && !valid()) { choices = @[]; message = @"记忆或授权已变更，请重新提交"; }
         if (remember && choices.count) EEMemoryRecordAnswer(source,request,choices.firstObject,version);
         if (dialogue && choices.count) [dialogue remember:request answer:choices.firstObject];
-        if (adapt && choices.count) EECompanionAnswered(request,profile);
+        if (adapt && choices.count && !owner.parked) EECompanionAnswered(request,profile);
         owner->_choices = publicField ? [owner displayChoices:choices question:request app:identifier] : choices;
         owner->_mode = choices.count ? Mode::Answer : Mode::Draft;
         owner->_index = 0;
@@ -1470,9 +1544,11 @@ BOOL EELoadPinyin(void) {
         } else {
             EEComposer *owner = weak;
             NSString *app = [owner application];
+            owner->_backgroundAnswer=floating!=nil;
             owner->_model.instructionThinkingOverride=owner->_effort; owner->_effort=nil;
             BOOL privateContext=history.length || memory.length || page || ![personalized isEqual:request];
             EERouting::prepare(owner->_model,request,privateContext,images.count>0,YES);
+            if (images.count) owner->_model.visionQuestion=request;
             if (capture) {
                 [owner->_model answer:request application:app images:images valid:valid completion:result];
             } else if (dialogue || page || remember || ![personalized isEqual:request]) {
@@ -1483,12 +1559,17 @@ BOOL EELoadPinyin(void) {
             else [owner->_model answer:request application:app completion:result];
         }
     };
-    if (capture) [self reviewCapture:identifier prompt:request header:query.contact single:(chat || query!=nil) valid:valid ready:ready];
+    if (capture) [self reviewCapture:identifier prompt:request header:(query.contact || gitTitle) single:(chat || query!=nil || gitTitle) valid:valid ready:ready];
     else ready(nil,nil);
 }
 - (BOOL)handle:(NSEvent *)event {
     if (event.type != NSEventTypeKeyDown) return NO;
     if ([self secureInput]) { [self finish:NO]; return NO; }
+    if (_parked) return NO;
+    if (_resumed && ![self matchesOriginal:_client]) {
+        if (![self park]) [self finish:NO];
+        return NO;
+    }
     if (_address && EEAddressKey(event)) return YES;
     unsigned short key = event.keyCode;
     NSUInteger flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
@@ -1519,6 +1600,18 @@ BOOL EELoadPinyin(void) {
     }
     if ((_mode==Mode::Answer || _mode==Mode::Draft) && flags==NSEventModifierFlagCommand) {
         if (key==kVK_ANSI_C) { [self copyResult]; return YES; }
+        if (_mode==Mode::Draft && key==kVK_ANSI_X) {
+            NSRange selection=[self draftSelection];
+            if (_spelling.length || !selection.length) { NSBeep(); return YES; }
+            NSString *text=[_draft substringWithRange:selection];
+            NSPasteboard *board=NSPasteboard.generalPasteboard;
+            [board clearContents];
+            if ([board setString:text forType:NSPasteboardTypeString]) {
+                [self write:@""]; _status=@"已剪切";
+            } else _status=@"剪切失败，已保留原文";
+            [self refresh];
+            return YES;
+        }
         if (_mode==Mode::Draft && key==kVK_ANSI_A) {
             if ([self resolveSpelling:NO]) { _selectionAnchor=0; _caret=_draft.length; [self refresh]; }
             return YES;
@@ -1577,6 +1670,17 @@ BOOL EELoadPinyin(void) {
         [self refresh];
         return YES;
     }
+    if (_mode==Mode::Draft && !_spelling.length &&
+        (flags & ~NSEventModifierFlagShift)==NSEventModifierFlagCommand &&
+        (key==kVK_LeftArrow || key==kVK_RightArrow || key==kVK_UpArrow || key==kVK_DownArrow)) {
+        if (flags & NSEventModifierFlagShift) {
+            if (_selectionAnchor==NSNotFound) _selectionAnchor=_caret;
+        } else _selectionAnchor=NSNotFound;
+        _caret=key==kVK_UpArrow ? 0 : key==kVK_DownArrow ? _draft.length :
+            EEDraftLineEdge(_draft,_caret,key==kVK_RightArrow);
+        [self refresh];
+        return YES;
+    }
     if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) {
         if (composing) [self finish:YES];
         return NO;
@@ -1623,6 +1727,7 @@ BOOL EELoadPinyin(void) {
     }
     if (_mode == Mode::Typing && !_spelling.length && ch == '<') {
         [self clearPin];
+        [self rememberOrigin];
         _draft = [NSMutableString string];
         _selectionAnchor=NSNotFound;
         _mode = Mode::Draft;
@@ -1673,8 +1778,7 @@ BOOL EELoadPinyin(void) {
             _caret = [_draft rangeOfComposedCharacterSequenceAtIndex:_caret-1].location;
         } else if (key == kVK_RightArrow && _caret < _draft.length) {
             _caret = NSMaxRange([_draft rangeOfComposedCharacterSequenceAtIndex:_caret]);
-        } else if (key == kVK_Home) _caret = 0;
-        else if (key == kVK_End) _caret = _draft.length;
+        } else if (key==kVK_Home || key==kVK_End) _caret=EEDraftLineEdge(_draft,_caret,key==kVK_End);
         else if (text.length && !enter && !(ch >= 0xf700 && ch <= 0xf8ff) &&
                  [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) {
             [self write:text];

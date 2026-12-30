@@ -8,5 +8,10 @@ BOOL EELoadPinyin(void);
 - (instancetype)initWithClient:(id)client model:(EEModel *)model panel:(EECandidates *)panel;
 - (BOOL)handle:(NSEvent *)event;
 - (void)finish:(BOOL)commitSpelling;
+- (BOOL)park;
+@property(readonly) BOOL parked, idle;
++ (instancetype)resumeForClient:(id)client onActivation:(BOOL)activation;
++ (void)closeParked;
++ (BOOL)testParkedSessions;
 - (void)refresh;
 @end

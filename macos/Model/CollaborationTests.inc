@@ -22,7 +22,7 @@ static NSString *ask(EEModel *model,NSString *purpose,BOOL picture) {
             done=YES;
         }];
     waitFor(^BOOL{ return done; });
-    CHECK(!model.requestPurpose && !model.reviewQuestion);
+    CHECK(!model.requestPurpose && !model.reviewQuestion && !model.visionQuestion);
     return value;
 }
 static void checkAioaChat(EEModel *model, NSMutableDictionary *service) {
@@ -175,6 +175,25 @@ static void checkCollaboration(EEModel *model) {
     CHECK([ask(model,@"attachment",YES) isEqual:@"revised"] && n==4);
     CHECK([EEModel.selectedProfile isEqual:primary]);
     CHECK(EEModel.canAcceptPictures && EEModel.pictureRecipient.length>0);
+    NSMutableDictionary *focused=reader.mutableCopy;
+    focused[@"includeQuestion"]=@YES;
+    CHECK([EEModel saveRoles:@{@"vision":focused} error:nil] && [EEModel.roleSettings[@"vision"][@"includeQuestion"] isEqual:@YES]);
+    for (int i=0;i<4;++i) {
+        n=0;
+        [EEModel testAPI:^NSData *(NSURLRequest *r) {
+            NSDictionary *body=[NSJSONSerialization JSONObjectWithData:r.HTTPBody options:0 error:nil];
+            if (++n==1) {
+                NSString *text=body[@"messages"][1][@"content"][0][@"text"];
+                CHECK([body[@"model"] isEqual:@"eyes"] && [text containsString:@"用户本轮问题"]==(i==0));
+                CHECK(![text containsString:@"私有应用名"] && ![text containsString:@"密码"] &&
+                      ![text containsString:@"不可分享"] && ![text containsString:@"敏感链接"]);
+                return answerPacket(@"visual_marker");
+            }
+            return answerPacket(@"{\"choices\":[\"focused\"]}");
+        }];
+        model.visionQuestion=i==1 ? @"密码" : i==2 ? @"不可分享" : i==3 ? @"敏感链接 https://example.org" : nil;
+        CHECK([ask(model,i==2 ? @"attachmentOnly" : @"attachment",YES) isEqual:@"focused"] && n==2);
+    }
     CHECK([EEModel saveRoles:@{@"vision":reader} error:nil]);
     for (NSNumber *failure in @[@408,@429,@502,@401]) {
         n=0;

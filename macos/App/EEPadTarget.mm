@@ -1,10 +1,12 @@
 #import "EEPadTarget.h"
+#import "EEScript.h"
 #import "EEVault.h"
 #import "EECapture.h"
 #import "EECompletion.h"
 #import "EEAddressTarget.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#include <cmath>
 
 namespace {
 NSString *const changed = @"原窗口、控件或选区已变化，未回填。请复制全文。";
@@ -37,6 +39,11 @@ BOOL ordinary(NSString *role, NSString *metadata, BOOL enabled, BOOL settable, B
         @"omnibox|urlbar|address.?bar|addressandsearch|locationbar|地址栏"
         options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location==NSNotFound;
 }
+BOOL embeddedField(NSString *role,NSString *metadata) {
+    return [role isEqual:@"AXGroup"] && metadata.length && metadata.length<=512 &&
+        [metadata rangeOfString:@"(?:^|\\s)(?:AXEditableText|AXContentEditable|contenteditable|game-text-input)(?:$|\\s)"
+            options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
+}
 BOOL fits(CFRange range, CFIndex count) {
     return range.location>=0 && range.length>=0 && range.length<=8192 && count>=range.location &&
         range.length<=count-range.location;
@@ -51,13 +58,31 @@ BOOL ordinaryCaptureApp(NSString *bundle) {
 }
 // Match the same top layer-zero window EECapture will use against the
 // accessibility window of the original field. Never fall through a sheet.
-BOOL sameWindowBounds(id window,pid_t pid) {
+BOOL windowBounds(id window,CGRect &ax) {
     id origin=readAX(window,@"AXPosition"), size=readAX(window,@"AXSize");
-    CGRect ax={};
     if (!origin || !size || CFGetTypeID((__bridge CFTypeRef)origin)!=AXValueGetTypeID() ||
         CFGetTypeID((__bridge CFTypeRef)size)!=AXValueGetTypeID() ||
         !AXValueGetValue((__bridge AXValueRef)origin,kAXValueTypeCGPoint,&ax.origin) ||
         !AXValueGetValue((__bridge AXValueRef)size,kAXValueTypeCGSize,&ax.size)) return NO;
+    return !CGRectIsEmpty(ax);
+}
+NSRect relativeFocus(NSRect window,NSRect focus) {
+    for (CGFloat value:{NSMinX(window),NSMinY(window),NSWidth(window),NSHeight(window),
+        NSMinX(focus),NSMinY(focus),NSWidth(focus),NSHeight(focus)}) if (!std::isfinite(value)) return NSZeroRect;
+    if (NSWidth(window)<160 || NSHeight(window)<100 || NSHeight(focus)<1 || NSWidth(focus)<0) return NSZeroRect;
+    // Some AX clients report a zero-width insertion point.
+    focus.size.width=MAX(1.0,NSWidth(focus));
+    if (!NSContainsRect(window,focus)) return NSZeroRect;
+    CGFloat w=MIN(NSWidth(window),MAX(440.0,NSWidth(focus)+120));
+    CGFloat h=MIN(NSHeight(window),MAX(160.0,NSHeight(focus)+96));
+    if (w*h>NSWidth(window)*NSHeight(window)*0.75) return NSZeroRect;
+    return NSMakeRect(MAX(0.0,MIN(NSMidX(focus)-NSMinX(window)-w/2,NSWidth(window)-w))/NSWidth(window),
+                      MAX(0.0,MIN(NSMidY(focus)-NSMinY(window)-h/2,NSHeight(window)-h))/NSHeight(window),
+                      w/NSWidth(window),h/NSHeight(window));
+}
+BOOL sameWindowBounds(id window,pid_t pid) {
+    CGRect ax={};
+    if (!windowBounds(window,ax)) return NO;
     NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
     for (NSDictionary *row in windows) {
@@ -86,6 +111,12 @@ BOOL sameSelection(CFRange range, CFIndex length, NSString *selected,
     return length==savedLength && fits(range,length) && equalRange(range,saved) &&
         [selected isKindOfClass:NSString.class] && selected.length==(NSUInteger)range.length && [selected isEqual:original];
 }
+BOOL sameMark(CFRange saved,CFIndex original,NSRange mark,NSRange caret,CFRange current,CFIndex length) {
+    return fits(saved,original) && !saved.length && mark.length>0 && mark.length<=128 &&
+        mark.location==(NSUInteger)saved.location && !caret.length && caret.location==NSMaxRange(mark) &&
+        fits(current,length) && !current.length && caret.location==(NSUInteger)current.location &&
+        length-original==(CFIndex)mark.length;
+}
 BOOL eligible(pid_t expected, NSRunningApplication *original) {
     NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
     return expected>0 && expected!=NSRunningApplication.currentApplication.processIdentifier && !original.terminated &&
@@ -99,9 +130,19 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
         [metadata rangeOfString:@"(?:^|[^a-z])text[ _-]*editor(?:$|[^a-z])|文本编辑器|文字編輯器"
         options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound;
 }
+BOOL cocosArea(NSString *bundle,NSString *role,NSString *metadata) {
+    if (!EECocosHost(bundle) || !([role isEqual:@"AXTextArea"] || [role isEqual:@"AXTextField"]) ||
+        !metadata.length || metadata.length>1024) return NO;
+    NSStringCompareOptions flags=NSRegularExpressionSearch|NSCaseInsensitiveSearch;
+    return [metadata rangeOfString:@"search|filter|inspector|prefab|uuid|number|password|secure|搜索|过滤|篩選|筛选|属性|名称"
+        options:flags].location==NSNotFound &&
+        [metadata rangeOfString:@"(?:^|[^a-z])console[ _-]*(?:prompt|input)(?:$|[^a-z])|控制台(?:提示符|输入框|輸入框)"
+        options:flags].location!=NSNotFound;
+}
 }
 
 @implementation EEPadTarget {
+    BOOL _compatible;
     NSRunningApplication *_origin;
     pid_t _pid;
     id _app, _window, _field;
@@ -115,6 +156,12 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
     [target bind:origin];
     return target;
 }
++ (instancetype)fromCompatibility:(NSRunningApplication *)origin {
+    EEPadTarget *target=[self new];
+    target->_compatible=YES;
+    [target bind:origin];
+    return target;
+}
 + (void)requestPermission {
     if (EEVaultOffline()) return;
     NSDictionary *options=@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
@@ -122,6 +169,7 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
 }
 - (void)bind:(NSRunningApplication *)origin {
     _reason=@"原输入框不支持安全回填，请使用复制全文。";
+    if (_compatible && (!EEAllowedApp(origin.bundleIdentifier) || !ordinaryCaptureApp(origin.bundleIdentifier))) return;
     if (!NSThread.isMainThread || EEVaultOffline() || !origin.bundleIdentifier.length ||
         !eligible(origin.processIdentifier,origin) || IsSecureEventInputEnabled() || EEIsTerminal(origin.bundleIdentifier)) return;
     if (!AXIsProcessTrusted()) {
@@ -150,6 +198,7 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
     _reason=nil;
 }
 - (void)prepareCapture {
+    if (_compatible) return;
     if (!EEVaultOffline() && NSThread.isMainThread && !_windowGuard && ordinaryCaptureApp(_bundle) &&
         EEAllowedApp(_bundle) && eligible(_pid,_origin) && sameWindowBounds(_window,_pid)) {
         BOOL (^guard)(void)=[EECapture windowGuard:_bundle];
@@ -168,6 +217,10 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
         if ([value isKindOfClass:NSString.class]) [metadata appendFormat:@" %@ ",value];
     }
     id protectedField=readAX(_field,@"AXProtectedContent",&safe);
+    if (_compatible) {
+        if (!EEAllowedApp(_origin.bundleIdentifier) || !ordinaryCaptureApp(_origin.bundleIdentifier)) return NO;
+        if (embeddedField(role,metadata)) role=@"AXTextArea";
+    }
     Boolean writable=false;
     return safe && [readAX(_field,@"AXFocused") isEqual:@YES] &&
         AXUIElementIsAttributeSettable(element(_field),kAXSelectedTextAttribute,&writable)==kAXErrorSuccess &&
@@ -200,6 +253,34 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
     return self.canCapture && [self isCaptureOrigin] && _windowGuard() &&
         [self unchanged] && sameWindowBounds(_window,_pid);
 }
+- (BOOL)matchesMark:(NSRange)mark selection:(NSRange)caret {
+    CFRange current{};
+    CFIndex length=0;
+    return self.canCapture && [self isCaptureOrigin] && _windowGuard() && [self focusOK] &&
+        sameWindowBounds(_window,_pid) && selection(_field,current,length) &&
+        sameMark(_range,_length,mark,caret,current,length);
+}
+- (BOOL)raiseOriginalWindow {
+    // Only a click on the corresponding saved composition can request this.
+    if (!self.canCapture || !owned(_window,_pid) || ![_origin activateWithOptions:0]) return NO;
+    AXUIElementPerformAction(element(_window),kAXRaiseAction);
+    return YES;
+}
+- (NSRect)focusArea {
+    CGRect window={},focus={};
+    if (![self matchesCaptureOrigin] || !windowBounds(_window,window)) return NSZeroRect;
+    AXValueRef query=AXValueCreate(kAXValueTypeCFRange,&_range);
+    if (!query) return NSZeroRect;
+    CFTypeRef raw=nullptr;
+    AXError status=AXUIElementCopyParameterizedAttributeValue(element(_field),
+        kAXBoundsForRangeParameterizedAttribute,query,&raw);
+    CFRelease(query);
+    id value=CFBridgingRelease(raw);
+    if (status!=kAXErrorSuccess || !value || CFGetTypeID((__bridge CFTypeRef)value)!=AXValueGetTypeID() ||
+        !AXValueGetValue((__bridge AXValueRef)value,kAXValueTypeCGRect,&focus) || ![self matchesCaptureOrigin])
+        return NSZeroRect;
+    return relativeFocus(window,focus);
+}
 - (BOOL)blenderEditor {
     if (![self matchesCaptureOrigin]) return NO;
     NSMutableString *metadata=[NSMutableString string];
@@ -209,6 +290,16 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
         if ([value isKindOfClass:NSString.class]) [metadata appendFormat:@" %@ ",value];
     }
     return safe && blenderArea(_bundle,readAX(_field,@"AXRole"),metadata);
+}
+- (BOOL)cocosConsole {
+    if (!EECocosHost(_bundle) || ![self matchesCaptureOrigin]) return NO;
+    BOOL safe=YES;
+    NSMutableString *metadata=[NSMutableString string];
+    for (NSString *name in @[@"AXIdentifier",@"AXTitle",@"AXDescription",@"AXSubrole",@"AXPlaceholderValue"]) {
+        id value=readAX(_field,name,&safe);
+        if ([value isKindOfClass:NSString.class]) [metadata appendFormat:@" %@ ",value];
+    }
+    return safe && cocosArea(_bundle,readAX(_field,@"AXRole"),metadata);
 }
 - (BOOL)verified:(NSString *)text {
     CFRange range{};
@@ -259,7 +350,20 @@ BOOL blenderArea(NSString *bundle,NSString *role,NSString *metadata) {
 
 BOOL EETestPadTarget(void) {
     if (!EEVaultOffline() || !NSThread.isMainThread) return NO;
+    if (!embeddedField(@"AXGroup",@"AXContentEditable") || embeddedField(@"AXGroup",@"Search") ||
+        embeddedField(@"AXWebArea",@"AXContentEditable") || [EEPadTarget fromCompatibility:nil].canCapture) return NO;
+    NSRect desktop=NSMakeRect(-1000,40,1000,800);
+    if (!NSEqualRects(relativeFocus(desktop,NSMakeRect(-995,50,0,14)),NSMakeRect(0,0,0.44,0.2)) ||
+        !NSEqualRects(relativeFocus(desktop,NSMakeRect(-32,801,24,14)),NSMakeRect(0.56,0.8,0.44,0.2)) ||
+        !NSIsEmptyRect(relativeFocus(desktop,desktop)) ||
+        !NSIsEmptyRect(relativeFocus(desktop,NSMakeRect(11,50,1,14)))) return NO;
     NSString *blender=@"org.blenderfoundation.blender";
+    NSString *creator=@"org.cocos.creator";
+    if (!cocosArea(creator,@"AXTextArea",@"console-prompt") || !cocosArea(creator,@"AXTextField",@"控制台提示符") ||
+        !cocosArea(creator,@"AXTextArea",@"JavaScript Console input") ||
+        cocosArea(creator,@"AXTextArea",@"DevTools Console") || cocosArea(creator,@"AXTextField",@"console-filter console-prompt") ||
+        cocosArea(creator,@"AXSearchField",@"Console prompt") || cocosArea(creator,@"AXTextArea",@"控制台提示符 搜索名称") ||
+        cocosArea(@"com.google.Chrome",@"AXTextArea",@"Console prompt")) return NO;
     if (!blenderArea(blender,@"AXTextArea",@"Text Editor") || !blenderArea(blender,@"AXTextArea",@"文本编辑器") ||
         blenderArea(blender,@"AXTextArea",@"Python Console · Text Editor") ||
         blenderArea(blender,@"AXTextArea",@"Python") || blenderArea(blender,@"AXTextField",@"Text Editor") ||
@@ -272,6 +376,10 @@ BOOL EETestPadTarget(void) {
         ordinary(@"AXTextArea",@"",NO,YES,NO) || ordinary(@"AXTextField",@"",YES,NO,NO) ||
         ordinary(@"AXTextArea",@"",YES,YES,YES)) return NO;
     CFRange r=CFRangeMake(3,2);
+    if (!sameMark(CFRangeMake(3,0),8,NSMakeRange(3,2),NSMakeRange(5,0),CFRangeMake(5,0),10) ||
+        sameMark(r,8,NSMakeRange(3,2),NSMakeRange(5,0),CFRangeMake(5,0),10) ||
+        sameMark(CFRangeMake(3,0),8,NSMakeRange(3,2),NSMakeRange(5,0),CFRangeMake(4,0),10) ||
+        sameMark(CFRangeMake(3,0),8,NSMakeRange(3,2),NSMakeRange(5,0),CFRangeMake(5,0),11)) return NO;
     return sameSelection(r,8,@"示例",r,8,@"示例") && !sameSelection(r,8,@"更换",r,8,@"示例") &&
         !sameSelection(CFRangeMake(2,2),8,@"示例",r,8,@"示例") && !sameSelection(r,9,@"示例",r,8,@"示例") &&
         !fits(CFRangeMake(-1,0),10) && !fits(CFRangeMake(2,4),5);

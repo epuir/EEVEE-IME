@@ -14,3 +14,5 @@ void EEPrepareScript(EEScriptKind kind, NSString *request, EEModel *model, BOOL 
                      void (^completion)(NSArray<NSString *> *values, NSString *status));
 BOOL EETestScripts(void);
 BOOL EECanFillBlender(NSString *text);
+BOOL EECocosHost(NSString *bundle);
+BOOL EECanFillCocos(NSString *text);
