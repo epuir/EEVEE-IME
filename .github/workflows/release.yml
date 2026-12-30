@@ -28,8 +28,11 @@ concurrency:
 
 jobs:
   publish:
+    # Publish this three-platform batch by run ID once all builds pass.
     if: >-
       github.repository == 'epuir/EEVEE-IME' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       !contains(fromJSON('["0d282ff24c47ad0ad9eae3273e480af6c4daf82f","960efd6fdf712b92ecae7bcf3fb9baad9e869f9d","1cb3577c649a2e69d217c3e51d5eea67369e6ff4"]'), github.event.workflow_run.head_sha)) &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
