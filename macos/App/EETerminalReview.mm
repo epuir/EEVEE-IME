@@ -18,6 +18,9 @@ NSString *problem(NSString *script) {
     NSString *issue = EETerminalProblem(script,@"/");
     if (issue) return issue;
     if (script.length>EECommandLimit()) return @"命令超过自定义长度上限，请缩短后重试。";
+    // A desktop program is never a zsh command.
+    if (match(script,@"\\A\\s*(?:<#EeveePanel:|Eevee(?:JS|Scene)/)"))
+        return @"这是跨平台绘图程序，请在「AI 指令」用自由编程模式打开。";
     if (!EETerminalControls(script)) return @"实时参数声明无效，请核对参数名、类型、范围和初值。";
     if (match(script,@"(?m)^\\s*(?:\x60\x60\x60|~~~|<script\\b|PS[ >]|\\$ )"))
         return @"有代码围栏、提示符或非 zsh 标记。";
@@ -101,7 +104,7 @@ NSString *excerpt(NSString *output) {
 }
 BOOL test(void) {
     if (!EEVaultOffline() || problem(@"printf '%s\\n' '示例'") || !problem(@"# 待补充") ||
-        !problem(@"echo '未完成") || !problem(@"echo ok |") || !problem(@"~~~zsh\necho hi\n~~~") ||
+        !problem(@"<#EeveePanel:value#>EeveeJS/1;duration|0;") || !problem(@"echo '未完成") || !problem(@"echo ok |") || !problem(@"~~~zsh\necho hi\n~~~") ||
         ![risk(@"mkdir 示例") containsString:@"写入"] || ![risk(@"curl") containsString:@"联网"]) return NO;
     NSArray *items = variants(json(@{@"options":@[@{@"script":@"pwd"},@{@"script":@"pwd\n"},
         @{@"name":@"未完成",@"script":@"echo ok &&"},@{@"script":@1}]}));

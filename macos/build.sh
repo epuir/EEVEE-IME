@@ -17,6 +17,9 @@ mkdir -p "$app/Contents/MacOS"
 plutil -lint macos/Info.plist macos/Resources/*.lproj/InfoPlist.strings
 cp macos/Info.plist "$app/Contents/"
 ditto --norsrc macos/Resources "$resources"
+xcrun lipo "$resources/Scene.universal" -verify_arch arm64 x86_64
+test -s "$resources/Scene.windows.bin"
+test -s "$resources/QuickJS-LICENSE.txt"
 python3 portable/pinyin/prepare.py "$resources/pinyin"
 test -s "$resources/pinyin/SharedChat.tsv"
 cp src/grammar.txt src/everyday.txt portable/pinyin/readings.tsv "$resources/pinyin/"

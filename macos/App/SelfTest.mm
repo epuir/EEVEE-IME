@@ -1,4 +1,5 @@
 #import "EECandidates.h"
+#import "EEScene.h"
 #import "EEComposer.h"
 #import "EESites.h"
 #import "EEVision.h"
@@ -447,6 +448,7 @@ NSInteger EESelfTest(void) {
     VERIFY(EETestMemory());
     puts("Task summaries and memory permissions passed.");
     VERIFY(EETestTerminal() && EETestTerminalEditor());
+    VERIFY(EETestScene());
     VERIFY(EETestLogin());
     puts("Simulated login, approval, revocation and duplicate prevention passed.");
     VERIFY(EETestEffects());
