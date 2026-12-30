@@ -45,13 +45,14 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -c \
     macos/Model/EEProvider.m -o "$work/EEProvider.o"
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 -framework Foundation \
     "$work/EEProvider.o" macos/Model/ProviderTests.m -o "$work/ProviderTests"
-"$work/ProviderTests"
+# Report independent offline failures together. Do not install when any suite failed.
+failed=0
+"$work/ProviderTests" || failed=1
 xcrun --sdk macosx clang -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     -framework Foundation -framework Security -DEE_MODEL_TESTS \
     macos/Model/EEModel.m "$work/EEProvider.o" macos/Model/ModelTests.m -o "$work/ModelTests"
-"$work/ModelTests"
+"$work/ModelTests" || failed=1
 test_flags=(-std=c++17 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -Imacos/App -framework Foundation)
-failed=0
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_LEXICON_TESTS \
     macos/App/EELexicon.mm macos/Tests/Lexicon.mm -framework AppKit -o "$work/Lexicon" && "$work/Lexicon" || failed=1
 xcrun --sdk macosx clang++ "${test_flags[@]}" -DEE_TASK_TESTS \
