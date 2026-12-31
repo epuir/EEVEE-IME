@@ -25,7 +25,7 @@ namespace EeveeIme {
     // be unique in both directions in this project, including qualifiers.
     internal string ContributorName(TaskHint project,string account){
       lock(sync){
-        if(project?.Files==null||!project.Current()||!ProjectApp("dingtalk.exe"))return null;
+        if(!ContextAllowed||project?.Files==null||!project.Current()||!ProjectApp("dingtalk.exe"))return null;
         var directory=state.Projects.Find(p=>p.Id==project.Id)?.GitNames;
         if(directory==null)return null;
         var hits=directory.Where(b=>b.Account.Equals(account,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
@@ -38,7 +38,7 @@ namespace EeveeIme {
     internal GitBinding FindBinding(TaskHint task,string label,out bool canRemember){
       canRemember=false;
       lock(sync){
-        if(task?.Files==null||!task.Current()||!ProjectApp("dingtalk.exe"))return null;
+        if(!ContextAllowed||task?.Files==null||!task.Current()||!ProjectApp("dingtalk.exe"))return null;
         var row=state.Projects.Find(t=>t.Id==task.Id);
         var key=GitBinding.From(label,"");
         var names=row?.GitNames.Where(b=>b.Name==key.Name).ToList();
@@ -53,7 +53,7 @@ namespace EeveeIme {
     internal bool EditBinding(string projectId,GitBinding previous,GitBinding next,TaskHint fromPicker=null){
       lock(sync){
         if(closed||unreadable||projectId==null||next==null&&previous==null||next!=null&&!next.Valid())return false;
-        if(fromPicker!=null&&(!ProjectApp("dingtalk.exe")||
+        if(fromPicker!=null&&(!ContextAllowed||!ProjectApp("dingtalk.exe")||
           fromPicker.Files==null||fromPicker.Id!=projectId||!fromPicker.Current()))return false;
         var candidate=Clone(state);
         var row=candidate.Projects.Find(t=>t.Id==projectId);

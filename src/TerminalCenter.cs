@@ -118,15 +118,27 @@ namespace EeveeIme {
       Get<Button>("TaskOutput").Click+=(s,e)=>{
         if(CanCloseTasks()&&HasOutput?.Invoke(selected.Id)==true)OpenOutput?.Invoke(selected.Id);
       };
-      // A local desk can already have a selected script before the editor
-      // host connects. Use the same initial disclosure as for a new task.
-      ResetCommandDisclosure();
       ShowPage();
     }
-    void ResetCommandDisclosure(){
-      if(!embedded||selected?.Script!=true)return;
-      Get<Button>("ToggleCommand").Visibility=Visibility.Visible;
-      ExpandCommand(false);
+    void ExpandCommand(string prefix,bool expand){
+      bool live=prefix=="Current";
+      Get<StackPanel>(prefix+"Script").Visibility=expand?Visibility.Visible:Visibility.Collapsed;
+      Get<Button>(live?"ToggleCommand":"ToggleRecordCommand").Content=expand?"收起原命令":"查看原命令";
+      if(expand)Get<ScrollViewer>(live?"Detail":"RecordDetail").ScrollToTop();
+      if(!live&&Get<StackPanel>("ReviewActions").IsVisible)
+        Get<TextBlock>("ReviewLocation").Visibility=expand?Visibility.Collapsed:Visibility.Visible;
+      UpdatePlainScript(live);
+    }
+    void UpdatePlainScript(bool live){
+      if(live){
+        bool plain=selected?.Script==true&&currentPanel==null&&Get<StackPanel>("CurrentScript").Visibility!=Visibility.Visible;
+        Get<StackPanel>("CurrentPlain").Visibility=plain?Visibility.Visible:Visibility.Collapsed;
+        if(plain)Label("CurrentPlainHint").Text=selected.Running?"此脚本没有可调参数。":"任务已结束，可在「最近」中再次运行。";
+      }else{
+        bool plain=record?.Script==true&&recordPanel==null&&illustration==null&&Get<StackPanel>("RecordScript").Visibility!=Visibility.Visible;
+        Get<Image>("RecordPlain").Visibility=plain?Visibility.Visible:Visibility.Collapsed;
+        Label("RecordHint").TextAlignment=plain?TextAlignment.Center:TextAlignment.Left;
+      }
     }
     internal void OpenSamples(){
       if(!CanNavigate)return;
@@ -196,7 +208,20 @@ namespace EeveeIme {
       Get<Button>("RecordStar").Click+=(s,e)=>{
         if(record!=null)LibraryAction(()=>hub.ToggleStar(record));
       };
-      Get<Button>("Replay").Click+=(s,e)=>Replay(record);
+      Get<Button>("Replay").Click+=(s,e)=>{
+        if(record?.Script==true)ReviewReplay(true);
+        else Replay(record);
+      };
+      Get<Button>("CancelReplay").Click+=(s,e)=>ReviewReplay(false);
+      Get<Button>("ConfirmReplay").Click+=(s,e)=>{
+        if(!Get<StackPanel>("ReviewActions").IsVisible)return;
+        ReviewReplay(false);
+        Replay(record);
+      };
+      Get<StackPanel>("ReviewActions").IsVisibleChanged+=(s,e)=>{
+        if(!(bool)e.NewValue)ReviewReplay(false);
+      };
+      Get<ScrollViewer>("RecordDetail").SizeChanged+=(s,e)=>FitIllustration();
       Get<Button>("DiscussRecord").Click+=(s,e)=>{
         if(record!=null&&page!=Page.Current)LibraryAction(()=>hub.Discuss(record));
       };
@@ -216,10 +241,12 @@ namespace EeveeIme {
            (page!=Page.Favorites&&page!=Page.Recent)||record.IsFavorite!=(page==Page.Favorites))return;
         // Export the reviewed snapshot, including any saved PS1 body, never
         // the text control or an external file that may since have changed.
-        TaskExportDialog.Show(parent,record.Copy());
+        TaskExportDialog.Show(parent,record.Copy(),RecordValues(record));
       };
-      Get<Button>("ResetParameters").Click+=(s,e)=>ResetParameters();
-      Get<Button>("ToggleCommand").Click+=(s,e)=>ExpandCommand(!Get<TextBox>("CurrentCommand").IsVisible);
+      Get<Button>("ResetParameters").Click+=(s,e)=>ResetParameters(currentPanel);
+      Get<Button>("ResetRecordParameters").Click+=(s,e)=>ResetParameters(recordPanel);
+      Get<Button>("ToggleCommand").Click+=(s,e)=>ExpandCommand("Current",!Get<StackPanel>("CurrentScript").IsVisible);
+      Get<Button>("ToggleRecordCommand").Click+=(s,e)=>ExpandCommand("Record",!Get<StackPanel>("RecordScript").IsVisible);
       Get<Button>("Forget").Click+=(s,e)=>{
         if(page==Page.Recent&&record!=null)LibraryAction(()=>hub.Forget(record));
       };
@@ -286,6 +313,7 @@ namespace EeveeIme {
       EmbeddedView.KeyDown-=HandleKey;
       hub.Changed-=RefreshTasks;
       hub.LibraryChanged-=RefreshLibrary;
+      recordPanel?.Dispose();
       meter.Stop();
       sampleCheck?.Cancel();
       sampleWindow?.Close();
@@ -306,6 +334,7 @@ namespace EeveeIme {
       if(loginTarget!=null)EndLogin();
       else if(renaming!=null)EndRename();
       else if(Composing)ShowCurrent(CommandTask?.Invoke());
+      else if(Get<StackPanel>("ReviewActions").IsVisible)ReviewReplay(false);
       else if(confirmClear)CancelClear();
       else if(audio.IsDropDownOpen)audio.IsDropDownOpen=false;
       else if(examples){examples=false;ShowPage();}
@@ -421,10 +450,10 @@ namespace EeveeIme {
         bool changed=next?.Id!=selected?.Id;
         if(changed){
           // Do not let a pending mouse release act on an automatic replacement.
-          var detail=Get<ScrollViewer>("Detail");
-          if(detail.IsMouseCaptureWithin)Mouse.Capture(null);
+          if(Get<Grid>("CurrentCard").IsMouseCaptureWithin)Mouse.Capture(null);
           audio.IsDropDownOpen=false;
-          detail.ScrollToTop();
+          ExpandCommand("Current",false);
+          Get<ScrollViewer>("Detail").ScrollToTop();
           if(next!=null)tasks.ScrollIntoView(tasks.SelectedItem);
         }
         selected=next;
@@ -437,10 +466,8 @@ namespace EeveeIme {
         System.Windows.Automation.AutomationProperties.SetItemStatus(Get<Button>("CurrentTab"),activeCount);
         if(selected!=null)ShowDetails(selected,live);
         else ShowScript("Current",null,null);
-        var panel=hub.PanelFor(selected);
-        bool changedPanel=currentPanel!=panel;
-        ShowParameters(panel);
-        if(changed||changedPanel)ResetCommandDisclosure();
+        ShowParameters(hub.PanelFor(selected));
+        UpdatePlainScript(true);
         if(page==Page.Current||Composing)ShowPage();
       }finally{updating=false;}
     }
@@ -485,7 +512,9 @@ namespace EeveeIme {
       var editor=Get<TextBox>(prefix+"Command");
       var location=Label(prefix+"Directory");
       bool visible=!string.IsNullOrEmpty(command);
-      Get<StackPanel>(prefix+"Script").Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+      Get<Button>("Export"+prefix).Visibility=Get<Button>(prefix=="Current"?"ToggleCommand":"ToggleRecordCommand").Visibility=
+        visible?Visibility.Visible:Visibility.Collapsed;
+      if(!visible)ExpandCommand(prefix,false);
       location.Text=visible?"工作目录  "+(string.IsNullOrWhiteSpace(directory)?
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile):directory):"";
       location.ToolTip=location.Text;
@@ -512,8 +541,9 @@ namespace EeveeIme {
     void ShowStar(string key,bool starred,bool music,bool script){
       Get<Button>(key=="Star"?"RenameCurrent":"RenameRecord").Visibility=starred?Visibility.Visible:Visibility.Collapsed;
       var button=Get<Button>(key);
-      button.Content=!starred?"☆ 收藏":key=="RecordStar"?"★ 取消收藏":"★ 已收藏";
-      button.Background=starred ? SkinUI.Soft : Brushes.Transparent;
+      button.Tag=starred;
+      button.Content=starred?"已收藏":"收藏";
+      button.SetResourceReference(Control.BackgroundProperty,starred?"Soft":"Wash");
       string hint=starred?"取消收藏":script?"收藏原命令和工作目录":"收藏当前配置";
       button.ToolTip=script&&!starred?hint+"，以后可一键执行。":music?hint+"。收藏音乐会在本机加密记住选曲。":hint;
       System.Windows.Automation.AutomationProperties.SetName(button,hint);
@@ -523,6 +553,8 @@ namespace EeveeIme {
       CancelClear();
       examples=false;
       if(page!=next){
+        ExpandCommand("Current",false);
+        if(record!=null)LoadRecordPanel(null);
         page=next;
         record=null;
         ShowScript("Record",null,null);
@@ -569,7 +601,7 @@ namespace EeveeIme {
          item.IsFavorite!=(page==Page.Favorites)||!records.IsVisible)return;
       LibraryAction(()=>{
         var before=hub.Snapshot();
-        string error=hub.Replay(item);
+        string error=hub.Replay(item,RecordValues(item));
         if(error!=null||closed)return error;
         // A music-linked scene may start both a player and a visual. Prefer
         // the requested kind, including a player reused by the hub.
@@ -579,6 +611,16 @@ namespace EeveeIme {
         if(target!=null)tasks.SelectedItem=target;
         return null;
       });
+    }
+    // Keep the favorite list's one-click action. In the detail pane the
+    // source is initially hidden, so let the user review it before starting.
+    void ReviewReplay(bool review){
+      Get<StackPanel>("ReviewActions").Visibility=review?Visibility.Visible:Visibility.Collapsed;
+      Get<TextBlock>("ReviewLocation").Visibility=review&&!Get<StackPanel>("RecordScript").IsVisible?
+        Visibility.Visible:Visibility.Collapsed;
+      if(review)Get<ScrollViewer>("RecordDetail").ScrollToTop();
+      Get<Button>("Replay").Visibility=Get<Button>("DiscussRecord").Visibility=
+        review?Visibility.Collapsed:Visibility.Visible;
     }
     void RefreshLibrary(){
       if(closed)return;
@@ -622,16 +664,19 @@ namespace EeveeIme {
     void ShowRecord(){
       CancelClear();
       var next=(records.SelectedItem as ListBoxItem)?.Tag as EffectRecord;
-      if(next?.Id!=record?.Id||next?.Command!=record?.Command||next?.DirectoryPath!=record?.DirectoryPath){
-        var detail=Get<ScrollViewer>("RecordDetail");
-        if(detail.IsMouseCaptureWithin)Mouse.Capture(null);
-        detail.ScrollToTop();
+      if(next?.Id!=record?.Id||next!=null&&(record==null||!next.Same(record))){
+        if(Get<Grid>("RecordCard").IsMouseCaptureWithin||Get<Button>("Forget").IsMouseCaptured)Mouse.Capture(null);
+        ReviewReplay(false);
+        ExpandCommand("Record",false);
+        Get<ScrollViewer>("RecordDetail").ScrollToTop();
+        LoadRecordPanel(next);
         if(next!=null)records.ScrollIntoView(records.SelectedItem);
       }
       record=next;
       bool favorites=page==Page.Favorites;
       ShowLogin("LoginRecord",favorites?record:null,favorites&&record!=null);
       ShowScript("Record",record?.Script==true?record.Command:null,record?.DirectoryPath);
+      UpdatePlainScript(false);
       if(record==null){
         Get<Path>("EmptyGlyph").Data=Geometry.Parse(favorites?
           "M12,2 L15,8.5 22,9.5 17,14.5 18,22 12,18.5 6,22 7,14.5 2,9.5 9,8.5 Z":
@@ -642,8 +687,9 @@ namespace EeveeIme {
       }
       Label("RecordTitle").Text=record.Title;
       Label("RecordTitle").ToolTip=record.Title;
-      Label("RecordTime").Text=record.Created.ToString("yyyy-MM-dd HH:mm:ss")+
-        (string.IsNullOrEmpty(record.Origin)?"":"  ·  "+record.Origin);
+      string origin=string.IsNullOrEmpty(record.Origin)?"":"  ·  "+record.Origin;
+      Label("RecordTime").Text=record.Created.ToString("MM-dd HH:mm")+origin;
+      Label("RecordTime").ToolTip=record.Created.ToString("yyyy-MM-dd HH:mm:ss")+origin;
       Label("RecordStatus").Text=record.Status;
       Get<Border>("RecordSettings").Visibility=record.Script?Visibility.Collapsed:Visibility.Visible;
       Label("RecordCaption").Text=record.Music?"音乐设置":"效果参数";
@@ -658,7 +704,8 @@ namespace EeveeIme {
         "";
       Label("RecordHint").Visibility=Label("RecordHint").Text.Length>0?Visibility.Visible:Visibility.Collapsed;
       ShowStar("RecordStar",record.Starred,record.Music||record.Source=="player",record.Script);
-      Get<Button>("Replay").Content=record.Script?"运行原命令":favorites?"一键运行":record.NeedsFile?"选择文件":"启动副本";
+      Get<Button>("Replay").Content=record.NeedsFile?"选择文件":"运行";
+      Get<Button>("Replay").ToolTip=record.Script?"按当前参数运行原命令":record.NeedsFile?"选择本机音乐后运行":"启动副本";
       Get<Button>("Forget").Visibility=Get<Button>("ClearRecent").Visibility=favorites?Visibility.Collapsed:Visibility.Visible;
       Notice();
     }

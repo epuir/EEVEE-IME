@@ -111,7 +111,9 @@ namespace EeveeIme {
       }
 
       string BindConversation(){
-        task=address||!writer.ContextEnabled?null:book.ForTurn(appName,parent,chat?.Following==true?chat.TaskId:null);
+        task=address||!writer.ContextEnabled&&parent.Length==0&&chat?.Following!=true?null:
+          book.ForTurn(appName,parent,chat?.Following==true?chat.TaskId:null);
+        if(!writer.ContextEnabled&&task?.Comparison==null)task=null;
         if(chat?.Following==true&&task?.Id!=chat.TaskId)return "!\t任务已切换，请回到原任务或新建聊天";
         if(address&&chat?.Force==true&&!chat.Navigation)return "!\t地址栏只用于导航，可在托盘新建聊天";
         if(changingSites){

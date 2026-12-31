@@ -165,7 +165,10 @@ namespace EeveeIme {
         }
         return names;
       }
-      object Location(Item item)=>new{source=Source(item.Root),label=item.Source,relative=RelativeName(item),name=Path.GetFileName(item.Path),file=ArtId(item)};
+      object Location(Item item){
+        toolHit=true;
+        return new{source=Source(item.Root),label=item.Source,relative=RelativeName(item),name=Path.GetFileName(item.Path),file=ArtId(item)};
+      }
       object Details(Item item,CancellationToken ct){
         if(!ProjectDocuments.LocalEntry(item.Path,false))throw new BadInput("资源状态已变化，请刷新项目。");
         string path=RelativeName(item);

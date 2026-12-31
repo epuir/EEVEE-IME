@@ -202,7 +202,29 @@ namespace EeveeIme {
     internal string ToggleStar(EffectState t)=>local!=null?local.ToggleStar(t):
       Index(t)<0?ChangedText:Apply(new DeskAction{Op="star-live",Id=t.Id});
     internal string ToggleStar(EffectRecord r)=>local!=null?local.ToggleStar(r):RowAction(r,"star-row");
-    internal string Replay(EffectRecord r)=>local!=null?local.Replay(r):RowAction(r,"replay");
+#if CHECK
+    internal void TestLegacyReplay()=>frame.SupportsTunedReplay=false;
+#endif
+    internal string Replay(EffectRecord r,double[] values=null){
+      if(local!=null)return local.Replay(r,values:values);
+      if(values==null)return RowAction(r,"replay");
+      if(frame?.SupportsTunedReplay==true)return Apply(new DeskAction{Op="replay-tuned",Id=r.Id,Parameters=values});
+      // An older host can outlive an upgrade until all its jobs exit. Only
+      // touch the copy returned by this single replay, never retry a launch.
+      if(!r.Script||frame==null)return ChangedText;
+      var before=live;
+      string error=RowAction(r,"replay");
+      if(error!=null)return error;
+      var added=live.Where(t=>t.Program?.Id==r.Id&&!before.Any(b=>b.Id==t.Id)).ToArray();
+      var panel=added.Length==1?PanelFor(added[0]):null;
+      const string partial="任务已启动，旧版后台未能应用全部参数，请在「当前」中核对。";
+      if(panel==null||panel.Items.Length!=values.Length)return partial;
+      for(int i=0;i<values.Length;i++){
+        if(values[i]==panel.Value(i))continue;
+        if(panel.Closed||Apply(new DeskAction{Op="set",Id=added[0].Id,Index=i,Number=values[i]})!=null)return partial;
+      }
+      return null;
+    }
     string RowAction(EffectRecord row,string op){
       string track=null;
       if(row.HasPlayer&&(op=="replay"?!EffectHub.LocalTrack(row.SessionFile)||!File.Exists(row.SessionFile):!row.Starred&&row.NeedsFile)){

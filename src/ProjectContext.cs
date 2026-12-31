@@ -24,10 +24,10 @@ namespace EeveeIme {
     public override string ToString()=>(Folder?"文件夹  ":"文件  ")+Source;
   }
 
-  // Cache paths only. Read bounded excerpts on a worker at request time.
-  // The Codex worker has no tools or permission to browse arbitrary files.
+  // Per-request, permission-scoped catalog over the shared local index.
   internal sealed partial class ProjectContext {
     readonly ProjectLink[] links;
+    readonly ProjectIndex index;
     // A repository scan must not stall typing or hand a large catalog to fast completion.
     sealed class Catalog {
       internal readonly SemaphoreSlim Gate=new SemaphoreSlim(1,1);
@@ -47,7 +47,10 @@ namespace EeveeIme {
       internal string Text,Name,Source;
       internal ProjectLink Root;
     }
-    internal ProjectContext(IEnumerable<ProjectLink> files){links=files.ToArray();}
+    internal ProjectContext(IEnumerable<ProjectLink> files,string indexRoot=null){
+      links=files.ToArray();
+      index=ProjectIndex.Open(indexRoot);
+    }
     internal string[] SourceLabels=>links.Select(l=>l.Source).ToArray();
     static string[] Terms(string value){
       var terms=new List<string>();
@@ -127,9 +130,22 @@ namespace EeveeIme {
       catalog.Next=DateTime.UtcNow.AddSeconds(35);
       return catalog.Files;
     }
-    static Excerpt Pick(Item file,string[] question,string[] task,string query,string code,Language engine,bool writing,CancellationToken ct,int analysisLength=0){
-      var text=ProjectDocuments.Read(file.Path,ct);
+    Excerpt Pick(Item file,string[] question,string[] task,string query,string code,Language engine,bool writing,CancellationToken ct,int analysisLength=0){
+      bool sheet=ProjectSpreadsheet.Supports(file.Path);
+      var text=sheet&&!writing&&!index.Has(file.Path)?
+        string.Join("\n",ProjectSpreadsheet.Lines(file.Path,ct).Take(2500)):index.Read(file.Path,null,ct);
       if(string.IsNullOrWhiteSpace(text))return null;
+      if(sheet){
+        // Bounded excerpts are taken *around* a match, even at the end of the last sheet.
+        int position=-1;
+        foreach(var key in question.Concat(task).OrderByDescending(k=>k.Length)){
+          ct.ThrowIfCancellationRequested();
+          position=text.IndexOf(key,StringComparison.OrdinalIgnoreCase);
+          if(position>=0)break;
+        }
+        int start=Math.Max(0,position-3200);
+        text=text.Substring(start,Math.Min(text.Length-start,7600)).Replace('\t',' ');
+      }
       int width=analysisLength>0?320:writing?560:200,score=-1,at=0;
       var lines=new List<string>();
       using(var r=new StringReader(text)){

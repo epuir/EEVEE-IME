@@ -61,7 +61,7 @@ namespace EeveeIme {
       File.WriteAllText(file,"export const legacy=42;");
       var oldId=Guid.NewGuid().ToString("N");
       var inactive=Guid.NewGuid().ToString("N");
-      var legacy=new{Enabled=true,Pinned=true,Active=oldId,Apps=new[]{app,"dingtalk.exe"},Items=new[]{
+      var legacy=new{Enabled=true,Pinned=true,Active=oldId,Apps=new[]{app,"dingtalk.exe"},Excluded=new[]{"blocked.exe"},Items=new[]{
         new{Id=oldId,Title="旧项目",Summary="旧任务",Files=new[]{new{Path=file,Folder=false}},GitNames=new[]{GitBinding.From("陈星河","DemoAuthor")}},
         new{Id=inactive,Title="未选择",Summary="",Files=new[]{new{Path=dir,Folder=true}},GitNames=Array.Empty<GitBinding>()}}};
       var path=Path.Combine(dir,TaskBook.FileName);
@@ -76,10 +76,26 @@ namespace EeveeIme {
         var p=book.ProjectsForCommand(app).Single();
         id=p.Id;
         Assert(id!=oldId&&p.ProjectPreferred&&book.FindBinding(p,"陈星河",out _)?.Account=="DemoAuthor"&&
-          !book.ProjectsForCommand("excel.exe").Any()&&!state.Projects.Last().AvailableForCommands,
-          "Library migration: enabled project, Git directory and denied app retained");
+          state.ProjectAllApps&&book.ProjectsForCommand("excel.exe").Single().Id==id&&!state.Projects.Last().AvailableForCommands&&
+          !book.ProjectsForCommand("blocked.exe").Any()&&!book.ProjectsForCommand(null).Any()&&!book.ProjectsForCommand("invalid").Any(),
+          "Library migration: queries default on only for recognized, non-excluded apps and enabled projects");
+        const string caller="explorer.exe";
+        var source=book.ProjectsForCommand(caller).Single();
+        var follow=book.ProjectResult(caller,null,new[]{source});
+        var turn=book.Dialogues.Complete(follow,caller,"82","","查询配置","已找到文件",null,CancellationToken.None);
+        book.RememberTurn(turn,follow);
+        Assert(!book.CanRemember(caller)&&follow.Apps.SequenceEqual(new[]{caller})&&
+          book.Dialogues.Read(book.ForTurn(caller,turn),"82",turn,"继续").Contains("已找到文件")&&
+          !book.Dialogues.Read(book.ForTurn(app,turn),"82","","查询配置").Contains("已找到文件"),
+          "Library: an unlisted app may follow its own temporary query without sharing project history");
+        Assert(book.EnableProjectAllApps(false)&&!source.Current()&&!follow.Current()&&!book.ProjectsForCommand(caller).Any()&&
+          book.ForTurn(caller,turn)==null&&book.ProjectUnavailable(caller).Contains("未获项目权限"),
+          "Library: switching back to the allowlist revokes Explorer and its pending query");
       }
       using(var book=new TaskBook(dir,null)){
+        Assert(!book.Snapshot().ProjectAllApps&&!book.ProjectsForCommand("explorer.exe").Any()&&book.EnableProjectAllApps(true)&&
+          book.ProjectsForCommand("explorer.exe").Single().Id==id&&!book.ProjectsForCommand("blocked.exe").Any(),
+          "Library: restricted scope survives restart and enabling all apps preserves exclusions");
         var current=book.ProjectsForCommand(app).Single();
         Assert(current.Id==id&&book.Select(null)&&!current.Current()&&book.ProjectsForCommand(app).Single().Id==id&&
           book.Delete(oldId)&&book.RenameProject(id,"资料库甲")&&File.Exists(file),"Library: unpin and delete task without deleting data");

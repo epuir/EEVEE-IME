@@ -23,7 +23,7 @@ namespace EeveeIme {
       data.ProjectAccess&&data.Projects.Any(p=>p.Id==project&&p.AvailableForCommands)&&HasSnapshot(row,project);
     internal bool BriefAllowed(string project,string task){
       lock(sync){
-        if(closed||unreadable)return false;
+        if(!WorkspaceCurrent())return false;
         bool Granted(State data){
           var row=LinkedTask(data,project,task);
           return CanBrief(data,row,project)&&row.AutoBriefProjects.Contains(project);
@@ -39,7 +39,7 @@ namespace EeveeIme {
     }
     internal bool SetBriefAllowed(string project,string task,bool allow){
       lock(sync){
-        if(closed||unreadable)return false;
+        if(!WorkspaceCurrent())return false;
         var row=LinkedTask(state,project,task);
         if(row==null||allow&&(!ContextAllowed||!CanBrief(state,row,project)))return false;
         // A separate instance used to backfill a summary cannot silently
@@ -70,10 +70,12 @@ namespace EeveeIme {
       using(var reader=new BinaryReader(index,Encoding.UTF8,true))disk=reader.ReadBytes((int)index.Length);
       if(IndexVersion(disk).SequenceEqual(indexVersion))return state;
       var raw=ProtectedData.Unprotect(disk,null,DataProtectionScope.CurrentUser);
-      return StoreJson().Deserialize<State>(Encoding.UTF8.GetString(raw));
+      var latest=StoreJson().Deserialize<State>(Encoding.UTF8.GetString(raw));
+      if(grantJson!=null)ApplyGrants(latest,StoreJson().Deserialize<Grants>(grantJson));
+      return latest;
     }
     bool CurrentCapture(string project,string task,string site,long captured,bool generating){
-      if(closed||unreadable||!MatchesBrief(state,project,task,site,captured,generating))return false;
+      if(!WorkspaceCurrent()||!MatchesBrief(state,project,task,site,captured,generating))return false;
       try{
         using(var index=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
           var latest=CommittedIndex(index);
@@ -130,7 +132,7 @@ namespace EeveeIme {
     }
     internal bool SaveBrief(string project,string task,string site,long captured,TaskBrief brief,Func<bool> current=null){
       lock(sync){
-        if(closed||unreadable||!MatchesBrief(state,project,task,site,captured,true)||brief==null)return false;
+        if(!WorkspaceCurrent()||!MatchesBrief(state,project,task,site,captured,true)||brief==null)return false;
         string file=BriefFile(site,captured);
         // Stay on the same volume for atomic replacement, without duplicating
         // the capture ID in a temporary path under a provider directory.
@@ -147,7 +149,7 @@ namespace EeveeIme {
           // Validate against the actual committed snapshot even when this is
           // a second process. Hold the index read lock only for final publish.
           using(var index=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
-            if(!MatchesBrief(CommittedIndex(index),project,task,site,captured,true))return false;
+            if(!WorkspaceCurrent()||!MatchesBrief(CommittedIndex(index),project,task,site,captured,true))return false;
             if(current!=null&&!current())return false;
             if(File.Exists(file)){
               if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)return false;

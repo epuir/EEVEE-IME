@@ -45,6 +45,41 @@ namespace EeveeIme {
         field==FieldKind.Search||field==FieldKind.Text&&purpose!=null&&
           Regex.IsMatch(purpose,"搜索|检索|查找|筛选|过滤|search|filter",RegexOptions.IgnoreCase);
 
+      // For a file request, require both a tool result from this turn and an
+      // exact match on disk. Do not supplement it with similar names, inferred
+      // captions, or files from another project visited in a previous turn.
+      internal CommandChoice[] VerifiedFiles(string[] lines,string prompt,CancellationToken ct){
+        if(!Available||MaterialDeclined||project==null)return Array.Empty<CommandChoice>();
+        RestoreLookupCatalog();
+        bool table=ProjectRequest.Table(prompt);
+        var rows=new List<CommandChoice>();
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Preserve the model's ordering and all other exact, locally verified
+        // literal matches. A model may stop after the first page.
+        foreach(string raw in lines.Concat(scope.TableCells.Keys.Select(f=>Path.GetFileName(f.Path)))){
+          ct.ThrowIfCancellationRequested();
+          string value=CommandChoice.TakeIntro(raw,out _);
+          string key=value.Substring(value.IndexOf('|')+1).Trim().Trim('"','“','”','\u0060');
+          if(!CommandChoice.Clean(key,180))continue;
+          foreach(var file in scope.FoundFiles){
+            string name=Path.GetFileName(file.Path);
+            if(!key.Equals(name,StringComparison.OrdinalIgnoreCase)&&
+               !key.Equals(Path.GetFileNameWithoutExtension(name),StringComparison.OrdinalIgnoreCase))continue;
+            if(table&&!IsTable(Path.GetExtension(file.Path).ToLowerInvariant())||
+               !CommandChoice.Clean(name,180)||!ProjectDocuments.LocalEntry(file.Path,false)||!seen.Add(name))continue;
+            string intro="本轮项目检索已核对文件名。";
+            if(scope.TableCells.TryGetValue(file,out var location)){
+              var current=project.MatchText(file,scope.TableKey,ct);
+              if(current==null||current.Line<0){seen.Remove(name);continue;}
+              intro="正文命中 · "+current.Location;
+            }
+            rows.Add(new CommandChoice(name,"",intro));
+            Note(file.Source,name);
+          }
+        }
+        return rows.ToArray();
+      }
+
       // Existing single-value responses can identify the field but omit the
       // tool call. Verify them only against one unambiguous linked project.
       internal void PrepareLookup(FieldKind field,string raw){
@@ -60,7 +95,8 @@ namespace EeveeIme {
         bool labelled=lines.Any(line=>CommandChoice.TakeIntro(line,out _).Contains("|"));
         if(!Available||MaterialDeclined||project==null)return Array.Empty<CommandChoice>();
         RestoreLookupCatalog();
-        if(!labelled&&!prefab&&scope.Catalog==null)return null;
+        bool files=labelled||prefab||ProjectRequest.FileField(purpose);
+        if(!files&&scope.Catalog==null)return null;
         var requested=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var intros=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var order=new List<string>();
@@ -96,7 +132,8 @@ namespace EeveeIme {
             group.Add(item);
           }
         }
-        if(hits.Count==0&&!labelled&&!prefab)return null;
+        if(hits.Count==0&&!files)return null;
+        VerifiedNames(hits.Count>0);
         // Locally recovered siblings have no model caption. Only show
         // verifiable file information, never infer behavior from a suffix.
         string FileInfo(string path){

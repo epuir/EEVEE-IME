@@ -10,8 +10,9 @@ namespace EeveeIme {
     long modelEpoch;
     internal Func<ModelProfile,ModelService> Service;
     internal long ModelEpoch{get{lock(sync)return modelEpoch;}}
-    bool ContextAllowed=>!closed&&!unreadable&&taskModel?.Configured==true&&taskModel.ContextEnabled&&
-      (Service==null||Service(taskModel)!=null);
+    bool ModelReady=>!closed&&!unreadable&&taskModel?.Configured==true&&(Service==null||Service(taskModel)!=null);
+    bool ContextAllowed=>ModelReady&&taskModel.ContextEnabled;
+    internal bool ProjectReady{get{lock(sync)return ModelReady&&WorkspaceCurrent();}}
     internal bool ContextReady{get{lock(sync)return ContextAllowed;}}
     internal bool ModelCurrent(ModelProfile writer,long epoch){
       lock(sync)return epoch==modelEpoch&&writer==taskModel&&ContextAllowed;

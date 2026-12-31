@@ -103,7 +103,7 @@ namespace EeveeIme {
         if(!closing)DrawTasks();
       });
       On("WorkAddApp",()=>{
-        var pick=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="允许 EEVEE 在此应用中使用项目查询和任务记忆"};
+        var pick=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用程序|*.exe",Title="添加到工作空间的允许列表"};
         if(pick.ShowDialog(Window)!=true)return;
         var app=AppScope.FromFile(pick.FileName);
         if(app==null||taskBook.Snapshot().Apps.Contains(app))return;
@@ -172,7 +172,7 @@ namespace EeveeIme {
         Label("WorkSummary").Text=active==null?"选择已有任务即可固定，也可以创建一个新任务。":
           !string.IsNullOrEmpty(active.Summary)?active.Summary:
           s.Enabled&&s.CodexSummary&&taskBook.ContextReady?"暂时按任务名理解输入，"+profile.Name()+" 会根据后续选词补充摘要。":"暂无摘要，可手动编辑任务。";
-        Label("WorkDialogue").Text=!taskBook.ContextReady?"当前模型未获工作空间授权。任务保存在本机，仍可手动管理。":
+        Label("WorkDialogue").Text=!taskBook.ContextReady?"当前模型未启用任务上下文。仍可手动管理任务，项目查询另行授权。":
           !s.Enabled||active==null?"启用后，同一任务的指令框可共享对话。":
           "同任务共享问答 · 每次最多参考 20 轮。记录在本机加密保存，相关内容会发给 "+profile.Name()+"。";
         B("WorkForget").IsEnabled=active!=null;

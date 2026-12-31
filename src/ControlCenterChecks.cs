@@ -293,6 +293,19 @@ namespace EeveeIme {
               ((ListBox)list.FindName("Records")).IsVisible,"Center: tray entry keeps the selected favorite");
             Press(list,"CurrentTab");
             hub.ToggleStar(hub.Favorites().First(r=>r.Command==sample.Command));hub.Forget(sample);
+            var snow=EffectRecord.Program("Windows PowerShell",
+              "<#EeveePanel:range|飘雪速度|0|300|5|65;range|雪花密度|10|2000|10|400#>Write-Output 'snow'","轻柔飘雪·自然随风");
+            Assert(hub.RecordPrograms(new[]{snow})==null,"Center: add a panel without executing the script");
+            Press(list,"RecentTab");
+            SkinUI.Apply(5,true);panel.Window.UpdateLayout();
+            Snap("hub-recent-night");
+            Assert(((Button)list.FindName("ExportRecord")).IsVisible&&!((TextBox)list.FindName("RecordCommand")).IsVisible&&
+              ((Grid)list.FindName("RecordArtwork")).IsVisible&&hub.Snapshot().Single().Kind=="stars",
+              "Center: recent panel has a themed illustration and direct export without launching a task");
+            Press(list,"ToggleRecordCommand");
+            Snap("hub-recent-command");
+            Press(list,"CurrentTab");
+            SkinUI.Apply(5);hub.Forget(snow);
             Go("NavHome","HomePage");
             panel.Window.Hide();panel.Window.Show();panel.Window.UpdateLayout();
             Assert(hub.HasTasks&&hub.Control(hub.Snapshot().Single(),"pause")==null&&!Shown("HomeRunningBadge"),
@@ -329,6 +342,14 @@ namespace EeveeIme {
             book.SetCommandProject(book.Snapshot().Active,projectId,false),"Library: dismissing an automatic link prevents immediate relinking");
           Go("WorkspaceTopics","WorkspaceTopicPane");Snap("hub-topics");
           Go("WorkspaceScope","WorkspaceScopePane");Snap("hub-scope");
+          var allProjects=panel.Get<CheckBox>("ProjectAllApps");
+          Assert(allProjects.IsVisible&&allProjects.IsChecked==true&&Shown("TopicExclude")&&book.ProjectsForCommand("explorer.exe").Any(),
+            "Library: all-app query access is visible and on by default, with exclusions available");
+          CheckOption(allProjects,false);
+          Assert(!book.Snapshot().ProjectAllApps&&!book.ProjectsForCommand("explorer.exe").Any()&&book.ProjectsForCommand("code.exe").Any()&&
+            Shown("WorkAddApp")&&Shown("TopicExclude"),"Library: restrict queries to the editable app list");
+          CheckOption(allProjects,true);
+          Assert(book.ProjectsForCommand("explorer.exe").Any(),"Library: re-enable Explorer access");
           Go("NavGeneral","GeneralPage");Snap("hub-general");
           var landing=panel.Get<ComboBox>("LandingPage");
           landing.SelectedIndex=3;panel.Reveal();panel.Window.UpdateLayout();

@@ -10,11 +10,13 @@ namespace EeveeIme {
     public string Op,Epoch,Id,Value,File;
     public int Index;
     public double Number;
+    public double[] Parameters;
     public string[] Keys;
     public EffectRecord Proposal;
   }
   internal sealed class DeskFrame {
     public string Epoch,Error;
+    public bool SupportsTunedReplay;
     public DeskLive[] Live;
     public DeskRow[] Recent,Favorites;
     public string[] Status;
@@ -67,7 +69,7 @@ namespace EeveeIme {
       Enumerable.Range(0,panel.Items.Length).Select(i=>panel.Value(i)).ToArray();
     DeskFrame Read(string known){
       var live=hub.Snapshot();
-      var frame=new DeskFrame{Epoch=epoch,Error=hub.LibraryError,
+      var frame=new DeskFrame{Epoch=epoch,Error=hub.LibraryError,SupportsTunedReplay=true,
         Status=live.Select(hub.Status).ToArray(),Values=live.Select(t=>Parameters(hub.PanelFor(t))).ToArray()};
       if(known==epoch)return frame;
       frame.Live=live.Select(t=>new DeskLive{State=new HostReply.Visual(t),Playback=t.PlaybackStatus,
@@ -129,6 +131,9 @@ namespace EeveeIme {
         case "forget":return hub.Forget(row);
         case "login":return q.Value=="on"||q.Value=="off"?hub.SetLogin(row,q.Value=="on"):Changed;
         case "rename":return hub.RenameFavorite(row,q.Value);
+        case "replay-tuned":
+          return row.Script&&q.Parameters!=null&&q.Parameters.Length>0&&q.Parameters.Length<=16
+            ?hub.Replay(row,values:q.Parameters):Changed;
         case "replay":case "star-row":
           // Choose music on the caller's dispatcher before issuing the request.
           // A native picker must not block the task service or a pipe timeout.

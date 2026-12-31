@@ -20,6 +20,9 @@ namespace EeveeIme {
       internal TaskHint[] SelectedProjects=>historyParent==null||selection.Contains(historyParent)?
         selection.ToArray():selection.Concat(new[]{historyParent}).ToArray();
       internal bool Available=>choices==null||choices.All(t=>t.Current());
+      // Separate project grants cannot unlock personal context or child materials.
+      internal bool ProjectOnly=>choices!=null&&contact==null&&!IncludeSelectedWork&&
+        choices.All(t=>t.SharedProjectGrant&&t.MaterialTask==null&&t.UnlockMaterial==null)&&Available;
       string Handle(string prefix,int index)=>prefix+index+scope.Suffix;
       internal Agent(TaskHint[] options,Func<string,GitIdentity.Choice[],CancellationToken,string> picker,DialogueBook.ContactSession conversation=null)
         :this((ProjectContext)null,picker,conversation){

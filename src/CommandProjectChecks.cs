@@ -53,9 +53,13 @@ namespace EeveeIme {
           DemoAgent(false,(c,s)=>book.Bind(pin,new[]{c,s},true));
           book.ObserveCommand(app,"如何拍夜景");
           await book.Update(true);
+          Assert(book.ProjectsForCommand("weixin.exe").Single().Id==pin,"Routing: project queries default to all apps");
+          Assert(book.EnableProjectAllApps(false)&&book.CanRemember("weixin.exe")&&
+            book.ProjectsForCommand("weixin.exe").Length==0&&book.EnableProjectAllApps(true),
+            "Routing: ordinary topic and project app permission are independent");
           var photo=book.Hint(app);
-          Assert(photo?.Title=="摄影入门"&&photo.Files==null&&book.ProjectsForCommand(app).Single().Id==pin&&
-            book.ProjectsForCommand("weixin.exe").Length==0,"Routing: ordinary topic and project app permission are independent");
+          Assert(photo?.Title=="摄影入门"&&photo.Files==null&&book.ProjectsForCommand(app).Single().Id==pin,
+            "Routing: changing project app permissions preserves topics and enabled projects");
           string sent="";
           client.TestCodex=(role,input,image,ct,progress)=>{
             sent=input;

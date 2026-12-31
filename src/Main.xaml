@@ -787,9 +787,9 @@
           ToolTip="窗口截图可能包含账号、聊天记录等隐私。独立聊天只发送手动添加的图片，桌面指令不附图。"/>
         <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,0,0,4"
           Text="提交时不再预览。截图可能包含聊天记录和账号，按上方「图片处理」设置发送。更换账号、模型或接口后需重新勾选。"/>
-        <CheckBox x:Name="ModelContext" Content="允许当前模型使用任务、项目及应用上下文" VerticalContentAlignment="Center" Margin="0,6,0,0"/>
+        <CheckBox x:Name="ModelContext" Content="允许当前模型使用任务和应用上下文" VerticalContentAlignment="Center" Margin="0,6,0,0"/>
         <TextBlock Style="{StaticResource label}" TextWrapping="Wrap" LineHeight="19" Margin="23,4,0,6"
-          Text="按各功能设置发送语气偏好、任务记录、项目资料、选区、网页摘录或终端文本。各服务的工作空间分开保存。多轮查询和团队协作可能产生多次费用。"/>
+          Text="按设置发送任务记录、子任务资料、选区、网页摘录或终端文本。所有模型共用「工作空间」的项目查询授权，不受此开关影响。多轮查询和协作可能产生多次费用。"/>
        </StackPanel>
        <TextBlock x:Name="DataUse" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="0,0,0,2"/>
        <StackPanel x:Name="CompletionOptions">
@@ -1378,7 +1378,7 @@
       <Button x:Name="WorkBack" DockPanel.Dock="Right" Content="返回" Foreground="{DynamicResource Accent}" Padding="11,5"/>
       <Button x:Name="WorkingTasks" DockPanel.Dock="Right" Content="短期记忆" Padding="11,5" Margin="0,0,6,0" Foreground="{DynamicResource Accent}"/>
       <StackPanel Orientation="Horizontal">
-       <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="在允许的软件中，当前模型可按需查询已启用的项目。关闭后保留本地资料库。"/>
+       <CheckBox x:Name="ProjectAccess" Content="项目查询" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="所有模型共用此开关和项目授权。只有当次选用的模型能收到相关项目资料。关闭后保留资料库。"/>
        <CheckBox x:Name="WorkEnabled" Content="跨软件任务记忆" Margin="18,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="整理并引用最近的任务。此开关不影响项目查询。"/>
       </StackPanel>
      </DockPanel>
@@ -1793,7 +1793,7 @@
          </ItemsControl.ItemTemplate>
         </ItemsControl>
         <Border Background="{DynamicResource Wash}" CornerRadius="11" Padding="14,11">
-         <TextBlock x:Name="LibraryHelp" Text="在允许的软件中使用 AI 指令时，项目名、来源标签和子任务名会发给当前模型 做匹配，无需固定。首次自动读取子任务资料前会询问。查询时按需发送快照摘要、原文、图片、Git 记录或代码差异。新项目默认允许查询，可单独关闭。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}"/>
+         <TextBlock x:Name="LibraryHelp" Text="所有模型共用项目和查询授权。本机索引随文件变化更新。使用 AI 指令时，仅向选用的模型按需发送项目名、来源标签、匹配片段或 Git 记录。新项目默认允许查询，可单独关闭。子任务资料需开启任务上下文，首次自动读取前会询问。" TextWrapping="Wrap" FontSize="12" LineHeight="19" Foreground="{DynamicResource Muted}"/>
         </Border>
        </StackPanel>
        <StackPanel x:Name="WorkspaceTopicPane" Visibility="Collapsed">
@@ -1838,6 +1838,9 @@
        <StackPanel x:Name="WorkspaceScopePane" Visibility="Collapsed">
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
+          <CheckBox x:Name="ProjectAllApps" Content="允许所有软件查询已授权工作空间" VerticalContentAlignment="Center" FontWeight="SemiBold"/>
+          <TextBlock Text="默认开启。所有模型共用此范围、允许列表和排除列表。关闭后仅限下方勾选的软件。排除的软件始终不能查询。此开关不影响话题归类。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="23,5,0,0"/>
+          <Border Style="{StaticResource HubLine}"/>
           <TextBlock Text="任务整理" Style="{StaticResource HubCaption}"/>
           <CheckBox x:Name="WorkCloud" Content="把近期确认的选词交给当前模型整理任务" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
           <TextBlock Text="关闭后暂停任务整理和自动归类。切换服务后，可切回原服务查看其记录。" Style="{StaticResource label}" LineHeight="19" TextWrapping="Wrap" Margin="23,5,0,0"/>
@@ -1862,7 +1865,7 @@
         <Border Style="{StaticResource HubCard}">
          <StackPanel>
           <TextBlock Text="数据与隐私" Style="{StaticResource HubCaption}"/>
-          <TextBlock Text="任务、项目路径、Git 账号绑定和问答在本机加密保存。关闭任务记忆可暂停整理和引用任务。如需停用项目资料，请单独关闭「项目查询」。" FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,8,0,0"/>
+          <TextBlock Text="项目和索引在本机加密保存。个人任务、子任务资料、Git 账号绑定和问答仍按模型隔离。关闭任务记忆不影响项目查询，如需停用请关闭「项目查询」。" FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,8,0,0"/>
          </StackPanel>
         </Border>
        </StackPanel>

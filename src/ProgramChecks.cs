@@ -187,6 +187,9 @@ namespace EeveeIme {
             "Programs: single close ends only the chosen copy");
         }
         TapTaskButton(window,"RecentTab");TapTaskButton(window,"Replay");
+        Assert(hub.Snapshot().Length==1&&((TextBlock)window.FindName("ReviewLocation")).IsVisible,
+          "Programs: a hidden source can be checked before running the recent script");
+        TapTaskButton(window,"ConfirmReplay");
         Assert(hub.Snapshot().Length==2,"Programs: recent replay independent of favorite");
         var children=hub.Snapshot().Select(t=>Process.GetProcessById(hub.JobPid(t.Id))).ToArray();
         try{

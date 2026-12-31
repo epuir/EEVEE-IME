@@ -29,6 +29,9 @@ namespace EeveeIme {
           book.SaveTaskSnapshot(b,id,second,"乙组专用内容")&&book.BindTaskFiles(a,id,new[]{source},false)&&
           book.Select(id)&&book.PinnedMaterials(app)==null,"Material scope: generic task pin cannot grant access");
         book.OpenProjectTask(a,id);
+        var extra=book.PinnedMaterials("unlisted.exe");
+        Assert(extra!=null&&book.EnableProjectAllApps(false)&&!extra.Current(),
+          "Material scope: restricting software immediately revokes the extra app's pinned material handle");
         var hint=book.PinnedMaterials(app);
         Assert(hint!=null&&book.TypingHint(app,"")?.Files==null&&book.ProjectsForCommand(app).Length==0&&
           book.PinnedMaterials("unlisted.exe")==null,"Material scope: explicit command only, no inherited catalog or typing");
@@ -97,6 +100,10 @@ namespace EeveeIme {
           int asked=0;
           bool Confirm(string p,string t,CancellationToken ct){asked++;return p=="演示项目甲"&&t=="夏日庆典";}
           panel.TestTaskRead=Confirm;
+          var unlisted=book.CommandMaterials("unlisted.exe",null);
+          Assert(unlisted.Length==2&&unlisted.All(t=>t.Files==null&&t.UnlockMaterial(CancellationToken.None)==null)&&
+            book.EnableProjectAllApps(false)&&unlisted.All(t=>!t.Current()),
+            "Automatic material: all-app access preserves first-read confirmation and revokes pending handles");
           var menu=book.CommandMaterials(app,null);
           string key="p"+(Array.FindIndex(menu,c=>c.MaterialParent==a)+1);
           string other=key=="p1"?"p2":"p1";

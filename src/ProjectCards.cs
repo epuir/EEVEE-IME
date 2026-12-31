@@ -82,7 +82,7 @@ namespace EeveeIme {
     }
     LibraryCard CreateLibraryCard(TaskBook.State s,TaskBook.Entry row){
       string status=!s.ProjectAccess?"项目查询已暂停":!row.AvailableForCommands?"此项目已停用":
-        row.Files.Count==0?null:!taskBook.ContextReady?"请先授权当前模型使用工作空间":!s.Apps.Except(s.Excluded).Any()?"请先设置使用权限":
+        row.Files.Count==0?null:!taskBook.ProjectReady?"请先配置模型并检查项目授权":!s.ProjectAllApps&&!s.Apps.Except(s.Excluded).Any()?"请先设置使用权限":
         taskBook.ProjectReportFor(row.Id);
       var card=new LibraryCard(s,row,status);
       foreach(var m in card.Tasks.SelectMany(t=>t.Materials).Where(m=>m.CaptureTime>0)){

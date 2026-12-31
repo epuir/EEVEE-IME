@@ -133,7 +133,8 @@ namespace EeveeIme {
           await panel.TestIme('a',"jlb",app:"code.exe");
           Assert(client.TestAgent==null&&sent.Contains("奖励表显示限购次数"),"Ordinary Codex completion receives a matching project excerpt");
           await panel.TestIme('g',"jlb",app:"unknown.exe");
-          Assert(!sent.Contains("项目文件节选")&&!sent.Contains("badgeLimit"),"Unknown process cannot see project content");
+          Assert(book.ProjectsForCommand("unknown.exe").Single().Id==pid&&book.TypingHint("unknown.exe","")==null&&
+            !sent.Contains("项目文件节选")&&!sent.Contains("badgeLimit"),"Permission to query from an app never enables implicit typing reads");
           var first=book.Hint("code.exe");
           book.Create("界面音效");
           await panel.TestWrite("写一句话");

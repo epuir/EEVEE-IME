@@ -39,7 +39,7 @@ namespace EeveeIme {
       lock(sync)if(closing)throw new ObjectDisposedException(nameof(ModelService));
       var p=r.Model;
       p.Validate();
-      if(r.Linked!=null&&!p.Has(ModelFeatures.LinkedThreads)||r.Agent!=null&&!p.ContextEnabled)
+      if(r.Linked!=null&&!p.Has(ModelFeatures.LinkedThreads)||r.Agent!=null&&!p.ContextEnabled&&!r.Agent.ProjectOnly)
         throw new InvalidOperationException("当前模型未授权读取此上下文");
       if(r.Thinking!=Thinking.Off&&!p.Has(ModelFeatures.TextThinking))
         throw new InvalidOperationException("所选模型不支持此思考档位");

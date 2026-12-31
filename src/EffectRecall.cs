@@ -53,13 +53,13 @@ namespace EeveeIme {
       return library.Toggle(item,row.Starred);
     }
     // Reopen the immutable record, never accept a command from the caller.
-    internal string Replay(EffectRecord row,bool atLogin=false,string chosen=null){
+    internal string Replay(EffectRecord row,bool atLogin=false,string chosen=null,double[] values=null){
       var item=library.Current(row);
       if(closed||item==null)return Missing;
       if(atLogin&&(!row.IsFavorite||library.Favorite(row)?.AtLogin!=true))return Missing;
       string track=item.SessionFile;
       try{
-        if(item.Script)return RunProgram(item,item.DirectoryPath);
+        if(item.Script)return RunProgram(item,item.DirectoryPath,values:values);
         if(!item.Music&&tasks.Count(t=>!t.State.Music&&!t.State.Script)>=EffectPlan.MaxVisuals)
           return "桌面效果已满，请先在任务中心关闭一个效果";
         if(item.HasPlayer&&(!LocalTrack(track)||!File.Exists(track))){

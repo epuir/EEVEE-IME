@@ -454,6 +454,17 @@ struct WritingDraft:ModelBinding {
   // follow-up can be abandoned without destroying the result on screen.
   wstring parent,turn,dialogue;
   bool asking=false,rejected=false,navigation=false,browser=false;
+  // Only the broker's first context field reports this turn's query. A
+  // project title, answer or candidate description is never a receipt.
+  wstring projectStatus()const{
+    if(answer.empty()||navigation||field==L'u'||nested())return {};
+    auto end=dialogue.find(L" · ");
+    if(end==wstring::npos)return {};
+    auto status=dialogue.substr(0,end);
+    if(status==L"已查项目"||status==L"未查项目"||status==L"仅查来源"||
+       status==L"项目查询失败"||status==L"已查无匹配")return status;
+    return {};
+  }
   // An edit proposal is never an insertable answer. Keep the exact two
   // values separate from the ordinary composition and its shortcuts.
   bool editContext=false,editPending=false,editSelection=false,editFailed=false,editEffect=false;
@@ -1715,7 +1726,7 @@ struct WritingDraft:ModelBinding {
         attach?modelLabel+L" 正在结合窗口截图处理…":modelLabel+L" 正在处理指令…";
     }else{
       if(attach)hint=codex?L"生成时发送完整窗口截图和应用名   "+esc+L" 取消":L"生成时发送整窗截图 · 模型需支持识图";
-      if(!body.empty()&&contextEnabled())hint=attach?L"发送整窗截图 · 固定任务可查项目和 Git":L"仅文字 · 固定任务可查项目和 Git   "+esc+L" 取消";
+      if(!body.empty()&&contextEnabled())hint=attach?L"发送整窗截图 · 按授权查项目和 Git":L"仅文字 · 按授权查项目和 Git   "+esc+L" 取消";
       if(field==L'u')hint=L"查找网址 · 点选填入，不自动打开";
       if(following())hint=(previous.asking?L"回答后按 "+generate:wstring(L"继续追问"))+(attach?L" · 附新截图   ":L" · 仅文字   ")+esc+L" 返回";
       if(following()&&rejected)hint=generate+(attach?L" 附新截图继续   ":L" 继续   ")+esc+L" 返回原选项";
@@ -1763,8 +1774,18 @@ struct WritingDraft:ModelBinding {
       text(L"＋ 图片",12,y,82,33,13,accent,600,true);
       start=90;
     }
+    const auto query=waiting?wstring{}:projectStatus();
     if(failed()&&!waiting){
       text(!notice.empty()?notice:floating?L"回原窗口后可重试":ready?L"已保留原结果":L"可修改指令后重试",start,y,left,33,12,muted);
+    }else if(!query.empty()){
+      // Reuse the two-line progress area. Keep the shortcuts, pin guidance
+      // and transient notices independent of the query result on every page.
+      auto color=query==L"已查项目"?green:query==L"项目查询失败"?skin.errorText(RGB(155,53,31)):muted;
+      text(query,start,y-1,left,18,left-start<80?11:12,color,600);
+      if(hint==dialogue)hint=dialogue.substr(query.size()+3);
+      if(!notice.empty())hint=notice;
+      else if(effort.running)hint=effort.status()+L" · 补充中";
+      text(hint,start,y+17,left,16,11,notice.empty()?muted:accent,500);
     }else if(sticker!=StickerCard::Intent::None&&!floating){
       if(sticker==StickerCard::Intent::Context&&notice.empty()&&stickerScreenEnabled()){
         stickerScreenPrompt=body;

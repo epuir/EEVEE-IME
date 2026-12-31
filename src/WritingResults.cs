@@ -168,6 +168,7 @@ namespace EeveeIme {
           }
           return Finish(people[0].Value,agent.Evidence);
         }
+        if(agent==null&&ProjectRequest.FileField(purpose)&&!ProjectRequest.Creative(prompt))return UnverifiedProject();
         if(chat?.CanChoose==true&&agent!=null&&ProjectContext.Agent.IsLookup(field,purpose)){
           var terms=choiceLines??new[]{answer};
           var verified=await Task.Run(()=>agent.LookupChoices(terms,purpose,prompt,exactProject,ct),ct).ConfigureAwait(false);

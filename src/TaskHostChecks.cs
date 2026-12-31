@@ -102,6 +102,18 @@ namespace EeveeIme {
         for(int i=0;i<30&&panel.Value(0)!=1;i++)await Task.Delay(100);
         Assert(panel.Value(0)==1,"Desk: parameter changes from outside the page sync back");
         page.Watch(false);
+        var sample=page.Favorites().Single();
+        Assert(page.Replay(sample,new[]{88d})!=null&&page.Snapshot().Length==1,
+          "Desk: invalid draft is rejected before starting a copy");
+        foreach(bool legacy in new[]{false,true}){
+          if(legacy)page.TestLegacyReplay();
+          var error=page.Replay(sample,new[]{16d});
+          var added=page.Snapshot().Single(t=>t.Id!=scriptId);
+          Assert(error==null&&page.PanelFor(added).Value(0)==16&&panel.Value(0)==1&&
+            (await ReadTaskDesk()).Values.Single(v=>v[0]!=1)[0]==16,
+            "Desk: tuned replay targets only the new copy, legacy protocol = "+legacy);
+          page.CloseTask(added.Id);
+        }
       }
       Assert((await ProbeHost("inspect")).Running==1,"Desk: disposing the whole page keeps the task running");
     }

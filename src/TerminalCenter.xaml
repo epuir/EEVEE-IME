@@ -6,6 +6,39 @@
    <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/>
    <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
   </Style>
+  <DataTemplate x:Key="SaveTask">
+   <StackPanel Orientation="Horizontal">
+    <Path Name="StarIcon" Width="15" Height="15" Stretch="Uniform" Data="M8,1 L10.3,5.5 15.5,6.3 11.75,10 12.6,15 8,12.6 3.4,15 4.25,10 0.5,6.3 5.7,5.5 Z"
+      Stroke="{DynamicResource Accent}" StrokeLineJoin="Round" StrokeThickness="1.35" Margin="0,0,6,0" VerticalAlignment="Center"/>
+    <TextBlock Text="{Binding}"/>
+   </StackPanel>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding Tag,RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+     <Setter TargetName="StarIcon" Property="Fill" Value="{DynamicResource Accent}"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
+  </DataTemplate>
+  <DataTemplate x:Key="ExportTask">
+   <StackPanel Orientation="Horizontal">
+    <Path Width="14" Height="14" Stretch="Uniform" Data="M8,1 V11 M4,7 L8,11 12,7 M1,10 V15 H15 V10"
+      Stroke="{DynamicResource Accent}" StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Margin="0,0,6,0" VerticalAlignment="Center"/>
+    <TextBlock Text="导出"/>
+   </StackPanel>
+  </DataTemplate>
+  <DataTemplate x:Key="DiscussTask">
+   <StackPanel Orientation="Horizontal">
+    <Path Width="14" Height="14" Stretch="Uniform" Data="M2,11 A7,7 0 1 1 5,14 L1,15 Z"
+      Stroke="{DynamicResource Ink}" StrokeLineJoin="Round" StrokeThickness="1.35" Margin="0,0,6,0" VerticalAlignment="Center"/>
+    <TextBlock Text="讨论修改"/>
+   </StackPanel>
+  </DataTemplate>
+  <DataTemplate x:Key="StartTask">
+   <StackPanel Orientation="Horizontal">
+    <Path Width="11" Height="13" Stretch="Uniform" Data="M0,0 L11,6.5 0,13 Z" Margin="0,0,7,0" VerticalAlignment="Center"
+     Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" StrokeLineJoin="Round"/>
+    <TextBlock Text="{Binding}"/>
+   </StackPanel>
+  </DataTemplate>
   <Style x:Key="CommandPreview" TargetType="TextBox">
    <Setter Property="IsReadOnly" Value="True"/><Setter Property="IsReadOnlyCaretVisible" Value="True"/>
    <Setter Property="IsUndoEnabled" Value="False"/><Setter Property="AcceptsReturn" Value="True"/>
@@ -127,24 +160,24 @@
       <ListBox Name="Tasks" AutomationProperties.Name="终端任务" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
      </DockPanel>
     </Border>
-    <ScrollViewer Grid.Column="1" Name="Detail" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <StackPanel Margin="19,16,19,14">
-      <DockPanel>
-       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="9,0,0,0">
-        <Button Name="DiscussCurrent" Content="讨论" Background="{DynamicResource Soft}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"
-         Padding="12,6" Margin="0,0,7,0" ToolTip="基于当前任务讨论修改，预览后可另存新版"/>
-        <Button Name="Pause" Content="暂停" Style="{DynamicResource primary}" Padding="14,6"/>
-        <Button Name="Stop" Content="关闭任务" Focusable="False" IsTabStop="False"
-         BorderBrush="{DynamicResource HubRule}" Margin="7,0,0,0" Padding="10,6" ToolTip="只关闭选中的任务"/>
+    <Grid Grid.Column="1" Name="CurrentCard" Margin="17,15,17,13">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,10">
+       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="8,0,0,0">
+        <Button Name="Star" ContentTemplate="{StaticResource SaveTask}" FontSize="13" Padding="10,6" MinWidth="70"
+         BorderBrush="{DynamicResource HubRule}" Background="{DynamicResource Wash}"/>
+        <Button Name="ExportCurrent" Content="导出" ContentTemplate="{StaticResource ExportTask}" FontSize="13" Padding="10,6" Margin="7,0,0,0"
+         BorderBrush="{DynamicResource HubRule}" Background="{DynamicResource Wash}" Visibility="Collapsed" ToolTip="导出当前脚本和调节参数" AutomationProperties.Name="导出当前脚本"/>
        </StackPanel>
        <StackPanel VerticalAlignment="Center">
-        <TextBlock Name="TaskTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-        <TextBlock Name="Origin" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+        <TextBlock Name="TaskTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Name="Origin" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
        </StackPanel>
       </DockPanel>
-      <Border CornerRadius="8" Background="{DynamicResource Wash}" Padding="11,4,5,4" Margin="0,12,0,8">
+     <ScrollViewer Grid.Row="1" Name="Detail" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel>
+      <Border CornerRadius="8" Background="{DynamicResource Wash}" Padding="11,4,5,4" Margin="0,0,0,8">
        <DockPanel>
-        <Button Name="Star" DockPanel.Dock="Right" FontSize="13" Padding="8,3" Foreground="{DynamicResource Accent}"/>
         <Button Name="RenameCurrent" DockPanel.Dock="Right" Content="改名" FontSize="13" Padding="9,3" Margin="0,0,5,0"
           Visibility="Collapsed" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}" ToolTip="修改收藏名称  F2"/>
         <CheckBox Name="LoginCurrent" DockPanel.Dock="Right" Content="开机自启" Margin="6,0,10,0" Visibility="Collapsed"
@@ -155,6 +188,18 @@
       </Border>
       <Button Name="TaskOutput" Visibility="Collapsed" Content="查看指令与输出" HorizontalAlignment="Left"
        FontSize="13" Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" Padding="10,5" Margin="0,2,0,6"/>
+      <StackPanel Name="CurrentScript" Visibility="Collapsed" Margin="0,4,0,12">
+       <TextBlock Name="CurrentDirectory" Style="{StaticResource Hint}" Margin="0,1,0,8"/>
+       <Border Background="{DynamicResource Wash}" CornerRadius="10" Padding="11,7,7,9">
+        <StackPanel>
+         <DockPanel>
+          <Button Name="CopyCurrent" Content="复制全文" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}"/>
+          <TextBlock Name="CurrentCaption" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Accent}"/>
+         </DockPanel>
+         <TextBox Name="CurrentCommand" Style="{StaticResource CommandPreview}" Height="161"/>
+        </StackPanel>
+       </Border>
+      </StackPanel>
       <Grid Name="Tuning" TextElement.FontSize="13">
        <Grid.ColumnDefinitions><ColumnDefinition Width="68"/><ColumnDefinition/><ColumnDefinition Width="55"/></Grid.ColumnDefinitions>
        <Grid.RowDefinitions>
@@ -198,7 +243,11 @@
        <TextBlock Name="Links" Margin="0,7,0,12" LineHeight="22" TextWrapping="Wrap"/>
        <TextBlock Text="在特效的「联动音源」中选择这项音乐，画面会跟随播放响度变化。" Style="{StaticResource Hint}" LineHeight="20" TextWrapping="Wrap"/>
       </StackPanel>
-      <StackPanel Name="ScriptTuning" Visibility="Collapsed" Margin="0,0,0,10">
+      <StackPanel Name="CurrentPlain" Visibility="Collapsed" Margin="0,32,0,12">
+       <Image Source="{DynamicResource SkinBuddy}" Height="88" Width="88" Margin="0,0,0,12"/>
+       <TextBlock Name="CurrentPlainHint" Style="{StaticResource Hint}" TextAlignment="Center" TextWrapping="Wrap"/>
+      </StackPanel>
+      <StackPanel Name="ScriptTuning" Visibility="Collapsed" Margin="0,0,0,8">
        <DockPanel Margin="0,0,0,3">
         <Button Name="ResetParameters" DockPanel.Dock="Right" FontSize="12" Content="恢复默认" Padding="9,4"
           Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" ToolTip="将当前任务的所有参数恢复到脚本初始值"/>
@@ -210,79 +259,118 @@
         </Grid.ColumnDefinitions>
        </Grid>
       </StackPanel>
-      <StackPanel Name="CurrentScript" Visibility="Collapsed">
-       <TextBlock Name="CurrentDirectory" Style="{StaticResource Hint}" Margin="0,1,0,8"/>
-       <Border Background="{DynamicResource Wash}" CornerRadius="10" Padding="11,7,7,9">
-        <StackPanel>
-         <DockPanel>
-          <Button Name="CopyCurrent" Content="复制全文" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}"/>
-          <Button Name="ExportCurrent" Content="导出" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Margin="0,0,5,0"
-            Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}" ToolTip="导出为 PS1 脚本、独立 EXE 或带调节面板的 EXE" AutomationProperties.Name="导出当前脚本"/>
-          <Button Name="ToggleCommand" Visibility="Collapsed" Content="展开" DockPanel.Dock="Right" FontSize="12" Padding="8,3"
-            Margin="0,0,5,0" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}" AutomationProperties.Name="展开或收起原命令"/>
-          <TextBlock Name="CurrentCaption" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Accent}"/>
-         </DockPanel>
-         <TextBox Name="CurrentCommand" Style="{StaticResource CommandPreview}" Height="161"/>
-        </StackPanel>
-       </Border>
       </StackPanel>
-     </StackPanel>
-    </ScrollViewer>
+     </ScrollViewer>
+     <Border Grid.Row="2" BorderBrush="{DynamicResource HubRule}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,9,0,0">
+      <DockPanel LastChildFill="False">
+       <Button Name="Stop" Content="关闭任务" DockPanel.Dock="Right" Focusable="False" IsTabStop="False"
+        BorderBrush="{DynamicResource HubRule}" Padding="13,7" MinWidth="84" ToolTip="只关闭选中的任务"/>
+       <Button Name="Pause" DockPanel.Dock="Right" Content="暂停" Style="{DynamicResource primary}" Padding="14,7" Margin="0,0,8,0"/>
+       <Button Name="DiscussCurrent" DockPanel.Dock="Right" Content="讨论修改" ContentTemplate="{StaticResource DiscussTask}"
+        Background="{DynamicResource Wash}" BorderBrush="{DynamicResource HubRule}" Padding="11,7" Margin="0,0,8,0" ToolTip="基于当前任务讨论修改，预览后可另存新版"/>
+       <Button Name="ToggleCommand" Visibility="Collapsed" Content="查看原命令" FontSize="12" Padding="4,6"
+         Foreground="{DynamicResource Muted}" AutomationProperties.Name="展开或收起原命令"/>
+      </DockPanel>
+     </Border>
+    </Grid>
    </Grid>
    <Grid Name="Library" Visibility="Collapsed">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="212"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="196"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Border CornerRadius="12,0,0,12" Background="{DynamicResource HubSide}" BorderBrush="{DynamicResource HubRule}" BorderThickness="0,0,1,0">
      <DockPanel Margin="8">
-      <Button Name="ClearRecent" DockPanel.Dock="Bottom" Content="清空最近" FontSize="13" Padding="10,6" Margin="0,6,0,0"
-       ToolTip="清空最近记录，保留全部收藏" Foreground="{DynamicResource Accent}"/>
+      <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" HorizontalAlignment="Center">
+       <Button Name="Forget" Content="移除本条" FontSize="12" Padding="9,6" Margin="0,6,3,0" ToolTip="仅移除这条最近记录，保留收藏" Foreground="{DynamicResource Muted}"/>
+       <Button Name="ClearRecent" Content="清空最近" FontSize="12" Padding="9,6" Margin="3,6,0,0"
+        ToolTip="清空最近记录，保留全部收藏" Foreground="{DynamicResource Muted}"/>
+      </StackPanel>
       <ListBox Name="Records" AutomationProperties.Name="保存的任务" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
      </DockPanel>
     </Border>
-    <ScrollViewer Grid.Column="1" Name="RecordDetail" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <StackPanel Margin="20,18">
+    <Grid Name="RecordCard" Grid.Column="1" Margin="17,15,17,13">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel Margin="0,0,0,12">
       <DockPanel>
-       <Button Name="RecordStar" DockPanel.Dock="Right" FontSize="13" Padding="9,5" Margin="8,0,0,0" Foreground="{DynamicResource Accent}" VerticalAlignment="Top"/>
-       <Button Name="RenameRecord" DockPanel.Dock="Right" Content="改名" FontSize="13" Padding="9,5" Margin="6,0,0,0"
-         Visibility="Collapsed" BorderBrush="{DynamicResource HubRule}" Foreground="{DynamicResource Accent}" ToolTip="修改收藏名称  F2"/>
-       <Button Name="DiscussRecord" DockPanel.Dock="Right" Content="讨论" Background="{DynamicResource Soft}" FontSize="13" FontWeight="SemiBold" Padding="10,5" Margin="6,0,0,0"
-         Foreground="{DynamicResource Accent}" ToolTip="基于这份记录讨论修改，预览后可另存新版"/>
+       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="8,0,0,0">
+        <Button Name="RecordStar" ContentTemplate="{StaticResource SaveTask}" FontSize="13" Padding="10,6" MinWidth="70"
+         BorderBrush="{DynamicResource HubRule}" Background="{DynamicResource Wash}"/>
+        <Button Name="ExportRecord" Content="导出" ContentTemplate="{StaticResource ExportTask}" FontSize="13" Padding="10,6" Margin="7,0,0,0"
+         BorderBrush="{DynamicResource HubRule}" Background="{DynamicResource Wash}" Visibility="Collapsed" ToolTip="导出所选脚本和调节参数" AutomationProperties.Name="导出所选脚本"/>
+       </StackPanel>
        <TextBlock Name="RecordTitle" FontWeight="SemiBold" FontSize="18" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
       </DockPanel>
-      <WrapPanel Margin="0,7,0,0">
-       <Border Background="{DynamicResource Soft}" CornerRadius="6" Padding="7,3" Margin="0,0,9,0">
+      <DockPanel Margin="0,4,0,0">
+       <Button Name="RenameRecord" DockPanel.Dock="Right" Content="改名" FontSize="12" Padding="7,2" Margin="6,0,0,0"
+         Visibility="Collapsed" Foreground="{DynamicResource Accent}" ToolTip="修改收藏名称  F2"/>
+       <Border Background="{DynamicResource Soft}" CornerRadius="6" Padding="7,3" Margin="0,0,8,0">
         <TextBlock Name="RecordStatus" Foreground="{DynamicResource Accent}" FontSize="12" FontWeight="SemiBold"/>
        </Border>
-       <TextBlock Name="RecordTime" Style="{StaticResource Hint}" Margin="0,3"/>
-      </WrapPanel>
-      <Border Name="RecordSettings" Background="{DynamicResource Wash}" CornerRadius="10" Padding="14,12" Margin="0,19,0,12">
-       <StackPanel>
-        <TextBlock Name="RecordCaption" Text="效果参数" FontSize="13" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
-        <TextBlock Name="RecordSummary" Margin="0,6,0,0" LineHeight="23" TextWrapping="Wrap"/>
-        <TextBlock Name="TrackName" Margin="0,5,0,0" LineHeight="21" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="42"/>
+       <TextBlock Name="RecordTime" Style="{StaticResource Hint}"/>
+      </DockPanel>
+     </StackPanel>
+     <ScrollViewer Grid.Row="1" Name="RecordDetail" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel>
+       <CheckBox Name="LoginRecord" Content="开机自启" Margin="0,0,0,9" HorizontalAlignment="Left" FontSize="13" Visibility="Collapsed"/>
+       <StackPanel Name="RecordScript" Visibility="Collapsed" Margin="0,0,0,12">
+        <TextBlock Name="RecordDirectory" Style="{StaticResource Hint}" Margin="0,1,0,8"/>
+        <Border Background="{DynamicResource Wash}" CornerRadius="10" Padding="11,7,7,9">
+         <StackPanel>
+          <DockPanel>
+           <Button Name="CopyRecord" Content="复制全文" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}"/>
+           <TextBlock Name="ScriptCaption" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Accent}"/>
+          </DockPanel>
+          <TextBox Name="RecordCommand" Style="{StaticResource CommandPreview}" Height="145"/>
+         </StackPanel>
+        </Border>
        </StackPanel>
-      </Border>
-      <StackPanel Name="RecordScript" Visibility="Collapsed" Margin="0,7,0,7">
-       <TextBlock Name="RecordDirectory" Style="{StaticResource Hint}" Margin="0,0,0,8"/>
-       <Border Background="{DynamicResource Wash}" CornerRadius="10" Padding="11,7,7,9">
+       <Grid Name="RecordArtwork" Visibility="Collapsed" Margin="0,0,0,10">
+        <Border Name="Illustration"/>
+        <Border Background="{DynamicResource Card}" Opacity=".94" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9" CornerRadius="5" Padding="7,3">
+         <TextBlock Text="效果示意" FontSize="11" ToolTip="根据任务类型绘制示意图，未运行脚本。"/>
+        </Border>
+       </Grid>
+       <StackPanel Name="RecordTuning" Visibility="Collapsed">
+        <DockPanel Margin="0,0,0,3">
+         <Button Name="ResetRecordParameters" DockPanel.Dock="Right" FontSize="12" Content="恢复默认" Padding="9,4"
+           Foreground="{DynamicResource Accent}" Background="{DynamicResource Wash}" ToolTip="恢复这份脚本的默认参数"/>
+         <TextBlock Text="本次参数" FontSize="13" VerticalAlignment="Center" FontWeight="SemiBold" ToolTip="仅用于本次运行或导出，不修改收藏或原命令。"/>
+        </DockPanel>
+        <Grid Name="RecordRows" TextElement.FontSize="13">
+         <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="100"/><ColumnDefinition/><ColumnDefinition Width="Auto" MinWidth="55"/>
+         </Grid.ColumnDefinitions>
+        </Grid>
+       </StackPanel>
+       <Border Name="RecordSettings" Background="{DynamicResource Wash}" CornerRadius="10" Padding="14,12" Margin="0,0,0,10">
         <StackPanel>
-         <DockPanel>
-          <Button Name="CopyRecord" Content="复制全文" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}"/>
-          <Button Name="ExportRecord" Content="导出" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Margin="0,0,5,0"
-            Background="{DynamicResource Card}" Foreground="{DynamicResource Accent}" ToolTip="导出为 PS1 脚本、独立 EXE 或带调节面板的 EXE" AutomationProperties.Name="导出所选脚本"/>
-          <TextBlock Name="ScriptCaption" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Accent}"/>
-         </DockPanel>
-         <TextBox Name="RecordCommand" Style="{StaticResource CommandPreview}" Height="124"/>
+         <TextBlock Name="RecordCaption" Text="效果参数" FontSize="13" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+         <TextBlock Name="RecordSummary" Margin="0,6,0,0" LineHeight="23" TextWrapping="Wrap"/>
+         <TextBlock Name="TrackName" Margin="0,5,0,0" LineHeight="21" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="42"/>
         </StackPanel>
        </Border>
+       <Image Name="RecordPlain" Visibility="Collapsed" Source="{DynamicResource SkinBuddy}" Height="88" Width="88" Margin="0,42,0,9"/>
+       <TextBlock Name="RecordHint" TextWrapping="Wrap" FontSize="12" LineHeight="20" Foreground="{DynamicResource Muted}" Margin="0,5,0,0"/>
       </StackPanel>
-      <TextBlock Name="RecordHint" TextWrapping="Wrap" FontSize="13" LineHeight="21" Foreground="{DynamicResource Muted}"/>
-      <WrapPanel Margin="0,18,0,0">
-       <Button Name="Replay" Style="{DynamicResource primary}" Padding="17,8" Focusable="False" IsTabStop="False"/>
-       <CheckBox Name="LoginRecord" Content="开机自启" Margin="18,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
-       <Button Name="Forget" Content="从最近移除" Margin="9,0,0,0" Padding="12,8" ToolTip="仅移除这条最近记录，保留收藏" BorderBrush="{DynamicResource HubRule}"/>
-      </WrapPanel>
-     </StackPanel>
-    </ScrollViewer>
+     </ScrollViewer>
+     <Border Grid.Row="2" BorderBrush="{DynamicResource HubRule}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,9,0,0">
+      <StackPanel>
+      <TextBlock Name="ReviewLocation" Style="{StaticResource Hint}" Visibility="Collapsed" Margin="0,0,0,8"
+       Text="{Binding Text,ElementName=RecordDirectory}" ToolTip="{Binding Text,ElementName=RecordDirectory}"/>
+      <DockPanel LastChildFill="False">
+       <StackPanel Name="ReviewActions" Orientation="Horizontal" DockPanel.Dock="Right" Visibility="Collapsed">
+        <Button Name="CancelReplay" Content="取消" Padding="11,7" Margin="0,0,8,0" BorderBrush="{DynamicResource HubRule}"/>
+        <Button Name="ConfirmReplay" Content="确认运行" Style="{DynamicResource primary}" Padding="14,7"
+         Focusable="False" IsTabStop="False" ToolTip="执行已选中的脚本，请先核对原命令和工作目录。"/>
+       </StackPanel>
+       <Button Name="Replay" DockPanel.Dock="Right" Style="{DynamicResource primary}" ContentTemplate="{StaticResource StartTask}"
+        Padding="14,7" MinWidth="90" Focusable="False" IsTabStop="False"/>
+       <Button Name="DiscussRecord" DockPanel.Dock="Right" Content="讨论修改" ContentTemplate="{StaticResource DiscussTask}"
+        Background="{DynamicResource Wash}" BorderBrush="{DynamicResource HubRule}" Padding="11,7" Margin="0,0,8,0" ToolTip="基于这份记录讨论修改，预览后可另存新版"/>
+       <Button Name="ToggleRecordCommand" Content="查看原命令" Visibility="Collapsed" FontSize="12" Padding="4,6"
+        Foreground="{DynamicResource Muted}" AutomationProperties.Name="展开或收起保存的原命令"/>
+      </DockPanel>
+      </StackPanel>
+     </Border>
+    </Grid>
    </Grid>
    <StackPanel Name="RecordEmpty" Visibility="Collapsed" Margin="22" VerticalAlignment="Center" HorizontalAlignment="Center">
     <Border Width="56" Height="56" CornerRadius="28" Background="{DynamicResource Soft}" HorizontalAlignment="Center">
@@ -323,7 +411,7 @@
       </StackPanel>
      </Border>
      <TextBlock Text="实时调节" FontWeight="SemiBold" Margin="0,14,0,4"/>
-     <TextBlock Text="试试 &lt;做一个实时桌面描边效果&gt;。运行后，在「当前」页选中带参数的脚本，就能调节强度、颜色等设置。点「讨论」可以继续修改任务。" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
+     <TextBlock Text="试试 &lt;做一个实时桌面描边效果&gt;。在「最近」或「收藏」可以先调节参数，运行后也能在「当前」实时调节。点「讨论修改」可以继续修改任务。" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
      <TextBlock Text="在「当前」页点「关闭任务」或「关闭全部任务」。关闭控制中心不会中断任务。运行前请检查命令和工作目录。" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,12,0,0"/>
     </StackPanel>
    </ScrollViewer>

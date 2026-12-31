@@ -82,6 +82,10 @@ namespace EeveeIme {
           }else terminalSource=shot==null?"未读到终端":"终端截图";
         }
         historyRequest=!inspecting&&HistoryQuery.Requested(prompt);
+        if(!address&&!inspecting&&!previewOnly&&nested==null&&terminal==null&&!js&&material==null){
+          projectFiles=!historyRequest&&!discuss&&chat?.CanChoose==true&&ProjectRequest.Files(appName,field,prompt);
+          projectFact=ProjectRequest.Fact(prompt);
+        }
         if(writer.HasCommandPicker){
           level=ReasoningPolicy.Resolve(effortChoice,prompt,terminal!=null||knownConsole||inspecting,manual||shot!=null&&!address,
             material!=null,address,historyRequest);
@@ -94,7 +98,7 @@ namespace EeveeIme {
       }
 
       async Task<string> ReadContext(){
-        projects=writer.ContextEnabled&&!address&&!inspecting?book.ProjectsForCommand(appName):Array.Empty<TaskHint>();
+        projects=!address&&!inspecting?book.ProjectsForCommand(appName):Array.Empty<TaskHint>();
         // Project matching and the actual read are separate. No modal wait
         // under the task-book lock, or on the native input/UI thread.
         bool ConfirmTask(string projectName,string taskName,Func<bool> current,CancellationToken token){
@@ -192,13 +196,12 @@ namespace EeveeIme {
         if(projects.Length>0)book.PreferFor(task,projects);
         bool resumeProject=projects.Length>1&&task?.Files!=null&&(parent.Length>0||chat?.Following==true);
         route=projects.Length>0&&(resumeProject||task?.Comparison!=null||task?.Files==null&&(material==null||parent.Length==0));
-        tools=!inspecting&&writer.ContextEnabled&&(route||task?.Files!=null);
+        tools=!inspecting&&(route||writer.ContextEnabled&&task?.Files!=null);
         useWork=!inspecting&&workTicket!=0&&writer.ContextEnabled&&nested==null&&!address&&material==null&&
           terminal==null&&!knownConsole&&!historyRequest&&contact?.Explicit!=true&&!DialogueBook.IsSensitive(prompt);
-        if(!tools&&historyRequest){
-          if(!writer.ContextEnabled)return "!\t请先允许当前模型使用上下文，并授权项目查询";
+        if(!tools&&RequiresProof){
           if(address)return "!\t地址栏只用于网页导航，请在允许查项目的软件里查询提交";
-          return "!\t"+book.ProjectUnavailable(appName);
+          return "!\t未查项目 · "+book.ProjectUnavailable(appName);
         }
         if(tools){
           var validShot=beforeSend;
@@ -228,7 +231,7 @@ namespace EeveeIme {
             }
           }
           instruction+=agent.ContactRules();
-          if(appName=="dingtalk.exe"){
+          if(writer.ContextEnabled&&appName=="dingtalk.exe"){
             agent.UseDingTalk(book,route?null:task,prompt);
             instruction+=" 钉钉联系人与 Git 作者由本机按项目对应。每次查询请传当前对象的完整姓名原文，不从旧回答猜账号，不自行改为拼音。若用户明确给出 Git 账号则按该账号查。";
           }

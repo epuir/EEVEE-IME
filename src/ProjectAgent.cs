@@ -28,6 +28,8 @@ namespace EeveeIme {
       readonly JavaScriptSerializer json=new JavaScriptSerializer();
       sealed partial class ProjectState {
         internal bool SourcesIssued;
+        // Only entries actually returned to this turn by successful file tools.
+        internal readonly HashSet<Item> FoundFiles=new HashSet<Item>();
         internal readonly Dictionary<string,Item> Files=new Dictionary<string,Item>();
         internal readonly Dictionary<Item,string> FileIds=new Dictionary<Item,string>();
         internal Item[] Catalog,Assets;
@@ -38,7 +40,19 @@ namespace EeveeIme {
       int used;
       readonly List<string> evidence=new List<string>();
       internal string Evidence=>string.Join("；",evidence);
+      // Project selection, history replay, and the list of available tools are
+      // not reads. Commit these flags only after the tool's reply passes limits.
+      bool listed,failed,queried,found,toolHit;
+      readonly List<Item> toolFiles=new List<Item>();
+      internal bool HasGitEvidence{get;private set;}
+      internal ProjectRead ReadStatus=>found?ProjectRead.Matched:queried?ProjectRead.Empty:
+        failed?ProjectRead.Failed:listed?ProjectRead.Sources:ProjectRead.None;
+      void VerifiedNames(bool any){
+        queried=true;
+        found|=any;
+      }
       void Note(string source,string detail){
+        toolHit=true;
         string text=(choices?.Length>1?SelectedProject.Title+" / ":"")+source+" "+detail;
         if(evidence.Count<6&&text.Length<=140&&!evidence.Contains(text))evidence.Add(text);
       }
@@ -103,7 +117,7 @@ namespace EeveeIme {
         }
         public int Number(string key,int fallback=0){
           if(!fields.TryGetValue(key,out var v)||v==null)return fallback;
-          if(!(v is int n)||n<0||n>1000000)throw new BadInput("分页或行号不正确");
+          if(!(v is int n)||n<0||n>(key=="line"?268435456:1000000))throw new BadInput("分页或行号不正确");
           return n;
         }
       }
@@ -127,6 +141,9 @@ namespace EeveeIme {
         if(TestToolGuard!=null&&!TestToolGuard(tool,values))
           return new Output{Ok=false,Text="本次测试未授权该查询。"};
 #endif
+        toolHit=false;
+        toolFiles.Clear();
+        int previousNotes=evidence.Count;
         int previousEvidence=scope.ChoiceEvidence.Count;
         byte[] picture=null;
         string[] briefNames=null;
@@ -158,7 +175,6 @@ namespace EeveeIme {
         if(!ok&&previousEvidence<scope.ChoiceEvidence.Count)
           scope.ChoiceEvidence.RemoveRange(previousEvidence,scope.ChoiceEvidence.Count-previousEvidence);
         used+=text.Length;
-        if(project!=null&&usedProject)project.Report="本次指令已查证 "+Calls+" 次";
         if(ok&&tool=="project_sources"){
           scope.SourcesIssued=true;
           if(resourceFocus&&a.Get("focus")!="")scope.FocusIssued=true;
@@ -167,6 +183,19 @@ namespace EeveeIme {
         if(ok&&SelectedProject?.MaterialTask!=null&&(briefNames!=null||scope.ChoiceEvidence.Count>previousEvidence))
           scope.MaterialRead=true;
         if(ok)acceptContributors?.Invoke();
+        if(!ok&&evidence.Count>previousNotes)evidence.RemoveRange(previousNotes,evidence.Count-previousNotes);
+        if(tool!="recent_chat"){
+          if(!ok)failed=true;
+          else if(tool=="project_sources"&&!toolHit)listed=true;
+          else{
+            queried=true;
+            scope.FoundFiles.UnionWith(toolFiles);
+            bool hit=toolHit||toolFiles.Count>0||tool=="git_diff"||picture!=null;
+            found|=hit;
+            if(hit&&tool.StartsWith("git_",StringComparison.Ordinal))HasGitEvidence=true;
+          }
+          if(project!=null)project.Report="本次指令 · "+ProjectRequest.Label(ReadStatus);
+        }
         return new Output{Ok=ok,Text=text,Picture=ok?picture:null};
       }
       object RunTool(string tool,Args a,CancellationToken ct){
@@ -209,15 +238,7 @@ namespace EeveeIme {
         }
         return id;
       }
-      static string[] Lines(Item item,CancellationToken ct){
-        try{
-          // ProjectDocuments re-checks every parent for links on every open.
-          var raw=ProjectDocuments.Read(item.Path,ct);
-          if(raw.Length==0)return Array.Empty<string>();
-          return raw.Replace("\r\n","\n").Replace('\r','\n').Split('\n');
-        }catch(Exception e)when(Expected(e)){return Array.Empty<string>();}
-      }
-      static string Clip(string line,string key,int length){
+      internal static string Clip(string line,string key,int length){
         int at=string.IsNullOrEmpty(key)?0:Math.Max(0,line.IndexOf(key,StringComparison.OrdinalIgnoreCase)-length/3);
         return (at==0?"":"…")+line.Substring(at,Math.Min(length,line.Length-at))+(line.Length>at+length?"…":"");
       }
@@ -237,18 +258,18 @@ namespace EeveeIme {
           var item=candidates[index++];
           int line=-1;string excerpt=null;
           if(content){
-            var lines=Lines(item,ct);
-            if(lines.Length==0){skipped++;continue;}
-            line=Array.FindIndex(lines,s=>Has(s,key)&&!ProjectDocuments.Sensitive(s));
-            if(line<0)continue;
-            excerpt=Clip(lines[line],key,240);
+            var match=project.MatchText(item,key,ct);
+            if(match==null){skipped++;continue;}
+            if(match.Line<0)continue;
+            line=match.Line;excerpt=match.Excerpt;
             scope.ChoiceEvidence.Add(excerpt);
           }
           string relative=content||item.NameOnly||Scene(item)?RelativeName(item):null;
+          toolFiles.Add(item);
           matches.Add(new{source=Source(item.Root),label=item.Source,file=item.NameOnly?null:Id(item),
             asset=item.NameOnly&&relative!=null?ArtId(item):null,name=Path.GetFileName(item.Path),relative,line=line+1,excerpt});
         }
-        return new{matches,skipped,scanned=index-offset,next=index<candidates.Length?(int?)index:null,scope=content?"已收录的有限长度正文，每文件仅列首个匹配":"项目目录索引，资源编号可用 cocos_assets 核对依赖"};
+        return new{matches,skipped,scanned=index-offset,next=index<candidates.Length?(int?)index:null,scope=content?"Excel 可见单元格及已收录正文，每文件仅列首个匹配，按 next 续查":"项目目录索引，资源编号可用 cocos_assets 核对依赖"};
       }
       // Disclose relative locations for matched assets and verified text reads only.
       // Never use a user-profile path or concatenate a bare filename onto a root.
@@ -260,28 +281,43 @@ namespace EeveeIme {
       }
       object Read(Args a,CancellationToken ct){
         if(!scope.Files.TryGetValue(a.Get("file",true),out var item))throw new BadInput("请先查找文件并使用返回的编号");
-        var lines=Lines(item,ct);
-        if(lines.Length==0)throw new BadInput("此文件不可读或无可用文本");
+        var raw=project.index.Read(item.Path,null,ct);
+        if(raw.Length==0)throw new BadInput("此文件不可读或无可用文本");
+        bool sheet=ProjectSpreadsheet.Supports(item.Path);
         int start=Math.Max(0,a.Number("line",1)-1);
         string key=a.Get("text");
+        int position=0;
+        for(int j=0;j<start;j++){
+          if((j&4095)==0)ct.ThrowIfCancellationRequested();
+          int end=raw.IndexOf('\n',position);
+          if(end<0)throw new BadInput("已超过文件末尾");
+          position=end+1;
+        }
         if(key.Length>0){
-          int hit=Array.FindIndex(lines,Math.Min(start,lines.Length),s=>Has(s,key)&&!ProjectDocuments.Sensitive(s));
-          if(hit<0)throw new BadInput("已读部分未发现此文本，可换关键词。");
-          start=Math.Max(start,hit-3);
+          int hit=FindText(raw,position,key,sheet,ct);
+          if(hit<0)throw new BadInput("未发现此文本，可换关键词。");
+          for(int j=0;j<3&&hit>position;j++)hit=hit<=1?0:raw.LastIndexOf('\n',hit-2)+1;
+          start+=CountLines(raw,position,hit);
+          position=hit;
         }
         int i=start;
         var text=new StringBuilder();
-        while(i<lines.Length&&i-start<100&&text.Length<4000){
-          string line=lines[i++];
-          if(!ProjectDocuments.Sensitive(line)){
-            var excerpt=Clip(line,key,1000);
+        using(var input=new StringReader(raw.Substring(position))){
+          string line;
+          while(i-start<100&&text.Length<4000&&(line=input.ReadLine())!=null){
+            i++;position+=line.Length+1;
+            if(!sheet&&ProjectDocuments.Sensitive(line))continue;
+            var excerpt=sheet?CellExcerpt(line,key,1000):Clip(line,key,1000);
             text.Append(i).Append(" ").AppendLine(excerpt);
             scope.ChoiceEvidence.Add(excerpt);
           }
         }
-        Note(item.Source,Path.GetFileName(item.Path)+" L"+(start+1)+"-"+i);
+        if(text.Length>0){
+          toolFiles.Add(item);
+          Note(item.Source,Path.GetFileName(item.Path)+" L"+(start+1)+"-"+i);
+        }
         return new{source=Source(item.Root),label=item.Source,name=Path.GetFileName(item.Path),relative=RelativeName(item),excerpt=text.ToString(),
-          next=i<lines.Length?(int?)i+1:null,scope="已保存的有限长度文本，过滤敏感行，Office 行号为提取顺序"};
+          next=position<raw.Length?(int?)i+1:null,scope="过滤敏感内容，Excel 行号为提取顺序，工作表和单元格见正文"};
       }
     }
   }

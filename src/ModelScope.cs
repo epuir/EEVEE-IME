@@ -5,7 +5,8 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Globalization;
 namespace EeveeIme {
-  // A workspace grant includes the opaque connection identity and the submodel.
+  // Private context includes the opaque connection identity and the submodel.
+  // The project library and query grants live at the common TaskBook root.
   // Neither account IDs nor keys belong in paths, logs or external profiles.
   internal static class ModelScope {
     static readonly object sync=new object();
@@ -20,7 +21,7 @@ namespace EeveeIme {
     static string Marker(string root,ModelProfile p)=>Path.Combine(root,"providers","claims",p.Provider+"-"+Digest(p.Endpoint()??"desktop")+".scope");
     internal static void ReserveLegacy(string root,ModelProfile p){
       // Only pre-connection profiles can claim unowned legacy files. A new
-      // login at the same API address must start in a separate workspace.
+      // login at the same API address must start with separate private records.
       // Existing ownership markers are still honored by Workspace below.
       if(p==null||!p.Configured||!string.IsNullOrEmpty(p.Slot)||!string.IsNullOrEmpty(p.ConnectionId)||string.IsNullOrEmpty(root))return;
       lock(sync){

@@ -54,7 +54,7 @@ namespace EeveeIme {
       }
       async Task<string> Generate(){
         StreamNavigation();
-        if(discuss&&!address&&chat.Following){
+        if(discuss&&!address&&chat.Following&&!RequiresProof){
           streamText=partial=>{
             if(ct.IsCancellationRequested||chat.StreamText==null)return;
             int marker=partial.IndexOf("[[EEVEE_",StringComparison.Ordinal);
@@ -81,6 +81,8 @@ namespace EeveeIme {
             return request.ToolSession?.Select(answer,automatic||contact?.Previous!=null&&!contact.Explicit)??CommandToolSession.Invalid;
           error=ResolveProject();
           if(error!=null)return error;
+          if(projectFiles)return await VerifiedFileAnswer().ConfigureAwait(false);
+          if(MissingProof)return UnverifiedProject();
           if(typed){
             var handled=await ReadTypedAnswer().ConfigureAwait(false);
             if(handled!=null)return handled;
@@ -103,6 +105,7 @@ namespace EeveeIme {
           if(terminal!=null)return await ReadTerminalAnswer().ConfigureAwait(false);
           return await ReadFieldAnswer().ConfigureAwait(false);
         }catch(ChatFormatError)when(recover&&!retried&&unverified==null&&visibleWire==null){
+          if(RequiresProof||QueryState==ProjectRead.Matched)return UnverifiedProject();
           var second=await Reanswer().ConfigureAwait(false);
           discuss=true;picks=null;explanation=null;
           return Finish(second);
@@ -199,6 +202,7 @@ namespace EeveeIme {
               inspectedProjects=used;
             }
           }else{
+            priorQuery=agent.ReadStatus;
             agent=null;
             selected=task?.Comparison==null?plan.Finish?.Invoke():null;
           }

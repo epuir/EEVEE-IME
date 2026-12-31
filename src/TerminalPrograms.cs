@@ -32,9 +32,9 @@ namespace EeveeIme {
       (DirectoryPath==null||LocalDirectory(DirectoryPath))&&
       (SavedBody==null||Origin=="Windows PowerShell"&&TerminalPayload.ValidScript(SavedBody)&&
        Command.StartsWith(SavedPrefix,StringComparison.Ordinal)&&Command.Length>SavedPrefix.Length+1&&Command.EndsWith("\""));
-    internal TerminalJob Launch(string folder,bool capture=false){
+    internal TerminalJob Launch(string folder,bool capture=false,double[] values=null){
       if(!ValidProgram())throw new InvalidOperationException("任务数据无效，请重新生成");
-      if(SavedBody==null)return TerminalJob.Start(Origin,Command,DirectoryPath,capture);
+      if(SavedBody==null)return TerminalJob.Start(Origin,Command,DirectoryPath,capture,values);
       // For explicitly saved files, never replay an edited .ps1 as if it were
       // the command the user previewed. Keep the normal PowerShell file policy.
       string file=Command.Substring(SavedPrefix.Length,Command.Length-SavedPrefix.Length-1);
@@ -44,7 +44,7 @@ namespace EeveeIme {
       using(var reader=new StreamReader(input,new UTF8Encoding(true,true))){
         if(input.Length>3L*TerminalCommand.Limit+3||reader.ReadToEnd()!=SavedBody)
           throw new InvalidOperationException("原脚本内容已变化，请重新检查后生成");
-        return TerminalJob.StartSaved(file,DirectoryPath,SavedBody,capture);
+        return TerminalJob.StartSaved(file,DirectoryPath,SavedBody,capture,values);
       }
     }
   }
@@ -64,13 +64,13 @@ namespace EeveeIme {
       if(row==null||!row.Script||!row.Same(original))return Missing;
       return RunProgram(row,directory,receipt);
     }
-    string RunProgram(EffectRecord row,string directory,DesktopRunStatus receipt=null){
+    string RunProgram(EffectRecord row,string directory,DesktopRunStatus receipt=null,double[] values=null){
       if(closed||!row.Script)return Missing;
       var spec=row.Copy();
       spec.FavoriteName=null; // Resolve the latest title in the UI, not in the process snapshot.
       spec.DirectoryPath=directory??EffectRecord.DefaultDirectory;
       TerminalJob job;
-      try{job=spec.Launch(programFolder,receipt!=null);}
+      try{job=spec.Launch(programFolder,receipt!=null,values);}
       catch(InvalidOperationException ex){return ex.Message;}
       catch(Exception ex)when(ex is IOException||ex is UnauthorizedAccessException||ex is ArgumentException||
           ex is NotSupportedException||ex is System.Security.SecurityException){

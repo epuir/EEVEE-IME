@@ -2,14 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Xml;
 
 namespace EeveeIme {
   internal sealed partial class ProjectContext {
@@ -58,48 +56,9 @@ namespace EeveeIme {
         .Cast<Match>().Select(m=>m.Value.ToLowerInvariant()).Take(2).ToList();
       return words.Count==2?string.Concat(words):name.ToLowerInvariant();
     }
-    static bool IsTable(string ext)=>ext==".xlsx"||ext==".tsv"||ext==".csv";
+    static bool IsTable(string ext)=>ext==".xlsx"||ext==".xlsm"||ext==".tsv"||ext==".csv";
     static bool Expected(Exception e)=>e is IOException||e is UnauthorizedAccessException||e is InvalidDataException||
       e is System.Xml.XmlException||e is ArgumentException||e is NotSupportedException||e is System.Security.SecurityException;
-    static string Probe(Item file,string ext,CancellationToken token){
-      if(ext==".docx")return ProjectDocuments.Read(file.Path,token);
-      if(!ProjectDocuments.Local(file.Path,false))return "";
-      using(var stream=new FileStream(file.Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,4096,FileOptions.SequentialScan)){
-        if(ext==".xlsx"){
-          if(stream.Length>16*1024*1024)return "";
-          // Only short-list workbooks here. Re-open the finalists via the
-          // visible-cell reader, and never attach any raw archive XML.
-          using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
-            if(zip.Entries.Count>3000)return "";
-            var text=new StringBuilder();
-            foreach(string path in new[]{"xl/workbook.xml","xl/sharedStrings.xml","xl/worksheets/sheet1.xml"}){
-              var entry=zip.GetEntry(path);if(entry==null||entry.Length>6000000)continue;
-              token.ThrowIfCancellationRequested();
-              var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=entry.Length+1};
-              using(var part=entry.Open())
-              using(var xml=XmlReader.Create(part,settings)){
-                bool value=false,shared=false;
-                int count=0;
-                while(xml.Read()&&text.Length<240000&&count++<60000){
-                  if((count&1023)==0)token.ThrowIfCancellationRequested();
-                  if(xml.NodeType==XmlNodeType.Element){
-                    if(xml.LocalName=="sheet")text.AppendLine(xml.GetAttribute("name"));
-                    if(xml.LocalName=="c")shared=xml.GetAttribute("t")=="s";
-                    value=xml.LocalName=="t"||xml.LocalName=="v"&&!shared;
-                  }else if(value&&xml.NodeType==XmlNodeType.Text)text.AppendLine(xml.Value);
-                }
-              }
-            }
-            return text.ToString();
-          }
-        }
-        if(stream.Length>8*1024*1024)return "";
-        using(var reader=new StreamReader(stream,Encoding.UTF8,true,8192)){
-          var buffer=new char[(int)Math.Min(128000L,stream.Length)];
-          return new string(buffer,0,reader.ReadBlock(buffer,0,buffer.Length));
-        }
-      }
-    }
     internal volatile string Report;
     string AnalyzeFiles(string query,string title,CancellationToken token){
       Report="正在检索已绑定的项目资料…";
@@ -124,7 +83,7 @@ namespace EeveeIme {
           !new[]{".prefab",".fire",".scene",".css",".html",".xml"}.Contains(ext)&&!name.EndsWith(".d.ts",StringComparison.OrdinalIgnoreCase);
         if(scan&&terms.Length>0&&watch.ElapsedMilliseconds<22000){
           try{
-            var text=Probe(file,ext,token);
+            var text=index.Read(file.Path,null,token);
             score+=KeyScore(text,terms);
           }catch(Exception e)when(Expected(e)){}
         }else if(scan&&terms.Length>0)Interlocked.Exchange(ref partial,1);

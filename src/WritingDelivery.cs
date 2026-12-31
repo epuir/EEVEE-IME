@@ -41,7 +41,8 @@ namespace EeveeIme {
           if(picks!=null&&!asking){
             chat.Options=picks;
             chat.ChoosingLink=field==FieldKind.Address;
-            return CommandChoice.Encode("",purpose??CommandField.Label(field),picks,chat.CanDescribe,paged);
+            var heading=purpose??CommandField.Label(field);
+            return CommandChoice.Encode("",ProjectNotice==null?heading:ProjectNotice+" · "+heading,picks,chat.CanDescribe,paged);
           }
           return (asking?"!\t":"+\t")+response;
         }
@@ -82,7 +83,7 @@ namespace EeveeIme {
         string scope=task?.Title??(continued.HasValue?null:visit!=null?"本输入框":"仅本框");
         string state=continued==true?"同框续问":continued==false?"新话题":null;
         // The native card reads the leading address label to disable screenshots.
-        string context=string.Join(" · ",new[]{terminalSource,label,state,directHome!=null?"官网直达":null,search?.Used==true?"已联网":null,scope,address&&!page?"不保存":null,
+        string context=string.Join(" · ",new[]{ProjectNotice,terminalSource,label,state,directHome!=null?"官网直达":null,search?.Used==true?"已联网":null,scope,address&&!page?"不保存":null,
           nativeText&&chat?.Summary!=null?"转聊天看摘要":null,referenced>0&&continued!=false?"参考 "+referenced+" 轮":null}.Where(x=>!string.IsNullOrEmpty(x)));
         // Native responses reserve at most 64 UTF-16 units for the status.
         if(context.Length>64)context=context.Substring(0,char.IsHighSurrogate(context[62])?62:63).TrimEnd(' ','·')+"…";
@@ -98,6 +99,7 @@ namespace EeveeIme {
           room.TaskId=detach?null:task?.Id;room.Title=detach?null:task?.Title;room.FieldKey=detach?null:fieldKey;
           room.Status=room.Navigation&&asking?"等你补充":search?.Used==true?"已联网":null;
           if(terminalSource!=null)room.Status=terminalSource;
+          if(ProjectNotice!=null)room.Status=room.Status==null?ProjectNotice:ProjectNotice+" · "+room.Status;
           if(level>0&&writer.HasCommandPicker&&!chat.Following)
             room.Status=(room.Status==null?"":room.Status+" · ")+(writer.SupportsEffortPicker?ReasoningPolicy.Display(writer,level):ReasoningPolicy.TextDisplay(writer,thinking))+" · "+requestTime.Elapsed.TotalSeconds.ToString("0.0")+" 秒";
           if(!room.Navigation&&string.IsNullOrEmpty(id)&&room.MemoryIssue==null)room.MemoryIssue="本轮未保存";

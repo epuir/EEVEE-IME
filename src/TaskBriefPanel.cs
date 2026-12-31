@@ -86,7 +86,7 @@ namespace EeveeIme {
         else LibraryMessage(message);
       }
       bool Toggle(bool on){
-        if(on&&!book.ModelCurrent(writer,epoch)){Error("请先在「AI 能力」中授权当前模型使用工作空间。");return false;}
+        if(on&&!book.ModelCurrent(writer,epoch)){Error("请先在「AI 能力」中允许当前模型使用任务和应用上下文。");return false;}
         if(on&&!CanGenerate()){Error("请先启用此项目的查询权限，并确认子任务未归档。");return false;}
         if(on&&(ConfirmBrief(viewer??Window,parent.Title,row.Title,page.Pictures.Length,true,writer)!=BriefConsent.Automatic||!CanGenerate()))return Auto();
         if(!book.SetBriefAllowed(project,task,on)){Error("自动总结设置未保存，请检查项目状态。");return Auto();}
@@ -95,7 +95,7 @@ namespace EeveeIme {
         return Auto();
       }
       bool Start(){
-        if(!book.ModelCurrent(writer,epoch)){Error("快照已保存在本机。请先在「AI 能力」中授权当前模型使用工作空间。");return false;}
+        if(!book.ModelCurrent(writer,epoch)){Error("快照已保存在本机。请先在「AI 能力」中允许当前模型使用任务和应用上下文。");return false;}
         if(!CanGenerate()){Error("快照已保存在本机。请启用项目查询并确认子任务未归档后再总结。");return false;}
         if(briefJobs.TryGetValue(site,out var running)&&running.Stop!=null)return true;
         var consent=Auto()?BriefConsent.Automatic:ConfirmBrief(viewer??Window,parent.Title,row.Title,page.Pictures.Length,false,writer);

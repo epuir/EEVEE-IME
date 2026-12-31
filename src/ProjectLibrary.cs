@@ -64,6 +64,7 @@ namespace EeveeIme {
         ChangeLibrary(s=>s.Projects.Find(t=>t.Id==id).Title=title);
     }
     internal bool EnableProjectAccess(bool enabled)=>ChangeLibrary(s=>s.ProjectAccess=enabled);
+    internal bool EnableProjectAllApps(bool enabled)=>ChangeLibrary(s=>s.ProjectAllApps=enabled);
     internal bool EnableProject(string id,bool allow){
       lock(sync)return state.Projects.Any(t=>t.Id==id)&&ChangeLibrary(s=>s.Projects.Find(t=>t.Id==id).AvailableForCommands=allow);
     }

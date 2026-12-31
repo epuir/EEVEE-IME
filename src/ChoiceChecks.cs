@@ -61,6 +61,7 @@ namespace EeveeIme {
       return app.Run();
     }
     static async Task CheckProjectChoices(ModelService client){
+      await CheckExplorerQueries(client);
       await CheckResourceFocus(client);
       var saved=panel.taskBook;
       var previous=client.TestCodex;

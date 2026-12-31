@@ -71,16 +71,92 @@ namespace EeveeIme {
             "Script controls: reset restores this task's defaults");
           Start("普通脚本","Start-Sleep -Seconds 30");
           list.SelectedIndex=2;win.UpdateLayout();
-          Assert(!rows.IsVisible&&command.IsVisible&&command.Text=="Start-Sleep -Seconds 30",
-            "Script controls: ordinary scripts retain the expanded command");
+          Assert(!rows.IsVisible&&!command.IsVisible&&!((Button)win.FindName("CopyCurrent")).IsVisible&&
+            !((TextBlock)win.FindName("CurrentDirectory")).IsVisible&&((Button)win.FindName("ExportCurrent")).IsVisible,
+            "Script controls: ordinary scripts start collapsed with export outside the command");
+          TapTaskButton(win,"ToggleCommand");
+          Assert(command.IsVisible&&command.Text=="Start-Sleep -Seconds 30"&&((Button)win.FindName("CopyCurrent")).IsVisible,
+            "Script controls: reveal an ordinary script on demand");
           var plain=CaptureTaskExport(win,()=>TapTaskButton(win,"ExportCurrent"));
           Assert(plain.Record.Command==command.Text&&plain.Values==null&&snapshot.Values[2]==2.5,
             "Script controls: switching to a plain script never carries settings or changes the prior snapshot");
           list.SelectedIndex=0;hub.CloseAllTasks();win.UpdateLayout();
           Assert(live.Closed&&second.Closed&&!rows.IsVisible&&rows.Children.Count==0,
             "Script controls: closing a job removes its controls");
+          CheckTaskCards(win,hub);
         }finally{win.Close();}
       }
+    }
+    static void CheckTaskCards(TerminalCenter win,EffectHub hub){
+      const string snow="<#EeveePanel:range|飘雪速度|0|300|5|65;range|雪花密度|10|2000|10|400#>Start-Sleep -Seconds 30";
+      var row=EffectRecord.Program("Windows PowerShell",snow,"轻柔飘雪·自然随风");
+      Assert(hub.RecordPrograms(new[]{row})==null,"Task cards: register a harmless local panel");
+      T Find<T>(string name) where T:FrameworkElement=>(T)win.FindName(name);
+      void Tap(string name)=>TapTaskButton(win,name);
+      void CheckPosition(string key,bool header){
+        var button=Find<Button>(key);
+        var scroll=Find<ScrollViewer>("RecordDetail");
+        var place=button.TranslatePoint(new Point(),scroll);
+        Assert(button.IsVisible&&button.ActualWidth>=60&&place.X>=0&&place.X+button.ActualWidth<=scroll.ActualWidth+1&&
+          (header?place.Y+button.ActualHeight<=0:place.Y>=scroll.ActualHeight),"Task cards: fixed action "+key);
+      }
+      var skin=SkinUI.Current;
+      try{
+        Tap("RecentTab");
+        var records=Find<ListBox>("Records");
+        var code=Find<TextBox>("RecordCommand");
+        var controls=Find<Grid>("RecordRows");
+        Assert(!code.IsVisible&&!Find<Button>("CopyRecord").IsVisible&&!Find<TextBlock>("RecordDirectory").IsVisible&&
+          Find<Grid>("RecordArtwork").IsVisible&&controls.IsVisible&&!hub.HasTasks,"Task cards: illustration without execution or source");
+        SkinUI.Apply(5,true);win.UpdateLayout();
+        DrawTaskCenter(win,"recent-night");
+        foreach(var key in new[]{"RecordStar","ExportRecord"})CheckPosition(key,true);
+        foreach(var key in new[]{"DiscussRecord","Replay"})CheckPosition(key,false);
+        var speed=controls.Children.OfType<Slider>().First();
+        speed.Value=90;
+        Tap("RecordStar");
+        Assert(hub.Favorites().Single().Command==snow&&controls.Children.Contains(speed)&&speed.Value==90&&
+          !code.IsVisible&&hub.Snapshot().Length==0,"Task cards: saving retains the draft without changing the original");
+        var tuned=CaptureTaskExport(win,()=>Tap("ExportRecord"));
+        Assert(tuned.Record.Command==snow&&tuned.Values.SequenceEqual(new double[]{90,400})&&!hub.HasTasks,
+          "Task cards: export respects prepared parameters without launch");
+        Tap("ToggleRecordCommand");
+        Assert(code.IsVisible&&code.Text==snow&&Find<Button>("CopyRecord").IsVisible&&Find<TextBlock>("RecordDirectory").IsVisible,
+          "Task cards: source, copy and working directory open together");
+        Find<ScrollViewer>("RecordDetail").ScrollToEnd();win.UpdateLayout();
+        CheckPosition("ExportRecord",true);CheckPosition("Replay",false);
+        Tap("Replay");
+        Assert(code.IsVisible&&!Find<TextBlock>("ReviewLocation").IsVisible&&Find<Button>("ConfirmReplay").IsVisible,
+          "Task cards: review keeps the open source with a single directory");
+        records.SelectedIndex=1;win.UpdateLayout();
+        Assert(!code.IsVisible&&!controls.IsVisible&&!Find<Grid>("RecordArtwork").IsVisible&&
+          !Find<Button>("ConfirmReplay").IsVisible&&Find<Button>("Replay").IsVisible&&!hub.HasTasks,
+          "Task cards: new selection collapses old code and discards the draft and pending confirmation");
+        Tap("FavoritesTab");
+        SkinUI.Apply(0,false);win.Width=win.MinWidth;win.Height=win.MinHeight;win.UpdateLayout();
+        CheckPosition("RecordStar",true);CheckPosition("ExportRecord",true);CheckPosition("DiscussRecord",false);
+        Assert(!code.IsVisible&&Find<CheckBox>("LoginRecord").IsVisible&&Find<Button>("RenameRecord").IsVisible&&
+          ((System.Windows.Media.SolidColorBrush)Find<Button>("RecordStar").Background).Color==SkinUI.Current.Soft,
+          "Task cards: live skin change, rename and autostart survive a compact window");
+        DrawTaskCenter(win,"favorites-small");
+        var fresh=controls.Children.OfType<Slider>().First();
+        speed.Value=105;
+        Assert(fresh.Value==65,"Task cards: detached sliders cannot change a different record");
+        fresh.Value=110;Tap("ResetRecordParameters");
+        Assert(fresh.Value==65&&CaptureTaskExport(win,()=>Tap("ExportRecord")).Values==null,
+          "Task cards: resetting recovers the original export");
+        fresh.Value=115;
+        Tap("Replay");
+        Assert(!hub.HasTasks&&!code.IsVisible&&Find<TextBlock>("ReviewLocation").Text.Contains("工作目录")&&
+          Find<Button>("ConfirmReplay").IsVisible,"Task cards: review does not launch or expose code");
+        Tap("CancelReplay");
+        Assert(!hub.HasTasks&&fresh.Value==115,"Task cards: cancel keeps prepared settings");
+        Tap("Replay");Tap("ConfirmReplay");
+        var running=hub.Snapshot().Single();
+        Assert(hub.PanelFor(running).Value(0)==115&&hub.Favorites().Single().Command==snow&&
+          !Find<TextBox>("CurrentCommand").IsVisible,"Task cards: run an independent copy with the prepared values");
+        Tap("Stop");
+      }finally{SkinUI.Apply(skin.Id,skin.Dark);}
     }
   }
 }

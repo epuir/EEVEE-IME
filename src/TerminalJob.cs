@@ -117,7 +117,7 @@ namespace EeveeIme {
     }
     // The caller has checked the managed destination and reviewed contents.
     // Keep -File semantics and the machine's PowerShell execution policy.
-    internal static TerminalJob StartSaved(string fullPath,string directory,string verifiedBody=null,bool capture=false){
+    internal static TerminalJob StartSaved(string fullPath,string directory,string verifiedBody=null,bool capture=false,double[] values=null){
       if(string.IsNullOrEmpty(fullPath)||fullPath.Length<4||fullPath[1]!=':'||fullPath[2]!='\\'||
          fullPath.IndexOf(':',2)>=0||!File.Exists(fullPath)||
          !string.Equals(Path.GetFullPath(fullPath),fullPath,StringComparison.OrdinalIgnoreCase)||
@@ -127,7 +127,7 @@ namespace EeveeIme {
          ((File.GetAttributes(fullPath)|File.GetAttributes(Path.GetDirectoryName(fullPath)))&FileAttributes.ReparsePoint)!=0)
         throw new InvalidOperationException("已保存的脚本路径不可用，请重新生成");
       var args=(capture?" -NoProfile -NonInteractive -File ":" -NoProfile -File ")+Quote(fullPath);
-      return StartHost("Windows PowerShell",args,directory,savedBody:verifiedBody,capture:capture);
+      return StartHost("Windows PowerShell",args,directory,savedBody:verifiedBody,capture:capture,values:values);
     }
     static TerminalJob StartHost(string shell,string args,string directory,string powerShellBody=null,string savedBody=null,bool capture=false,double[] values=null,bool free=false){
       if(string.IsNullOrWhiteSpace(directory)||!Directory.Exists(directory))
@@ -143,7 +143,8 @@ namespace EeveeIme {
       var panel=ScriptPanel.Parse(powerShellBody??savedBody);
       if(values!=null){
         if(panel==null||values.Length!=panel.Items.Length)throw new InvalidOperationException("任务的调节参数与脚本不匹配");
-        for(int i=0;i<values.Length;i++)panel.Set(i,values[i]);
+        try{for(int i=0;i<values.Length;i++)panel.Set(i,values[i]);}
+        catch(ArgumentOutOfRangeException){throw new InvalidOperationException("调节值超出脚本允许的范围，请恢复默认后重试。");}
       }
       var owner=CreateJobObjectW(IntPtr.Zero,null);
       TerminalJobOutput stdout=null,stderr=null;

@@ -30,6 +30,12 @@ namespace EeveeIme {
         TaskChanged();
         if(!ok)LibraryMessage("未保存项目查询设置，请检查本机数据目录。");
       };
+      var allApps=Get<CheckBox>("ProjectAllApps");
+      allApps.Click+=(s,e)=>{
+        bool ok=taskBook.EnableProjectAllApps(allApps.IsChecked==true);
+        TaskChanged();
+        if(!ok)Label("WorkStatus").Text="未保存项目查询范围，请检查本机数据目录。";
+      };
       Get<ItemsControl>("LibraryCards").AddHandler(Button.ClickEvent,new RoutedEventHandler(ProjectAction));
       On("LibraryNew",()=>EditProject(null));
       On("ProjectAddFile",()=>ChooseProject(null,false));
@@ -83,7 +89,7 @@ namespace EeveeIme {
         case "LibraryEnabled":ok=taskBook.EnableProject(id,((CheckBox)button).IsChecked==true);break;
         case "LibraryRename":EditProject(row);return;
         case "LibraryDelete":
-          ConfirmLibraryChange(id,"确认删除","删除「"+row.Title+"」及其关联、账号绑定、子任务资料绑定和网页快照？磁盘文件、任务和对话会保留。",()=>taskBook.DeleteProject(id));
+          ConfirmLibraryChange(id,"确认删除","从所有模型的工作空间删除「"+row.Title+"」及其关联、账号绑定、子任务资料绑定和网页快照？原文件和任务会保留。",()=>taskBook.DeleteProject(id));
           return;
         case "AddFile":ChooseProject(id,false);return;
         case "AddFolder":ChooseProject(id,true);return;
@@ -215,6 +221,7 @@ namespace EeveeIme {
       Get<CheckBox>("WorkCloud").Content="把近期确认的选词交给 "+profile.Name()+" 整理任务";
       Get<CheckBox>("WorkCloud").IsChecked=s.CodexSummary;
       Get<CheckBox>("ProjectAccess").IsChecked=s.ProjectAccess;
+      Get<CheckBox>("ProjectAllApps").IsChecked=s.ProjectAllApps;
       if(editingProject!=null&&(!s.Projects.Any(p=>p.Id==editingProject)||
         editingTask!=null&&!s.Items.Any(t=>t.Id==editingTask&&Linked(t,editingProject))))CloseProjectEditor();
       if(deleteProjectId!=null&&!s.Projects.Any(p=>p.Id==deleteProjectId))CancelProjectDelete();
@@ -260,15 +267,18 @@ namespace EeveeIme {
       try{
         string[] paths;
         if(folder){
-          using(var dialog=new Forms.FolderBrowserDialog{Description="选择本地项目文件夹。授权查询后，相关文件名和原文片段会发送给 "+profile.Name()+"。",ShowNewFolderButton=false}){
+          using(var dialog=new Forms.FolderBrowserDialog{Description=taskId==null?
+            "所有模型共用此项目授权。查询时仅向当次选用的模型发送相关文件名和原文片段。":
+            "选择子任务资料。授权查询后，相关文件名和原文片段会发送给 "+profile.Name()+"。",ShowNewFolderButton=false}){
             if(dialog.ShowDialog(new ProjectOwner{Handle=new WindowInteropHelper(Window).Handle})!=Forms.DialogResult.OK)return;
             paths=new[]{dialog.SelectedPath};
           }
         }else{
           var formats=string.Join(";",ProjectDocuments.Extensions.Split(' ').Select(ext=>"*"+ext));
           var pick=new Microsoft.Win32.OpenFileDialog{Multiselect=true,CheckFileExists=true,DereferenceLinks=false,
-            Filter="支持的项目资料|"+formats+"|文档和表格|*.docx;*.xlsx;*.md;*.csv;*.tsv;*.txt",
-            Title="绑定本地文件，授权查询后相关文件名和原文片段将发送给 "+profile.Name()};
+            Filter="支持的项目资料|"+formats+"|文档和表格|*.docx;*.xlsx;*.xlsm;*.md;*.csv;*.tsv;*.txt",
+            Title=taskId==null?"所有模型共用此项目授权，查询时仅向当次选用的模型发送相关内容":
+              "绑定子任务文件，授权查询后相关文件名和原文片段将发送给 "+profile.Name()};
           if(pick.ShowDialog(Window)!=true)return;
           paths=pick.FileNames;
         }

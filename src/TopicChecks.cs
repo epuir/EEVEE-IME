@@ -23,6 +23,7 @@ namespace EeveeIme {
           panel.taskBook=book;
           var project=Directory.CreateDirectory(Path.Combine(folder,"topic-fixture"));
           book.ConfigureTopics(true,true,true);book.Create("图鉴重构");
+          Assert(book.EnableProjectAllApps(false),"Topics: exercise all-app classification with a restricted project list");
           var pin=book.Snapshot().Active;
           Assert(LinkSample(book,pin,new[]{project.FullName},true),"Topics: preserve existing project");
           book.Record("weixin.exe","我的密码是");

@@ -12,7 +12,7 @@ namespace EeveeIme {
     static string MaterialId(string parent,string task)=>"materials-"+parent+"-"+task;
     bool IsPinnedPair(string parent,string task)=>state.Pinned&&state.PinnedProject==parent&&state.Active==task;
     bool CanMatch(string app,string parent,string task){
-      if(!ProjectApp(app)||!state.Projects.Any(p=>p.Id==parent&&p.AvailableForCommands))return false;
+      if(!ContextAllowed||!ProjectApp(app)||!state.Projects.Any(p=>p.Id==parent&&p.AvailableForCommands))return false;
       var row=LinkedTask(state,parent,task);
       return row!=null&&!row.Archived&&ReadableMaterials(row,parent);
     }
@@ -37,7 +37,7 @@ namespace EeveeIme {
         var sources=row.Materials.Where(m=>m.ProjectId==parent.Id&&(!m.Website||m.Captured>0)).ToArray();
         if(sources.Length==0)return null;
         long generation=revision;
-        bool Current(){lock(sync)return generation==revision&&CurrentMaterials(app,id);}
+        bool Current(){lock(sync)return CurrentMaterials(app,id)&&generation==revision;}
         byte[] Picture(string material,string picture){
           if(!Current())return null;
           var jpeg=LoadTaskPicture(parent.Id,row.Id,material,picture);
@@ -51,20 +51,20 @@ namespace EeveeIme {
         }
         bool pinned=IsPinnedPair(projectId,taskId);
         return new TaskHint(parent.Title+(pinned?" / 固定子任务 ":" / 子任务 ")+row.Title,"",Current,new ProjectContext(sources,Picture,Brief),id,
-          state.Apps.Where(ProjectApp).ToArray()){ProjectPreferred=pinned||row==Active(),MaterialPinned=pinned,MaterialTask=row.Id,MaterialParent=parent.Id};
+          ProjectHistoryApps(app)){ProjectPreferred=pinned||row==Active(),MaterialPinned=pinned,MaterialTask=row.Id,MaterialParent=parent.Id};
     }
 
     // Only called for an explicit AI command. The routing model sees names,
     // not paths, URLs, excerpts, picture counts or even a pending file handle.
     internal TaskHint[] CommandMaterials(string app,Func<string,string,Func<bool>,CancellationToken,bool> confirm){
       lock(sync){
-        if(!ProjectApp(app))return Array.Empty<TaskHint>();
+        if(!ContextAllowed||!ProjectApp(app))return Array.Empty<TaskHint>();
         var pinned=PinnedMaterials(app);
         long generation=revision;
         TaskHint Candidate(Entry row,Entry parent){
           string task=row.Id,project=parent.Id;
           if(pinned!=null&&pinned.MaterialTask==task&&pinned.MaterialParent==project)return pinned;
-          bool Current(){lock(sync)return generation==revision&&CanMatch(app,project,task);}
+          bool Current(){lock(sync)return CanMatch(app,project,task)&&generation==revision;}
           TaskHint Unlock(CancellationToken token){
             token.ThrowIfCancellationRequested();
             if(!Current())throw new InvalidOperationException(ModelFailure.Changed);

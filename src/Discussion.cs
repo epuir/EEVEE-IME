@@ -259,7 +259,9 @@ namespace EeveeIme {
     }
     internal DiscussionWindow Present(Discussion first,bool activate){
       if(first.Recipient==null)first.Recipient=profile;
-      if(closing||!profile.Configured||first.Recipient!=profile||(first.Navigation||!profile.ContextEnabled?null:taskBook.ForTurn(first.App,first.Id,first.TaskId)?.Id)!=first.TaskId)throw new InvalidOperationException(ModelFailure.Changed);
+      var previous=first.Navigation?null:taskBook.ForTurn(first.App,first.Id,first.TaskId);
+      if(closing||!profile.Configured||first.Recipient!=profile||
+         (profile.ContextEnabled||previous?.Comparison!=null?previous?.Id:null)!=first.TaskId)throw new InvalidOperationException(ModelFailure.Changed);
       BindPage(first);
       // The dispatcher owns both lookup and creation, even when several
       // background commands finish at once. Never bypass the grant check above.

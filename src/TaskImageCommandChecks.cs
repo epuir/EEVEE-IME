@@ -74,10 +74,11 @@ namespace EeveeIme {
           book.Select(task);
           client.TestCodex=(role,input,image,ct,progress)=>{
             var invalid=client.TestAgent.Call("read_task_image",new Dictionary<string,object>{{"page","w1p1"},{"index",1}},ct);
+            Assert(!invalid.Ok&&invalid.Picture==null,"Page images: denied query returns no picture");
             return Task.FromResult(!invalid.Ok&&invalid.Picture==null?"不可用":"意外授权");
           };
           Assert(!other.Available&&book.PinnedMaterials(app)==null&&
-            (await panel.TestFollow(app,"帮我看第二张图")).EndsWith("不可用"),"Page images: ordinary task selection grants no image access");
+            (await panel.TestFollow(app,"帮我看第二张图")).StartsWith("!\t项目查询失败"),"Page images: ordinary task selection grants no image access");
         }finally{panel.taskBook=original;client.TestCodex=previous;}
       }
     }

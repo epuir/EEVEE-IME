@@ -25,7 +25,7 @@ namespace EeveeIme {
       input=(command&&ShareSelections?"短期工作记忆（按时间从早到晚）":"短期工作摘要（最新在前）")+data+"\n"+input;
     }
     internal string Related="";
-    internal bool ProjectPreferred,LegacyHistory,MaterialPinned;
+    internal bool ProjectPreferred,LegacyHistory,MaterialPinned,SharedProjectGrant;
     internal string MaterialParent,MaterialTask;
     // A match in the menu has a title, never file handles. Only the first
     // explicit project_sources call may replace it with a readable hint.
@@ -103,7 +103,20 @@ namespace EeveeIme {
       public List<Entry> Projects=new List<Entry>();
       public List<CodexBinding> CodexLinks=new List<CodexBinding>();
       public bool ProjectAccess=true;
+      // The initializer also applies when opening workspaces saved before this switch.
+      public bool ProjectAllApps=true;
       public int LibraryVersion;
+      public bool SharedProjects;
+      internal State PrivateSnapshot(){
+        var copy=(State)MemberwiseClone();
+        copy.SharedProjects=true;
+        // Keep private bindings and IDs for task/material validation. The model's
+        // store never owns project paths or an independent set of permissions.
+        copy.Projects=Projects.Select(p=>new Entry{Id=p.Id,Title=p.Title,Summary="",GitNames=p.GitNames}).ToList();
+        copy.ProjectAccess=false;copy.ProjectAllApps=false;
+        copy.Apps=copy.Excluded=Array.Empty<string>();
+        return copy;
+      }
     }
     readonly object sync=new object();
     readonly string root;
@@ -144,11 +157,15 @@ namespace EeveeIme {
       path=Path.Combine(directory,FileName);
       state=new State{LibraryVersion=1};
       indexVersion=null;unreadable=false;problem=null;
-      if(!File.Exists(path))return;
       try{
+        if(File.Exists(path))state=ReadPrivateState(path,out indexVersion);
+        OpenWorkspace();
+      }catch{unreadable=true;problem="无法读取任务记忆或项目授权，已停止使用。原文件保留。";}
+    }
+    static State ReadPrivateState(string path,out byte[] version){
         if(new FileInfo(path).Length>2097152)throw new InvalidDataException();
         var stored=File.ReadAllBytes(path);
-        indexVersion=IndexVersion(stored);
+        version=IndexVersion(stored);
         var plain=ProtectedData.Unprotect(stored,null,DataProtectionScope.CurrentUser);
         if(plain.Length>StoreBytes)throw new InvalidDataException();
         var s=StoreJson().Deserialize<State>(Encoding.UTF8.GetString(plain));
@@ -169,7 +186,7 @@ namespace EeveeIme {
           if(entry.Files==null)entry.Files=new List<ProjectLink>();
           if(entry.Materials==null)entry.Materials=new List<TaskMaterial>();
           if(entry.GitNames==null)entry.GitNames=new List<GitBinding>();
-          if(entry.Files.Count==0)entry.GitNames.Clear();
+          if(entry.Files.Count==0&&!s.SharedProjects)entry.GitNames.Clear();
           entry.GitNames.RemoveAll(b=>b==null||!b.Valid());
           if(entry.Files.Count>MaxLinks||entry.Files.Any(f=>string.IsNullOrEmpty(f.Path)||f.Path.Length>255))throw new InvalidDataException();
         }
@@ -178,8 +195,7 @@ namespace EeveeIme {
         ValidateMaterials(s);
         PruneAutoReads(s);
         PruneCodexLinks(s);
-        state=s;
-      }catch{unreadable=true;problem="无法读取任务记忆，已停止使用。原文件保留。";}
+        return s;
     }
     static bool ValidApp(string app)=>app==AppScope.Panel||app!=null&&app==AppScope.FromFile(app);
     static void ReplaceTaskFile(string temp,string destination)=>SettingsFiles.Retry(()=>File.Replace(temp,destination,null));
@@ -196,12 +212,12 @@ namespace EeveeIme {
         var removed=state.LibraryVersion<3?Array.Empty<string>():PictureIds(state).Except(PictureIds(next)).ToArray();
         var oldBriefs=BriefFiles(state).Except(BriefFiles(next)).ToArray();
         Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer{MaxJsonLength=int.MaxValue,RecursionLimit=9}.Serialize(next));
+        var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer{MaxJsonLength=int.MaxValue,RecursionLimit=9}.Serialize(next.PrivateSnapshot()));
         if(bytes.Length>StoreBytes){problem="资料库已满，请减少项目来源或历史记录。";return false;}
         var stored=ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser);
         var version=IndexVersion(stored);
         File.WriteAllBytes(tmp,stored);
-        if(File.Exists(path))ReplaceTaskFile(tmp,path);else File.Move(tmp,path);
+        CommitWithWorkspace(next,tmp);
         state=next;indexVersion=version;problem=null;
         // Includes task/project deletion, unlinking and clearing a snapshot.
         RetryPictureDeletes();
@@ -214,7 +230,7 @@ namespace EeveeIme {
       }
       finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
     }
-    public State Snapshot(){lock(sync)return Clone(state);}
+    public State Snapshot(){lock(sync){WorkspaceCurrent();return Clone(state);}}
     Entry Active(){
       var row=state.Items.Find(t=>t.Id==state.Active);
       return row==null||!state.Pinned&&DateTime.UtcNow.Ticks-row.Last>TimeSpan.FromMinutes(30).Ticks?null:row;
@@ -343,7 +359,7 @@ namespace EeveeIme {
         if(problem!=null)return problem;
         if(!state.Enabled)return "已暂停，不整理也不引用任务。";
         if(!state.CodexSummary)return "任务整理与自动归类已关闭，可手动管理任务。";
-        if(!ContextAllowed)return "请先在「AI 能力」中配置当前模型并授权使用工作空间。";
+        if(!ContextAllowed)return "任务记忆需要在「AI 能力」中允许当前模型使用任务和应用上下文。";
         if(running!=null)return taskModel.Name()+" 正在整理最近的上屏内容…";
         if(pending.Count>0)return "有新输入，等待 "+taskModel.Name()+" 整理。";
         if(TopicMode)return "自动归类已启用 · 上屏选词和主动提交的指令由 "+taskModel.Name()+" 整理。";

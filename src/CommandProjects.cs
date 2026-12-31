@@ -5,17 +5,23 @@ using System.Linq;
 namespace EeveeIme {
   internal sealed partial class TaskBook {
     string catalogId;
-    // Neither "all apps" topic classification nor a task association is a
-    // file access grant. The allowlist still applies when memory is off.
-    bool ProjectApp(string app)=>ContextAllowed&&state.ProjectAccess&&ValidApp(app)&&
-      state.Apps.Contains(app)&&!state.Excluded.Contains(app);
+    // Explicit project queries have a shared grant, independent of private model context.
+    bool ProjectApp(string app)=>ProjectReady&&state.ProjectAccess&&ValidApp(app)&&
+      !state.Excluded.Contains(app)&&(state.ProjectAllApps||state.Apps.Contains(app));
+    // A query grant alone must not expose other apps' conversations. Include
+    // the caller for follow-ups, retaining cross-app sharing only for the list.
+    string[] ProjectHistoryApps(string app)=>ContextAllowed&&state.Apps.Contains(app)
+      ?state.Apps.Where(ProjectApp).ToArray():new[]{app};
     bool CanQuery(string id,string app)=>ProjectApp(app)&&state.Projects.Any(p=>p.Id==id&&p.AvailableForCommands&&p.Files.Count>0);
     internal string ProjectUnavailable(string app){
       lock(sync){
-        if(!ContextAllowed)return "请在「AI 能力」中配置当前模型并授权使用工作空间";
-        if(!state.ProjectAccess)return "请在工作空间的项目资料库开启项目查询";
-        if(!ProjectApp(app))return AppScope.Name(app)+" 未获项目权限，请在工作空间的使用权限中检查允许的软件";
-        if(!state.Projects.Any(p=>p.AvailableForCommands&&p.Files.Any()))return "请在工作空间的项目资料库添加并启用仓库文件夹";
+        if(!ModelReady)return "请在「AI 能力」中配置当前模型";
+        if(!WorkspaceCurrent())return "本机项目授权已变化或无法读取，请重新打开工作空间";
+        if(!state.ProjectAccess)return "请在工作空间开启「项目查询」";
+        if(!ValidApp(app))return "无法识别当前软件，请在原窗口重新打开指令";
+        if(state.Excluded.Contains(app))return AppScope.Name(app)+" 已排除，未获项目权限，请检查工作空间的「使用权限」";
+        if(!ProjectApp(app))return AppScope.Name(app)+" 未获项目权限，请在工作空间的「使用权限」中允许此软件";
+        if(!state.Projects.Any(p=>p.AvailableForCommands&&p.Files.Any()))return "请在工作空间的项目资料库添加文件或文件夹并允许查询";
         return "项目权限已变化，请重新打开指令";
       }
     }
@@ -26,22 +32,23 @@ namespace EeveeIme {
       return hint;
     }
     TaskHint TypingProject(TaskHint task,string app){
-      if(task==null||!state.Pinned||state.Active!=task.Id||!ProjectApp(app))return task;
+      if(task==null||!state.Pinned||state.Active!=task.Id||!state.Apps.Contains(app)||!ProjectApp(app))return task;
       var entry=Active();
       if(entry==null||entry.CommandProjects.Length!=1)return task;
       var id=entry.CommandProjects[0];
       if(!CanQuery(id,app))return task;
       var p=state.Projects.Find(t=>t.Id==id);
-      if(project==null||catalogId!=id){catalogId=id;project=new ProjectContext(p.Files);}
-      return new TaskHint(task.Title,task.Summary,task.Current,project,task.Id,task.Apps,task.ShareSelections){
+      if(project==null||catalogId!=id){catalogId=id;project=new ProjectContext(p.Files,root);}
+      bool Current(){lock(sync)return CanQuery(id,app)&&task.Current();}
+      return new TaskHint(task.Title,task.Summary,Current,project,task.Id,task.Apps,task.ShareSelections){
         Related=task.Related,Work=task.Work};
     }
     TaskHint ProjectHint(Entry row,string app,bool preferred=false){
       if(row==null||!CanQuery(row.Id,app))return null;
       long generation=revision;
-      bool Current(){lock(sync)return generation==revision&&CanQuery(row.Id,app);}
-      return new TaskHint(row.Title,"",Current,new ProjectContext(row.Files),row.Id,
-        state.Apps.Where(ProjectApp).ToArray()){ProjectPreferred=preferred};
+      bool Current(){lock(sync)return CanQuery(row.Id,app)&&generation==revision;}
+      return new TaskHint(row.Title,"",Current,new ProjectContext(row.Files,root),row.Id,
+        ProjectHistoryApps(app)){ProjectPreferred=preferred,SharedProjectGrant=true};
     }
     internal TaskHint[] ProjectsForCommand(string app){
       lock(sync){
@@ -70,7 +77,7 @@ namespace EeveeIme {
       if(!LinkAllowed()||ids.Any(p=>!Permitted(p)))return null;
       bool Current(){lock(sync)return comparisons.ContainsKey(id)&&LinkAllowed()&&ids.All(Permitted);}
       var title=linked?"关联对话 · 临时":ids.Any(IsMaterialId)?"子任务资料 · 临时":ids.Length>1?"项目对比":state.Projects.Find(p=>p.Id==ids[0]).Title+" · 临时";
-      return new TaskHint(title,"",Current,null,id,linked?new[]{app}:state.Apps.Where(ProjectApp).ToArray()){Comparison=ids};
+      return new TaskHint(title,"",Current,null,id,linked?new[]{app}:ProjectHistoryApps(app)){Comparison=ids};
     }
     // A response derived from linked text must not populate either the
     // project's shared history or the same task under a different project.

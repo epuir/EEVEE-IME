@@ -1197,6 +1197,13 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
   check(draft.canMakePage()&&draft.addressReceipt(draft.answer).empty(),"explicit byte-mode URL status never enables a receipt");
   draft.dialogue=L"正文 · 仅本框";paint();
   check(hidden()&&hit(draft.chatBox)==7&&labels.find(L"都不是我想要的")!=wstring::npos,"ordinary links retain transfer to chat and rejection");
+  for(auto state:{L"已查项目",L"未查项目",L"仅查来源",L"项目查询失败",L"已查无匹配"}){
+    draft.dialogue=wstring(state)+L" · 正文 · 仅本框";paint();
+    check(labels.find(wstring(state)+L"\n正文 · 仅本框\n")!=wstring::npos&&
+      hit(draft.action)==1&&hit(draft.copyBox)==5&&hidden(),"single-result query status and context occupy separate lines");
+  }
+  draft.dialogue=L"正文 · 已查项目";
+  check(draft.projectStatus().empty(),"task titles cannot supply the query status");
   draft.navigation=true;
   for(auto label:{L"网址 · 已联网 · 仅本框 · 不保存",L"网页链接 · 已联网"}){
     draft.dialogue=label;paint();
@@ -1330,7 +1337,7 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
       !draft.pageFrame(start+L"0010"+id+L"0010")&&draft.pageFrame(start+L"2729"),
       "reject forged, duplicated and noncanonical extended selection handles");
     draft={};notice.clear();draft.active=draft.codex=draft.attach=true;
-    wstring assets=L"~#\t"+id+L"\t预制体搜索"
+    wstring assets=L"~#\t"+id+L"\t已查项目 · 预制体搜索"
       L"\t活动主界面\tFestivalJourneyMainPanel\t活动主界面，负责背景、花灯和奖励区域布局。"
       L"\t花灯奖励单元\tItemFestivalJourneyReward\t显示花灯奖励。"
       L"\t奖励选择弹窗\tFestivalJourneyRewardPop\t选择奖励的弹出窗口。"
@@ -1344,7 +1351,7 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
       check(false,"load paged asset candidates");return;
     }
     paint();
-    check(labels.find(L"2 / 3")!=wstring::npos&&labels.find(L"3  简介")!=wstring::npos&&
+    check(labels.find(L"2 / 3")!=wstring::npos&&labels.find(L"3  简介")!=wstring::npos&&labels.find(L"已查项目\n")!=wstring::npos&&
       labels.find(L"FestivalPage8")!=wstring::npos&&labels.find(L"Festival_Lantern")==wstring::npos&&
       hit(rows.rows[7].hit)==12&&hit(draft.copyBox)==5&&hit(draft.action)==1&&hit(draft.rejectBox)==8,
       "asset labels, description, selection and actions on the middle page");
@@ -1367,7 +1374,7 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     check(guideFlag(L"GuideTipsOff",0),"enable tips in isolated profile");
     draft.pinGuide={};draft.pinGuide.prepare();
     notice=L"已复制";paint();draft.pinGuide.presented();
-    check(!draft.pinGuide.drawn&&labels.find(notice)!=wstring::npos&&!ModelBinding::setting(L"GuidePinSeen"),
+    check(!draft.pinGuide.drawn&&labels.find(L"已查项目\n已复制\n")!=wstring::npos&&!ModelBinding::setting(L"GuidePinSeen"),
       "pin tip never replaces a notice");
     notice.clear();draft.floating=true;paint();
     check(!draft.pinGuide.drawn,"parked card defers pin tip");
@@ -1396,7 +1403,7 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
     int height=paint();
     check(pinTargets()&&draft.passesTyping()&&draft.clickToFill()&&hit(rows.rows[0].hit)==10&&hit(draft.action)==1&&
       labels.find(L"共 12 项")!=wstring::npos&&labels.find(L"滚轮")!=wstring::npos&&labels.find(enter)==wstring::npos&&
-      labels.find(L"打字")!=wstring::npos&&(width<480||labels.find(L"已固定\n")!=wstring::npos),
+      labels.find(L"已查项目\n")!=wstring::npos&&labels.find(L"打字")!=wstring::npos&&(width<480||labels.find(L"已固定\n")!=wstring::npos),
       "pinned typing keeps mouse choices and stops advertising keyboard actions");
     if(preview&&previewCount==9){
       ThemeIcon ball;BuddyLayers buddy;
@@ -1405,10 +1412,11 @@ void pageCardChecks(const PopupSkin& skin,Check check,const wchar_t* preview,int
       check(saveCard(preview,canvas.dc,height),"save synthetic pinned choices card");
     }
     draft.floating=draft.parked=true;paint();
-    check(pinTargets()&&!draft.clickToFill()&&labels.find(L"回原窗口")!=wstring::npos,
+    check(pinTargets()&&!draft.clickToFill()&&labels.find(L"已查项目\n")!=wstring::npos&&labels.find(L"回原窗口")!=wstring::npos,
       "parked choices retain the pin without granting insert permission");
     paint(520,true);
-    check(IsRectEmpty(&draft.pinBox)&&hit(pin)!=WritingDraft::pinButton,"busy cards clear stale pin targets");
+    check(IsRectEmpty(&draft.pinBox)&&hit(pin)!=WritingDraft::pinButton&&labels.find(L"已查项目")==wstring::npos,
+      "busy cards clear stale pin targets and query status");
   }
   draft={};notice.clear();draft.active=draft.codex=true;
   draft.append(L"帮我比较这两张图片的配色");
