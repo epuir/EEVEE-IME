@@ -1,5 +1,6 @@
 package ime.eevee;
 
+import android.os.PowerManager;
 import android.view.View;
 
 import java.util.ArrayList;
@@ -7,7 +8,7 @@ import java.util.List;
 
 /** The sole writer of grid transforms. Each sandbox publishes poses relative to the same native cells. */
 final class DesktopStage implements AutoCloseable {
-    private static final long STEP_NS = 32_000_000L, INPUT_STEP_NS = 16_000_000L;
+    private static final long SAVE_STEP_NS = 32_000_000L;
     static final class Pose {
         float dx, dy, rz, rx, ry, depth, scale = 1, alpha = 1;
     }
@@ -45,11 +46,24 @@ final class DesktopStage implements AutoCloseable {
     private final Runnable draw = this::drawFrame;
     private Runnable sampleBeat, showBeat;
     private boolean scheduled, hidden, closing, deferred, posesDirty, meterDirty;
-    private long tick, dispatched;
+    private final PowerManager power;
+    private long tick, dispatched, checkPowerAt;
+    private boolean conserving;
 
-    DesktopStage(LauncherGrid grid) { this.grid = grid; }
+    DesktopStage(LauncherGrid grid) {
+        this.grid = grid;
+        power = grid.getContext().getSystemService(PowerManager.class);
+    }
 
     void attach(DesktopEngine program) { programs.add(program); }
+
+    DesktopEngine pagerOwner() {
+        for (int i=programs.size()-1; i>=0; i--) {
+            DesktopEngine candidate = programs.get(i);
+            if (candidate.pagerSubscribed) return candidate;
+        }
+        return null;
+    }
 
     void rhythm(Runnable sample, Runnable display) {
         sampleBeat = sample;
@@ -60,13 +74,19 @@ final class DesktopStage implements AutoCloseable {
     // before any guest consumes a queued gesture. A late or newly loaded layer joins the
     // next shared tick instead of drawing on alternate display frames indefinitely.
     boolean dispatch(long now) {
+        if (now >= checkPowerAt) {
+            conserving = power != null && power.isPowerSaveMode();
+            checkPowerAt = now + 2_000_000_000L;
+        }
+        return dispatch(now, conserving);
+    }
+
+    boolean dispatch(long now, boolean savePower) {
         if (tick == now) return dispatched == now;
         tick = now;
-        long elapsed = now - dispatched;
-        if (dispatched != 0 && elapsed < STEP_NS) {
-            if (elapsed < INPUT_STEP_NS) return false;
-            // Follow actual touch input at up to 60 Hz. Passive animation keeps its
-            // 30 Hz budget even on a high-refresh screen.
+        // Use the actual display callback, including variable refresh rates. Each guest
+        // independently skips requests while waiting for its previous frame to return.
+        if (savePower && dispatched != 0 && now - dispatched < SAVE_STEP_NS) {
             boolean urgent = grid.paging();
             for (int i=0; i<programs.size(); i++) urgent |= programs.get(i).urgentInput();
             if (!urgent) return false;
@@ -127,7 +147,16 @@ final class DesktopStage implements AutoCloseable {
         if (menu != null) menu.front();
         else if (hidden) for (DesktopEngine program : programs) program.front();
         hide(menu != null);
+        LauncherPageTransform transition = null;
+        LauncherPageTransform.Live live = null;
+        DesktopShaders shader = null, sky = null;
         for (DesktopEngine program : programs) {
+            if (program.pageTransform != null) transition = program.pageTransform;
+            if (program.live != null) live=program.live;
+            if (program.shader != null) {
+                if (program.shader.page()) shader=program.shader;
+                if (program.shader.background()) sky=program.shader;
+            }
             capture |= program.claims("swipe");
             interact |= program.claims("tap");
             art |= program.allowArt;
@@ -136,6 +165,11 @@ final class DesktopStage implements AutoCloseable {
             painted |= program.painted;
         }
         grid.mode(hidden || capture, hidden || interact, art, immersive);
+        for (DesktopEngine program : programs)
+            if (program.shader!=null) program.shader.showSky(program.shader==sky);
+        grid.pageTransform(transition,live,shader);
+        DesktopEngine pager = pagerOwner();
+        grid.customPager(pager != null && pager.pagerDrawn);
         List<View> icons = grid.icons();
         float w = grid.getWidth() * .5f, h = grid.contentHeight() * .5f;
         boolean transparent = painted && !grid.paging();
@@ -168,8 +202,8 @@ final class DesktopStage implements AutoCloseable {
                 dx = x + clamp(dx - x, Math.max(0, w - icon.getWidth() * .5f * scale));
                 dy = y + clamp(dy - y, Math.max(0, h - icon.getHeight() * .5f * scale));
             }
-            published.get(i).write(icon, generation, names, dx, dy, rz % 360, clamp(rx, 80),
-                    clamp(ry, 80), clamp(z, 2000), scale, transparent ? 0 : Math.max(.35f, alpha));
+            published.get(i).write(icon, generation, names, dx, dy, rz % 360, rx % 360,
+                    ry % 360, clamp(z, 2000), scale, transparent ? 0 : Math.max(.35f, alpha));
         }
         grid.alignNeighbour();
     }
@@ -252,6 +286,8 @@ final class DesktopStage implements AutoCloseable {
         grid.cancelArtwork();
         hide(false);
         grid.mode(false, false, false, false);
+        grid.customPager(false);
+        grid.pageTransform(null,null,null);
         grid.restoreTiles(DesktopEngine::restore);
     }
 

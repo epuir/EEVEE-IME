@@ -53,9 +53,9 @@ final class FilterCompatibilityChecks {
         FilterDesign tint = FilterCompatibility.adapt(night, none, 0).design;
         check(tint.tone == null && tint.layers.size() == 1 && FilterPlan.draws(tint), "visible tone-only fallback");
         FilterDesign fullStack = new FilterDesign("细雨", 74,
-                Collections.nCopies(8, FilterDesign.defaultLayer("rain")), night.tone);
+                Collections.nCopies(FilterDesign.MAX_LAYERS, FilterDesign.defaultLayer("rain")), night.tone);
         FilterCompatibility limited = FilterCompatibility.adapt(fullStack, both, 0);
         check(limited.design.tone == null && limited.design.layers.equals(fullStack.layers)
-                && limited.note.contains("8 层"), "preserve full stack");
+                && limited.note.contains(FilterDesign.MAX_LAYERS + " 层"), "preserve full stack");
     }
 }

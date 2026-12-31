@@ -22,6 +22,9 @@ final class GenerationStore extends SQLiteOpenHelper {
         final long created, started, ended;
         final int chars;
         final boolean revision;
+        boolean resumable; // Set on the journal worker. Partial files are deliberately outside SQLite.
+        String report = "", baseId;
+        boolean hasOriginal;
         final State state;
 
         Row(String id, String command, String owner, String phase, String title, String problem,
@@ -44,10 +47,13 @@ final class GenerationStore extends SQLiteOpenHelper {
             this(row.getString(0), row.getString(1), row.getString(2), row.getString(3),
                     row.getString(4), row.getString(5), row.getLong(6), row.getLong(7),
                     row.getLong(8), row.getInt(9), row.getInt(10) != 0, State.valueOf(row.getString(11)));
+            report = row.getString(12);
+            baseId = row.getString(13);
+            hasOriginal = row.getInt(14)!=0;
         }
     }
 
-    private static final String META = "id, command, owner, phase, title, problem, created, started, ended, chars, revision, state";
+    private static final String META = "id, command, owner, phase, title, problem, created, started, ended, chars, revision, state, report, base_id, original IS NOT NULL AS has_original";
     private static final String ACTIVE = "state IN ('QUEUED','RUNNING')";
     private static final String FINISHED = "NOT (" + ACTIVE + ")";
     private static final String ORDER = " ORDER BY ended DESC, created DESC, id DESC";
@@ -55,7 +61,7 @@ final class GenerationStore extends SQLiteOpenHelper {
     GenerationStore(Context context) { this(context, "generations.db"); }
 
     GenerationStore(Context context, String dbName) {
-        super(context.getApplicationContext(), dbName, null, 1);
+        super(context.getApplicationContext(), dbName, null, 3);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -64,7 +70,8 @@ final class GenerationStore extends SQLiteOpenHelper {
                     id TEXT PRIMARY KEY NOT NULL, command TEXT NOT NULL, owner TEXT,
                     phase TEXT, title TEXT, problem TEXT,
                     created INTEGER NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL,
-                    chars INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, result TEXT
+                    chars INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, result TEXT,
+                    report TEXT NOT NULL DEFAULT '', base_id TEXT, original TEXT
                 )
                 """);
         db.execSQL("CREATE INDEX active_order ON jobs(created DESC, id DESC) WHERE " + ACTIVE);
@@ -72,11 +79,19 @@ final class GenerationStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unknown generation history version " + oldVersion);
+        if (oldVersion<2) {
+            db.execSQL("ALTER TABLE jobs ADD COLUMN report TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE jobs ADD COLUMN base_id TEXT");
+        }
+        if (oldVersion<3) db.execSQL("ALTER TABLE jobs ADD COLUMN original TEXT");
     }
 
     void put(Row row, String encodedResult) {
-        ContentValues values = new ContentValues(13);
+        put(row,encodedResult,null);
+    }
+
+    void put(Row row,String encodedResult,String original) {
+        ContentValues values = new ContentValues(16);
         values.put("id", row.id);
         values.put("command", row.command);
         values.put("owner", row.owner);
@@ -89,6 +104,9 @@ final class GenerationStore extends SQLiteOpenHelper {
         values.put("chars", row.chars);
         values.put("revision", row.revision ? 1 : 0);
         values.put("state", row.state.name());
+        values.put("report", row.report);
+        values.put("base_id", row.baseId);
+        if (row.state==State.DONE && row.revision && encodedResult!=null) values.put("original",original);
         values.put("result", encodedResult);
         // A single statement commits the final status and its draft together.
         getWritableDatabase().replaceOrThrow("jobs", null, values);
@@ -120,6 +138,13 @@ final class GenerationStore extends SQLiteOpenHelper {
         }
     }
 
+    String original(String id) {
+        try (Cursor cursor=getReadableDatabase().rawQuery(
+                "SELECT original FROM jobs WHERE id=? AND state='DONE' AND revision=1",new String[]{id})) {
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
+        }
+    }
+
     void remove(String id) {
         getWritableDatabase().delete("jobs", "id=? AND " + FINISHED, new String[]{id});
     }
@@ -128,7 +153,7 @@ final class GenerationStore extends SQLiteOpenHelper {
         ContentValues values = new ContentValues(3);
         values.put("state", State.INTERRUPTED.name());
         values.put("ended", now);
-        values.put("problem", "生成已中断，已保留上次进度。为避免重复计费，伊布不会自动重发。可确认后重新提交。");
+        values.put("problem", "生成已中断，不会自动重发。已保存的草稿可以手动继续。");
         getWritableDatabase().update("jobs", values, ACTIVE, null);
     }
 }

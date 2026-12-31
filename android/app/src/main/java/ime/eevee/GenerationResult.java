@@ -28,6 +28,20 @@ final class GenerationResult {
 
     String title() { return title; }
 
+    GenerationResult forDiscussion(AiProfile profile) {
+        return format == Format.TASK
+                ? new GenerationResult(format,source,title,note,TaskRevision.scope(profile)) : this;
+    }
+
+    String codeSource() throws IOException {
+        if (format != Format.CODE) throw invalid();
+        return source;
+    }
+    TaskBook.Entry taskEntry() throws IOException {
+        if (format != Format.TASK) throw invalid();
+        return readTask(source);
+    }
+
     static GenerationResult code(String html) throws IOException {
         String source = CodeBook.parse(html, true);
         return new GenerationResult(Format.CODE, source, CodeBook.title(source), "", null);
@@ -92,6 +106,26 @@ final class GenerationResult {
 
     private static IOException invalid() { return new IOException("无法读取这份生成结果。"); }
 
+    /** Pre-edit text only. Never use a saved discussion, grants or runtime data to reconstruct it. */
+    static GenerationResult previous(String snapshot) throws IOException {
+        if (snapshot==null) throw invalid();
+        int separator=snapshot.indexOf('\n');
+        if (separator<=0 || separator>16) throw invalid();
+        String raw=snapshot.substring(separator+1);
+        try {
+            return switch (AiProfile.Purpose.valueOf(snapshot.substring(0,separator))) {
+                case CODE -> {
+                    String code=CodeBook.parse(raw,false);
+                    yield new GenerationResult(Format.CODE,code,CodeBook.title(code),"",null);
+                }
+                case FILTER -> filter(FilterDesign.parse(raw),"");
+                case MINI -> mini(MiniSpec.parse(raw));
+                case SCRIPT, DESIGN, CREATIVE -> task(readTask(raw).variant());
+                default -> throw invalid();
+            };
+        } catch (IllegalArgumentException malformed) { throw invalid(); }
+    }
+
     // Call only for the matching edit session. A null result falls back to show().
     Intent forOwner(String command) {
         if (format != Format.TASK) return TerminalCompose.result(source, note);
@@ -101,8 +135,12 @@ final class GenerationResult {
     }
 
     void show(TerminalActivity ui) throws IOException {
+        show(ui,null);
+    }
+
+    void show(TerminalActivity ui,String baseId) throws IOException {
         switch (format) {
-            case CODE -> CodeStudioActivity.compose(ui, source, -1);
+            case CODE -> CodeStudioActivity.compose(ui, source, -1,baseId);
             case MINI -> MiniStudioActivity.open(ui, source);
             case FILTER -> {
                 ui.startActivity(new Intent(ui, FilterCenterActivity.class).putExtra("importFilter", source));

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>极光折叠</title>
+<style>html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden;display:block;background:transparent}</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<script>
+'use strict';
+
+// 每帧只送出触摸位置、涟漪强度和弹簧位移。两段着色器在启动时注册一次。
+ee.desktopShader({
+    background: `
+float stars(float2 p, float t) {
+    float2 k=floor(p);
+    float2 r=fract(k*float2(0.1031,0.1193));
+    r+=float2(dot(r,r.yx+33.33));
+    r=fract(r*r.yx+r.yx);
+    float2 d=fract(p)-0.16-0.68*r;
+    float a=dot(d,d);
+    float b=r.y*r.y;
+    float shine=1.0-smoothstep(0.0,0.00044+0.0011*b,a);
+    return (shine+0.085/(1.0+175.0*a))*(0.32+0.6*b+0.13*sin(1.7*t+23.0*r.x));
+}
+float silk(float h, float x, float t) {
+    float streak=0.78+0.13*sin(63.0*x+4.0*sin(x*15.0+t))+0.09*sin(197.0*x-t);
+    float mass=exp(-abs(h)*(h<0.0?10.0:68.0));
+    return streak*mass+0.29*exp(-abs(h)*225.0);
+}
+half4 main(float2 xy) {
+    float2 uv=xy/uSize;
+    float bend=sin(3.141593*uProgress);
+    float t=uTime*0.19;
+    float x=uv.x+0.082*uDirection*bend+0.024*uTilt.x;
+    float y=uv.y+0.012*uTilt.y;
+    float3 c=mix(float3(0.018,0.040,0.115),float3(0.105,0.124,0.264),uv.y);
+    c+=float3(0.044,0.079,0.141)*exp(-abs(y-0.72)*7.0);
+    float a=x+0.065*sin(6.0*x+t)+0.22*(y-0.45);
+    float h=y-0.42-0.145*sin(4.5*a+t)-0.047*sin(11.0*a-t*0.7);
+    float farH=y-0.36-0.11*sin(4.3*x-t+2.1)-0.061*sin(8.0*x+t);
+    float3 hue=mix(float3(0.035,0.49,0.37),float3(0.31,0.18,0.66),smoothstep(0.12,0.96,x+0.18*sin(t)));
+    c+=float3(0.115,0.155,0.34)*silk(farH,x-0.22*y,-t)*0.75;
+    c+=hue*silk(h,a,t)*(0.83+0.22*uData.w);
+    c+=float3(0.75,0.9,1.0)*stars(xy/(uSize.y*0.039)+0.32*uTilt,uTime);
+    float2 d=(uv-uData.xy)*uSize/min(uSize.x,uSize.y);
+    float dist=length(d);
+    float ring=abs(dist-0.018-0.155*(1.0-uData.z));
+    c+=float3(0.18,0.63,0.64)*uData.z*(0.42*exp(-ring*210.0)+0.22*exp(-dist*13.0));
+    float ridge=0.775+0.06*abs(sin(4.1*x+0.2))+0.015*sin(16.0*x)+0.004*sin(61.0*x);
+    c=mix(c,float3(0.086,0.112,0.216),smoothstep(ridge,ridge+0.003,y));
+    float nearX=x+0.032*uDirection*bend;
+    float hill=0.84+0.064*sin(3.9*nearX-0.35)+0.012*sin(13.0*nearX)+0.002*sin(86.0*nearX);
+    c=mix(c,float3(0.024,0.051,0.117),smoothstep(hill,hill+0.003,y));
+    return half4(clamp(c,0.0,1.0),1.0);
+}`,
+    page: `
+half4 main(float2 xy) {
+    half4 pixel=content.eval(xy);
+    if(pixel.a<0.004) return half4(0.0);
+    float2 uv=clamp(xy/uSize,0.0,1.0);
+    float edge=uPosition<0.0?1.0-uv.x:uv.x;
+    float line=edge-abs(uPosition)+0.08*(uv.y-0.5);
+    float arc=4.0*uProgress*(1.0-uProgress);
+    float glow=arc*(0.25*(1.0-smoothstep(0.0,0.24,abs(line)))+0.14*(1.0-smoothstep(0.0,0.2,edge)));
+    half3 tint=half3(0.53,0.95,1.0)*pixel.a;
+    return half4(mix(pixel.rgb,tint,half(clamp(glow,0.0,0.38))),pixel.a);
+}`
+});
+
+// 两个面的折痕始终相连，反滑时不交换旋转支点。
+ee.onPageTransform(p=>{
+    const left=p.incoming?p.direction<0:p.direction>0;
+    const fold=Math.sin(Math.PI*p.progress);
+    return {
+        pivotX:left?1:0, pivotY:.5, rotationY:78*p.position,
+        camera:2.5, scaleX:1-.28*fold, scaleY:1-.055*fold,
+        shade:.16*Math.abs(p.position)
+    };
+}, {duration:375,ease:t=>1-(1-t)**3});
+
+const sim=ee.physics();
+const wave=[.5,.5,0,0];
+let velocity=0;
+ee.onPageFrame((p,f)=>{
+    const arc=Math.sin(Math.PI*p.progress);
+    return {
+        dy:-.012*wave[3]*arc,
+        rotationY:arc*p.position*(4*wave[3]+1.8*Math.sin(f.time*3.1)),
+        shade:.045*wave[3]*arc
+    };
+});
+
+// 没有原生着色器的设备使用同一触摸和翻页状态绘制低分辨率背景。
+const canvas=document.getElementById('sky');
+let ctx;
+function fallback(f,bend) {
+    if(!ctx)ctx=canvas.getContext('2d');
+    const w=f.width,h=f.height,t=f.time*.19;
+    const ratio=Math.min(1.25,f.pixelRatio);
+    const cw=Math.round(w*ratio),ch=Math.round(h*ratio);
+    if(canvas.width!==cw || canvas.height!==ch){canvas.width=cw;canvas.height=ch;}
+    ctx.setTransform(cw/w,0,0,ch/h,0,0);
+    const night=ctx.createLinearGradient(0,0,0,h);
+    night.addColorStop(0,'#050b20'); night.addColorStop(.73,'#203159'); night.addColorStop(1,'#080e24');
+    ctx.fillStyle=night;ctx.fillRect(0,0,w,h);
+    for(let i=1;i<=133;i++){
+        ctx.globalAlpha=.42+.23*Math.sin(i*29+t*8);
+        ctx.fillStyle='#cfefff';
+        ctx.fillRect(w*((i*.381966)%1),h*((i*i*.273056)%1),i%4 ? .9 : 1.6,1.3);
+    }
+    const glow=ctx.createLinearGradient(0,0,w,0);
+    glow.addColorStop(0,'#44ffc0');glow.addColorStop(.48,'#5bcafb');glow.addColorStop(1,'#b282ff');
+    ctx.strokeStyle=glow;
+    for(let band=0;band<2;band++){
+        ctx.beginPath();
+        for(let i=0;i<=48;i++){
+            const x=i/48+.08*bend;
+            const y=.42+.13*Math.sin(4.5*x+t+band*2)+.055*Math.sin(10*x-t);
+            ctx.lineTo(w*i/48,h*y);
+        }
+        for(const spread of [.23,.11,.048,.016,.004]){
+            ctx.globalAlpha=.084/(1+band);
+            ctx.lineWidth=h*spread;ctx.stroke();
+        }
+    }
+    ctx.globalAlpha=.48*wave[2];
+    ctx.beginPath();
+    ctx.arc(wave[0]*w,wave[1]*h,(.018+.155*(1-wave[2]))*Math.min(w,h),0,Math.PI*2);
+    ctx.lineWidth=1.4;ctx.strokeStyle='#bcfff6';ctx.stroke();
+    ctx.globalAlpha=1;
+}
+
+ee.onDesktop(f=>{
+    const point=sim.pointer(f);
+    if(point.pressed){
+        wave[0]=point.x/f.width;wave[1]=point.y/f.height;wave[2]=1;
+    } else wave[2]=Math.max(0,wave[2]-f.dt*1.45);
+    const arc=f.turn.active?Math.sin(Math.PI*f.turn.progress):0;
+    const dt=Math.min(1/30,f.dt);
+    velocity+=(arc-wave[3])*dt*150;
+    velocity*=Math.exp(-dt*13);
+    wave[3]=Math.min(1,Math.max(0,wave[3]+dt*velocity));
+    const visual=!f.shader.background;
+    if(visual)fallback(f,arc*f.turn.direction);
+    const scene=sim.layout(f,a=>{
+        if(a.dock || wave[2]<=0)return {};
+        const distance=Math.hypot(a.x-wave[0]*f.width,a.y-wave[1]*f.height);
+        const crest=(distance-(1-wave[2])*90)/48;
+        return {scale:1+.035*wave[2]*Math.exp(-crest*crest)};
+    });
+    return {scene,uniforms:wave,visual};
+});
+</script>
+</body>
+</html>

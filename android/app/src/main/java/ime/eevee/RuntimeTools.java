@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
@@ -12,7 +11,6 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,7 +30,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Main-thread tools for one foreground program. No paths, URIs or shell handles cross into JS. */
 final class RuntimeTools {
-    private static final int LIMIT = 24000;
+    static final int LIMIT = ScriptRunner.LIMIT;
     private static int nextPicker = 0x6000;
     private final Activity ui;
     private Job pending;
@@ -121,7 +119,7 @@ final class RuntimeTools {
     private final class Job {
         final BiConsumer<Object, String> done;
         final CancellationSignal cancel = new CancellationSignal();
-        AlertDialog prompt;
+        Prompt prompt;
         ScriptRunner runner;
         TerminalDictation voice;
         Thread worker;
@@ -177,7 +175,7 @@ final class RuntimeTools {
                     openFile = null;
                 }
                 post(value, null);
-            }, read ? "请选择不超过 24000 字节的 UTF-8 文本" : "无法保存到所选位置");
+            }, read ? "请选择不超过 " + LIMIT + " 字节的 UTF-8 文本" : "无法保存到所选位置");
         }
 
         void device(String name) {
@@ -185,7 +183,7 @@ final class RuntimeTools {
             if (Build.VERSION.SDK_INT < 30) { finish(null, "本机 ADB 需要 Android 11 或更高版本"); return; }
             ContentResolver resolver = ui.getContentResolver();
             Uri bridge = Uri.parse("content://" + ui.getPackageName() + ".tone");
-            confirm(new AlertDialog.Builder(ui).setTitle("允许读取" + action.title + "？")
+            confirm(new Prompt.Builder(ui).setTitle("允许读取" + action.title + "？")
                     .setMessage("仅本次将查询结果交给当前程序。通过已配对的本机 ADB 读取，必要时临时连接，查询后断开临时连接。"),
                     "本次读取", () -> background(() -> {
                         Bundle answer = resolver.call(bridge, ToneProvider.RUNTIME_QUERY, name, null);
@@ -209,7 +207,7 @@ final class RuntimeTools {
 
         void dictate() {
             if (!(ui instanceof CodeRunActivity page)) throw new IllegalArgumentException("请在独立应用里听写");
-            confirm(new AlertDialog.Builder(ui).setTitle("本次使用离线听写？")
+            confirm(new Prompt.Builder(ui).setTitle("本次使用离线听写？")
                     .setMessage("最多录制 30 秒，SenseVoice 在本机识别。核对后只将文字交给当前作品。"),
                     "开始听写", () -> page.voicePermission(allowed -> {
                         if (pending != this) return;
@@ -222,7 +220,7 @@ final class RuntimeTools {
                                     if (pending != this) return;
                                     voice = null;
                                     if (transcript.length() == 0) { finish(null, error[0]); return; }
-                                    confirm(new AlertDialog.Builder(ui).setTitle("将文字交给当前作品？")
+                                    confirm(new Prompt.Builder(ui).setTitle("将文字交给当前作品？")
                                                     .setView(transcript), "使用文字",
                                             () -> finish(transcript.getText().toString(), null));
                                 }));
@@ -249,12 +247,12 @@ final class RuntimeTools {
             section(sections, code, true);
             section(sections, "标准输入" + (input.isEmpty() ? "（空）" : ""), false);
             if (!input.isEmpty()) section(sections, input, true);
-            confirm(new AlertDialog.Builder(ui).setTitle("运行 " + (python ? "Python" : "Shell") + "？")
+            confirm(new Prompt.Builder(ui).setTitle("运行 " + (python ? "Python" : "Shell") + "？")
                     .setView(review), "本次运行", () -> {
                 runner = new ScriptRunner(ui, python, code, input, (status, output) -> {
                     if (pending != this) return;
                     if (output.getBytes(UTF_8).length > LIMIT) {
-                        finish(null, "脚本输出超过 24000 字节，请精简输出");
+                        finish(null, "脚本输出超过 " + LIMIT + " 字节，请精简输出");
                         return;
                     }
                     try {
@@ -269,14 +267,13 @@ final class RuntimeTools {
 
         // The listener only rejects obscured events. The platform button retains normal click/keyboard handling.
         @android.annotation.SuppressLint("ClickableViewAccessibility")
-        void confirm(AlertDialog.Builder dialog, String label, Runnable accepted) {
+        void confirm(Prompt.Builder dialog, String label, Runnable accepted) {
             prompt = dialog.setNegativeButton("取消", (d, w) -> finish(null, "已取消"))
                     .setOnCancelListener(d -> finish(null, "已取消"))
                     .setPositiveButton(label, null).create();
-            prompt.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             prompt.show();
             MiniService.protect(prompt);
-            Button allow = prompt.getButton(AlertDialog.BUTTON_POSITIVE);
+            Button allow = prompt.getButton(Prompt.BUTTON_POSITIVE);
             allow.setFilterTouchesWhenObscured(true);
             allow.setOnTouchListener((v, event) -> Build.VERSION.SDK_INT >= 29
                     && (event.getFlags() & MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0);
@@ -315,7 +312,7 @@ final class RuntimeTools {
         if (args == null || !(args.opt(key) instanceof String value))
             throw new IllegalArgumentException("缺少文本参数 " + key);
         if (value.length() > LIMIT || value.getBytes(UTF_8).length > LIMIT)
-            throw new IllegalArgumentException("文本不能超过 24000 字节");
+            throw new IllegalArgumentException("文本不能超过 " + LIMIT + " 字节");
         if (value.indexOf(0) >= 0 || !UTF_8.newEncoder().canEncode(value))
             throw new IllegalArgumentException("请使用有效的 UTF-8 文本");
         return value;

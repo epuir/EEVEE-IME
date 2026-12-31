@@ -12,7 +12,6 @@ import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
-import android.os.SystemClock;
 import android.view.WindowManager;
 import android.widget.Toast;
 
@@ -38,14 +37,21 @@ final class CreativeWallpaper {
     private CreativeView view;
     private Bitmap frame;
     private ByteBuffer padded;
-    private long lastFrame;
-    private boolean failed;
+    private final EeveeWallpaper.Pacer pacer;
+    private final long pixelBudget;
+    private long drawCost;
+    private boolean failed, dragging;
 
     CreativeWallpaper(Context context, Handler main, Entry task, Runnable redraw) {
         this.context = context;
         this.main = main;
         this.task = task;
         this.redraw = redraw;
+        pacer = new EeveeWallpaper.Pacer(context);
+        // Allow for the virtual display, renderer buffers, padded readback and retained
+        // wallpaper bitmap. Keep these six RGBA surfaces within a sixth of heap class.
+        long scratch = Runtime.getRuntime().maxMemory() / (6 * 6 * 4);
+        pixelBudget = Math.min(CodeView.pixelBudget(context), Math.max(410_000L, scratch));
     }
 
     boolean matches(Entry other) {
@@ -68,13 +74,15 @@ final class CreativeWallpaper {
     }
 
     void touch(float x, float y, boolean down, boolean tap) {
+        dragging = down;
         if (view != null) view.touch(x, y, down, tap);
     }
 
+    void presentationCost(long cost) { drawCost = cost; }
+
     void start(int width, int height) {
         if (failed || width <= 0 || height <= 0) return;
-        // Limit composition and readback cost even on high-resolution launchers.
-        float scale = Math.min(1f, 1080f / Math.max(width, height));
+        float scale = (float)Math.min(1, Math.sqrt((double)pixelBudget / width / height));
         int w = Math.max(1, Math.round(width * scale));
         int h = Math.max(1, Math.round(height * scale));
         if (reader != null && reader.getWidth() == w && reader.getHeight() == h) return;
@@ -110,8 +118,8 @@ final class CreativeWallpaper {
     private void imageAvailable(ImageReader owner) {
         if (reader != owner) return;
         try (Image image = owner.acquireLatestImage()) {
-            long now = SystemClock.uptimeMillis();
-            if (image == null || view == null || !view.ready() || now - lastFrame < 30) return;
+            long now = System.nanoTime();
+            if (image == null || view == null || !view.ready() || !pacer.ready(now)) return;
             Image.Plane plane = image.getPlanes()[0];
             int stride = plane.getRowStride();
             if (plane.getPixelStride() != 4 || stride % 4 != 0 || stride < image.getWidth() * 4) {
@@ -134,7 +142,7 @@ final class CreativeWallpaper {
             }
             frame.copyPixelsFromBuffer(data);
             source.set(0, 0, image.getWidth(), rows);
-            lastFrame = now;
+            pacer.record(now, drawCost, dragging);
         } catch (RuntimeException unavailable) {
             fail();
             return;
@@ -171,7 +179,9 @@ final class CreativeWallpaper {
         view = null;
         display = null;
         padded = null;
-        lastFrame = 0;
+        pacer.reset();
+        drawCost = 0;
+        dragging = false;
     }
 
     void release() {

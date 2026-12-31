@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -12,7 +11,6 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -40,7 +38,6 @@ public final class AiSettingsActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
         header("AI 能力").addView(button("主人记忆", CLAY, WASH,
                 v -> startActivity(new android.content.Intent(this, OwnerMemoryActivity.class))));
@@ -69,9 +66,9 @@ public final class AiSettingsActivity extends Page {
         model = field("填写模型 ID", InputType.TYPE_TEXT_VARIATION_URI, 160);
         add(connection, text("API 密钥", 13, MUTED, false), 12);
         secret = field("", InputType.TYPE_TEXT_VARIATION_PASSWORD, 2048);
-        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        secret.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        secret.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        ScreenPrivacy.mask(secret);
+        privacy.watch(address, model);
         aioa = new AioaSettings(this, connection, secret);
         secret.setOnEditorActionListener((view, action, event) -> {
             if (service != Service.AIOA || action != EditorInfo.IME_ACTION_DONE) return false;
@@ -124,7 +121,7 @@ public final class AiSettingsActivity extends Page {
                 14, MUTED, false), 8);
         add(usage, text("对话可附带最近问答，任务讨论会附带脚本或特效设计。API 请求由服务商计费。",
                 14, MUTED, false), 8);
-        clear = button("删除配置并关闭 AI", CLAY, PAPER, v -> new AlertDialog.Builder(this)
+        clear = button("删除配置并关闭 AI", CLAY, PAPER, v -> new Prompt.Builder(this)
                 .setTitle("删除全部 AI 配置？").setMessage("本机保存的所有服务地址、模型和密钥都将删除，包括单独保存的 AIOA。")
                 .setNegativeButton("取消", null).setPositiveButton("删除", (d, i) -> update(null, "", false)).show());
         add(page, clear, 8);
@@ -156,7 +153,7 @@ public final class AiSettingsActivity extends Page {
             openAccessibility();
             return;
         }
-        new AlertDialog.Builder(this).setTitle("使用系统单次截图？")
+        new Prompt.Builder(this).setTitle("使用系统单次截图？")
                 .setMessage("需要在系统无障碍设置中开启「伊布 · 单次截图」。该服务有截取整个屏幕的能力。"
                         + "伊布只在你预览截图或点「＋截图」时取一张图，裁掉键盘和状态栏后附到当前指令。"
                         + "画面中可能包含通知或其他应用的内容。\n\n不会监听操作、读写相册或启动屏幕共享。"
@@ -261,7 +258,7 @@ public final class AiSettingsActivity extends Page {
             return;
         }
         if (checking) {
-            new AlertDialog.Builder(this).setTitle("测试模型连接？")
+            new Prompt.Builder(this).setTitle("测试模型连接？")
                     .setMessage(profile.model + "\n" + profile.endpoint
                             + "\n\n将发送一次「请仅回复 OK」，可能产生费用。测试不会保存配置。")
                     .setNegativeButton("取消", null)

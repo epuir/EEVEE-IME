@@ -11,10 +11,11 @@ import java.util.function.Consumer;
 final class TerminalCompose {
     static final int EDIT_CODE = 381, EDIT_MINI = 382, EDIT_FILTER = 383;
     static final String DRAFT = "terminalDraft";
+    static final String PARENT = "versionParent";
     private static final String EDIT = "terminalEdit", BASE = "terminalBase";
     private static final String OUTPUT = "terminalOutput", NOTE = "terminalNote";
     final int kind;
-    final String title;
+    final String title, baseId;
     private final String source;
     private final TaskRevision revision;
 
@@ -24,25 +25,46 @@ final class TerminalCompose {
     }
 
     @SuppressWarnings("deprecation")
-    private static void edit(Activity ui, int kind, String source, String draft) {
+    private static void edit(Activity ui, int kind, String source, String draft,String baseId) {
         Intent intent = new Intent(ui, TerminalActivity.class).putExtra(DRAFT, draft)
-                .putExtra(EDIT, kind).putExtra(BASE, source);
+                .putExtra(EDIT, kind).putExtra(PARENT,baseId);
+        ProgramTransfer.put(ui, intent, BASE, source);
         ui.startActivityForResult(intent, kind);
     }
 
     static void editCode(Activity ui, String source, String draft) {
-        edit(ui, EDIT_CODE, source, draft);
+        editCode(ui,source,draft,null);
+    }
+
+    static void editCode(Activity ui,String source,String draft,String baseId) {
+        edit(ui, EDIT_CODE, source, draft,baseId);
     }
 
     static void editMini(Activity ui, String source, String draft) {
-        edit(ui, EDIT_MINI, source, draft);
+        edit(ui, EDIT_MINI, source, draft,null);
     }
 
     static void editFilter(Activity ui, FilterDesign base, String draft) {
-        edit(ui, EDIT_FILTER, base.encode(), draft);
+        edit(ui, EDIT_FILTER, base.encode(), draft,null);
     }
 
     static String output(Intent data) { return data == null ? null : data.getStringExtra(OUTPUT); }
+    static Intent forDelivery(Context app, Intent result) {
+        String field = result.hasExtra("version") ? "version" : OUTPUT;
+        return ProgramTransfer.put(app, result, field, result.getStringExtra(field));
+    }
+
+    static String takeOutput(Context app, Intent data) {
+        return ProgramTransfer.take(app, data, OUTPUT);
+    }
+
+    static void forget(Context app, Intent intent) {
+        ProgramTransfer.forget(app, intent, BASE);
+        android.os.Bundle revision = intent.getBundleExtra("revision");
+        ProgramTransfer.forget(app, revision, "base");
+        ProgramTransfer.forget(app, revision, "pairs");
+    }
+
     static String note(Intent data) {
         String note = data == null ? null : data.getStringExtra(NOTE);
         return note == null ? "" : note;
@@ -53,14 +75,19 @@ final class TerminalCompose {
     }
 
     static TerminalCompose from(Intent intent) throws IOException {
-        if (!intent.hasExtra(EDIT) && !intent.hasExtra("revision")) return null;
-        return new TerminalCompose(intent);
+        return from(null, intent);
     }
 
-    private TerminalCompose(Intent intent) throws IOException {
+    static TerminalCompose from(Context app, Intent intent) throws IOException {
+        if (!intent.hasExtra(EDIT) && !intent.hasExtra("revision")) return null;
+        return new TerminalCompose(app, intent);
+    }
+
+    private TerminalCompose(Context app, Intent intent) throws IOException {
         kind = intent.getIntExtra(EDIT, 0);
-        source = intent.getStringExtra(BASE);
-        revision = TaskRevision.from(intent);
+        baseId = kind==EDIT_CODE ? intent.getStringExtra(PARENT) : null;
+        source = ProgramTransfer.get(app, intent, BASE);
+        revision = TaskRevision.from(app, intent);
         if (intent.hasExtra("revision")) {
             if (revision == null || kind != 0) throw new IOException("修改记录已失效");
             title = revision.title();
@@ -90,15 +117,9 @@ final class TerminalCompose {
         if (revision != null) return revision.generate(app, request, profile);
         return switch (kind) {
             case EDIT_CODE -> result(AiClient.code(app, request, source, profile, progress), "");
-            case EDIT_MINI -> {
-                MiniSpec base = MiniSpec.parse(source);
-                yield result(AiClient.mini(app, request, base.kind, base, profile).source, "");
-            }
-            case EDIT_FILTER -> {
-                FilterCompatibility filter = AiClient.filter(app, request, profile,
-                        FilterDesign.parse(source), VisualCapabilities.capture(app));
-                yield result(filter.design.encode(), filter.note);
-            }
+            case EDIT_MINI, EDIT_FILTER -> ProjectEngine.create(app,kind == EDIT_MINI
+                    ? AiProfile.Purpose.MINI : AiProfile.Purpose.FILTER,request,source,profile,
+                    java.util.Collections.emptyList()).forOwner(request);
             default -> throw new IOException("未知的修改请求");
         };
     }

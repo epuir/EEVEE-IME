@@ -1,9 +1,7 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.view.WindowManager;
 import android.widget.Toast;
 
 import java.util.regex.Pattern;
@@ -23,12 +21,12 @@ final class TerminalShare {
 
     static void preview(Page page, String label, String text) {
         if (sensitive(text)) {
-            new AlertDialog.Builder(page).setTitle("请先检查分享内容")
+            new Prompt.Builder(page).setTitle("请先检查分享内容")
                     .setMessage("检测到可能的密钥、个人信息、调试配对信息或隐藏字符。请先修改作品，移除后再分享。")
                     .setPositiveButton("知道了", null).show();
             return;
         }
-        AlertDialog preview = new AlertDialog.Builder(page).setTitle(label)
+        new Prompt.Builder(page).setTitle(label)
                 .setMessage("只分享下方文本，包含作品里写明的初始值。不会附带运行数据、脚本输入输出或 AI 设置。"
                         + "请确认其中没有密钥或隐私信息，再选择接收应用。\n\n" + text)
                 .setNegativeButton("取消", null)
@@ -38,9 +36,7 @@ final class TerminalShare {
                     catch (ActivityNotFoundException | SecurityException denied) {
                         Toast.makeText(page, "系统暂时无法分享文本", Toast.LENGTH_LONG).show();
                     }
-                }).create();
-        preview.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        preview.show();
+                }).show();
     }
 
     private TerminalShare() {}

@@ -20,6 +20,15 @@ final class BeatSpectrumChecks {
 
     static void run(Context c) throws Exception {
         check(Looper.myLooper() != Looper.getMainLooper(), "run on instrumentation thread");
+        check(BeatSpectrum.capturePeriod(20000, 120) == 50, "vendor callback rate");
+        check(BeatSpectrum.capturePeriod(50000, 120) == 20, "faster capture");
+        check(BeatSpectrum.capturePeriod(120000, 60) == 17, "match refresh");
+        check(BeatSpectrum.capturePeriod(0, 60) == 50, "unknown callback rate");
+        check(BeatSpectrum.captureSize(128, 1024, 48000, 50) == 1024, "vendor FFT cap");
+        check(BeatSpectrum.captureSize(128, 8192, 48000, 50) == 2048, "latency budget");
+        check(BeatSpectrum.captureSize(128, 8192, 96000, 50) == 4096, "high rate FFT");
+        check(BeatSpectrum.captureSize(128, 32768, 192000, 50) == 8192, "bounded FFT");
+        check(BeatSpectrum.captureSize(4096, 8192, 44100, 20) == 4096, "vendor FFT floor");
         for (int hz : new int[]{44100, 48000, 96000}) {
             for (int i = 0; i < 3; i++) {
                 int bin = new int[]{2, 15, 120}[i];
@@ -40,6 +49,14 @@ final class BeatSpectrumChecks {
         JSONObject tail = validate(bands.analyze(tone(15), 48000, 100), "live");
         check(tail.getDouble("bass") > 0 && tail.getDouble("bass") < hit.getDouble("bass")
                 && tail.getDouble("beat") < hit.getDouble("beat"), "smooth release");
+        BeatSpectrum.Bands fast = new BeatSpectrum.Bands();
+        fast.analyze(tone(2), 48000, 50);
+        fast.analyze(tone(15), 48000, 75);
+        JSONObject fastTail = validate(fast.analyze(tone(15), 48000, 100), "live");
+        check(fastTail.getDouble("bass") == tail.getDouble("bass")
+                && fastTail.getDouble("beat") == tail.getDouble("beat"), "time based envelope");
+        check(validate(new BeatSpectrum.Bands().analyze(tone(400), 48000, 0), "live")
+                .getDouble("treble") > 0, "upper band");
         validate(bands.analyze(quiet, 48000, 150), "silent");
         check(validate(bands.analyze(tone(2), 48000, 200), "live").getDouble("beat") == 0,
                 "no duplicate within refractory period");

@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.os.Build;
 import android.view.Gravity;
@@ -23,7 +22,7 @@ final class HomeSyncEditor {
     private final TextView status;
     private final Button settings, check;
     private List<LocalOpen.App> apps;
-    private AlertDialog dialog;
+    private Prompt dialog;
 
     HomeSyncEditor(HomeImportActivity ui, HomeCopyEditor copies, LinearLayout panel) {
         this.ui = ui;
@@ -89,10 +88,10 @@ final class HomeSyncEditor {
         return body;
     }
 
-    private AlertDialog.Builder panel(String title, LinearLayout body) {
+    private Prompt.Builder panel(String title, LinearLayout body) {
         ScrollView scroll = new ScrollView(ui);
         scroll.addView(body);
-        return new AlertDialog.Builder(ui).setTitle(title).setView(scroll);
+        return new Prompt.Builder(ui).setTitle(title).setView(scroll);
     }
 
     void open() {
@@ -153,16 +152,16 @@ final class HomeSyncEditor {
                     render();
                     if (!HomeSyncJob.schedule(ui)) toast("系统未允许定时任务，将在进入伊布桌面时检查。");
                 }).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void scan(ComponentName home) {
-        dialog = new AlertDialog.Builder(ui).setTitle("补扫并合并")
+        dialog = new Prompt.Builder(ui).setTitle("补扫并合并")
                 .setMessage(copies.label(home) + "\n\n请先连接本机 ADB，将原桌面停在第一页。开始后会打开原桌面并自动翻页，最多 12 页。保持竖屏，扫描期间请勿操作。可从通知随时停止。\n\n只在本机识别，不保存整页、不上传。未识别的图标会保留。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("开始补扫",(d,w) -> {
                     if (ready()) copies.supplement(home,apps,HomeLayout.load(ui).blank(1));
                 }).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 }

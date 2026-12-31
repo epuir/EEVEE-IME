@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="eevee-runtime" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>随身播报</title>
+<style>
+*{box-sizing:border-box}body{font:15px system-ui;margin:0;background:#edf4f1;color:#123f41}
+main{max-width:560px;padding:21px 18px;margin:auto}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{font-size:23px;margin:0}#badge{font-size:12px;color:#146457;background:#d2e9e0;border-radius:24px;padding:6px 12px}
+section{position:relative;overflow:hidden;color:#eaffed;border-radius:23px;background:radial-gradient(ellipse at 86% 99%,#247874,transparent 70%),#092f37;margin:18px 0 12px;padding:22px}
+section small{font-size:13px;letter-spacing:2px;color:#a7dacf}#time{font-size:clamp(46px,14vw,72px);display:block;font-weight:500;line-height:1.3;font-variant-numeric:tabular-nums;letter-spacing:-2px}
+#bars{display:flex;align-items:center;justify-content:space-between;height:60px;margin:7px 0 12px}i{display:block;background:#a9f1cd;width:1.05%;border-radius:5px;transform:scaleY(.65)}
+section output{font-size:13px;color:#d2eee7}button{font:600 15px system-ui;min-height:48px;color:white;background:#13685d;border:none;border-radius:15px;padding:0 13px;flex:1;touch-action:manipulation}
+button:active{transform:scale(.98)}button:disabled{opacity:.48}#manage{background:#d1e6df;color:#1b544e}
+p{font-size:14px;color:#4d6964;margin:14px 0 20px;line-height:1.75}article{background:#fff;border-radius:19px;padding:0 16px}
+.row{padding:17px 0;align-items:flex-start;justify-content:flex-start}.row+.row{border-top:1px solid #e8efec}
+b{color:#145b53;font-size:16px}em{font-style:normal;font-weight:600;font-size:13px;padding-top:3px;color:#62918a}
+.row p{margin:4px 0 0}#tile{width:100%;background:transparent;color:#106357;border:1px solid #92bab1;margin:15px 0}footer{font-size:13px;line-height:1.7;color:#57716b}
+</style></head>
+<body><main>
+<header><h1>随身播报</h1><span id="badge">正在读取</span></header>
+<section><small id="date">本机时间</small><strong id="time">--:--</strong><div id="bars" aria-hidden="true"></div>
+<output id="last">还没有播报记录</output></section>
+<nav><button id="run" disabled>立即报时</button><button id="manage" disabled>开启自动化</button></nav>
+<p id="note" role="status">请先保存并开启自动化。</p>
+<article><div class="row"><em>01</em><div><b>接通电源</b><p>插上充电器时播报当前电量。晚上 10 点到早上 7 点保持安静。</p></div></div>
+<div class="row"><em>02</em><div><b>轻点磁贴</b><p>在控制中心点按磁贴即可报时，手动报时不受安静时段限制。</p></div></div></article>
+<button id="tile" disabled>添加到控制中心</button>
+<footer>使用本机语音和媒体音量。后台任务可在终端里暂停或停止。</footer>
+</main>
+<script type="application/eevee-automation" data-events="start,manual,tile,power" data-actions="speak,tile">
+const source=event.type,plug=event.plugged??event.charging;
+if(source==='start'){
+  state.plug=plug;state.at=0;state.last='';
+  ee.tile(true,'点按报时');
+  return;
+}
+if(source==='power'){
+  const was=state.plug;state.plug=plug;
+  if(!plug||was||event.hour>=22||event.hour<7||event.battery<0)return;
+}
+if(event.time-state.at<3100)return;
+const now=event.hour+'点'+(event.minute===0?'整':event.minute+'分');
+const charge=source==='power';
+state.at=event.time;
+state.last=charge?'接通电源 · '+event.battery+'%':(source==='tile'?'磁贴':'手动')+'报时 · '+now;
+ee.speak(charge?'开始充电，当前电量百分之'+event.battery+'。':'现在是'+now+'。',{voice:20,speed:1});
+ee.tile(true,charge?'电量 '+event.battery+'%':now);
+</script>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),auto=ee.automation;
+for(let n=0;n<50;n++){
+ const bar=document.createElement('i');
+ bar.style.height=(6+Math.abs(Math.sin(n*1.14)*Math.cos(n*.39))*53)+'px';
+ if(n%9<2)bar.style.background='#ffcc86';
+ $('bars').append(bar)
+}
+function tick(){
+ const now=new Date();
+ $('time').textContent=now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+ $('date').textContent=now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'});
+}
+tick();setInterval(tick,10000);
+function render(v){
+ const on=v.running&&!v.paused;
+ $('badge').textContent=!v.saved?'预览':v.paused?'已暂停':on?'后台运行中':'未开启';
+ $('manage').disabled=$('tile').disabled=!v.saved;
+ $('manage').textContent=!v.saved?'请先保存':v.running?'管理自动化':'开启自动化';
+ $('run').disabled=!on;
+ $('last').textContent=v.state.last?'上次触发  '+v.state.last:'还没有播报记录';
+ $('note').textContent=!v.saved?'先在上方保存作品，再开启自动化。':on?'点「立即报时」试听，两次播报请间隔至少 3 秒。':v.paused?'点「管理自动化」继续运行。':'点「开启自动化」允许本任务播报。';
+}
+const error=e=>$('note').textContent=e.message||String(e);
+auto.on(render);auto.status().then(render).catch(error);
+$('manage').onclick=()=>auto.manage().catch(error);
+$('run').onclick=()=>auto.run().catch(error);
+$('tile').onclick=()=>ee.tiles.bind('随身播报',undefined,'trigger').catch(error);
+})();
+</script></body></html>

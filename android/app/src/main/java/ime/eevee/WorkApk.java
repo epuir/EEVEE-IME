@@ -42,7 +42,7 @@ final class WorkApk {
     static final String MIME = "application/vnd.android.package-archive";
     private static final String SIGNER = "ime.eevee.export.v1";
     private static final Pattern DEVICE = Pattern.compile(
-            "\\bee\\s*(?:\\??\\.\\s*|\\[\\s*['\"])(?:onCamera|onMusic|onApps|launch|"
+            "\\bee\\s*(?:\\??\\.\\s*|\\[\\s*['\"])(?:camera|onCamera|onMusic|onApps|launch|"
                     + "onDesktop|onMessage|createWindow|post)\\b"
                     + "|\\bruntime\\s*(?:\\??\\.\\s*|\\[\\s*['\"])(?:call|emit|on)\\b");
     enum Kind { PAGE, WIDGET, NATIVE, CREATIVE }
@@ -101,6 +101,8 @@ final class WorkApk {
         String review = task.creative != null ? task.creative.format()
                 : task.program != null ? task.program.source : TaskBook.NAMES[task.sample];
         check(review);
+        if (SynthBus.workstation(review))
+            throw new IOException("此特效使用多轨编曲，请在伊布终端中运行。");
         try {
             JSONObject params = new JSONObject().put("speed", task.speed)
                     .put("intensity", task.intensity).put("wind", task.wind);
@@ -134,6 +136,12 @@ final class WorkApk {
         String code = CodeBook.load(context, id);
         if (code == null) throw new IOException("找不到这份程序。");
         check(code);
+        if (SpeechSpec.uses(code))
+            throw new IOException("离线语音模型随伊布提供，请在伊布终端内运行此作品。");
+        if (AutomationSpec.marked(code))
+            throw new IOException("后台程序依赖伊布自动化引擎，请在伊布终端内保存和运行。");
+        if (SynthBus.workstation(code))
+            throw new IOException("工作站依赖伊布音频引擎。请在作品里导出 WAV，采样和编曲不会打入独立 APK。");
         if (DesktopTask.uses(code))
             throw new IOException("这份作品依赖伊布桌面的图标和绘制接口。请先改成能在应用内独立显示的页面。");
         if (DEVICE.matcher(code).find())

@@ -25,15 +25,16 @@ import ime.eevee.GenerationStore.State;
  * A serial writer commits the queue before dispatch and the final preview before releasing the service. */
 final class GenerationQueue {
     static final int PARALLEL = 3;
-    private static final int CAPACITY = 15;
     @android.annotation.SuppressLint("StaticFieldLeak") // Only the application context, never an Activity.
     private static GenerationQueue instance;
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final ExecutorService workers = Executors.newFixedThreadPool(PARALLEL);
+    private final ExecutorService workers = Executors.newFixedThreadPool(EngineSettings.MAX_PARALLEL);
     private final GenerationStore store;
     private final LinkedHashMap<String, Job> jobs = new LinkedHashMap<>();
+    // A cancelled worker may still be atomically flushing its last received characters.
+    private final java.util.Set<String> writing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final LinkedHashSet<Runnable> listeners = new LinkedHashSet<>();
     // The original discussion's service scope is only needed to return a result to that caller.
     private final LruCache<String, GenerationResult> revisions = new LruCache<>(8);
@@ -47,32 +48,56 @@ final class GenerationQueue {
         return job == null ? row.chars : job.received.get();
     }
 
+    long idleSeconds(Row row) {
+        Job job = jobs.get(row.id);
+        long last = job == null ? 0 : job.lastOutput;
+        return last == 0 ? 0 : Math.max(0, android.os.SystemClock.elapsedRealtime() - last) / 1000;
+    }
+
     interface Work {
         GenerationResult generate(Consumer<String> phase, Consumer<Integer> received) throws IOException;
     }
 
     private static final class Job {
-        final String id = UUID.randomUUID().toString();
+        final String id;
         final long created = System.currentTimeMillis();
         final String command, owner;
         final Work work;
+        final EngineSettings settings;
         final AtomicInteger received = new AtomicInteger();
+        volatile long lastOutput;
+        volatile String report = "";
+        String baseId,original;
         State state = State.QUEUED;
         String phase = "排队中", title = "", problem = "";
         long started, ended;
         int savedChars;
         boolean recorded;
         Future<?> future;
+        String lastAnnounced;
+        boolean checkDraft, stale; // serial I/O worker only
 
-        Job(String command, String owner, Work work) {
+        Job(String command, String owner, Work work, EngineSettings settings, Row resume) {
+            id = resume == null ? UUID.randomUUID().toString() : resume.id;
+            checkDraft = resume != null;
+            if (resume != null) received.set(resume.chars);
+            this.settings = settings;
             this.command = command;
             this.owner = owner;
             this.work = work;
         }
 
+        void receive(int chars) {
+            if (chars > received.get()) lastOutput = android.os.SystemClock.elapsedRealtime();
+            received.set(chars);
+        }
+
         Row snapshot() {
-            return new Row(id, command, owner, phase, title, problem, created, started, ended,
+            Row row = new Row(id, command, owner, phase, title, problem, created, started, ended,
                     received.get(), owner != null, state);
+            row.report = report;
+            row.baseId = baseId;
+            return row;
         }
     }
 
@@ -103,6 +128,8 @@ final class GenerationQueue {
             try {
                 initialize();
                 List<Row> rows = store.list(limit, owner);
+                for (Row row : rows) if (!row.state.active() && row.state != State.DONE)
+                    row.resumable = GenerationDraft.exists(app,row.id);
                 main.post(() -> receive.accept(rows));
             } catch (RuntimeException unavailable) {
                 main.post(() -> {
@@ -115,9 +142,15 @@ final class GenerationQueue {
 
     void remove(String id) {
         if (jobs.containsKey(id)) return;
+        if (writing.contains(id)) {
+            issue = "正在保存最后的进度，请稍后再删除。";
+            changed();
+            return;
+        }
         io.execute(() -> {
             try {
                 store.remove(id);
+                GenerationDraft.clear(app,id);
                 main.post(() -> { revisions.remove(id); changed(); });
             } catch (RuntimeException unavailable) {
                 main.post(() -> { issue = "未能删除记录，请检查手机存储空间。"; changed(); });
@@ -126,12 +159,16 @@ final class GenerationQueue {
     }
 
     void read(String id, Consumer<GenerationResult> receive) {
+        read(id,false,receive);
+    }
+
+    void read(String id,boolean before,Consumer<GenerationResult> receive) {
         io.execute(() -> {
             GenerationResult result = null;
             try {
-                String data = store.result(id);
+                String data = before ? store.original(id) : store.result(id);
                 if (data != null) {
-                    result = revisions.get(id);
+                    result = before ? GenerationResult.previous(data) : revisions.get(id);
                     if (result == null) result = GenerationResult.decode(data);
                 }
             } catch (RuntimeException | IOException invalid) { /* Report through the preview UI. */ }
@@ -140,20 +177,37 @@ final class GenerationQueue {
         });
     }
 
-    // Never close over an Activity. Original source, history, model and credentials are not journaled.
+    // The worker captures no Activity. Edit checkpoints can contain source but never chat history or keys.
     void submit(String command, String owner, TerminalCompose edit, AiProfile profile,
-                TerminalPlanner.Target direct) throws IOException {
+                TerminalPlanner.Target direct, EngineSettings approved) throws IOException {
         enqueue(command, owner, (phase, chars) -> {
             if (profile != null && !profile.sameModel(AiClient.current(app)))
                 throw new IOException("AI 服务或模型已更改，请核对后重新提交。");
             if (edit == null) return TerminalPlanner.generate(app, command, profile, direct, phase, chars);
             phase.accept("正在修改");
             return GenerationResult.revision(edit, edit.generate(app, command, profile, chars));
-        });
+        },null,approved,edit==null ? null : edit.baseId);
+    }
+
+    void resume(Row row,AiProfile profile,EngineSettings approved) throws IOException {
+        if (!row.resumable || row.state.active() || row.state == State.DONE || profile == null)
+            throw new IOException("请检查草稿和当前 AI 服务。");
+        if (jobs.containsKey(row.id)) throw new IOException("这条草稿已在续写。");
+        if (writing.contains(row.id)) throw new IOException("正在保存最后的进度，请稍后再继续。");
+        enqueue(row.command,row.owner,(phase,chars) -> {
+            if (!profile.sameModel(AiClient.current(app))) throw new IOException("AI 服务或模型已更改");
+            phase.accept("正在读取本机草稿");
+            GenerationResult result = ProjectEngine.resume(app,row.id,profile);
+            return row.revision ? result.forDiscussion(profile) : result;
+        },row,approved,row.baseId);
     }
 
     String enqueue(String command, String owner, Work work) throws IOException {
-        if (jobs.size() >= CAPACITY) throw new IOException("最多同时保留 15 个未完成任务，请稍后再提交。");
+        return enqueue(command,owner,work,null,EngineSettings.get(app),null);
+    }
+
+    private String enqueue(String command, String owner, Work work, Row resume,EngineSettings settings,String baseId) throws IOException {
+        if (jobs.size() >= settings.capacity) throw new IOException("未完成任务已达 " + settings.capacity + " 个，可在生成设置中调整。");
         if (service == null && !launching) {
             try {
                 app.startForegroundService(new Intent(app, GenerationService.class));
@@ -162,7 +216,9 @@ final class GenerationQueue {
                 throw new IOException("系统未允许后台生成，请在伊布前台重试。");
             }
         }
-        Job job = new Job(command, owner, work);
+        Job job = new Job(command, owner, work, settings,resume);
+        job.baseId = baseId;
+        if (resume!=null) job.report = resume.report;
         jobs.put(job.id, job);
         write(job, null, () -> { job.recorded = true; schedule(); });
         return job.id;
@@ -203,7 +259,7 @@ final class GenerationQueue {
             done.drained();
             return;
         }
-        int slots = PARALLEL - running();
+        int slots = Math.max(0,EngineSettings.get(app).parallel - running());
         for (Job job : jobs.values()) {
             if (slots == 0) break;
             if (!job.recorded || job.state != State.QUEUED) continue;
@@ -221,17 +277,31 @@ final class GenerationQueue {
     }
 
     private void run(Job job) {
-        try {
-            GenerationResult result = job.work.generate(phase -> main.post(() -> {
+        // These threads are dedicated to generation. Leave the UI and render thread first pick of the CPU.
+        android.os.Process.setThreadPriority(4);
+        writing.add(job.id);
+        Consumer<String> update = phase -> main.post(() -> {
                 if (job.state != State.RUNNING || phase.equals(job.phase)) return;
                 job.phase = phase;
                 write(job, null, null);
-            }), job.received::set);
+            });
+        EngineSettings.enter(job.settings);
+        try {
+            if (Thread.currentThread().isInterrupted()) return;
+            GenerationDraft.attach(app,job.id,update,job::receive,summary -> job.report=summary);
+            GenerationResult result = job.work.generate(update, job::receive);
+            if (job.owner!=null) job.original=GenerationDraft.original();
             main.post(() -> end(job, State.DONE, result, ""));
         } catch (IOException | RuntimeException failed) {
             String message = failed instanceof IOException && failed.getMessage() != null
                     ? failed.getMessage() : "未能生成，请检查 AI 设置。";
             main.post(() -> end(job, State.FAILED, null, message));
+        } finally {
+            GenerationDraft.detach();
+            EngineSettings.leave();
+            writing.remove(job.id);
+            // Cancellation can post the final DB row before the worker flushes its last bytes.
+            if (Thread.currentThread().isInterrupted()) main.post(this::changed);
         }
     }
 
@@ -265,10 +335,27 @@ final class GenerationQueue {
         io.execute(() -> {
             try {
                 initialize();
-                store.put(row, result == null ? null : result.encode());
+                if (job.stale) return;
+                if (job.checkDraft) {
+                    job.checkDraft = false;
+                    // A second confirmation may outlive the original draft or its deletion.
+                    if (!GenerationDraft.exists(app,row.id) || store.result(row.id) != null) {
+                        job.stale = true;
+                        main.post(() -> {
+                            issue = "草稿已处理或已删除，请查看最新记录。";
+                            jobs.remove(row.id);
+                            schedule();
+                            changed();
+                        });
+                        return;
+                    }
+                }
+                store.put(row, result == null ? null : result.encode(),result==null ? null : job.original);
+                if (result != null) GenerationDraft.clear(app,row.id);
                 main.post(() -> {
                     if (after != null && job.state == row.state) after.run();
-                    if (after != null || row.chars == 0) changed();
+                    if (after != null || row.chars == 0 || !row.phase.equals(job.lastAnnounced)) changed();
+                    job.lastAnnounced = row.phase;
                 });
             } catch (RuntimeException unavailable) {
                 main.post(() -> {

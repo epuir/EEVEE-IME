@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-runtime" content="1"><title>联动控制台</title>
+<style>
+:root{--bg:#f4f6f4;--card:#fff;--ink:#172c30;--sub:#526769;--faint:#edf3f1;--edge:#dce6e2;--accent:#11685c;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#112120;--card:#1d302f;--ink:#e9f3ef;--sub:#afc3bf;--edge:#324945;--faint:#263e3a;--accent:#90dfc8}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:14px 14px 26px}button{background:var(--faint);color:var(--accent);min-height:41px;border:0;border-radius:13px;font:600 14px system-ui;padding:8px 13px;touch-action:manipulation}
+button:active{opacity:.66}button:disabled{opacity:.5}nav,.row,header,.pair{display:flex;align-items:center;gap:8px}nav{background:var(--card);padding:4px;gap:2px;border-radius:16px}
+nav button{background:none;flex:1;color:var(--sub);padding:6px 0}button[aria-selected=true],.solid{background:#146b5d;color:#fff}
+article,.card{margin-top:12px;padding:15px;border-radius:19px;border:1px solid var(--edge);background:var(--card)}
+h2,h3,p{margin:0}h3{font-size:16px}p,small{font-size:13px;color:var(--sub);overflow-wrap:anywhere}header>div,.pair>*{flex:1;min-width:0}
+header>div>p{margin-top:3px}header>button{flex-shrink:0}.pair{margin-top:12px}.player{overflow:hidden;position:relative;background:#143c3f;color:#f0fff9;border:0;padding:18px}
+.player p{color:#b4dbce}.player h2{margin:7px 0 2px;font-size:21px;line-height:1.3;overflow-wrap:anywhere}.player button{background:#295052;color:#ebfff9}
+.player header button{background:#b6f3d1;color:#103d33}.player header{position:relative;z-index:1}.player header>div{width:60%}
+#clock{display:flex;gap:6px;align-items:center}#clock:before{content:"";border-radius:4px;width:7px;height:7px;background:#a7eab9}
+#scope{width:100%;height:56px;display:block;margin:10px 0 0}.line{height:1px;background:var(--edge);margin:14px 0}
+.small{font-size:12px}.banner{padding:10px 6px;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+[hidden]{display:none!important}.file{width:100%;text-align:left;overflow-wrap:anywhere;margin-top:7px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 system-ui;max-height:260px;overflow:auto}
+#notice{padding:10px 13px;background:var(--faint);border-radius:12px;color:var(--ink);font-weight:500;margin-top:12px}
+#agenda p{margin:11px 0 0}#meter{color:var(--accent);font-weight:600}.prompt{color:#ccefe6}#ports button{max-width:110px}
+@media(max-width:330px){main{padding:8px}article{padding:10px}button{padding:6px 9px}.player h2{font-size:18px}}
+</style></head>
+<body><main>
+<nav aria-label="功能"><button>联动</button><button>外设</button><button>日程</button><button>文件</button></nav>
+<div id="notice" role="status" hidden></div>
+<section>
+<article class="player">
+<header><div><p id="clock">本机播放器</p><h2 id="song">跟随音乐和消息</h2><p id="artist">连接后显示播放信息</p></div><button id="music">连接</button></header>
+<canvas id="scope" width="720" height="112"></canvas>
+<div class="pair" id="transport" hidden><button data-media="previous">上一首</button><button id="play" data-media="play">播放</button><button data-media="next">下一首</button></div>
+</article>
+<article>
+<header><div><h3>节奏振动</h3><p id="hapticsInfo">试试一长两短的触感</p></div><button id="pulse">试振</button></header>
+<div class="line"></div>
+<header><div><h3>通知涟漪</h3><p id="notifyInfo">选定应用来消息时，波形亮起</p></div><button id="notify">选应用</button></header>
+<div class="line"></div>
+<header><div><h3>系统事件</h3><p id="meter">读取设备状态…</p></div><button id="refresh">刷新</button></header>
+</article>
+<div class="banner">打开顶栏「音乐」可让波形随系统音频起伏。振动授权后，强拍与新通知会触发短振。停止时点「设备」里的联动授权。</div>
+</section>
+<section hidden><div id="ports"></div><div class="banner">直接连接仅在作品前台有效。示例只接收数据。要控制设备，可让 AI 按你的设备协议编写操作。</div></section>
+<section hidden><article><header><div><h3>未来 7 天</h3><p>仅显示日程标题和时间</p></div><button id="agendaOpen">读取日程</button></header><div id="agenda"></div>
+<div class="pair"><button id="add">新建日程</button><button id="stopAgenda" hidden>断开</button></div></article>
+<div class="banner">新建会打开系统日历编辑器，由你决定是否保存。作品在前台时接收日程变动和开始提醒。</div></section>
+<section hidden><article><header><div><h3 id="folder">文件夹</h3><p>浏览目录，点按查看小文本</p></div><button id="choose">选择目录</button></header>
+<div class="pair" id="dirTools" hidden><button id="up">上一级</button><button id="leave">关闭目录</button></div>
+<div id="list"></div><button id="more" hidden>下一页</button><pre id="preview"></pre></article>
+<div class="banner">示例只浏览你选定的文件夹。需要整理或改名时可让 AI 修改作品，写入前会再次确认。</div></section>
+</main>
+<script>
+(()=>{
+const $=k=>document.getElementById(k),r=ee.runtime;
+const call=(op,action,options={})=>r.call(op,{action,...options});
+const note=s=>{$('notice').textContent=s;$('notice').hidden=!s};
+const fail=e=>note(e.message||String(e));
+const click=(el,fn)=>{el.onclick=async()=>{note('');el.disabled=true;try{await fn()}catch(e){fail(e)}finally{el.disabled=false}}};
+const nav=[...document.querySelectorAll('nav button')],sections=[...document.querySelectorAll('section')];
+function tab(n){nav.forEach((b,i)=>b.setAttribute('aria-selected',i===n));sections.forEach((s,i)=>s.hidden=i!==n);note('')}
+nav.forEach((b,n)=>b.onclick=()=>tab(n));tab(0);
+let last=0,force=0,touch=false,selected=false;
+const canvas=$('scope'),g=canvas.getContext('2d');
+function draw(){
+ g.clearRect(0,0,720,112);
+ for(let i=0;i<60;i++){
+  const k=i/60,h=7+(force*85+15)*(.3+.7*Math.abs(Math.sin(i*.35+1.8)))*Math.sin(Math.PI*k);
+  g.fillStyle=force>.5?'#ffe0a0':i%4===0?'#84d2bb':'#afe7d5';g.fillRect(i*12,56-h/2,6,h);
+ }
+ force*=.85;
+}
+draw();
+const pulse=()=>call('haptics','pattern',{timings:[88,85,34,77,34],amplitudes:[163,0,110,0,130]});
+function beat(f){
+ force=Math.max(force,f);draw();
+ if(touch&&f>.64&&Date.now()-last>360){last=Date.now();call('haptics','pulse',{ms:28,strength:130}).catch(()=>{})}
+}
+ee.onMusic(s=>{if(!s||s.demo||s.status&&s.status!=='live')return;beat(Math.min(1,(s.bass||0)*1.3))});
+function duration(ms){const seconds=Math.floor(Math.max(0,ms||0)/1000);return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}
+function player(s){
+ $('clock').textContent=s.connected&&s.available&&s.duration>0?duration(s.position)+' / '+duration(s.duration):'本机播放器';
+ if(!s.connected){selected=false;$('artist').textContent='点连接，查看歌曲和进度';$('song').textContent='还未连接播放器';$('music').textContent='连接';$('transport').hidden=true;return}
+ $('song').textContent=s.title||'等待播放器';$('artist').textContent=s.available?(s.artist||'系统媒体')+(s.playing?' · 播放中':' · 已暂停'):'请先播放一首歌';
+ $('music').textContent='设置';selected=true;$('transport').hidden=!s.control||!s.available;
+ $('play').textContent=s.playing?'暂停':'播放';$('play').dataset.media=s.playing?'pause':'play';
+ if(s.playing)beat(.28);
+}
+r.onDevice('media',player);
+click($('music'),async()=>player(await call('media',selected?'choose':'connect')));
+document.querySelectorAll('[data-media]').forEach(b=>click(b,()=>call('media',b.dataset.media)));
+function system(s){$('meter').textContent=(s.battery<0?'电量未知':s.battery+'%')+(s.charging?' · 充电中':' · 使用电池')+(s.powerSave?' · 省电':'')+(s.dark?' · 深色':' · 浅色')}
+r.onDevice('system',system);click($('refresh'),async()=>system(await call('system','status')));
+if(r.has('system'))call('system','watch').then(system).catch(fail);
+click($('pulse'),async()=>{
+ if(!touch){await call('haptics','connect');touch=true;$('hapticsInfo').textContent='已开启 · 强拍时短振'}
+ await pulse();force=1;draw()
+});
+if(!r.has('haptics')){$('hapticsInfo').textContent='未检测到振动马达';$('pulse').disabled=true}
+click($('notify'),async()=>{const n=await call('notifications','choose');$('notifyInfo').textContent='已选 '+n.packages.length+' 个应用，等待新通知'});
+r.onDevice('notifications',s=>{if(s.event==='disconnected')$('notifyInfo').textContent='已断开';if(s.event==='posted'){$('notifyInfo').textContent=s.package+' 有新通知';beat(1);setTimeout(draw,600)}});
+const ports=new Map();
+for(const [id,title,hint] of [['ble','低功耗蓝牙','选择附近的设备，订阅可通知的特征'],['usb','USB','选择兼容的 USB 数据接口'],['midi','MIDI','接收键盘与控制器的演奏消息'],['nfc','NFC','贴近标签，读取文字或链接']]){
+ const card=document.createElement('article'),row=document.createElement('header'),info=document.createElement('div'),h=document.createElement('h3'),p=document.createElement('p'),b=document.createElement('button'),out=document.createElement('pre');
+ row.append(info,b);info.append(h,p);card.append(row,out);$('ports').append(card);
+ h.textContent=title;p.textContent=r.has(id)?hint:'本机未提供此接口';b.textContent='连接';b.disabled=!r.has(id);out.hidden=true;
+ const reset=()=>{ports.delete(id);b.textContent='连接';out.hidden=true;out.textContent='';if(r.has(id))p.textContent=hint;card.querySelectorAll('.file').forEach(x=>x.remove())};
+ const show=v=>{out.hidden=false;out.textContent=String(v).slice(0,800)};
+ const option=(label,fn)=>{const item=document.createElement('button');item.className='file';item.textContent=label;click(item,fn);card.append(item)};
+ r.onDevice(id,s=>{if(s.event==='disconnected')reset();else show(s.records?s.records.map(x=>x.value).join(' · ')||'未发现文字或链接':(s.bytes||[]).join(' '))});
+ r.onDevice('devices',s=>{if(s.event==='disconnected')reset()});
+ click(b,async()=>{
+  if(ports.has(id)){await call(id,'disconnect');reset();return}
+  const state=await call(id,'connect');ports.set(id,state);b.textContent='断开';p.textContent=id==='nfc'?'已开启，请贴近标签':'已连接';
+  if(id==='usb'&&state.read)option('读取 64 字节',async()=>show((await call(id,'read',{size:64})).join(' ')));
+  if(id==='ble')for(const c of state.channels){
+   if(c.notify)option('订阅 '+c.uuid,async()=>{await call(id,'subscribe',{id:c.id});show('正在等待数据')});
+   if(c.read)option('读取 '+c.uuid,async()=>show((await call(id,'read',{id:c.id})).join(' ')));
+  }
+ });
+}
+function agenda(data){
+ $('agenda').replaceChildren();$('stopAgenda').hidden=false;
+ for(const item of data.items){
+  const p=document.createElement('p');p.textContent=new Date(item.start).toLocaleString()+' · '+item.title;$('agenda').append(p)
+ }
+ if(!data.items.length)$('agenda').textContent='未来七天暂时没有日程'
+}
+click($('agendaOpen'),async()=>agenda(await call('calendar','open',{days:7})));
+click($('add'),()=>call('calendar','add',{title:'新日程',start:Date.now()+3600000,end:Date.now()+7200000}));
+click($('stopAgenda'),async()=>{await call('calendar','close');$('agenda').replaceChildren();$('stopAgenda').hidden=true});
+r.onDevice('calendar',s=>{if(s.action==='changed')call('calendar','list').then(agenda).catch(fail);if(s.action==='start')note('日程开始 · '+s.title)});
+let path=[],offset=0;
+function clear(){path=[];$('folder').textContent='文件夹';$('preview').textContent='';$('list').replaceChildren();$('dirTools').hidden=$('more').hidden=true}
+async function list(start=0){
+ const dir=path[path.length-1],page=await call('directory','list',{id:dir.id,offset:start});offset=page.next;
+ $('folder').textContent=dir.name;$('list').replaceChildren();$('preview').textContent='';$('dirTools').hidden=false;$('up').disabled=path.length<2;$('more').hidden=offset<0;
+ for(const item of page.items){
+  const b=document.createElement('button');b.className='file';b.textContent=(item.folder?'›  ':'')+item.name;
+  click(b,async()=>{
+   if(item.folder){path.push(item);await list()}
+   else{$('preview').textContent=await call('directory','read',{id:item.id});$('preview').scrollIntoView()}
+  });$('list').append(b)
+ }
+ if(!page.items.length)$('preview').textContent='目录为空'
+}
+click($('choose'),async()=>{path=[await call('directory','open')];await list()});
+click($('up'),async()=>{if(path.length>1){path.pop();await list()}});
+click($('more'),()=>list(offset));click($('leave'),async()=>{await call('directory','close');clear()});
+r.onDevice('devices',s=>{if(s.event==='disconnected'){clear();touch=selected=false;$('meter').textContent='联动已停止，点击刷新查询';$('agenda').replaceChildren();$('stopAgenda').hidden=true;$('notifyInfo').textContent='已断开';$('hapticsInfo').textContent='联动已停止';player({})}});
+})();
+</script></body></html>

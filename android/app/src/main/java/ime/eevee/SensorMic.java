@@ -20,8 +20,6 @@ import java.util.function.Consumer;
 
 /** Optional foreground sound meter. Only four rounded levels leave this worker; PCM is never retained. */
 final class SensorMic {
-    static final int RATE = 16000;
-    static final int FRAME = RATE / 20;
     private static final ExecutorService AUDIO = Executors.newSingleThreadExecutor();
     private static Object owner; // main thread only, never retain the view's callback here
     private final Object token = new Object();
@@ -51,25 +49,47 @@ final class SensorMic {
         if (owner == token) owner = null;
     }
 
+    private AudioRecord openRecorder() {
+        // Let Android select the current input route's sample rate first. Some older
+        // drivers require an explicit rate even for the default microphone.
+        for (int rate : new int[]{0, 48000, 44100, 16000}) {
+            if (stopped || app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) return null;
+            AudioRecord next;
+            try {
+                AudioFormat.Builder format = new AudioFormat.Builder()
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT);
+                if (rate != 0) format.setSampleRate(rate);
+                next = new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+                        .setAudioFormat(format.build()).setBufferSizeInBytes(7680).build();
+            } catch (IllegalArgumentException | UnsupportedOperationException unsupported) {
+                continue;
+            }
+            if (next.getState() == AudioRecord.STATE_INITIALIZED
+                    && next.getSampleRate() >= 8000 && next.getSampleRate() <= 192000) return next;
+            next.release();
+        }
+        return null;
+    }
+
     private void measure() {
         AudioRecord recorder = null;
-        short[] frame = new short[FRAME];
+        short[] frame = null;
         try {
             if (stopped || app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
             AudioManager audio = app.getSystemService(AudioManager.class);
             if (audio == null || !audio.getActiveRecordingConfigurations().isEmpty()) return;
-            int channel = AudioFormat.CHANNEL_IN_MONO, format = AudioFormat.ENCODING_PCM_16BIT;
-            int min = AudioRecord.getMinBufferSize(RATE, channel, format);
-            if (min <= 0 || stopped) return;
-            recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, RATE, channel, format, Math.max(2 * min, FRAME * 8));
-            if (recorder.getState() != AudioRecord.STATE_INITIALIZED || stopped) return;
+            recorder = openRecorder();
+            if (recorder == null || stopped) return;
+            int rate = recorder.getSampleRate();
+            frame = new short[Math.round(rate / 50f)];
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) return;
-            Bands bands = new Bands();
+            Bands bands = new Bands(rate);
             int count = 0;
             long last = SystemClock.elapsedRealtime();
             while (!stopped) {
-                int n = recorder.read(frame, count, FRAME - count, AudioRecord.READ_NON_BLOCKING);
+                int n = recorder.read(frame, count, frame.length - count, AudioRecord.READ_NON_BLOCKING);
                 if (n < 0) break;
                 if (n == 0) {
                     if (SystemClock.elapsedRealtime() - last > 2000) break;
@@ -78,7 +98,7 @@ final class SensorMic {
                 }
                 last = SystemClock.elapsedRealtime();
                 count += n;
-                if (count < FRAME) continue;
+                if (count < frame.length) continue;
                 count = 0;
                 if (Build.VERSION.SDK_INT >= 29) {
                     AudioRecordingConfiguration config = recorder.getActiveRecordingConfiguration();
@@ -94,7 +114,7 @@ final class SensorMic {
         } catch (RuntimeException unavailable) {
             // Revocation, an occupied microphone or an unsupported input all end this subscription.
         } finally {
-            Arrays.fill(frame, (short) 0);
+            if (frame != null) Arrays.fill(frame, (short) 0);
             if (recorder != null) {
                 try { recorder.release(); } catch (RuntimeException ignored) {}
             }
@@ -106,12 +126,16 @@ final class SensorMic {
         }
     }
 
-    /** 50 ms RMS meters split near 250 Hz and 2 kHz by second-order Butterworth sections. */
+    /** 20 ms RMS meters split near 250 Hz and 2 kHz by second-order Butterworth sections. */
     static final class Bands {
-        private final Filter bass = new Filter(250, false);
-        private final Filter upper = new Filter(250, true);
-        private final Filter middle = new Filter(2000, false);
-        private final Filter treble = new Filter(2000, true);
+        private final Filter bass, upper, middle, treble;
+
+        Bands(int sampleRate) {
+            bass = new Filter(250, false, sampleRate);
+            upper = new Filter(250, true, sampleRate);
+            middle = new Filter(2000, false, sampleRate);
+            treble = new Filter(2000, true, sampleRate);
+        }
 
         float[] analyze(short[] frame) {
             double total = 0, low = 0, mid = 0, high = 0, mean = 0;
@@ -125,11 +149,12 @@ final class SensorMic {
                 mid += m * m;
                 high += h * h;
             }
-            return new float[]{level(total), level(low), level(mid), level(high)};
+            return new float[]{level(total, frame.length), level(low, frame.length),
+                    level(mid, frame.length), level(high, frame.length)};
         }
 
-        private static float level(double energy) {
-            double rms = Math.sqrt(energy / FRAME);
+        private static float level(double energy, int length) {
+            double rms = Math.sqrt(energy / length);
             return Math.min(1f, Math.round(40 * Math.log10(1 + rms / 64)) / 100f);
         }
     }
@@ -138,8 +163,8 @@ final class SensorMic {
         private final double gain, sign, a1, a2;
         private double p, q;
 
-        Filter(int hz, boolean high) {
-            double k = Math.tan(Math.PI * hz / RATE);
+        Filter(int hz, boolean high, int sampleRate) {
+            double k = Math.tan(Math.PI * hz / sampleRate);
             double norm = 1 / (1 + Math.sqrt(2) * k + k * k);
             gain = (high ? 1 : k * k) * norm;
             sign = high ? -2 : 2;

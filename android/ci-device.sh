@@ -102,4 +102,13 @@ grep -qx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq '^((INSTRUMENTATION_RESULT: stream=)?FAIL:|INSTRUMENTATION_FAILED:|INSTRUMENTATION_ABORTED:)' "$report"; then
     exit 1
 fi
+
+# Exercise the actual activity/result boundary. A successful Binder handoff cannot
+# be inferred from a serializer-only test or from the exit status of adb.
+large="$ANDROID_AVD_HOME/large-project.txt"
+timeout 120 adb -s "$serial" shell am instrument -w -r \
+    -e studioTest large71 ime.eevee.test/ime.eevee.DeviceChecks \
+    | tr -d '\r' | tee "$large"
+grep -Eq '^(INSTRUMENTATION_RESULT: stream=)?PASS 320000 UTF-16 characters' "$large"
+grep -qx 'INSTRUMENTATION_CODE: -1' "$large"
 check_apk

@@ -2,14 +2,17 @@ package ime.eevee;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -22,7 +25,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
@@ -33,6 +38,7 @@ import ime.eevee.LocalOpen.App;
 final class LauncherAppsDrawer extends Dialog {
     private final LauncherAppsStore store;
     private final EditText search;
+    private final TextView web;
 
     void focusSearch() {
         search.requestFocus();
@@ -70,19 +76,32 @@ final class LauncherAppsDrawer extends Dialog {
         close.setOnClickListener(v -> dismiss());
         header.addView(close, dp(60), dp(48));
         panel.addView(header, -1, -2);
+        LinearLayout entry = new LinearLayout(getContext());
+        entry.setGravity(Gravity.CENTER_VERTICAL);
+        entry.setBackground(round(0xff253750, 15));
         search = new EditText(getContext());
         search.setId(R.id.launcher_search);
         search.setSingleLine(true);
         search.setSaveEnabled(false);
-        search.setHint("搜索应用名称或包名");
+        search.setHint("应用名、搜索词或网址");
         search.setHintTextColor(0xffa3aec1);
         search.setTextColor(Color.WHITE);
         search.setTextSize(15);
-        search.setPadding(dp(14), 0, dp(14), 0);
-        search.setBackground(round(0xff253750, 15));
+        search.setBackground(null);
+        search.setPadding(dp(14), 0, dp(6), 0);
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        panel.addView(search, -1, dp(48));
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        entry.addView(search, new LinearLayout.LayoutParams(0, -1, 1));
+        web = text(14, 0xff10213a);
+        web.setGravity(Gravity.CENTER);
+        web.setFocusable(true);
+        web.setBackground(new RippleDrawable(ColorStateList.valueOf(0x4010213a), round(0xff80f3d0, 11), null));
+        web.setOnClickListener(v -> openWeb(owner));
+        LinearLayout.LayoutParams actionBox = new LinearLayout.LayoutParams(dp(78), -1);
+        actionBox.setMargins(0, dp(4), dp(4), dp(4));
+        entry.addView(web, actionBox);
+        panel.addView(entry, -1, dp(48));
         FrameLayout body = new FrameLayout(getContext());
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         list = new ListView(getContext());
@@ -102,8 +121,13 @@ final class LauncherAppsDrawer extends Dialog {
             return true;
         });
         search.setOnEditorActionListener((v, action, event) -> {
-            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
-            if (matches.size() == 1) open.accept(matches.get(0));
+            if (action != EditorInfo.IME_ACTION_SEARCH && (event == null || event.getKeyCode() != KeyEvent.KEYCODE_ENTER))
+                return false;
+            if (event != null && event.getAction() != KeyEvent.ACTION_UP) return true;
+            App result = LauncherSearch.localResult(search.getText().toString(), matches);
+            if (result != null) open.accept(result);
+            else getContext().getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(search.getWindowToken(), 0);
             return true;
         });
         search.addTextChangedListener(new TextWatcher() {
@@ -122,9 +146,24 @@ final class LauncherAppsDrawer extends Dialog {
     }
 
     private void filter() {
-        matches = LauncherAppsStore.filter(inventory, search.getText().toString());
+        String key = search.getText().toString().trim();
+        matches = LauncherAppsStore.filter(inventory, key);
+        boolean address = LauncherSearch.address(key, matches);
+        web.setText(address ? "打开网址" : "搜网页");
+        web.setContentDescription(key.isEmpty() ? "打开网页搜索" : address ? "打开公开网址" : "使用必应搜网页");
         results.notifyDataSetChanged();
         list.setSelection(0);
+    }
+
+    private void openWeb(Activity owner) {
+        String key = search.getText().toString().trim();
+        try {
+            if (key.isEmpty()) LauncherSearch.openCentre(owner);
+            else WebViewerActivity.open(owner, Collections.singletonList(LauncherSearch.page(key, matches)));
+            dismiss();
+        } catch (IOException invalid) {
+            Toast.makeText(owner, invalid.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private final class Adapter extends BaseAdapter {

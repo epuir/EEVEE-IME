@@ -180,6 +180,10 @@ final class OwnerMemory {
     }
 
     synchronized Turn begin(String prompt) {
+        return begin(prompt, false);
+    }
+
+    synchronized Turn begin(String prompt, boolean persona) {
         if (!state.enabled || prompt == null || prompt.length() > 8000 || prompt.trim().isEmpty()
                 || isQuery(prompt) || PRIVATE.matcher(prompt).find()) return null;
         String own = QUOTES.matcher(prompt).replaceAll(" ").split("[\\r\\n:：]", 2)[0];
@@ -187,7 +191,7 @@ final class OwnerMemory {
         boolean exact = task == 2 || EXACT.matcher(own).find();
         int tone = exact ? 0 : cue(VOICE, own);
         int detail = exact ? 0 : cue(LENGTH, own);
-        String hint = exact ? "" : style(tone == 0 ? state.voice() : 0, detail == 0 ? state.length() : 0);
+        String hint = exact ? "" : style(!persona && tone == 0 ? state.voice() : 0, detail == 0 ? state.length() : 0);
         return new Turn(hint, task, tone, detail);
     }
 

@@ -1,0 +1,68 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="eevee-runtime" content="1"><meta name="viewport" content="width=device-width,initial-scale=1"><title>充电手记</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#133c36;background:#edf5f0;font:15px system-ui}
+main{max-width:540px;padding:18px;margin:auto}header,article,section,footer{display:flex;justify-content:space-between;align-items:center;gap:10px}
+h1{font-size:23px;margin:0}#badge{font-size:13px;background:#d9e9df;color:#144f42;border-radius:16px;padding:7px 12px}
+section{background:linear-gradient(135deg,#174d49,#0e323a);border-radius:24px;margin:18px 0;color:#fff;padding:23px}
+strong{display:block;font:600 45px system-ui;letter-spacing:-1.4px}small{font-size:13px;opacity:.74}
+#battery{border:3px solid #c5f5db;border-radius:12px;display:flex;gap:4px;padding:5px;position:relative;margin-right:8px}
+#battery:after{content:"";width:4px;height:16px;position:absolute;right:-9px;top:14px;border-radius:0 4px 4px 0;background:#c5f5db}
+i{display:block;width:12px;height:32px;border-radius:4px;background:#39615c}i.on{background:#abefd0}
+button{border:0;border-radius:15px;color:white;font:bold 15px system-ui;min-height:48px;flex:1;background:#126451}
+#sample{background:#d5e9df;color:#125647}button:disabled{opacity:.46}button:active{opacity:.8}
+p{font-size:14px;line-height:1.65;margin:15px 1px 20px;color:#49685e}h2{font-size:17px}
+#items{background:white;border-radius:18px;padding:0 15px}article{padding:15px 0;border-bottom:1px solid #e5efe9}
+article:last-child{border:none}article b{flex:1;font-weight:500}article span{font-variant-numeric:tabular-nums}
+</style></head><body><main>
+<header><h1>充电手记</h1><span id="badge">读取中</span></header>
+<section><div><small id="plug">当前电量</small><strong id="level">—</strong></div><div id="battery"><i></i><i></i><i></i><i></i></div></section>
+<footer><button id="toggle">开启自动化</button><button id="sample">记录一次</button></footer>
+<p id="hint"></p><h2>最近记录</h2><div id="items"></div>
+</main>
+<script type="application/eevee-automation" data-events="start,power,battery,manual" data-actions="notify">
+const p=event.battery;
+if(p<0)return;
+if(!Array.isArray(state.history))state.history=[];
+const plug=event.plugged??event.charging,change=state.plug!==plug;
+const crossed=plug&&p>=80&&state.level<80;
+if(crossed&&event.type!=='start')ee.notify('电量已达 '+p+'%，可以拔下充电器了。');
+if(change||crossed||event.type==='manual'||event.type==='start'){
+  const label=event.type==='manual'?'手动记录':event.type==='start'?'开启手记':crossed?'达到目标':plug?'开始充电':'断开电源';
+  state.history.unshift({time:event.time,label,p});
+  state.history.length=Math.min(state.history.length,12);
+}
+state.level=p;state.plug=plug;
+</script>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),a=ee.automation;
+function meter(p,plug){
+ $('plug').textContent=plug?'已接通电源':'电池供电';
+ $('level').textContent=typeof p==='number'&&p>=0?p+'%':'—';
+ document.querySelectorAll('i').forEach((x,i)=>x.classList.toggle('on',p>i*25))
+}
+function render(v){
+ const s=v.state;
+ $('badge').textContent=!v.saved?'预览':v.paused?'已暂停':v.running?'后台记录中':'未开启';
+ $('toggle').textContent=!v.saved?'请先保存':v.running?'管理自动化':'开启自动化';
+ $('toggle').disabled=!v.saved;$('sample').disabled=!v.running||v.paused;
+ $('hint').textContent=(v.saved?'':'点上方「保存」后开启自动化。')+'插拔电源时自动记录，充电跨过 80% 时提醒。只在本机保留最近 12 条。';
+ if(v.running&&!v.paused&&s.level!=null)meter(s.level,s.plug);
+ const rows=$('items');rows.replaceChildren();
+ for(const record of s.history||[]){
+   const row=document.createElement('article');
+   for(const [tag,value] of [['small',new Date(record.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})],['b',record.label],['span',record.p+'%']]){
+    const item=document.createElement(tag);item.textContent=value;row.append(item)
+   }
+   rows.append(row)
+ }
+ if(!rows.childElementCount){const empty=document.createElement('article');empty.textContent='开启后，第一条记录会出现在这里。';rows.append(empty)}
+}
+const error=e=>$('hint').textContent=e.message||String(e);
+a.on(render);a.status().then(render).catch(error);
+ee.runtime.call('system',{action:'status'}).then(s=>meter(s.battery,s.plugged??s.charging)).catch(error);
+$('toggle').onclick=()=>a.manage().catch(error);
+$('sample').onclick=()=>a.run().catch(error);
+})();
+</script></body></html>

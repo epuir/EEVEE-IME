@@ -41,7 +41,7 @@ final class FilterCompatibility {
             if (warmth > 0 && (channels & (ToneSettings.HEAT | ToneSettings.PAPER_SWITCH)) == 0) {
                 // A tone-only recipe contains one transparent placeholder. Never revive muted artwork.
                 boolean placeholder = layers.size() == 1 && layers.get(0).opacity == 0;
-                if (placeholder || (strength > 0 && layers.size() < 8)) {
+                if (placeholder || (strength > 0 && layers.size() < FilterDesign.MAX_LAYERS)) {
                     if (placeholder) {
                         layers.clear();
                         if (strength == 0) strength = 80;
@@ -51,7 +51,7 @@ final class FilterCompatibility {
                             tint.size, tint.angle, tint.speed, signal, signal == null ? 0 : tone.react));
                     notes.add("系统暖色已改用暖色图层");
                 } else {
-                    notes.add(strength == 0 ? "图层强度为零，已跳过暖色" : "已满 8 层，未添加暖色图层");
+                    notes.add(strength == 0 ? "图层强度为零，已跳过暖色" : "已满 " + FilterDesign.MAX_LAYERS + " 层，未添加暖色图层");
                 }
                 warmth = 0;
             } else if (warmth > 0 && (channels & ToneSettings.HEAT) == 0 && signal == null) {

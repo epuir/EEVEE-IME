@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /** Bounded scene data. Only the renderer interprets it, never a shell or script runtime. */
 final class EffectProgram {
-    private static final int MAX_SOURCE = 12000;
+    static final int MAX_SOURCE = 32_768, MAX_LAYERS = 32;
     private static final Pattern HEX = Pattern.compile("#[a-fA-F0-9]{6}");
     private static final Pattern NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
     private static final Pattern TITLE = Pattern.compile("[\\p{L}\\p{N}\\p{M}\\p{So} ·•_（）()—\\-]+");
@@ -37,14 +37,14 @@ final class EffectProgram {
 
     static String schema() {
         return """
-                这是伊布原生绘制的触控特效。用 1 至 8 层组合出新的画面，可自由设计造型、触发、配色、运动和时间顺序。
+                这是伊布原生绘制的触控特效。用 1 至 32 层组合出新的画面，可自由设计造型、触发、配色、运动和时间顺序。
                 顶层字段为 title（简短中文名，最多 24 字）、background（两个 #RRGGBB 渐变色，悬浮时透明）、layers（必填的图层数组）。
                 每层仅 shape 必填，支持 dot 圆点、spark 火花、star 星、heart 心、ring 波纹、shard 碎片、crack 裂纹、petal 花瓣、bolt 闪电、polygon 自定义多边形。
                 仅 polygon 必须提供 points，一维数组 [x1,y1,x2,y2,...]，3 至 16 个顶点，每个值 -1 到 1。colors 为 1 至 6 个 #RRGGBB 字符串的数组。
                 trigger 可用 tap 点按（默认）、drag 滑动留痕、both 点按和滑动、follow 按住并随手指移动、auto 循环。origin 可用 touch 触点（默认）、point 指定点、top 顶边、bottom 底边、random 随机、center 居中。
                 follow 仅用 touch，松手后在最后位置继续播放。若要紧贴手指，请设 speed 和 gravity 为 0。
                 point 的 x、y 是从左上起算的宽高比例 0..1。画布参考宽 320 高 200。应用内及壁纸可跟随触点，其他应用上仅能响应无坐标点按。
-                每层 count 为 1..64 的整数（crack、bolt 最多 12），所有层合计不超过 180。size 为初始半径 0.1..200，endSize 为结束半径 0..200，裂纹用长度。
+                每层 count 为 1..256 的整数（crack、bolt 最多 32），所有层合计不超过 512。size 为初始半径 0.1..200，endSize 为结束半径 0..200，裂纹用长度。
                 life 寿命 0.1..10 秒，delay 延时 0..5 秒。仅 auto 可写 interval，单位秒，范围 0.05..10，默认 0.45，其他触发方式省略此字段。
                 speed 初速 0..600 单位/秒，gravity 重力 -800..800，正值向下，drag 阻尼 0..5。
                 angle 发射角 -360..360 度，右为 0、上为 -90。spread 总散射角 0..360（默认 360）。spin 自转、swirl 速度转向均为 -1080..1080 度/秒。
@@ -110,7 +110,7 @@ final class EffectProgram {
             count += layers[i].count;
             if (layers[i].opacity > 0) visible = true;
         }
-        if (count > 180) throw new IOException("特效粒子过多，各层 count 合计最多 180");
+        if (count > 512) throw new IOException("特效粒子过多，各层 count 合计最多 512");
         if (!visible) throw new IOException("所有图层均为透明，请提高不透明度");
         source = root.toString();
         if (source == null || source.length() > MAX_SOURCE) throw invalid();
@@ -141,7 +141,7 @@ final class EffectProgram {
                 JSONArray list = new JSONArray();
                 reader.beginArray();
                 while (reader.hasNext()) {
-                    if (list.length() >= 8) throw new IOException("特效最多支持 8 个图层");
+                    if (list.length() >= MAX_LAYERS) throw new IOException("特效最多支持 " + MAX_LAYERS + " 个图层");
                     list.put(readObject(reader, false));
                 }
                 reader.endArray();
@@ -227,8 +227,8 @@ final class EffectProgram {
             boolean ring = shape.equals("ring");
             colors = colors(data, "colors", new int[]{0xffa6f2ff, 0xfffcfaff, 0xffb693ff});
             double n = data.optDouble("count", ring ? 1 : line ? 8 : 14);
-            if (!(n >= 1 && n <= (line ? 12 : 64) && n == Math.rint(n))) {
-                throw new IOException("请检查每层粒子数量，裂纹和闪电最多 12，其他形状最多 64");
+            if (!(n >= 1 && n <= (line ? 32 : 256) && n == Math.rint(n))) {
+                throw new IOException("请检查每层粒子数量，裂纹和闪电最多 32，其他形状最多 256");
             }
             count = (int)n;
             x = number(data, "x", .5f, 0, 1);

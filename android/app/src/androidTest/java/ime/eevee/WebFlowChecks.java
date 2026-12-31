@@ -40,7 +40,8 @@ final class WebFlowChecks {
         results.changeBatch(pages, 0);
         results.selected = 1;
         for (int i : new int[]{3, 0, 1, 2, 4}) check(results.check(pages.get(i), true), "check");
-        check(!results.check(pages.get(5), true) && results.choice() == pages.get(1), "selection independent");
+        check(results.check(pages.get(5), true) && results.choice() == pages.get(1), "sixth source, selection independent");
+        check(results.check(pages.get(5), false), "uncheck sixth");
         check(results.check(pages.get(1), false), "uncheck");
         results.changeBatch(Arrays.asList(pages.get(3), pages.get(5)), 1);
         check(results.sources().size() == 4 && results.forCentre().size() == 5
@@ -49,6 +50,23 @@ final class WebFlowChecks {
         Intent centre = WebActivity.fromKeyboard(context, "测试", results);
         check(centre.getIntExtra("picked", -1) == 4, "transfer choices");
         check(!WebTools.forPrompt(Collections.singletonList(pages.get(0))).contains("https:"), "prompt omits URL");
+        List<WebPage> articles = new ArrayList<>();
+        String body = String.join("", Collections.nCopies(WebPage.MAX_EXCERPT, "字"));
+        for (int i = 0; i <= WebTools.MAX_SELECTED; i++)
+            articles.add(new WebPage("test " + i, url + i, i == 0 ? "摘要" : body));
+        WebKeys many = new WebKeys();
+        many.changeBatch(articles, 0);
+        for (int i = 0; i < WebTools.MAX_SELECTED; i++) check(many.check(articles.get(i), true), "article selection");
+        check(!many.check(articles.get(WebTools.MAX_SELECTED), true), "source guard");
+        int[] sizes = WebTools.excerptLengths(many.sources());
+        int sum = 0;
+        for (int n : sizes) sum += n;
+        check(sum == WebTools.EXCERPT_BUDGET && sizes[0] == 2 && sizes[1] > sum / sizes.length,
+                "redistribute unused source budget");
+        check(new org.json.JSONArray(WebTools.forPrompt(many.sources())).length() == WebTools.MAX_SELECTED,
+                "all sources in model request");
+        check(WebTools.excerptLengths(Collections.singletonList(articles.get(1)))[0] == WebPage.MAX_EXCERPT,
+                "long single source");
         ResolveInfo handler = context.getPackageManager().resolveActivity(sample(context), 0);
         check(handler != null && WebShareActivity.class.getName().equals(handler.activityInfo.name)
                 && handler.activityInfo.exported, "share receiver");

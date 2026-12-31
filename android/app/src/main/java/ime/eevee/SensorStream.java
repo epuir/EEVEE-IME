@@ -133,6 +133,14 @@ final class SensorStream {
 
     void stop() { start(Collections.emptySet()); }
 
+    // Wallpaper views render directly into a Surface and may have no attached display.
+    private Display screen() {
+        Display attached = view == null ? null : view.getDisplay();
+        if (attached != null) return attached;
+        DisplayManager displays = app.getSystemService(DisplayManager.class);
+        return displays == null ? null : displays.getDisplay(Display.DEFAULT_DISPLAY);
+    }
+
     private boolean watchSensor(Signal signal) {
         if (manager == null || (signal == Signal.STEPS && Build.VERSION.SDK_INT >= 29
                 && app.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED)) {
@@ -144,8 +152,11 @@ final class SensorStream {
             if (channels.containsKey(type)) continue;
             Sensor sensor = manager.getDefaultSensor(type);
             if (sensor == null) return false;
-            Channel channel = new Channel(type);
-            if (!manager.registerListener(channel, sensor, 50_000, main)) return false;
+            Display display = screen();
+            int period = periodUs(type, view != null, display == null ? 60f : display.getRefreshRate(),
+                    sensor.getMinDelay());
+            Channel channel = new Channel(type, period);
+            if (!manager.registerListener(channel, sensor, period, main)) return false;
             channels.put(type, channel);
         }
         switch (signal) {
@@ -200,20 +211,43 @@ final class SensorStream {
         return new float[]{level / (float) scale, charging ? 1 : 0, temperature * .1f};
     }
 
+    // Match visual motion to the display without requesting Android's high sampling rate permission.
+    // A background trigger or slow scalar measurement does not benefit from display-rate sampling.
+    static int periodUs(int type, boolean visual, float hz, int minDelay) {
+        boolean motion = switch (type) {
+            case Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE,
+                    Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_ROTATION_VECTOR,
+                    Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR -> true;
+            default -> false;
+        };
+        if (!visual || !motion) return 50_000;
+        if (!Float.isFinite(hz) || hz < 20) hz = 60;
+        return Math.max(minDelay, Math.max(5_000, Math.round(1_000_000f / hz)));
+    }
+
     private final class Channel implements SensorEventListener {
         final int type;
-        long last;
-        Channel(int type) { this.type = type; }
+        final long interval;
+        long last, due;
+        Channel(int type, int periodUs) {
+            this.type = type;
+            interval = periodUs * 1000L;
+        }
 
         @Override public void onSensorChanged(SensorEvent event) {
             if (channels.get(type) != this) return;
-            // Some HALs deliver faster than requested. Keep discrete changes and individual steps.
-            if (event.sensor.getReportingMode() == Sensor.REPORTING_MODE_CONTINUOUS
-                    && event.timestamp > last && event.timestamp - last < 40_000_000L) return;
-            last = event.timestamp;
             float[] v = event.values;
             if (v.length == 0) return;
             for (float value : v) if (!Float.isFinite(value)) return;
+            // Preserve steps and discrete changes. Advance a rolling deadline so minor clock
+            // jitter or a HAL running slightly fast cannot halve the effective update rate.
+            long t = event.timestamp;
+            if (event.sensor.getReportingMode() == Sensor.REPORTING_MODE_CONTINUOUS) {
+                if (t > last && t + interval / 8 < due) return;
+                due = (t <= last || t - due > interval ? t : due) + interval;
+            }
+            float elapsed = last > 0 && t > last ? Math.min(5f, (t - last) / 50_000_000f) : 1f;
+            last = t;
             switch (type) {
                 case Sensor.TYPE_LIGHT -> sink.sample(Signal.LIGHT, Math.max(0, v[0]));
                 case Sensor.TYPE_PROXIMITY -> sink.sample(Signal.NEAR,
@@ -230,20 +264,17 @@ final class SensorStream {
                     sink.sample(Signal.STEPS, Math.max(0, total - firstStep));
                 }
                 case Sensor.TYPE_STEP_DETECTOR -> { if (v[0] > 0) sink.sample(Signal.STEPS, ++steps); }
-                default -> { if (v.length >= 3) vector(type, v); }
+                default -> { if (v.length >= 3) vector(type, v, elapsed); }
             }
         }
 
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     }
 
-    private void vector(int type, float[] values) {
+    private void vector(int type, float[] values, float elapsed) {
         float x = values[0], y = values[1], z = values[2];
-        Display screen = view == null ? app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY)
-                : view.getDisplay();
-        int angle = screen == null ? Surface.ROTATION_0 : screen.getRotation();
         if (type == Sensor.TYPE_ACCELEROMETER && inputs.containsKey(Signal.ACCEL)) {
-            sink.sample(Signal.ACCEL, x, y, z, motion.shake(x, y, z));
+            sink.sample(Signal.ACCEL, x, y, z, motion.shake(x, y, z, elapsed));
         } else if (type == Sensor.TYPE_GYROSCOPE) {
             sink.sample(Signal.GYRO, x, y, z);
             return;
@@ -251,14 +282,18 @@ final class SensorStream {
             sink.sample(Signal.MAGNET, x, y, z);
         }
         int[] tilt = inputs.get(Signal.TILT);
-        if (tilt != null && tilt[0] == type) {
-            float mix = !tilted ? 1 : type == Sensor.TYPE_ACCELEROMETER ? .24f : .5f;
+        int[] compass = inputs.get(Signal.COMPASS);
+        boolean applyTilt = tilt != null && tilt[0] == type;
+        if (!applyTilt && compass == null) return;
+        Display display = screen();
+        int angle = display == null ? Surface.ROTATION_0 : display.getRotation();
+        if (applyTilt) {
+            float mix = !tilted ? 1f : 1f - (float)Math.pow(type == Sensor.TYPE_ACCELEROMETER ? .76 : .5, elapsed);
             right += (unit(TiltInput.horizontal(angle, x, y)) - right) * mix;
             down += (unit(TiltInput.horizontal(angle, -y, x)) - down) * mix;
             tilted = true;
             sink.sample(Signal.TILT, right, down);
         }
-        int[] compass = inputs.get(Signal.COMPASS);
         if (compass == null) return;
         if (compass.length == 1) {
             if (type != compass[0]) return;
@@ -294,15 +329,21 @@ final class SensorStream {
         void reset() { ready = false; }
 
         float shake(float x, float y, float z) {
+            return shake(x, y, z, 1f);
+        }
+
+        // Keep the same physical decay time as the original 50 ms sampling interval.
+        float shake(float x, float y, float z, float elapsed) {
             if (!ready) {
                 gx = x; gy = y; gz = z;
                 ready = true;
                 return peak = 0;
             }
             float dx = x - gx, dy = y - gy, dz = z - gz;
-            gx += .16f * dx; gy += .16f * dy; gz += .16f * dz;
+            float mix = 1f - (float)Math.pow(.84, elapsed);
+            gx += mix * dx; gy += mix * dy; gz += mix * dz;
             float force = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-            return peak = Math.max(peak * .74f, Math.min(1, Math.max(0, (force - .35f) / 12f)));
+            return peak = Math.max(peak * (float)Math.pow(.74, elapsed), Math.min(1, Math.max(0, (force - .35f) / 12f)));
         }
     }
 }

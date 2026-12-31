@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -29,29 +28,45 @@ import ime.eevee.AiProfile.Turn;
 
 /** Private, short-lived conversation. No text is saved in preferences or an activity state bundle. */
 public final class ChatActivity extends Page {
-    private static final int HISTORY_LIMIT = 8;
+    static final int MAX_QUESTION = 24_000;
+    static final int HISTORY_LIMIT = 32;
+    private static final int VISIBLE_CHARS = 480_000;
 
     private static final class Session {
         final List<Turn> history = new ArrayList<>();
         AiProfile profile;
         String draft = "";
-        boolean include = true, search;
+        boolean include = true, search, readReplies;
     }
 
     private Session session;
     private final List<TextView> markers = new ArrayList<>();
     private EditText composer;
-    private CheckBox include, online;
+    private CheckBox include, online, narrate;
     private LinearLayout entries;
     private TextView service, heading, status;
     private Button settings, send;
     private Thread request;
+    private SpeechEngine.Session reader;
+    private int readingId;
+    private Button speaking, newest;
+    private boolean visible;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         setup();
         session = (Session) getLastNonConfigurationInstance();
         if (session == null) session = new Session();
+        reader = new SpeechEngine.Session(this, event -> {
+            if (event.optInt("id") != readingId || !visible) return;
+            switch (event.optString("state")) {
+                case "finished", "stopped", "error" -> {
+                    resetReader();
+                    if ("error".equals(event.optString("state")))
+                        Toast.makeText(this, event.optString("error"), Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
         LinearLayout bar = header("AI 对话");
         bar.addView(button("＋ 新建对话", ON_ACCENT, CLAY, v -> startFresh()));
 
@@ -69,6 +84,7 @@ public final class ChatActivity extends Page {
         add(page, connection, 18);
 
         composer = editor("输入问题，或粘贴要处理的文字…", 4, 8, false);
+        privacy.watch(composer);
         composer.setId(R.id.chat_composer);
         composer.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         composer.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
@@ -100,11 +116,23 @@ public final class ChatActivity extends Page {
         send.setMinWidth(dp(94));
         actions.addView(send);
         add(page, actions, 8);
+        narrate = new CheckBox(this);
+        narrate.setText("本次对话自动朗读新回复 · 本机合成");
+        narrate.setTextSize(13);
+        narrate.setTextColor(MUTED);
+        narrate.setButtonTintList(ColorStateList.valueOf(CLAY));
+        narrate.setChecked(session.readReplies);
+        narrate.setFilterTouchesWhenObscured(true);
+        narrate.setOnCheckedChangeListener((box, checked) -> {
+            session.readReplies = checked;
+            if (!checked) stopReading();
+        });
+        add(page, narrate, 4);
         status = text("", 14, CLAY, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
         add(page, status, 8);
-        add(page, text("联网只搜索当前问题。想用最近网页，可说「推荐刚才看的网页」。问答最多保留 8 轮，退出后清空。",
+        add(page, text("联网只搜索当前问题。想用最近网页，可说「推荐刚才看的网页」。本页最多保留 32 轮，长回答会减少保留轮数。退出后清空。",
                 13, MUTED, false), 10);
         heading = text("", 17, INK, true);
         add(page, heading, 22);
@@ -115,10 +143,12 @@ public final class ChatActivity extends Page {
 
     @Override protected void onResume() {
         super.onResume();
+        visible = true;
         AiProfile active = AiClient.current(this);
         if (session.profile != null && !session.profile.sameModel(active)) {
             stopRequest();
             session.history.clear();
+            narrate.setChecked(false);
             message("模型配置已更改，已清空之前的问答。");
         }
         session.profile = active;
@@ -136,7 +166,39 @@ public final class ChatActivity extends Page {
         return session;
     }
 
+    @Override protected void onPause() {
+        visible = false;
+        stopReading();
+        super.onPause();
+    }
+
+    private void resetReader() {
+        if (speaking != null) speaking.setText("朗读");
+        speaking = null;
+        readingId = 0;
+    }
+
+    private void stopReading() {
+        reader.stop();
+        resetReader();
+    }
+
+    private void read(Button key, String answer) {
+        boolean stop = key == speaking;
+        stopReading();
+        if (stop || key == null || !visible) return;
+        try {
+            SpeechSpec line = new SpeechSpec(answer, new org.json.JSONObject(), false);
+            readingId = reader.speak(line).optInt("id");
+            speaking = key;
+            key.setText("停止");
+        } catch (IOException problem) {
+            Toast.makeText(this, problem.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override protected void onDestroy() {
+        reader.close();
         stopRequest();
         super.onDestroy();
     }
@@ -150,13 +212,14 @@ public final class ChatActivity extends Page {
             focusInput();
             return;
         }
-        new AlertDialog.Builder(this).setTitle("新建对话？")
+        new Prompt.Builder(this).setTitle("新建对话？")
                 .setMessage("当前问答和草稿将清空。")
                 .setNegativeButton("取消", null).setPositiveButton("新建", (d, which) -> {
                     stopRequest();
                     session.history.clear();
                     composer.setText("");
                     online.setChecked(false);
+                    narrate.setChecked(false);
                     include.setChecked(true);
                     message("");
                     renderHistory();
@@ -171,9 +234,11 @@ public final class ChatActivity extends Page {
     }
 
     private void renderHistory() {
+        stopReading();
+        newest = null;
         int count = session.history.size();
         include.setVisibility(count == 0 ? View.INVISIBLE : View.VISIBLE);
-        include.setText(getString(R.string.include_turns, Turn.recent(session.history).size()));
+        include.setText(getString(R.string.include_turns, Turn.recent(this, session.history).size()));
         heading.setText(count == 0 ? "试着问问" : "最近问答  ·  " + count);
         entries.removeAllViews();
         markers.clear();
@@ -189,10 +254,12 @@ public final class ChatActivity extends Page {
             card(card);
             card.setPadding(dp(14), dp(12), dp(14), dp(6));
             TextView question = text(turn.question, 15, INK, true);
+            privacy.watch(question);
             question.setTextIsSelectable(true);
             add(card, question, 0);
             if (!turn.summary.isEmpty()) {
                 TextView detail = text(turn.summary, 14, MUTED, false);
+                privacy.watch(detail);
                 detail.setVisibility(View.GONE);
                 add(card, button("展开思考摘要", CLAY, WASH, v -> {
                     boolean show = detail.getVisibility() == View.GONE;
@@ -202,12 +269,17 @@ public final class ChatActivity extends Page {
                 add(card, detail, 6);
             }
             TextView answer = text(turn.answer, 15, MUTED, false);
+            privacy.watch(answer);
             answer.setTextIsSelectable(true);
             add(card, answer, 6);
             LinearLayout row = row();
             TextView marker = text("", 12, MUTED, false);
             markers.add(marker);
             flex(row, marker, 0);
+            Button listen = button("朗读", CLAY, WASH, v -> read((Button) v, turn.answer));
+            listen.setFilterTouchesWhenObscured(true);
+            if (newest == null) newest = listen;
+            row.addView(listen);
             row.addView(button("复制回复", CLAY, CARD, v -> copyReply(this, turn.answer)));
             add(card, row, 4);
             add(entries, card, 8);
@@ -217,7 +289,7 @@ public final class ChatActivity extends Page {
     }
 
     private void updateMarkers() {
-        int count = include.isChecked() ? Turn.recent(session.history).size() : 0;
+        int count = include.isChecked() ? Turn.recent(this, session.history).size() : 0;
         for (int i = 0; i < markers.size(); i++) {
             TextView marker = markers.get(i);
             marker.setText(i < count ? "随下次问题发送" : "不附带此轮");
@@ -243,12 +315,10 @@ public final class ChatActivity extends Page {
     }
 
     private void showOwnerMemory() {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("主人记忆 · 仅本机查看")
+        new Prompt.Builder(this).setTitle("主人记忆 · 仅本机查看")
                 .setMessage(OwnerMemory.describe(this))
                 .setPositiveButton("管理偏好", (d, w) -> startActivity(new Intent(this, OwnerMemoryActivity.class)))
-                .setNegativeButton("关闭", null).create();
-        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
+                .setNegativeButton("关闭", null).show();
     }
 
     private void sendOrCancel() {
@@ -261,8 +331,8 @@ public final class ChatActivity extends Page {
         AiProfile target = session.profile;
         String question = composer.getText().toString().trim();
         if (target == null && question.isEmpty()) { configure(); return; }
-        if (question.isEmpty() || question.length() > 8000) {
-            message("请输入 1 至 8000 字的问题。");
+        if (question.isEmpty() || question.length() > MAX_QUESTION) {
+            message("请输入 1 至 " + MAX_QUESTION + " 字的问题。");
             return;
         }
         if (OwnerMemory.isQuery(question)) {
@@ -285,7 +355,7 @@ public final class ChatActivity extends Page {
                 return;
             }
             if (WebSearch.browser(this)) {
-                new AlertDialog.Builder(this).setTitle("打开必应搜索？")
+                new Prompt.Builder(this).setTitle("打开必应搜索？")
                         .setMessage("当前服务需要手动选来源。只将本次问题发送给必应，进入目标页面后点「取网址」带回网页中心。")
                         .setPositiveButton("打开搜索", (d, w) -> startActivity(WebActivity.browserSearch(this, question)))
                         .setNeutralButton(target == null ? "设置模型" : "只问模型", (d, w) -> {
@@ -295,7 +365,7 @@ public final class ChatActivity extends Page {
                         .setNegativeButton("取消", null).show();
                 return;
             }
-            new AlertDialog.Builder(this).setTitle("联网核对这个问题？")
+            new Prompt.Builder(this).setTitle("联网核对这个问题？")
                     .setMessage("只将当前问题发给" + WebSearch.provider(this) + "搜索，必要时读取公开网页。搜索资料和问题会交给当前模型，可能计费。请勿输入隐私信息。")
                     .setPositiveButton("联网回答", (d, w) -> submit(question, target, true))
                     .setNeutralButton("只问模型", (d, w) -> submit(question, target, false))
@@ -311,13 +381,13 @@ public final class ChatActivity extends Page {
         source.recent(this, question);
         WebPage page = source.choice();
         if (page == null) {
-            new AlertDialog.Builder(this).setTitle("最近网页").setMessage(source.status)
+            new Prompt.Builder(this).setTitle("最近网页").setMessage(source.status)
                     .setPositiveButton("网页记忆", (d, w) -> startActivity(new Intent(this, WebMemoryActivity.class)))
                     .setNegativeButton("取消", null).show();
             return;
         }
         boolean onlyLink = WebTools.linkOnly(question);
-        new AlertDialog.Builder(this).setTitle(WebTools.name(page))
+        new Prompt.Builder(this).setTitle(WebTools.name(page))
                 .setMessage(page.url + (onlyLink ? "\n\n仅在本机取链接。" : "\n\n" + page.excerpt
                         + "\n\n确认后仅将要求、标题、域名和摘录交给当前模型，不附聊天记录。"))
                 .setPositiveButton(onlyLink ? "复制链接" : target == null ? "设置模型" : "确认生成", (d, w) -> {
@@ -333,8 +403,9 @@ public final class ChatActivity extends Page {
     }
 
     private void submit(String question, AiProfile target, boolean searchWeb, WebKeys source) {
+        stopReading();
         OwnerMemory.Turn preference = !searchWeb && source == null ? OwnerMemory.begin(this, question) : null;
-        List<Turn> prior = !searchWeb && source == null && include.isChecked() ? Turn.recent(session.history) : Collections.emptyList();
+        List<Turn> prior = !searchWeb && source == null && include.isChecked() ? Turn.recent(this, session.history) : Collections.emptyList();
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(composer.getWindowToken(), 0);
         lock(true);
         message(searchWeb ? "正在检索和核对公开来源…" : "正在等待回复…");
@@ -357,18 +428,13 @@ public final class ChatActivity extends Page {
                         lock(false);
                         if (!source.valid(this)) { message("网页已过期。"); return; }
                         message("网页推荐仅预览，不加入问答记录。");
-                        new AlertDialog.Builder(this).setTitle("网页文案").setMessage(answer)
+                        new Prompt.Builder(this).setTitle("网页文案").setMessage(answer)
                                 .setPositiveButton("复制", (d, w) -> copyReply(this, answer))
                                 .setNegativeButton("关闭", null).show();
                         return;
                     }
                     if (preference != null) preference.complete();
-                    session.history.add(turn);
-                    if (session.history.size() > HISTORY_LIMIT) session.history.remove(0);
-                    composer.setText("");
-                    message(searchWeb ? "已联网 · 来源附在回答末尾" : "");
-                    renderHistory();
-                    scroll.post(() -> scroll.smoothScrollTo(0, heading.getTop() - dp(10)));
+                    showReply(turn, searchWeb);
                 });
             } catch (IOException | RuntimeException problem) {
                 runOnUiThread(() -> {
@@ -381,6 +447,31 @@ public final class ChatActivity extends Page {
             }
         }, "eevee-chat");
         request.start();
+    }
+
+    void showReply(Turn turn, boolean searchWeb) {
+        session.history.add(turn);
+        // Bound the text views as well as the number of rounds. Drop whole old turns only.
+        int budget = VISIBLE_CHARS;
+        for (int i = session.history.size() - 1; i >= 0; i--) {
+            Turn saved = session.history.get(i);
+            budget -= saved.question.length() + saved.answer.length() + saved.summary.length();
+            if (session.history.size() - i > HISTORY_LIMIT || (budget < 0 && i < session.history.size() - 1)) {
+                session.history.subList(0, i + 1).clear();
+                break;
+            }
+        }
+        composer.setText("");
+        message(searchWeb ? "已联网 · 来源附在回答末尾" : "");
+        renderHistory();
+        if (session.readReplies && visible && hasWindowFocus()) {
+            if (ScreenPrivacy.containsCredential(turn.answer)) {
+                message("回复可能含有敏感信息，已跳过自动朗读。");
+            } else {
+                read(newest, turn.answer);
+            }
+        }
+        scroll.post(() -> scroll.smoothScrollTo(0, heading.getTop() - dp(10)));
     }
 
     private void stopRequest() {

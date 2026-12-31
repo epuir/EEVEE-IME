@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
@@ -15,19 +14,15 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 public final class MainActivity extends Page {
-    private final Runnable updateRecent = this::refreshTask;
-    private TextView date, greeting, keyboardState, speech, latestTitle, latestWhen, latestDetail;
-    private ImageView latestIcon;
+    private final Runnable updateTerminal = this::refreshTask;
+    private TextView date, greeting, keyboardState, speech, terminalState;
     private TextView ownerState, webState, recentState;
     private Button activate;
-    private LinearLayout latestCard;
     private boolean enabled;
 
     @Override protected void onCreate(Bundle state) {
@@ -39,7 +34,6 @@ public final class MainActivity extends Page {
         if (android.os.Build.VERSION.SDK_INT < 35) getWindow().setStatusBarColor(skin.soft);
         hero();
         new OverlayResumeRow(this);
-        recent();
         keyboard();
         add(page, text("记忆与偏好", 18, INK, true), 22);
         LinearLayout memory = column();
@@ -113,7 +107,7 @@ public final class MainActivity extends Page {
 
     private void voiceSettings(TextView current) {
         int[] selected = {VoiceInput.useSystem(this) ? 1 : 0};
-        new AlertDialog.Builder(this).setTitle("听写设置")
+        new Prompt.Builder(this).setTitle("听写设置")
                 .setSingleChoiceItems(new String[]{"SenseVoice 离线识别（推荐）", "系统语音识别（可能联网）"},
                         selected[0], (dialog, index) -> selected[0] = index)
                 .setNeutralButton("模型说明", (dialog, which) -> modelInfo())
@@ -135,7 +129,7 @@ public final class MainActivity extends Page {
         android.text.util.Linkify.addLinks(content, android.text.util.Linkify.WEB_URLS);
         android.widget.ScrollView scroller = new android.widget.ScrollView(this);
         scroller.addView(content);
-        new AlertDialog.Builder(this).setTitle("离线听写说明").setView(scroller)
+        new Prompt.Builder(this).setTitle("离线听写说明").setView(scroller)
                 .setPositiveButton("知道了", null).show();
     }
 
@@ -193,65 +187,34 @@ public final class MainActivity extends Page {
         LinearLayout hub = column();
         panel(hub);
         hub.setPadding(dp(12), dp(12), dp(12), dp(7));
-        LinearLayout actions = row();
-        actions.setBaselineAligned(false);
-        heroAction(actions, "伊布终端", R.drawable.home_terminal, true, TerminalActivity.class);
-        heroAction(actions, "和伊布聊聊", R.drawable.home_chat, false, ChatActivity.class);
-        add(hub, actions, 0);
+        LinearLayout terminal = row();
+        surface(terminal, CLAY, 16);
+        terminal.setPadding(dp(16), dp(13), dp(12), dp(13));
+        ImageView symbol = new ImageView(this);
+        symbol.setImageDrawable(icon(R.drawable.home_terminal, ON_ACCENT, 26));
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        terminal.addView(symbol, dp(26), dp(26));
+        LinearLayout copy = column();
+        add(copy, text("伊布终端", 17, ON_ACCENT, true), 0);
+        terminalState = text("", 13, ON_ACCENT, false);
+        terminalState.setAlpha(.9f);
+        add(copy, terminalState, 2);
+        flex(terminal, copy, 13);
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(icon(R.drawable.home_next, ON_ACCENT, 18));
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        terminal.addView(arrow, dp(18), dp(18));
+        terminal.setOnClickListener(v -> open(TerminalActivity.class));
+        add(hub, terminal, 0);
 
         LinearLayout links = row();
         links.setGravity(android.view.Gravity.TOP);
         boolean compact = compactLabels();
-        shortcut(links, compact ? "桌面" : "我的桌面", R.drawable.home_desktop, CLAY, SAND, v -> DesktopManager.show(this));
-        shortcut(links, compact ? "作品" : "我的作品", R.drawable.home_folder, 0xFF966025, 0xFFFFEED1, v -> open(TerminalLibraryActivity.class));
+        shortcut(links, compact ? "聊天" : "和伊布聊聊", R.drawable.home_chat, CLAY, WASH, v -> open(ChatActivity.class));
         shortcut(links, compact ? "网页" : "网页中心", R.drawable.home_web, 0xFF19766E, 0xFFD7F6ED, v -> open(WebActivity.class));
         shortcut(links, compact ? "AI" : "AI 能力", R.drawable.home_ai, 0xFF754AB4, 0xFFF0E8FF, v -> open(AiSettingsActivity.class));
-        add(hub, links, 9);
+        add(hub, links, 6);
         add(page, hub, -27);
-    }
-
-    private void heroAction(LinearLayout parent, String label, int symbol, boolean primary, Class<?> screen) {
-        LinearLayout target = row();
-        surface(target, primary ? CLAY : WASH, 15);
-        target.setGravity(android.view.Gravity.CENTER);
-        target.setMinimumHeight(dp(54));
-        target.setPadding(dp(5), dp(8), dp(5), dp(8));
-        TextView name = text(label, 15, primary ? ON_ACCENT : INK, true);
-        name.setGravity(android.view.Gravity.CENTER);
-        if (getResources().getConfiguration().screenWidthDp >= 355 * getResources().getConfiguration().fontScale) {
-            name.setCompoundDrawablesRelative(icon(symbol, primary ? ON_ACCENT : CLAY, 20), null, null, null);
-            name.setCompoundDrawablePadding(dp(8));
-        }
-        target.addView(name);
-        target.setOnClickListener(v -> open(screen));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
-        if (!primary) params.setMarginStart(dp(9));
-        parent.addView(target, params);
-    }
-
-    private void recent() {
-        latestCard = row();
-        panel(latestCard);
-        latestCard.setPadding(dp(14), dp(13), dp(14), dp(13));
-        latestIcon = badge(R.drawable.home_history, CLAY, WASH, 42, 10);
-        latestCard.addView(latestIcon);
-        LinearLayout copy = column();
-        latestTitle = text("", 15, INK, true);
-        latestTitle.setSingleLine(true);
-        latestTitle.setEllipsize(TextUtils.TruncateAt.END);
-        add(copy, latestTitle, 0);
-        latestDetail = text("", 12, MUTED, false);
-        latestDetail.setMaxLines(2);
-        latestDetail.setEllipsize(TextUtils.TruncateAt.END);
-        add(copy, latestDetail, 3);
-        flex(latestCard, copy, 11);
-        latestWhen = text("", 13, CLAY, true);
-        latestWhen.setPadding(dp(6), 0, 0, 0);
-        latestWhen.setCompoundDrawablesRelative(null, null, icon(R.drawable.home_next, CLAY, 15), null);
-        latestWhen.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        latestWhen.setCompoundDrawablePadding(dp(2));
-        latestCard.addView(latestWhen);
-        add(page, latestCard, 13);
     }
 
     @Override protected void onResume() {
@@ -274,19 +237,19 @@ public final class MainActivity extends Page {
 
     @Override protected void onStart() {
         super.onStart();
-        TaskSession.watch(updateRecent);
-        RuntimeTasks.watch(updateRecent);
-        DesktopTask.watch(updateRecent);
-        MiniService.watch(updateRecent);
-        GenerationQueue.get(this).watch(updateRecent);
+        TaskSession.watch(updateTerminal);
+        RuntimeTasks.watch(updateTerminal);
+        DesktopTask.watch(updateTerminal);
+        MiniService.watch(updateTerminal);
+        GenerationQueue.get(this).watch(updateTerminal);
     }
 
     @Override protected void onStop() {
-        TaskSession.unwatch(updateRecent);
-        RuntimeTasks.unwatch(updateRecent);
-        DesktopTask.unwatch(updateRecent);
-        MiniService.unwatch(updateRecent);
-        GenerationQueue.get(this).unwatch(updateRecent);
+        TaskSession.unwatch(updateTerminal);
+        RuntimeTasks.unwatch(updateTerminal);
+        DesktopTask.unwatch(updateTerminal);
+        MiniService.unwatch(updateTerminal);
+        GenerationQueue.get(this).unwatch(updateTerminal);
         super.onStop();
     }
 
@@ -294,53 +257,16 @@ public final class MainActivity extends Page {
         GenerationQueue queue = GenerationQueue.get(this);
         int running = queue.running(), waiting = queue.waiting();
         if (running + waiting > 0) {
-            latestIcon.setImageDrawable(icon(R.drawable.home_terminal, CLAY, 22));
-            latestTitle.setText(running > 0 ? "终端正在生成" : "终端任务排队中");
-            String progress = running + " 个生成中" + (waiting == 0 ? "" : " · " + waiting + " 个排队");
-            String detail = progress + " · 完成后自动保存";
-            latestDetail.setText(detail);
-            latestWhen.setText("管理");
-            latestCard.setOnClickListener(v -> open(TerminalActivity.class));
+            String progress = running > 0 ? running + " 个生成中" : "";
+            if (waiting > 0) progress += (running > 0 ? " · " : "") + waiting + " 个排队";
+            terminalState.setText(progress);
             return;
         }
-        TaskBook.Entry live = TaskSession.running != null ? TaskSession.running : TaskSession.effect;
-        boolean automation = !TextUtils.isEmpty(MiniService.active(true));
-        boolean floating = !TextUtils.isEmpty(MiniService.active(false));
-        FilterPlan filters = TaskSession.filters;
-        java.util.List<ProgramWindows> programs = MiniService.programs();
-        java.util.List<DesktopTask> desktop = DesktopTask.all(this);
-        java.util.List<RuntimeTasks> runtime = RuntimeTasks.list(this, desktop, programs);
-        if (live != null || automation || floating || filters != null || !programs.isEmpty()
-                || !desktop.isEmpty() || !runtime.isEmpty()) {
-            boolean desktopOnly = live == null && !automation && !floating && filters == null && programs.isEmpty()
-                    && runtime.stream().allMatch(job -> job.home != null && !job.hasApp());
-            latestIcon.setImageDrawable(icon(desktopOnly ? R.drawable.home_desktop : R.drawable.home_terminal, CLAY, 22));
-            latestTitle.setText(!programs.isEmpty() ? programs.get(0).title : live != null ? live.title : filters != null ? filters.now().title
-                    : automation ? "自动化任务" : floating ? "悬浮组件"
-                    : desktopOnly ? CodeBook.title(desktop.get(desktop.size() - 1).source) : "当前任务");
-            latestWhen.setText("管理");
-            latestDetail.setText(desktopOnly ? "我的桌面 · " + DesktopManager.summary(this, desktop) : "在终端管理当前任务");
-            latestCard.setOnClickListener(v -> open(TerminalActivity.class));
-            return;
-        }
-        java.util.List<TerminalWorks.Item> items = TerminalWorks.list(this, TerminalWorks.ALL);
-        TerminalWorks.Item last = items.isEmpty() ? null : items.get(0);
-        latestTitle.setText(last != null ? last.title : "试试窗沿接雨");
-        latestIcon.setImageDrawable(icon(last == null ? R.drawable.task_rain : R.drawable.home_history, CLAY, 22));
-        String when = "";
-        if (last != null && last.when > 0) {
-            LocalDateTime changed = LocalDateTime.ofInstant(Instant.ofEpochMilli(last.when), ZoneId.systemDefault());
-            boolean today = changed.toLocalDate().equals(LocalDateTime.now().toLocalDate());
-            when = changed.format(DateTimeFormatter.ofPattern(today ? "HH:mm 更新" : "M 月 d 日", Locale.CHINA));
-        }
-        latestWhen.setText(last == null ? "预览" : "继续");
-        latestDetail.setText(last != null ? "上次使用 · " + last.type + (when.isEmpty() ? "" : " · " + when)
-                : "拖动木槽接雨滴");
-        latestCard.setOnClickListener(v -> {
-            if (last == null) startActivity(new Intent(this, TaskDetailActivity.class)
-                    .putExtra("task", TaskBook.sample(0).encode()));
-            else last.open(this);
-        });
+        boolean busy = TaskSession.running != null || TaskSession.effect != null || TaskSession.filters != null
+                || !AutomationService.ids().isEmpty() || !TextUtils.isEmpty(MiniService.active(true)) || !TextUtils.isEmpty(MiniService.active(false))
+                || !MiniService.programs().isEmpty() || !DesktopTask.all(this).isEmpty()
+                || !RuntimeTasks.list(this, java.util.Collections.emptyList(), java.util.Collections.emptyList()).isEmpty();
+        terminalState.setText(busy ? "查看当前任务 · 作品 · 桌面" : "创作与任务 · 作品 · 桌面");
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {

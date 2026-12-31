@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.widget.Toast;
@@ -18,6 +17,44 @@ import java.util.Map;
 final class TerminalWorks {
     static final int ALL = 0, RECENT = 1, FAVORITES = 2;
     private enum Kind { TASK, CODE, MINI, FILTER }
+
+    // Only cache descriptions of immutable source. Never retain a deleted program, user state,
+    // grants, favorites or the Activity. A different source gets a new description.
+    private static final Map<String,Description> descriptions =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final class Description {
+        final String title, type, detail;
+        final boolean desktopOnly;
+        Description(String source) {
+            title=CodeBook.title(source);
+            boolean desktop=DesktopTask.uses(source);
+            boolean runtime=EeveeRuntime.uses(source);
+            boolean window=!desktop && !runtime && ProgramWindows.windowApi(source);
+            desktopOnly=desktop && !runtime;
+            type=runtime ? "Runtime" : desktop ? "伊布桌面" : window ? "自由窗口" : "自由程序";
+            detail=runtime ? "独立应用 · 悬浮窗口"+(desktop ? " · 伊布桌面" : "") :
+                    desktop ? "预览与组合" : window ? "可在其他应用上层运行" : "HTML · "+source.length()+" 字符";
+        }
+    }
+
+    private static Description describe(String source) {
+        Description seen=descriptions.get(source);
+        if (seen!=null) return seen;
+        Description value=new Description(source);
+        descriptions.put(source,value);
+        return value;
+    }
+
+    // Warm just code metadata off the UI thread. MiniStore and the live task stores are UI-owned.
+    static void prepare(Context c,int section) {
+        if (section==RECENT) return;
+        for (String id:CodeBook.ids(c)) {
+            if (Thread.currentThread().isInterrupted()) return;
+            if (section==FAVORITES && !CodeBook.favorite(c,id)) continue;
+            String source=CodeBook.load(c,id);
+            if (source!=null) describe(source);
+        }
+    }
 
     static List<Item> list(Context c, int section) {
         List<Item> items = new ArrayList<>();
@@ -45,11 +82,11 @@ final class TerminalWorks {
                 boolean favorite = CodeBook.favorite(c, id);
                 if (section == FAVORITES && !favorite) continue;
                 String code = CodeBook.load(c, id);
-                boolean desktop = DesktopTask.uses(code);
-                boolean runtime = EeveeRuntime.uses(code);
-                items.add(new Item(Kind.CODE, id, CodeBook.title(code), runtime ? "Runtime" : desktop ? "伊布桌面" : ProgramWindows.uses(code) ? "自由窗口" : "自由程序",
-                        runtime ? "独立应用 · 悬浮窗口" + (desktop ? " · 伊布桌面" : "") :
-                                desktop ? "预览与组合" : ProgramWindows.uses(code) ? "可在其他应用上层运行" : "HTML · " + code.length() + " 字符",
+                if (code==null) continue;
+                Description description=describe(code);
+                int version=CodeBook.version(c,id);
+                items.add(new Item(Kind.CODE, id, description.title+(version>1 ? " · V"+version : ""),
+                        description.type,description.detail,
                         CodeBook.created(c, id), favorite, null, section));
             }
             for (String id : MiniStore.ids(c)) {
@@ -80,6 +117,12 @@ final class TerminalWorks {
         private final Kind kind;
         private final String key;
         private final int section;
+        private String searchable;
+
+        boolean matches(String query) {
+            if (searchable==null) searchable=(title+" "+type+" "+detail).toLowerCase(Locale.ROOT);
+            return searchable.contains(query);
+        }
 
         private Item(Kind kind, String key, String title, String type, String detail, long when,
                      boolean favorite, TaskBook.Entry task, int section) {
@@ -97,7 +140,7 @@ final class TerminalWorks {
 
         void open(Page page) {
             Intent intent = switch (kind) {
-                case TASK -> new Intent(page, TaskDetailActivity.class).putExtra("task", task.encode());
+                case TASK -> TaskDetailActivity.preview(page, task.encode());
                 case MINI -> MiniRunActivity.intent(page, key);
                 case CODE -> CodeRunActivity.intent(page, key);
                 case FILTER -> new Intent(page, FilterCenterActivity.class).putExtra("savedFilter", key);
@@ -131,9 +174,22 @@ final class TerminalWorks {
             }
         }
 
+        boolean widgetSupported(Context context) {
+            if (kind == Kind.CODE) {
+                String source = CodeBook.load(context,key);
+                return source != null && !describe(source).desktopOnly;
+            }
+            return task != null && task.visual();
+        }
+
+        void addWidget(android.app.Activity ui, LauncherGrid grid) {
+            HomeWork.add(ui,grid,kind == Kind.CODE ? key : null,task);
+        }
+
         void menu(Page page, Runnable refresh) {
             Map<String, Runnable> actions = new LinkedHashMap<>();
             actions.put(kind == Kind.TASK || kind == Kind.FILTER ? "查看与修改" : "打开", () -> open(page));
+            if (widgetSupported(page)) actions.put("添加为伊布桌面小组件", () -> addWidget(page,null));
             if (kind == Kind.MINI) actions.put("修改设计", () -> MiniStudioActivity.edit(page, key));
             if (kind == Kind.CODE) {
                 if (DesktopTask.find(page, key) != null)
@@ -141,6 +197,7 @@ final class TerminalWorks {
                 else if (DesktopTask.uses(CodeBook.load(page, key)) && EeveeRuntime.uses(CodeBook.load(page, key)))
                     actions.put("预览并添加到桌面", () -> page.startActivity(DesktopPreviewActivity.saved(page, key)));
                 actions.put("修改程序", () -> page.startActivity(CodeStudioActivity.edit(page, key, "")));
+                actions.put("版本记录", () -> CodeVersions.show(page,key,refresh));
             }
             actions.put(favorite ? "取消收藏" : "收藏", () -> {
                 if (favorite && (kind == Kind.FILTER || kind == Kind.TASK)) {
@@ -168,12 +225,12 @@ final class TerminalWorks {
                 actions.put(label, () -> confirm(page, label, message, () -> { remove(page); refresh.run(); }));
             }
             String[] names = actions.keySet().toArray(new String[0]);
-            new AlertDialog.Builder(page).setTitle(title).setItems(names, (dialog, which) -> actions.get(names[which]).run())
+            new Prompt.Builder(page).setTitle(title).setItems(names, (dialog, which) -> actions.get(names[which]).run())
                     .setNegativeButton("取消", null).show();
         }
 
         private void confirm(Page page, String action, String message, Runnable confirmed) {
-            new AlertDialog.Builder(page).setTitle(action + "「" + title + "」？").setMessage(message)
+            new Prompt.Builder(page).setTitle(action + "「" + title + "」？").setMessage(message)
                     .setNegativeButton("取消", null).setPositiveButton(action, (dialog, which) -> confirmed.run()).show();
         }
 

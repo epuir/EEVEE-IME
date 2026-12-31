@@ -12,6 +12,7 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Build;
+import android.os.PowerManager;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -43,6 +44,9 @@ public final class EffectView extends View {
     private final boolean overlay, wallpaper, local;
     private final float trayScale;
     private final Runnable nextFrame = this::invalidate;
+    private final PowerManager power;
+    private boolean conserving;
+    private long checkPowerAt;
     private int insetLeft, insetTop, insetRight, insetBottom;
     private final Random random = new Random(873100);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -61,7 +65,7 @@ public final class EffectView extends View {
     private float flash;
     private long frameTime = -1;
     private int particle, hue;
-    private boolean paused, visible, dragging;
+    private boolean paused, visible, dragging, limitIdleFrames;
 
     public EffectView(Context context, int effectIndex) {
         this(context, effectIndex, false);
@@ -98,6 +102,7 @@ public final class EffectView extends View {
     private EffectView(Context context, int effectIndex, boolean overlay, boolean wallpaper,
                        EffectProgram design, boolean local) {
         super(context);
+        power = context.getSystemService(PowerManager.class);
         this.overlay = overlay;
         this.wallpaper = wallpaper;
         this.local = local;
@@ -107,7 +112,7 @@ public final class EffectView extends View {
         mode = effectIndex;
         // Reserve the maximum once. Slider changes never rebuild a scene or allocate particles.
         int maxWeather = mode == RAIN ? 220 : mode == SNOW ? 296 : 0;
-        weather = pool(overlay ? maxWeather * 3 / 4 : maxWeather);
+        weather = pool(maxWeather);
         weatherCount = weather.length / 2;
         sparks = pool(mode == STARS ? 600 : mode == LIGHT || painter != null ? 0 : 116);
         if (overlay || wallpaper) {
@@ -137,6 +142,8 @@ public final class EffectView extends View {
         for (int i = 0; i < size; i++) points[i] = new Dot();
         return points;
     }
+
+    void limitIdleFrames() { limitIdleFrames = true; }
 
     public void setPaused(boolean value) {
         paused = value;
@@ -316,14 +323,21 @@ public final class EffectView extends View {
         super.onDraw(canvas);
         if (scale == 0) return;
         boolean playing = visible && !paused && !wallpaper;
-        if (playing) stepFrame(getDrawingTime());
+        long now = getDrawingTime();
+        if (playing) stepFrame(now);
         render(canvas, true);
         if (playing) {
-            if (overlay) {
-                // Cap the passive window near 30 fps. At most one frame request survives a slider update.
+            if ((overlay || limitIdleFrames) && !dragging) {
+                if (now >= checkPowerAt) {
+                    // Continuous software redraws can starve window attach/idle work on the emulator.
+                    conserving = power != null && power.isPowerSaveMode()
+                            || "ranchu".equals(android.os.Build.HARDWARE) || "goldfish".equals(android.os.Build.HARDWARE);
+                    checkPowerAt = now + 2000;
+                }
                 removeCallbacks(nextFrame);
-                if (painter == null || painter.needsFrame()) postOnAnimationDelayed(nextFrame, 26);
-                else frameTime = -1;
+                if (painter != null && !painter.needsFrame()) frameTime = -1;
+                else if (conserving) postOnAnimationDelayed(nextFrame, 26);
+                else postOnAnimation(nextFrame);
             } else {
                 postInvalidateOnAnimation();
             }
@@ -874,6 +888,7 @@ public final class EffectView extends View {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             dragging = true;
+            if (limitIdleFrames) removeCallbacks(nextFrame);
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
         } else if (action == MotionEvent.ACTION_CANCEL) {
             release();

@@ -2,7 +2,6 @@ package ime.eevee;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -27,12 +26,14 @@ public class LauncherActivity extends Activity {
     private DesktopChrome chrome;
     private DesktopStage engine;
     private BeatSpectrum spectrum;
+    private boolean desktopPlayback, widgetPlayback;
     private int mask;
     private boolean combined, layer, full, installedDraft;
     private float musicLevel;
     private int running;
     private String replaceId;
     private String id, source, mode = OFF, issue = "", previewData = "{}", state = "";
+    private String shaderWarning = "";
     private boolean preview, tilt, resumed, paused, requestingHome, listening;
     private float density, downX, downY, lastX, lastY;
     private boolean swipe, many, holding, accessOffered, confirmAfterMusic;
@@ -40,7 +41,8 @@ public class LauncherActivity extends Activity {
     private int maxFingers, tapIndex;
     private float tapX, tapY;
     private Runnable pendingTap;
-    private AlertDialog menu;
+    private Prompt menu;
+    private final WorkPerformance performance=new WorkPerformance();
     private final Runnable recover = this::recoverDesktop;
     private int pressed;
     private float firstX, secondX, firstY, secondY;
@@ -72,14 +74,14 @@ public class LauncherActivity extends Activity {
         combined = preview && getIntent().getBooleanExtra("combined", false);
         if (preview && !combined) {
             id = saved == null ? getIntent().getStringExtra("id") : saved.getString("id");
-            source = id == null ? getIntent().getStringExtra("preview") : CodeBook.load(this, id);
+            source = id == null ? ProgramTransfer.get(this, getIntent(), "preview") : CodeBook.load(this, id);
             if (!DesktopTask.uses(source) || source.length() > CodeBook.LIMIT) {
                 toast("桌面程序已删除或无法打开");
                 finish();
                 return;
             }
             replaceId = getIntent().getStringExtra("replaceId");
-            if (id == null && replaceId == null) {
+            if (id == null && replaceId == null && getIntent().getStringExtra(TerminalCompose.PARENT)==null) {
                 for (DesktopTask installed : DesktopTask.all(this))
                     if (installed.source.equals(source)) { id = installed.id; break; }
             }
@@ -109,6 +111,7 @@ public class LauncherActivity extends Activity {
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         chrome = new DesktopChrome(this);
+        if (combined && saved == null) chrome.grid.pendingWork = getIntent().getStringExtra("revealWork");
         setContentView(chrome.root);
         chrome.root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -162,6 +165,8 @@ public class LauncherActivity extends Activity {
         }
         if (preview && id != null && CodeBook.load(this, id) == null) { finish(); return; }
         resumed = true;
+        chrome.grid.tools.inputs.focus(hasWindowFocus());
+        applyWallpaperTouch(wallpaperTouch());
         chrome.inherited(HomeLayout.load(this) != null);
         HomeSync.watch(synced);
         chrome.grid.refresh(!preview || combined);
@@ -189,7 +194,9 @@ public class LauncherActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        performance.cancel();
         resumed = false;
+        if (chrome!=null) chrome.grid.tools.inputs.focus(false);
         HomeSync.unwatch(synced);
         if (chrome != null) chrome.grid.removeCallbacks(packageCheck);
         DesktopTask.unwatch(changed);
@@ -201,6 +208,7 @@ public class LauncherActivity extends Activity {
     @Override protected void onDestroy() {
         if (menu != null) menu.dismiss();
         if (chrome != null) chrome.grid.close();
+        if (preview && isFinishing()) ProgramTransfer.forget(this, getIntent(), "preview");
         super.onDestroy();
     }
 
@@ -223,7 +231,8 @@ public class LauncherActivity extends Activity {
         cancelTap();
         finishTurn(true);
         swipe = many = false;
-        if (spectrum != null) { spectrum.close(); spectrum = null; }
+        desktopPlayback=false;
+        syncPlayback();
         if (engine != null) { engine.close(); engine = null; }
     }
 
@@ -231,6 +240,7 @@ public class LauncherActivity extends Activity {
         release();
         if (!resumed) return;
         mask = DesktopSensors.selected(this, source, tilt);
+        shaderWarning = "";
         tilt = (mask & (1 << Signal.TILT.ordinal())) != 0;
         state = "";
         musicLevel = 0;
@@ -238,15 +248,13 @@ public class LauncherActivity extends Activity {
         // Only the non-exported preview can run a draft or a collection without the HOME role.
         List<DesktopTask> installed = preview || isHome(this) ? DesktopTask.all(this) : java.util.Collections.emptyList();
         DesktopTask draft = source == null ? null : new DesktopTask(id, source, mode, tilt, layer);
-        int layers = 0;
         installedDraft = false;
         for (DesktopTask task : installed) {
-            if (task.layer) layers++;
             if (task.id.equals(id)) installedDraft = true;
         }
-        full = draft != null && layer && replaceId == null && !installedDraft && layers >= MAX_LAYERS;
-        List<DesktopTask> active = full ? java.util.Collections.singletonList(draft)
-                : DesktopTask.compose(installed, draft, replaceId);
+        List<DesktopTask> proposed = DesktopTask.compose(installed, draft, replaceId);
+        full = draft != null && layer && runningLayers(proposed) > layerBudget(this);
+        List<DesktopTask> active = full ? java.util.Collections.singletonList(draft) : proposed;
         running = active.size();
         update();
         if (paused || active.isEmpty()) return;
@@ -264,6 +272,11 @@ public class LauncherActivity extends Activity {
         DesktopEngine guest = new DesktopEngine(this, chrome.canvas, chrome.grid, reason -> {
             if (run == epoch) failure(task, focus, reason);
         }, engine, task.layer, running > 1);
+        if (preview && focus) guest.shaderWarning = reason -> {
+            if (run!=epoch || !resumed || isFinishing()) return;
+            shaderWarning=reason;
+            update();
+        };
         try {
             String initial = focus && task.id == null ? previewData : CodeBook.data(this, task.id);
             guest.start(task.source, initial, json -> {
@@ -310,7 +323,10 @@ public class LauncherActivity extends Activity {
         String primary = combined ? isHome(this) ? "回到桌面" : "设为主屏"
                 : full ? "管理功能" : replaceId != null || installedDraft ? "更新设置"
                 : layer ? "添加功能" : "设为基础";
-        String prefix = paused ? "已暂停 · " : preview ? full ? "单独 · " : combined ? "组合预览 · "
+        String prefix = paused ? "已暂停 · " : !shaderWarning.isEmpty() ? "兼容模式 · "
+                : preview && (DesktopTask.usesPageTransform(source) || DesktopTask.usesLivePage(source))
+                ? chrome.grid.pages()==1 ? "单页试滑 · " : "左右滑动 · " : preview && source!=null && DesktopTask.usesPager(source)
+                && chrome.grid.pages()==1 ? "单页演示 · " : preview ? full ? "单独 · " : combined ? "组合预览 · "
                 : layer ? "功能 · " : "基础 · " : "";
         chrome.update(prefix + name, label,
                 paused ? issue.isEmpty() ? "继续运行" : "查看错误" : primary, preview || paused);
@@ -319,9 +335,25 @@ public class LauncherActivity extends Activity {
     private void listen() {
         boolean demo = engine.needs(DEMO), live = engine.needs(LIVE);
         if (demo || live) engine.rhythm(demo ? this::sampleDemo : null, () -> chrome.level(musicLevel));
-        if (live) {
+        desktopPlayback=live;
+        syncPlayback();
+    }
+
+    void widgetPlayback(boolean active) {
+        widgetPlayback=active;
+        syncPlayback();
+    }
+
+    // Android's session-zero visualizer is shared. Disabling a second analyzer
+    // when a widget leaves the page could silence an active desktop program.
+    private void syncPlayback() {
+        if (!resumed || (!desktopPlayback && !widgetPlayback)) {
+            if (spectrum != null) { spectrum.close(); spectrum=null; }
+        } else if (spectrum == null) {
             spectrum = new BeatSpectrum(this, json -> {
-                if (!resumed || engine == null || !engine.needs(LIVE)) return;
+                if (!resumed) return;
+                if (widgetPlayback) chrome.grid.tools.inputs.playback(json);
+                if (!desktopPlayback || engine == null || !engine.needs(LIVE)) return;
                 try {
                     JSONObject sample = new JSONObject(json);
                     String next = sample.optString("status");
@@ -337,18 +369,30 @@ public class LauncherActivity extends Activity {
     // One clock across all demo features, never mixed with opted-in live data.
     private void sampleDemo() {
         if (!resumed || engine == null || !engine.needs(DEMO)) return;
-        double t = SystemClock.uptimeMillis() * 112.0 / 60000.0;
-        float beat = (float)Math.exp(-6 * (t - Math.floor(t)));
+        long now=SystemClock.uptimeMillis();
+        if (!desktopPlayback) musicLevel=.12f+demoBeat(now)*.88f;
+        engine.music(DEMO,demoFrame(now));
+    }
+
+    private static float demoBeat(long now) {
+        double t = now * 112.0 / 60000.0;
+        return (float)Math.exp(-6 * (t - Math.floor(t)));
+    }
+
+    static String demoFrame(long now) {
+        double t = now * 112.0 / 60000.0;
+        float beat = demoBeat(now);
         float bass = .12f + beat*.88f;
         float mid = .32f + .21f*(float)Math.sin(t*3.14);
         float high = .27f + .23f*(float)Math.cos(t*12.57);
-        if (spectrum == null) musicLevel = bass;
-        engine.music(DEMO, "{\"status\":\"demo\",\"beat\":"+beat+",\"level\":"+(.3f+bass*.63f)
-                +",\"bass\":"+bass+",\"mid\":"+mid+",\"treble\":"+high+"}");
+        return "{\"status\":\"demo\",\"beat\":"+beat+",\"level\":"+(.3f+bass*.63f)
+                +",\"bass\":"+bass+",\"mid\":"+mid+",\"treble\":"+high+"}";
     }
 
     void gridChanged() {
         cancelTap();
+        if (preview && source!=null && (DesktopTask.usesPager(source) || DesktopTask.usesPageTransform(source)
+                || DesktopTask.usesLivePage(source))) update();
         if (engine != null) engine.gesture("page", -1, 0, 0);
     }
 
@@ -381,8 +425,22 @@ public class LauncherActivity extends Activity {
     void blankHold() { desktopAction(chrome.grid.binding(0, HomeLayout.Action.MANAGE)); }
 
     void pickWidget() {
-        startActivity(new Intent(this,HomeImportActivity.class).putExtra("pickWidget",true)
-                .addFlags(preview ? 0 : Intent.FLAG_ACTIVITY_NEW_TASK));
+        HomeWork.choose(this,chrome.grid);
+    }
+
+    void revealWork(String key) {
+        chrome.inherited(true);
+        chrome.grid.reveal(key);
+    }
+
+    void pickAndroidWidget() {
+        // A NEW_TASK launch may simply bring a previous editor (or another app page)
+        // to the front without delivering the picker request.
+        Intent editor = new Intent(this, HomeImportActivity.class).putExtra("pickWidget",true)
+                .putExtra("widgetPage", chrome.grid.pageIndex());
+        if (!chrome.grid.inherited()) editor.putExtra("defaultCols", chrome.grid.columns())
+                .putExtra("defaultRows", chrome.grid.rows());
+        startActivity(editor);
     }
 
     boolean handleSearchHold() {
@@ -464,6 +522,7 @@ public class LauncherActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (chrome!=null) chrome.grid.tools.inputs.focus(focused && resumed);
         if (!focused) {
             if (chrome != null) chrome.grid.cancelArrange();
             cancelHold();
@@ -535,12 +594,16 @@ public class LauncherActivity extends Activity {
             cancelHold();
         }
         if (action == MotionEvent.ACTION_CANCEL || count > 2) finishTurn(true);
+        if (!many && chrome.grid.arranging() && action != MotionEvent.ACTION_DOWN) {
+            if (swipe) endStroke();
+            return super.dispatchTouchEvent(event);
+        }
         if (swipe) {
             float dx = lastX - downX, dy = lastY - downY;
             if (Math.hypot(dx,dy) > 10) moved = true;
             boolean up = action == MotionEvent.ACTION_UP;
             if (!many && up && !held && !overlayStroke && !chrome.grid.captures() && !chrome.grid.arranging()
-                    && chrome.grid.pageIndex()==0 && dx>96 && dx>Math.abs(dy)*1.5f) {
+                    && chrome.grid.pageIndex()==0 && !chrome.grid.singlePageDemo() && dx>96 && dx>Math.abs(dy)*1.5f) {
                 HomeLayout.Action first = chrome.grid.binding(5,HomeLayout.Action.NONE);
                 if (first != HomeLayout.Action.NONE) {
                     cancelTarget(event);
@@ -674,12 +737,12 @@ public class LauncherActivity extends Activity {
         if (source == null) { DesktopTask.open(this); return; }
         if (paused) { toggle(); return; }
         if (full || !DesktopAccess.usesMusic(source)) { manage(); return; }
-        new AlertDialog.Builder(this).setTitle("律动来源")
+        new Prompt.Builder(this).setTitle("律动来源")
                 .setSingleChoiceItems(new String[]{"跟随手机播放的音乐", "演示节拍 · 无需权限", "关闭音乐数据"},
                         LIVE.equals(mode) ? 0 : DEMO.equals(mode) ? 1 : 2, (d, i) -> {
                             d.dismiss();
                             if (i != 0) { configure(i == 1 ? DEMO : OFF, tilt); return; }
-                            new AlertDialog.Builder(this).setTitle("跟随播放节奏？")
+                            new Prompt.Builder(this).setTitle("跟随播放节奏？")
                                     .setMessage("需要系统录音权限。只在伊布桌面或预览位于前台时分析播放频谱。程序只接收强度与节拍，不打开麦克风，不保存音频。部分播放器可能没有信号。")
                                     .setNegativeButton("取消", null).setPositiveButton("开启", (dialog,w) -> {
                                         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -691,6 +754,10 @@ public class LauncherActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request,names,results);
+        if (request==HomeInputs.PERMISSIONS && chrome!=null) {
+            chrome.grid.tools.inputs.permissionResult();
+            return;
+        }
         if (request != MUSIC) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             configure(LIVE, tilt);
@@ -721,36 +788,53 @@ public class LauncherActivity extends Activity {
 
     void manage() {
         if (isFinishing() || !resumed || (menu != null && menu.isShowing())) return;
-        java.util.LinkedHashMap<String,Runnable> items = new java.util.LinkedHashMap<>();
-        items.put("我的桌面 · 添加与管理", () -> DesktopTask.open(this));
-        items.put(chrome.grid.inherited() ? "编辑布局与手势" : "继承原桌面", this::layoutEditor);
-        if (chrome.grid.inherited()) {
-            items.put("添加桌面小组件", this::pickWidget);
-            if (chrome.grid.hasSearch()) items.put("为搜索框添加 AI 功能", () -> chrome.grid.tools.extend("桌面搜索框"));
-        }
-        if (source != null) {
-            if (!issue.isEmpty()) items.put("查看运行错误", this::showIssue);
-            items.put("作品权限", () -> access(false));
-            if (!paused && DesktopAccess.usesMusic(source)) {
-                items.put("跟随音乐 · " + (LIVE.equals(mode) ? "手机播放" : DEMO.equals(mode) ? "演示节拍" : "关闭"), this::pickMusic);
-            }
-            items.put("让 AI 修改", () -> edit(false));
-        }
-        items.put("所有应用", chrome.grid::drawer);
-        items.put("伊布终端", this::terminal);
-        items.put("示例与作品", () -> DesktopTask.samples(this));
-        if (!preview && running > 0) items.put("暂停全部桌面功能", () -> DesktopTask.pauseAll(this));
-        items.put("高级设置", this::advanced);
         String name = source == null ? "伊布桌面" : CodeBook.title(source) + (paused ? " · 已暂停" : "");
-        AlertDialog.Builder builder = actions(name, items);
-        if (preview) builder.setPositiveButton(paused ? "继续预览" : "暂停预览", (d,w) -> toggle());
-        if (preview) builder.setNeutralButton("退出预览", (d,w) -> finish());
-        else builder.setNeutralButton("切换系统桌面", (d,w) -> DesktopTask.settings(this));
-        menu = builder.show();
+        LauncherPanel panel = new LauncherPanel(this, name, chrome.grid.pageIndex(), chrome.grid.pages());
+        panel.main("我的桌面", R.drawable.home_house, () -> DesktopTask.open(this));
+        panel.main(chrome.grid.inherited() ? "布局与手势" : "继承原桌面", R.drawable.home_tune, this::layoutEditor);
+        panel.tool("小组件", R.drawable.home_desktop, this::pickWidget);
+        if (chrome.grid.hasSearch()) panel.tool("AI 搜索框", R.drawable.home_ai, () -> chrome.grid.tools.extend("桌面搜索框"));
+        panel.tool("所有应用", R.drawable.home_search, chrome.grid::drawer);
+        panel.tool("伊布终端", R.drawable.home_terminal, this::terminal);
+        panel.tool("示例与作品", R.drawable.home_folder, () -> DesktopTask.samples(this));
+        panel.tool("高级设置", R.drawable.home_settings, this::advanced);
+        if (source != null) {
+            if (!issue.isEmpty()) panel.action("查看运行错误", this::showIssue);
+            if (!shaderWarning.isEmpty()) panel.action("查看着色器提示", () ->
+                    new Prompt.Builder(this).setTitle("部分着色器未启用").setMessage(shaderWarning)
+                            .setNegativeButton("关闭",null).setPositiveButton("查看源码",(d,w)->edit(true))
+                            .setNeutralButton("让 AI 修改",(d,w)->edit(false)).show());
+            panel.action("作品权限", () -> access(false));
+            if (!paused && DesktopAccess.usesMusic(source)) {
+                panel.action("跟随音乐 · " + (LIVE.equals(mode) ? "手机播放" : DEMO.equals(mode) ? "演示节拍" : "关闭"), this::pickMusic);
+            }
+            panel.action("让 AI 修改", () -> edit(false));
+        }
+        if (!preview && running > 0) panel.action("暂停全部桌面功能", () -> DesktopTask.pauseAll(this));
+        if (preview) {
+            panel.action(paused ? "继续预览" : "暂停预览", this::toggle);
+            panel.action("退出预览", this::finish);
+        } else panel.action("切换系统桌面", () -> DesktopTask.settings(this));
+        menu = panel.show();
+    }
+
+    private boolean wallpaperTouch() {
+        return getSharedPreferences("home_workspace",MODE_PRIVATE).getBoolean("wallpaper_touch",true);
+    }
+
+    // This belongs to the launcher window, not to the selected wallpaper or
+    // the embedded works. Apply before the next pointer stream starts.
+    private void applyWallpaperTouch(boolean enabled) {
+        if (Build.VERSION.SDK_INT < 34) return;
+        android.view.WindowManager.LayoutParams attrs=getWindow().getAttributes();
+        if (attrs.areWallpaperTouchEventsEnabled()==enabled) return;
+        attrs.setWallpaperTouchEventsEnabled(enabled);
+        getWindow().setAttributes(attrs);
     }
 
     private void advanced() {
         java.util.LinkedHashMap<String,Runnable> items = new java.util.LinkedHashMap<>();
+        items.put("性能实测",()->performance.start(this,source==null ? null : draft->edit(false,draft)));
         if (source != null) {
             items.put("查看或编辑源码", () -> edit(true));
             items.put("声音与总音量", () -> SynthControls.show(this, source));
@@ -766,28 +850,44 @@ public class LauncherActivity extends Activity {
             if (!preview) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         });
+        if (Build.VERSION.SDK_INT>=34) {
+            boolean enabled=wallpaperTouch();
+            items.put(enabled ? "关闭壁纸跟手" : "开启壁纸跟手", () -> {
+                getSharedPreferences("home_workspace",MODE_PRIVATE).edit().putBoolean("wallpaper_touch",!enabled).apply();
+                applyWallpaperTouch(!enabled);
+                toast(enabled ? "已关闭壁纸跟手，桌面小组件仍可互动" : "已开启壁纸跟手");
+            });
+        }
         items.put("系统默认桌面设置", () -> DesktopTask.settings(this));
         menu = actions("高级设置", items).show();
     }
 
-    private AlertDialog.Builder actions(String title, java.util.LinkedHashMap<String,Runnable> items) {
-        return new AlertDialog.Builder(this).setTitle(title)
+    private Prompt.Builder actions(String title, java.util.LinkedHashMap<String,Runnable> items) {
+        return new Prompt.Builder(this).setTitle(title)
                 .setItems(items.keySet().toArray(new String[0]), (d, i) ->
                         new java.util.ArrayList<>(items.values()).get(i).run())
                 .setNegativeButton("关闭",null);
     }
 
     private void edit(boolean editor) {
-        Intent intent = id == null ? new Intent(this, CodeStudioActivity.class).putExtra("input",source)
-                .putExtra("revise", !editor).putExtra("error", issue)
-                : CodeStudioActivity.edit(this,id,editor ? "" : issue);
+        edit(editor,null);
+    }
+
+    private void edit(boolean editor,String optimization) {
+        String details = editor ? "" : issue.isEmpty() ? shaderWarning : issue;
+        if (optimization!=null) details="";
+        Intent intent = id == null ? CodeStudioActivity.input(this, source)
+                .putExtra(TerminalCompose.PARENT,getIntent().getStringExtra(TerminalCompose.PARENT))
+                .putExtra("revise", !editor).putExtra("error", details)
+                : CodeStudioActivity.edit(this,id,details);
         if (editor) intent.putExtra("editor", true);
+        if (optimization!=null) intent.putExtra(WorkPerformance.OPTIMIZE,optimization);
         if (!preview) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
     }
 
     private void showIssue() {
-        new AlertDialog.Builder(this).setTitle("桌面程序已暂停").setMessage(issue)
+        new Prompt.Builder(this).setTitle("桌面程序已暂停").setMessage(issue)
                 .setNegativeButton("关闭", null).setPositiveButton("查看源码", (d, w) -> edit(true))
                 .setNeutralButton("重试", (d, w) -> toggle()).show();
     }
@@ -809,7 +909,7 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (full) {
-            toast("已添加 " + MAX_LAYERS + " 个功能。移除一项后就能加入新功能，源码会保留。");
+            toast(capacityMessage(this));
             DesktopTask.open(this);
             return;
         }
@@ -849,9 +949,11 @@ public class LauncherActivity extends Activity {
     private void activate(boolean goHome) {
         try {
             if (id == null) {
-                for (String existing : CodeBook.ids(this))
+                String parent=getIntent().getStringExtra(TerminalCompose.PARENT);
+                if (parent==null) parent=replaceId;
+                if (parent==null) for (String existing : CodeBook.ids(this))
                     if (source.equals(CodeBook.load(this,existing))) { id = existing; break; }
-                if (id == null) id = CodeBook.create(this,source);
+                if (id == null) id = CodeBook.create(this,source,parent);
             }
             if (!goHome || isHome(this)) {
                 DesktopTask.apply(this, id, mode, tilt, layer, replaceId);

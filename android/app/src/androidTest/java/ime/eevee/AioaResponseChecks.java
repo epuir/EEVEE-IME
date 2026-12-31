@@ -123,6 +123,7 @@ final class AioaResponseChecks {
         reject(DELTA + "event: response.failed\ndata: {\"message\":\"私有内容\"}\n\n" + END, true, false);
         reject(DELTA + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"failed\"}}\n\n", true, false);
         reject(DELTA + "data: {私有内容}\n\n" + END, true, false);
+        reject(DELTA + "data: \u0000\n\n" + END, true, false);
         reject(DELTA + "data: " + new String(new char[1024 * 1024]) + "\n\n" + END, true, false);
         reject(body.replace("最终答案", String.join("", Collections.nCopies(16001, "a"))), false, false);
         try {

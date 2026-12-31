@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.EditText;
@@ -17,7 +16,7 @@ final class TerminalDictation {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final DictationMic mic = new DictationMic();
     private final SenseVoice decoder;
-    private final AlertDialog dialog;
+    private final Prompt dialog;
     private final EditText draft;
     private final Consumer<String> error;
     private final Runnable dismissed;
@@ -28,7 +27,7 @@ final class TerminalDictation {
         this.error = error;
         this.dismissed = dismissed;
         decoder = new SenseVoice(ui);
-        dialog = new AlertDialog.Builder(ui).setTitle("离线语音输入")
+        dialog = new Prompt.Builder(ui).setTitle("离线语音输入")
                 .setMessage("正在开启麦克风…")
                 .setNegativeButton("取消", null).setPositiveButton("完成", null)
                 .setOnDismissListener(d -> close()).create();
@@ -41,7 +40,7 @@ final class TerminalDictation {
         }
         dialog.show();
         MiniService.protect(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             mic.stop();
             finishing();
         });
@@ -95,12 +94,12 @@ final class TerminalDictation {
     }
 
     private void preview(String message) {
-        if (!closed && dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled()) dialog.setMessage(message);
+        if (!closed && dialog.getButton(Prompt.BUTTON_POSITIVE).isEnabled()) dialog.setMessage(message);
     }
 
     private void finishing() {
         if (closed) return;
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setEnabled(false);
         dialog.setTitle("正在识别…");
     }
 

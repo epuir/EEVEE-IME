@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextUtils;
@@ -33,7 +32,7 @@ final class HomeEditorPicker extends BaseAdapter {
     private List<App> choices;
     private final EditText name;
     private final Button accept;
-    private final AlertDialog dialog;
+    private final Prompt dialog;
 
     HomeEditorPicker(Page ui, LauncherAppsStore store, String themeId, List<App> apps, HomeLayout.Cell old,
                      Consumer<HomeLayout.Cell> onResult) {
@@ -85,9 +84,9 @@ final class HomeEditorPicker extends BaseAdapter {
         });
         int height = ui.getResources().getConfiguration().screenHeightDp;
         body.setLayoutParams(new LinearLayout.LayoutParams(-1, ui.dp(Math.min(520, Math.max(234, height - 210)))));
-        dialog = new AlertDialog.Builder(ui).setTitle("选择应用").setView(body)
+        dialog = new Prompt.Builder(ui).setTitle("选择应用").setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("完成", null).show();
-        accept = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        accept = dialog.getButton(Prompt.BUTTON_POSITIVE);
         accept.setOnClickListener(v -> {
             if (keys.isEmpty()) return;
             String title = name.getText().toString().trim();

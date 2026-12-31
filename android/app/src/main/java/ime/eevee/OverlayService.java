@@ -88,8 +88,8 @@ public final class OverlayService extends Service {
     }
 
     static void launch(Context context, Entry effect, int sensors) {
-        context.startForegroundService(new Intent(context, OverlayService.class)
-                .setAction(START).putExtra("task", effect.encode()).putExtra("sensors", sensors));
+        context.startForegroundService(ProgramTransfer.put(context, new Intent(context, OverlayService.class)
+                .setAction(START), "task", effect.encode()).putExtra("sensors", sensors));
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -137,7 +137,7 @@ public final class OverlayService extends Service {
                 return START_NOT_STICKY;
             }
             boolean filter = FILTER.equals(action);
-            Entry item = filter ? desktopEffect() : Entry.decode(intent.getStringExtra("task"));
+            Entry item = filter ? desktopEffect() : Entry.decode(ProgramTransfer.take(this, intent, "task"));
             FilterPlan plan = filter ? FilterPlan.decode(intent.getStringExtra("plan")) : TaskSession.filters;
             if (filter ? plan == null || plan.hasTone() && !EffectPrefs.enhanced(this) : item == null || !item.visual()) {
                 Toast.makeText(this, "无法打开，请重新检查设计", Toast.LENGTH_LONG).show();
@@ -197,7 +197,7 @@ public final class OverlayService extends Service {
         if (trial != null && filter != null) title += " · 10 秒试用";
         String key = (item == null ? "" : item.id) + "/" + (filter != null) + "/" + restricted + "/" + title;
         if (foreground && key.equals(notified)) return true;
-        Intent open = filter == null ? new Intent(this, TaskDetailActivity.class).putExtra("task", item.encode())
+        Intent open = filter == null ? new Intent(this, TaskDetailActivity.class).putExtra("liveEffect", item.id)
                 : new Intent(this, FilterCenterActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         boolean both = item != null && filter != null;

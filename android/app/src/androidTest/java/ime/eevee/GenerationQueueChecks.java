@@ -121,6 +121,77 @@ final class GenerationQueueChecks {
         } finally { test.runOnMainSync(editor::finish); }
     }
 
+    void managedTrials() throws Exception {
+        TerminalActivity terminal=open();
+        android.content.Context c=test.getTargetContext();
+        android.content.SharedPreferences p=c.getSharedPreferences(EngineSettings.PREF,0);
+        java.util.Map<String,?> old=p.getAll();
+        AiProfile ai=new AiProfile(AiProfile.Service.CUSTOM,"mock","https://example.org");
+        String original="<html><title>旧版</title><body>Clock</body></html>";
+        String revised=original.replace("旧版","新版");
+        try {
+            until(terminal::hasWindowFocus,"no foreground");
+            test.runOnMainSync(()->{
+                queue=GenerationQueue.get(terminal);
+                for(int i=0;i<3;i++) {
+                    boolean keep=i!=1;
+                    p.edit().putBoolean("originals",keep).putBoolean("trial",true).putInt("parallel",3).apply();
+                    try {
+                        ids.add(queue.enqueue("调整字体","edit"+i,(phase,chars)->{
+                            first.countDown();
+                            try {
+                                if (!release.await(12,TimeUnit.SECONDS)) throw new IOException("queue delay");
+                            } catch (InterruptedException stopped) { throw new IOException("cancelled"); }
+                            GenerationDraft d=new GenerationDraft(AiProfile.Purpose.CODE,"调整字体",original,ai);
+                            return ProjectEngine.test(c,d,ai,(prompt,delta)->revised);
+                        }));
+                    } catch (IOException invalid) { throw new AssertionError(invalid); }
+                }
+            });
+            check(first.await(6,TimeUnit.SECONDS),"concurrent workers");
+            test.runOnMainSync(()->{ queue.cancel(ids.get(2)); terminal.finish(); });
+            until(terminal::isDestroyed,"leave terminal");
+            release.countDown();
+            long end=SystemClock.elapsedRealtime()+30000;
+            while(record(0).state.active() || record(1).state.active()) {
+                if (SystemClock.elapsedRealtime()>end) throw new AssertionError("queue timeout");
+                SystemClock.sleep(100);
+            }
+            Row a=record(0), b=record(1);
+            check(a.state==State.DONE && a.report.contains("启动正常") && a.hasOriginal,
+                    "missing approved original: "+a.state+" "+a.problem+" "+a.report);
+            check(b.state==State.DONE && b.report.contains("启动正常") && !b.hasOriginal,"opt-out "+b.report);
+            check(record(2).state==State.CANCELLED && !record(2).hasOriginal,"cancelled result");
+            check(original.equals(read(a.id,true).codeSource()) && revised.equals(read(a.id,false).codeSource()),
+                    "restore without modifying result");
+            check(read(b.id,true)==null,"unexpected opt-out source");
+            test.runOnMainSync(()->queue.remove(a.id));
+            check(read(a.id,true)==null && read(a.id,false)==null,"deleted job retained source");
+        } finally {
+            release.countDown();
+            android.content.SharedPreferences.Editor edit=p.edit();
+            for (String key:new String[]{"originals","trial","parallel"}) {
+                Object value=old.get(key);
+                if (value instanceof Boolean b) edit.putBoolean(key,b);
+                else if (value instanceof Integer i) edit.putInt(key,i);
+                else edit.remove(key);
+            }
+            edit.commit();
+            test.runOnMainSync(()->{
+                terminal.finish();
+                for (String id:ids) { queue.cancel(id);queue.remove(id); }
+            });
+        }
+    }
+
+    private GenerationResult read(String id,boolean before) throws Exception {
+        CountDownLatch ready=new CountDownLatch(1);
+        AtomicReference<GenerationResult> value=new AtomicReference<>();
+        test.runOnMainSync(()->queue.read(id,before,loaded->{value.set(loaded);ready.countDown();}));
+        check(ready.await(4,TimeUnit.SECONDS),"journal read");
+        return value.get();
+    }
+
     void run() throws Exception {
         TerminalActivity terminal = open();
         TerminalActivity reopened = null;

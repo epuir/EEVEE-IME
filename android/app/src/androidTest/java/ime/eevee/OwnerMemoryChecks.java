@@ -37,6 +37,8 @@ final class OwnerMemoryChecks {
             check(memory.view().effectiveTone == 2 && memory.view().effectiveDetail == 1);
             OwnerMemory.Turn reply = memory.begin("帮我回复朋友");
             check(reply.hint.contains("活泼") && reply.hint.contains("简短") && !reply.hint.contains("主人"));
+            OwnerMemory.Turn persona = memory.begin("帮我回复朋友", true);
+            check(!persona.hint.contains("活泼") && persona.hint.contains("简短"));
             check(memory.begin("正式一点，请详细说明").hint.isEmpty());
             check(memory.begin("用 Python 写函数").hint.isEmpty() && memory.begin("翻译成英语").hint.isEmpty());
             reply.complete();

@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.service.wallpaper.WallpaperService;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -32,8 +33,42 @@ public final class EeveeWallpaper extends WallpaperService {
 
     @Override public Engine onCreateEngine() { return new SceneEngine(); }
 
+    // Wallpaper surfaces are CPU-backed. Reserve time for input and the foreground
+    // launcher when drawing or RGBA readback takes a significant part of a vsync.
+    static final class Pacer {
+        private final PowerManager power;
+        private long checkPowerAt, meanCost, next;
+        private boolean conserving;
+
+        Pacer(Context c) { power = c.getSystemService(PowerManager.class); }
+
+        boolean ready(long now) { return now >= next; }
+
+        void reset() { meanCost = next = 0; }
+
+        long delayMillis() { return Math.max(0, next - System.nanoTime()) / 1_000_000L; }
+
+        static long interval(long meanCost, boolean dragging, boolean conserving) {
+            long delay = dragging ? meanCost + meanCost / 4 : meanCost * 2;
+            return conserving && !dragging ? Math.max(delay, 32_000_000L) : delay;
+        }
+
+        void record(long start, long extraCost, boolean dragging) {
+            if (start >= checkPowerAt) {
+                conserving = power != null && power.isPowerSaveMode();
+                checkPowerAt = start + 2_000_000_000L;
+            }
+            long cost = Math.min(25_000_000L, System.nanoTime() - start + extraCost);
+            meanCost = meanCost == 0 ? cost : (3 * meanCost + cost) / 4;
+            next = start + interval(meanCost, dragging, conserving);
+        }
+    }
+
     private final class SceneEngine extends Engine {
         private final Handler handler = new Handler(Looper.getMainLooper());
+        private final Choreographer clock = Choreographer.getInstance();
+        private final Choreographer.FrameCallback vsync = ignored -> render();
+        private final Pacer pacer = new Pacer(EeveeWallpaper.this);
         private final Runnable frame = this::render;
         private final Runnable changed = this::configure;
         private final SharedPreferences.OnSharedPreferenceChangeListener preferences = (p, k) -> configure();
@@ -100,12 +135,14 @@ public final class EeveeWallpaper extends WallpaperService {
 
         private void schedule() {
             handler.removeCallbacks(frame);
+            clock.removeFrameCallback(vsync);
             if (creative != null && (!surfaceReady || !shown || !unlocked || !animate)) creative.stop();
             if (!closed && surfaceReady && shown) handler.post(frame);
         }
 
         private void clearScene() {
             cancelGesture();
+            pacer.reset();
             if (creative != null) creative.release();
             creative = null;
             scene = null;
@@ -148,6 +185,7 @@ public final class EeveeWallpaper extends WallpaperService {
 
         private void render() {
             handler.removeCallbacks(frame);
+            clock.removeFrameCallback(vsync);
             if (closed || !surfaceReady || scene == null) return;
             SurfaceHolder holder = getSurfaceHolder();
             if (!holder.getSurface().isValid()) return;
@@ -157,6 +195,7 @@ public final class EeveeWallpaper extends WallpaperService {
                 creative.start(size.width(), size.height());
             }
             Canvas canvas = null;
+            long start = System.nanoTime();
             try {
                 canvas = holder.lockCanvas();
                 if (canvas != null && (creative == null || !creative.draw(canvas))) {
@@ -171,9 +210,11 @@ public final class EeveeWallpaper extends WallpaperService {
                     catch (IllegalArgumentException | IllegalStateException lost) { /* Surface was replaced. */ }
                 }
             }
-            if (creative == null && playing && !closed && surfaceReady && shown
+            if (creative != null) creative.presentationCost(System.nanoTime() - start);
+            else if (playing && !closed && surfaceReady && shown
                     && (dragging || scene.needsWallpaperFrame())) {
-                handler.postDelayed(frame, dragging ? 16 : 33);
+                pacer.record(start, 0, dragging);
+                clock.postFrameCallbackDelayed(vsync, pacer.delayMillis());
             }
         }
 
@@ -215,6 +256,7 @@ public final class EeveeWallpaper extends WallpaperService {
             unregisterReceiver(screen);
             EffectPrefs.store(EeveeWallpaper.this).unregisterOnSharedPreferenceChangeListener(preferences);
             handler.removeCallbacks(frame);
+            clock.removeFrameCallback(vsync);
             if (!isPreview()) engines--;
             reportVisibility();
             clearScene();

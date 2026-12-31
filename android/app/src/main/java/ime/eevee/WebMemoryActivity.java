@@ -1,11 +1,9 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputFilter;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -20,7 +18,6 @@ public final class WebMemoryActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
     }
 
@@ -102,7 +99,7 @@ public final class WebMemoryActivity extends Page {
         if (SiteBook.unreadable()) add(saved, text("官网记录无法读取。可清空后重新学习。", 14, CLAY, false), 10);
         else if (sites.isEmpty()) add(saved, text("还没有记住的官网", 14, MUTED, false), 12);
         if (SiteBook.unreadable() || !sites.isEmpty()) {
-            add(saved, button("清空官网记录", CLAY, WASH, v -> new AlertDialog.Builder(this)
+            add(saved, button("清空官网记录", CLAY, WASH, v -> new Prompt.Builder(this)
                     .setTitle("清空官网记录？").setMessage("本机保存的官网名称和地址会被删除。")
                     .setNegativeButton("取消", null).setPositiveButton("清空", (dialog, which) -> {
                         SiteBook.clear(this);
@@ -128,7 +125,7 @@ public final class WebMemoryActivity extends Page {
     }
 
     private void consent() {
-        new AlertDialog.Builder(this).setTitle("允许读取公开网页？")
+        new Prompt.Builder(this).setTitle("允许读取公开网页？")
                 .setMessage("系统无障碍权限允许读取屏幕内容。伊布仅在 Chrome 和 Edge 前台读取可识别的普通网页地址、标题和少量可见正文。"
                         + "不会操作屏幕或记录输入。过滤无法识别所有私密内容，请先排除不想记住的网站。\n\n"
                         + "浏览时不上传。引用网页会分享相关内容。站内搜索会在本机匹配平台，生成时仅附平台类别，不附当前地址或正文。"
@@ -150,10 +147,10 @@ public final class WebMemoryActivity extends Page {
         EditText input = editor("example.com", 3, 6, true);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(26000)});
         input.setText(WebMemory.exclusions(this));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("排除网站")
+        Prompt dialog = new Prompt.Builder(this).setTitle("排除网站")
                 .setMessage("每行一个域名，不带路径。最多 100 个。保存后会清空短期记忆，并删除被排除网站的本机记录。")
                 .setView(input).setNegativeButton("取消", null).setPositiveButton("保存", null).show();
-        Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button save = dialog.getButton(Prompt.BUTTON_POSITIVE);
         save.setOnClickListener(v -> {
             try {
                 WebMemory.exclude(this, input.getText().toString());

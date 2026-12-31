@@ -32,6 +32,11 @@ public final class KeyboardService extends InputMethodService {
     private final ExecutorService stickerDisk = Executors.newSingleThreadExecutor();
     private final ExecutorService stickerNetwork = Executors.newFixedThreadPool(2);
     private StickerSession stickers;
+    private boolean choosingPersona;
+    enum Tray { MORE, ORDER, CLIP }
+    private Tray tray;
+    private List<KeyboardTool> tools;
+    private KeyboardEdit edit;
     private TypingSession typing;
     private KeyboardPanel panel;
     private VoiceInput voice;
@@ -71,6 +76,7 @@ public final class KeyboardService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();
         typing = new TypingSession(getApplicationContext());
+        tools = KeyboardTool.read(KeyboardTool.settings(this));
         TypingPrefs.get(this).watch(typingChanged);
         ScreenCaptureService.watch(sharingChanged);
         getSharedPreferences("appearance", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(skinListener);
@@ -231,6 +237,9 @@ public final class KeyboardService extends InputMethodService {
         selectionEnd = end;
         if (active && (start != oldStart || end != oldEnd) && typing.moved(start, end)) {
             updateSpelling(spelling);
+        } else if (active && (start != end) != (oldStart != oldEnd) && draft == null
+                && spelling.isEmpty() && stickers == null && voice == null && tray != Tray.ORDER) {
+            render();
         }
         if (voiceComposition != null && !voiceComposition.selectionChanged(start, end, composingStart, composingEnd)) {
             cancelVoice();
@@ -328,6 +337,9 @@ public final class KeyboardService extends InputMethodService {
     }
 
     private void clearSession() {
+        choosingPersona = false;
+        tray = null;
+        edit = null;
         typing.boundary();
         if (stickers != null) stickers.cancel();
         stickers = null;
@@ -359,19 +371,83 @@ public final class KeyboardService extends InputMethodService {
         }
     }
 
+    boolean canChoosePersona() {
+        if (edit != null && edit.action == KeyboardTool.TRANSLATE) return false;
+        return active && canAsk && web == null && running == null && voice == null && stickers == null
+                && output == null && !reviewingImages && !ScreenCaptureService.capturing(this)
+                && StickerTopics.allowed(getCurrentInputEditorInfo()) && (draft == null || !scene().search());
+    }
+
+    PersonaBook.Role writingRole(String instruction) {
+        if (web != null || !canAsk || !StickerTopics.allowed(getCurrentInputEditorInfo())) return null;
+        return PersonaBook.get(this).forWriting(Skin.current(this), scene(), instruction);
+    }
+
+    void showPersonas() {
+        if (!canChoosePersona()) return;
+        choosingPersona = true;
+        render();
+    }
+
+    void closePersonas() {
+        choosingPersona = false;
+        render();
+    }
+
+    void choosePersona(String id) {
+        if (!choosingPersona || !canChoosePersona()) return;
+        PersonaBook book = PersonaBook.get(this);
+        book.select(id);
+        PersonaBook.Role role = book.active(Skin.current(this));
+        closePersonas();
+        android.widget.Toast.makeText(this, role == null ? "已恢复原语气" :
+                (PersonaBook.FOLLOW.equals(id) ? "跟随皮肤 · " : "已切换到") + role.name,
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private boolean canEditPersona() {
+        // Opening another activity ends the IME session. Keep all pending text and images in place.
+        return draft == null && spelling.isEmpty() && images.empty() && !ScreenCaptureService.sharing();
+    }
+
+    void editPersona(PersonaBook.Role role) {
+        if (!choosingPersona || !canChoosePersona() || !canEditPersona()) return;
+        Intent intent = new Intent(this, PersonaActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (role != null) intent.putExtra("role", role.id);
+        launch(intent);
+    }
+
     boolean allowStickers() {
-        return active && canAsk && chinese && symbols == 0 && voice == null && draft == null
+        return active && canAsk && voice == null && draft == null
                 && web == null && output == null && running == null && stickers == null
                 && !ScreenCaptureService.capturing(this) && StickerTopics.allowed(getCurrentInputEditorInfo());
     }
 
     void openStickers(String topic) {
+        openStickers(topic, StickerSession.Tab.LOCAL);
+    }
+
+    void openFaces(boolean custom) {
+        if (!toolbarReady() || tray == Tray.ORDER || !allowStickers()) return;
+        boolean imported = StickerImportActivity.consumeImported();
+        openStickers("开心", imported || custom ? StickerSession.Tab.CUSTOM : StickerSession.Tab.LOCAL);
+    }
+
+    private void openStickers(String topic, StickerSession.Tab source) {
         if (!allowStickers() || !StickerTopics.valid(topic) || getCurrentInputConnection() == null) return;
+        tray = null;
         typing.boundary();
         stickers = new StickerSession(this, topic, spelling, chinese, shift, symbols, stickerDisk, stickerNetwork);
         spelling = "";
         words = new String[0];
-        stickers.open(StickerSession.Tab.LOCAL, topic);
+        stickers.open(source, topic);
+    }
+
+    void importSticker(StickerSession session) {
+        if (!currentStickers(session) || session.tab != StickerSession.Tab.CUSTOM
+                || session.original != null || !isInputViewShown() || ScreenCaptureService.capturing(this)) return;
+        try { launch(new Intent(this, StickerImportActivity.class)); }
+        catch (RuntimeException unavailable) { notice("无法打开相册，请稍后重试"); }
     }
 
     boolean currentStickers(StickerSession session) {
@@ -409,6 +485,14 @@ public final class KeyboardService extends InputMethodService {
     }
 
     @Override public boolean onKeyDown(int code, KeyEvent event) {
+        if (code == KeyEvent.KEYCODE_BACK && tray != null) {
+            if (event.getRepeatCount() == 0) showTray(tray == Tray.ORDER ? Tray.MORE : null);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK && choosingPersona) {
+            if (event.getRepeatCount() == 0) closePersonas();
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_BACK && predictions().length > 0) {
             dismissPredictions();
             return true;
@@ -422,6 +506,20 @@ public final class KeyboardService extends InputMethodService {
 
     private void render() {
         if (panel == null) return;
+        if (tray != null) {
+            if (toolbarReady()) {
+                panel.showTray(tray, tools);
+                return;
+            }
+            tray = null;
+        }
+        if (choosingPersona) {
+            if (canChoosePersona()) {
+                panel.showPersonas(canEditPersona());
+                return;
+            }
+            choosingPersona = false;
+        }
         if (stickers != null) {
             if (stickers.edit != null) {
                 panel.layoutKeys(chinese, shift, symbols, false, false, "完成");
@@ -456,7 +554,7 @@ public final class KeyboardService extends InputMethodService {
         panel.layoutKeys(chinese, shift, symbols, numbersOnly, password, draft == null ? enter : action);
         panel.spaceVoice(canSpeak && spelling.isEmpty());
         panel.showToolbar(spelling, words, status, canAsk, draft != null, attachScreen, "".equals(draft),
-                finding, canSpeak, images.size());
+                finding, images.size());
         panel.showAi(draft, output, selected, error, running != null, capturing,
                 action, reviewingImages ? images : null, destination,
                 web != null && output != null, canSpeak && spelling.isEmpty());
@@ -539,8 +637,9 @@ public final class KeyboardService extends InputMethodService {
         if (stickers != null) {
             if (stickers.edit != null) stickers.type(text);
         } else if (draft != null) {
-            if (draft.length() + text.length() > 8000) {
-                error = "指令最多 8000 字";
+            int limit = edit == null ? ChatActivity.MAX_QUESTION : KeyboardEdit.LIMIT;
+            if (draft.length() + text.length() > limit) {
+                error = "最多输入 " + limit + " 字";
                 return;
             }
             draft += text;
@@ -563,6 +662,7 @@ public final class KeyboardService extends InputMethodService {
     }
 
     void press(String key) {
+        if (choosingPersona || tray != null) return;
         if (!active || voice != null || running != null || output != null || (web != null && !web.editing)) return;
         if (stickers != null && stickers.edit == null) return;
         if (stickers != null && "完成".equals(key)) {
@@ -696,7 +796,94 @@ public final class KeyboardService extends InputMethodService {
         render();
     }
 
-    void beginAi() {
+    private boolean toolbarReady() {
+        return active && draft == null && spelling.isEmpty() && output == null && stickers == null
+                && web == null && voice == null && running == null && !choosingPersona
+                && !ScreenCaptureService.capturing(this);
+    }
+
+    private void notice(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    List<KeyboardTool> tools() { return tools; }
+    KeyboardEdit editing() { return edit; }
+
+    boolean textSelected() {
+        return selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd;
+    }
+
+    boolean toolAllowed(KeyboardTool tool) {
+        EditorInfo info = getCurrentInputEditorInfo();
+        return switch (tool) {
+            case SWITCH, TERMINAL -> true;
+            case ASSIST, WEB, ASK -> canAsk;
+            case VOICE -> canAsk && VoiceInput.allowed(info);
+            case PERSONA -> canChoosePersona();
+            case CLIP, EMOJI, REPLY, POLISH, TRANSLATE -> canAsk && StickerTopics.allowed(info);
+        };
+    }
+
+    void showTray(Tray next) {
+        if (next != null && (!toolbarReady() || !canAsk)) return;
+        tray = next;
+        render();
+    }
+
+    void saveTools(List<KeyboardTool> order) {
+        if (tray != Tray.ORDER || !toolbarReady()) return;
+        SharedPreferences prefs = KeyboardTool.settings(this);
+        KeyboardTool.save(prefs, order);
+        tools = KeyboardTool.read(prefs);
+        showTray(null);
+    }
+
+    void typingSettings() {
+        if (toolbarReady()) launch(new Intent(this, TypingSettingsActivity.class));
+    }
+
+    void tool(KeyboardTool tool) {
+        if (!toolbarReady() || tray == Tray.ORDER || !toolAllowed(tool)) return;
+        tray = null;
+        switch (tool) {
+            case ASSIST, POLISH, TRANSLATE, REPLY -> beginAi(tool);
+            case WEB -> beginWeb();
+            case TERMINAL -> openTerminal();
+            case ASK -> launch(new Intent(this, ChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+            case PERSONA -> showPersonas();
+            case SWITCH -> { render(); switchIme(); }
+            case EMOJI -> openFaces(false);
+            case CLIP -> showTray(Tray.CLIP);
+            case VOICE -> { render(); beginVoice(); }
+        }
+    }
+
+    void emoji(StickerSession session, String value) {
+        if (!currentStickers(session) || session.tab != StickerSession.Tab.EMOJI || !isInputViewShown()) return;
+        InputConnection input = getCurrentInputConnection();
+        if (input == null) return;
+        typing.boundary();
+        if (input.commitText(value, 1) && !session.spelling.isEmpty()) closeStickers(session, true);
+    }
+
+    void clipboard(int action) {
+        boolean selectionCopy = tray == null && toolbarReady() && textSelected() && action == android.R.id.copy;
+        if ((!selectionCopy && tray != Tray.CLIP) || !toolAllowed(KeyboardTool.CLIP)) return;
+        InputConnection editor = getCurrentInputConnection();
+        typing.boundary();
+        // Text stays in the host editor. Never poll the clipboard or store a paste history.
+        if (editor == null || !editor.performContextMenuAction(action)) notice("当前输入框不支持此操作");
+        showTray(null);
+    }
+
+    void editAction(KeyboardTool action) {
+        if (edit == null || running != null || output != null) return;
+        edit.action = action;
+        error = null;
+        render();
+    }
+
+    private void beginAi(KeyboardTool tool) {
         if (!active || !canAsk || stickers != null) return;
         typing.boundary();
         if (address) { beginWeb(); return; }
@@ -704,15 +891,25 @@ public final class KeyboardService extends InputMethodService {
             launch(new Intent(this, AiSettingsActivity.class));
             return;
         }
-        draft = "";
+        if (tool == KeyboardTool.POLISH || tool == KeyboardTool.TRANSLATE) {
+            try {
+                edit = KeyboardEdit.begin(tool, selectionStart, selectionEnd, getCurrentInputConnection());
+            } catch (IllegalArgumentException unavailable) {
+                notice(unavailable.getMessage());
+                render();
+                return;
+            }
+        }
+        draft = edit != null ? edit.original : tool == KeyboardTool.REPLY ? "帮我回复：" : "";
         EditorInfo info = getCurrentInputEditorInfo();
         detectedScene = InputScene.detect(info);
         if (detectedScene.search()) {
             detectedScene = SearchIntent.site(SearchSite.currentHost(this, info), detectedScene);
         }
-        manualScene = null;
+        manualScene = edit != null ? InputScene.GENERAL : tool == KeyboardTool.REPLY ? InputScene.CHAT : null;
         // A search page is full of unrelated history and trending terms. Never inherit chat attachments.
-        attachScreen = !scene().search() && getSharedPreferences("keyboard", MODE_PRIVATE).getBoolean("attachScreen", false);
+        attachScreen = edit == null && !scene().search()
+                && getSharedPreferences("keyboard", MODE_PRIVATE).getBoolean("attachScreen", false);
         render();
     }
 
@@ -858,7 +1055,7 @@ public final class KeyboardService extends InputMethodService {
         } else {
             error = null;
             pickingGallery = pick;
-            ScreenCaptureService.request(this, getCurrentInputEditorInfo(), pick, images.size());
+            ScreenCaptureService.request(this, getCurrentInputEditorInfo(), pick, images.size(), images.usedPixels());
         }
         render();
     }
@@ -867,6 +1064,18 @@ public final class KeyboardService extends InputMethodService {
         if (!active || !canAsk || draft == null || running != null || output != null
                 || ScreenCaptureService.capturing(this) || reviewingImages) return;
         confirmWord();
+        if (edit != null) {
+            if (draft.trim().isEmpty() || draft.length() > KeyboardEdit.LIMIT) {
+                error = "请输入 1 至 " + KeyboardEdit.LIMIT + " 字的原文";
+                render();
+            } else if (!edit.matches(selectionStart, selectionEnd, getCurrentInputConnection())) {
+                error = "选区已改变，请取消后重新选择";
+                render();
+            } else {
+                generate(null, null);
+            }
+            return;
+        }
         // An edited image draft must return to confirmation, even when it sounds like a web command.
         if (!images.empty()) {
             if (draft.trim().isEmpty()) draft = scene().search() ? "提炼所选图片中主体的搜索词" : scene().shortcut;
@@ -1102,13 +1311,14 @@ public final class KeyboardService extends InputMethodService {
         boolean useRecent = current.recent;
         String instruction = current.searchScene == null ? current.instruction() : draft.trim();
         List<WebPage> sources = current.sources();
+        boolean explicitlySelected = !current.checked.isEmpty();
         current.confirmWriting = false;
         current.status = current.searchScene == null ? "正在结合网页生成…" : "正在从来源中提取候选…";
         final long ticket = ++generation;
         running = worker.submit(() -> {
             try {
                 List<WebPage> used = useRecent ? sources : current.searchScene != null
-                        ? WebKeys.candidateSources(sources) : WebTools.evidence(sources);
+                        ? WebKeys.candidateSources(sources) : WebTools.evidence(sources, explicitlySelected);
                 KeyboardReply answer;
                 if (current.searchScene != null) {
                     String text = AiClient.askKeyboard(getApplicationContext(), WebKeys.candidatePrompt(instruction, used),
@@ -1191,17 +1401,17 @@ public final class KeyboardService extends InputMethodService {
     }
 
     private void generate(List<Bitmap> attachments, AiProfile expected) {
-        final String instruction = draft;
+        final String instruction = edit == null ? draft : edit.prompt(draft);
         final InputScene destinationScene = scene();
-        OwnerMemory.Turn preference = attachments == null && !destinationScene.search()
-                ? OwnerMemory.begin(this, instruction) : null;
+        PersonaBook.Role role = writingRole(instruction);
+        OwnerMemory.Turn preference = edit == null && attachments == null && !destinationScene.search()
+                ? OwnerMemory.store(this).begin(instruction, role != null) : null;
         final long ticket = ++generation;
         error = null;
         running = worker.submit(() -> {
             try {
-                String text = attachments == null
-                        ? AiClient.askKeyboard(getApplicationContext(), instruction, expected, null, destinationScene, preference)
-                        : AiClient.askKeyboardImages(getApplicationContext(), instruction, expected, attachments, destinationScene);
+                String text = AiClient.writeKeyboard(getApplicationContext(), instruction, expected,
+                        attachments, destinationScene, preference, role);
                 KeyboardReply reply = KeyboardReply.forEditor(destinationScene, instruction, text);
                 ui.post(() -> {
                     if (ticket == generation && active && canAsk && preference != null && !reply.asks()) preference.complete();
@@ -1253,6 +1463,10 @@ public final class KeyboardService extends InputMethodService {
     void insertAi() {
         if (!active || !canAsk || output == null || output.asks()) return;
         InputConnection input = getCurrentInputConnection();
+        if (edit != null && !edit.matches(selectionStart, selectionEnd, input)) {
+            notice("选区已改变，未替换原文。可以复制结果");
+            return;
+        }
         if (input != null && input.commitText(output.body(selected), 1)) closeAi();
     }
 

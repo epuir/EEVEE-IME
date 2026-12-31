@@ -18,7 +18,7 @@ import ime.eevee.StickerStore.Item;
 
 /** One editor, one in-keyboard gallery. An editor switch revokes every pending UI callback. */
 final class StickerSession {
-    enum Tab { LOCAL, ONLINE, RECENT, SAVED }
+    enum Tab { LOCAL, ONLINE, CUSTOM, SAVED, RECENT, EMOJI }
     static final int[] COLORS = {0xff282337, 0xffac2353, 0xff1657c2, 0xffffffff, 0xffffd151};
     static final int MAX_TEXT = 30;
     final String spelling;
@@ -36,6 +36,7 @@ final class StickerSession {
     int page, offset;
     String topic, status = "";
     boolean fetching, creating, favorite, saving, inserting, aiBusy;
+    boolean confirmingRemoval, savedCustom;
     Item original, preview;
     String caption = "", edit;
     String[] lines;
@@ -70,12 +71,18 @@ final class StickerSession {
     }
 
     void back() {
-        if (edit != null) {
+        if (confirmingRemoval) {
+            confirmingRemoval = false;
+            redraw();
+        } else if (edit != null) {
             finishEdit(false);
         } else if (original != null) {
             cancel();
             original = preview = null;
-            if (tab == Tab.SAVED) load();
+            if (tab == Tab.SAVED || tab == Tab.CUSTOM) {
+                items = Collections.emptyList();
+                load();
+            }
             else redraw();
         } else {
             ime.closeStickers(this, false);
@@ -93,13 +100,18 @@ final class StickerSession {
     }
 
     void open(Tab source, String tag) {
-        if (!StickerTopics.valid(tag)) return;
+        if (!StickerTopics.valid(tag) || original != null || !ime.currentStickers(this)) return;
         cancel();
         topic = tag;
         tab = source;
         page = offset = 0;
         seen.clear();
         items = Collections.emptyList();
+        if (source == Tab.EMOJI) {
+            status = "";
+            redraw();
+            return;
+        }
         load();
     }
 
@@ -125,6 +137,7 @@ final class StickerSession {
             try {
                 switch (source) {
                     case ONLINE: batch = store.search(tag, requested, exclude); break;
+                    case CUSTOM: batch = store.custom(); break;
                     case SAVED: batch = store.favorites(); break;
                     case RECENT: batch = store.recent(); break;
                     default: batch = local(tag);
@@ -138,6 +151,7 @@ final class StickerSession {
                 fetching = false;
                 status = "";
                 if (results.isEmpty()) {
+                    if (source != Tab.ONLINE) items = Collections.emptyList();
                     if (source == Tab.ONLINE && items.isEmpty()) {
                         note("暂时没搜到图片，已显示本地表情");
                         open(Tab.LOCAL, tag);
@@ -147,7 +161,8 @@ final class StickerSession {
                         note("暂无更多图片，再点换一批从头查看");
                         page = 0;
                         seen.clear();
-                    } else if (source == Tab.SAVED) status = "还没有收藏，点开表情后可收藏";
+                    } else if (source == Tab.CUSTOM) status = "从相册选图，或给表情包配字后存到这里";
+                    else if (source == Tab.SAVED) status = "还没有收藏，点开表情后可收藏";
                     else if (source == Tab.RECENT) status = "用过的表情会出现在这里";
                     else status = "加载失败，请重试";
                 } else {
@@ -162,6 +177,7 @@ final class StickerSession {
     }
 
     void choose(Item image) {
+        if (original != null || !items.contains(image) || !ime.currentStickers(this)) return;
         cancel();
         if (StickerTopics.valid(image.topic)) topic = image.topic;
         original = image;
@@ -185,7 +201,7 @@ final class StickerSession {
     }
 
     void compose(String text) {
-        if (saving || inserting) return;
+        if (saving || inserting || confirmingRemoval) return;
         if (work != null) work.cancel(true);
         final int ticket = ++version, scale = size, ink = COLORS[color];
         final boolean above = top;
@@ -193,6 +209,7 @@ final class StickerSession {
         caption = text.trim();
         final String value = caption;
         creating = true;
+        savedCustom = confirmingRemoval = false;
         favorite = false;
         preview = null;
         redraw();
@@ -304,8 +321,45 @@ final class StickerSession {
         });
     }
 
+    boolean removable() {
+        return tab == Tab.CUSTOM && original != null && preview == original;
+    }
+
+    void changeCustom() {
+        if (saving || inserting || preview == null || !ime.currentStickers(this)) return;
+        final boolean removing = removable();
+        if (removing && !confirmingRemoval) {
+            confirmingRemoval = true;
+            redraw();
+            return;
+        }
+        final Item image = preview;
+        final String tag = topic;
+        final int ticket = version;
+        confirmingRemoval = false;
+        saving = true;
+        redraw();
+        disk.execute(() -> {
+            boolean changed = removing ? store.removeCustom(image) : store.saveCustom(image, tag);
+            main.post(() -> {
+                if (!ime.currentStickers(this) || ticket != version) return;
+                saving = false;
+                if (!changed) {
+                    note(removing ? "未能移除这张表情" : "未能保存，请检查空间或清理自定义表情");
+                } else if (removing) {
+                    back();
+                    return;
+                } else {
+                    savedCustom = true;
+                    note("已存到自定义表情");
+                }
+                redraw();
+            });
+        });
+    }
+
     void insert() {
-        if (inserting || preview == null || !ime.currentStickers(this) || !ime.isInputViewShown()) return;
+        if (saving || inserting || preview == null || !ime.currentStickers(this) || !ime.isInputViewShown()) return;
         inserting = true;
         redraw();
         final int ticket = version;

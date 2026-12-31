@@ -86,6 +86,13 @@ final class ApkExportChecks {
         reject(c, CodeBook.example(c,"gesture"));
         reject(c, CodeBook.example(c,"pulse"));
         reject(c, CodeBook.example(c,"sidebar"));
+        String packed = ProjectEngineChecks.runnableProject();
+        String project = CodeBook.create(c,packed);
+        try {
+            WorkApk work = WorkApk.load(c,project,false);
+            check(packed.equals(work.content),"multi-file project export source");
+            inspect(c,work,"多文件时钟",null);
+        } finally { CodeBook.delete(c,project); }
         String id = CodeBook.create(c, CodeBook.example(c,"ledger"));
         WorkApk[] mini = new WorkApk[3];
         try {

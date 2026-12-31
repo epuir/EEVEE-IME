@@ -49,8 +49,13 @@ final class DesktopStackChecks {
             preview = compose(all(c),scene,null);
             check(preview.size()==3 && preview.get(0)==scene && preview.get(1).id.equals(b)
                     && preview.get(2).id.equals(d), "scene preview retains active features");
-            reject(() -> apply(c, extra, OFF, false, true));
-            reject(() -> stage(c, extra, OFF, false, true));
+            check(layerBudget(512, 12L << 30, false) > layerBudget(128, 4L << 30, false)
+                    && layerBudget(512, 12L << 30, true) == 3, "capacity follows memory class");
+            stage(c, extra, OFF, false, true);
+            apply(c, extra, OFF, false, true);
+            assertOrder(c, base, b, a, d, extra);
+            check(runningLayers(all(c)) == 3 && find(c,a).paused, "pause releases a slot without removal");
+            stop(c, extra);
             reject(() -> apply(c, next, OFF, false, true, base));
             reject(() -> apply(c, b, OFF, false, true, a));
             reject(() -> apply(c, base, OFF, false, true, a));
@@ -103,6 +108,19 @@ final class DesktopStackChecks {
             reject(() -> apply(c, b, OFF, false, true));
             stop(c, d);
             assertOrder(c);
+            int budget = layerBudget(c);
+            if (budget <= 24) {
+                for (int i = 0; i < budget; i++) apply(c, work(c, "test" + i), OFF, false, true);
+                reject(() -> apply(c, extra, OFF, false, true));
+                reject(() -> stage(c, extra, OFF, false, true));
+                DesktopTask first = all(c).get(0);
+                first.pause(c, true, "");
+                apply(c, extra, OFF, false, true);
+                reject(() -> apply(c, next, OFF, false, true, first.id));
+                apply(c, next, OFF, false, true, extra);
+                check(runningLayers(all(c)) == budget && layerCount(c) == budget + 1,
+                        "replacement counts only running features");
+            }
         } catch (IOException problem) {
             throw new AssertionError(problem);
         } finally {

@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -121,7 +120,7 @@ public final class WebLibraryActivity extends Page {
         add(body, text(kind + "  ·  " + date, 13, MUTED, false), 4);
         flex(row, body, 0);
         row.setOnClickListener(v -> open(this, key));
-        row.addView(button("删除", CLAY, WASH, v -> new AlertDialog.Builder(this)
+        row.addView(button("删除", CLAY, WASH, v -> new Prompt.Builder(this)
                 .setTitle("删除本机网页？").setMessage(title)
                 .setNegativeButton("保留", null).setPositiveButton("删除", (dialog, which) -> io.execute(() -> {
                     try {

@@ -9,6 +9,11 @@ import java.util.List;
 /** An ordered draft owned by one IME editor. No URIs, disk cache or cross-editor history. */
 final class KeyboardImages {
     static final int MAX = AiProfile.MAX_IMAGES;
+    // Bound the entire draft, including images added one at a time. Leave headroom for
+    // decoding, the keyboard and the eventual JPEG / JSON request on smaller heaps.
+    static final int PIXEL_BUDGET = (int) Math.max(10_800_000L,
+            Math.min(18_000_000L, Runtime.getRuntime().maxMemory() / 20L));
+
     private final ArrayList<Item> items = new ArrayList<>(MAX);
     private int selected;
 
@@ -31,10 +36,23 @@ final class KeyboardImages {
     // Keep a single phone screenshot at its original resolution. Bound each additional batch
     // before decoding it, without repeatedly resampling images that are already in the draft.
     static double scaleFor(int width, int height, int totalCount) {
+        return scaleFor(width, height, totalCount, 0, 0);
+    }
+
+    static double scaleFor(int width, int height, int totalCount, int existing, int usedPixels) {
         double scale = ScreenFrame.scaleFor(width, height);
         if (totalCount <= 1) return scale;
-        double pixels = Math.min(2_400_000, 10_800_000 / totalCount);
+        int reserved = (MAX - totalCount) * (PIXEL_BUDGET / (MAX + 8));
+        int available = Math.max(1, PIXEL_BUDGET - usedPixels - reserved);
+        int pixels = Math.max(1, Math.min(Math.min(2_400_000, PIXEL_BUDGET / totalCount),
+                available / Math.max(1, totalCount - existing)));
         return Math.min(scale, Math.sqrt(pixels / ((double) width * height)));
+    }
+
+    int usedPixels() {
+        int sum = 0;
+        for (Item item : items) sum += item.bitmap.getWidth() * item.bitmap.getHeight();
+        return sum;
     }
 
     int size() { return items.size(); }
@@ -47,12 +65,12 @@ final class KeyboardImages {
         for (Bitmap image : batch) {
             if (image == null || image.isRecycled()) throw new IllegalArgumentException();
         }
-        int first = size();
+        int first = size(), used = usedPixels();
         int total = first + batch.size();
         ArrayList<Item> added = new ArrayList<>(batch.size());
         for (Bitmap image : batch) {
             // Gallery images were sampled by SelectedImage. Live captures start at display size.
-            double scale = gallery ? 1 : scaleFor(image.getWidth(), image.getHeight(), total);
+            double scale = gallery ? 1 : scaleFor(image.getWidth(), image.getHeight(), total, first, used);
             if (scale < 1) {
                 Bitmap smaller = Bitmap.createScaledBitmap(image, Math.max(1, (int) (image.getWidth() * scale)),
                         Math.max(1, (int) (image.getHeight() * scale)), true);

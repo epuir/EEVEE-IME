@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -29,7 +28,7 @@ final class HomeCopyEditor {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Runnable poll=this::refresh;
     private boolean visible;
-    private AlertDialog progress;
+    private Prompt progress;
     private Future<?> direct;
     private int generation;
     private HomeCopyService.Job waiting;
@@ -69,7 +68,7 @@ final class HomeCopyEditor {
             return;
         }
         if (choices.size()==1) choose.accept(choices.get(0));
-        else new AlertDialog.Builder(ui).setTitle("选择要继承的原桌面")
+        else new Prompt.Builder(ui).setTitle("选择要继承的原桌面")
                 .setItems(names.toArray(new String[0]),(d,i)->choose.accept(choices.get(i)))
                 .setNegativeButton("取消",null).show();
     }
@@ -94,17 +93,17 @@ final class HomeCopyEditor {
         if (Build.VERSION.SDK_INT>=30) ui.add(body,art,7);
         ScrollView scroll=new ScrollView(ui);
         scroll.addView(body);
-        AlertDialog.Builder prompt=new AlertDialog.Builder(ui).setTitle("一键继承原桌面").setView(scroll);
+        Prompt.Builder prompt=new Prompt.Builder(ui).setTitle("一键继承原桌面").setView(scroll);
         if (wireless) prompt.setNeutralButton("本机 ADB",(d,w)->DeviceBridgeActivity.open(ui,null));
-        AlertDialog dialog=prompt
+        Prompt dialog=prompt
                 .setNegativeButton("取消",null)
                 .setPositiveButton("开始继承",(d,w)->read(home,apps,template,art.isChecked())).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void read(ComponentName home,List<LocalOpen.App> apps,HomeLayout template,boolean theme) {
         int token=++generation;
-        progress=new AlertDialog.Builder(ui).setMessage("正在读取原桌面布局…")
+        progress=new Prompt.Builder(ui).setMessage("正在读取原桌面布局…")
                 .setOnCancelListener(d -> cancelRead()).show();
         direct=worker.submit(() -> {
             HomeLayout layout=HomeExport.read(ui.getApplicationContext(),home.getPackageName(),apps,template);
@@ -164,7 +163,7 @@ final class HomeCopyEditor {
             if (!HomeCopyService.canNotify(ui)) {
                 String detail="自动翻页需要通知显示进度和停止按钮。允许通知后请重新开始。";
                 if (job.direct!=null) { review(job.choice,job.direct,detail,false,false); return; }
-                new AlertDialog.Builder(ui).setTitle("需要显示导入进度").setMessage(detail)
+                new Prompt.Builder(ui).setTitle("需要显示导入进度").setMessage(detail)
                         .setPositiveButton("通知设置",(d,w)->{
                             try {
                                 ui.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -198,7 +197,7 @@ final class HomeCopyEditor {
             HomeCopyService.take(ui,job);
             if (job.result!=null) review(job.choice,job.result,job.detail,job.partial,job.mergeSync);
             else {
-                AlertDialog.Builder result=new AlertDialog.Builder(ui).setTitle("已保留当前布局")
+                Prompt.Builder result=new Prompt.Builder(ui).setTitle("已保留当前布局")
                         .setMessage(job.detail).setNegativeButton("知道了",null);
                 if (!job.cancelled) result.setPositiveButton("本机 ADB",(d,w)->DeviceBridgeActivity.open(ui,null));
                 result.show();
@@ -206,7 +205,7 @@ final class HomeCopyEditor {
             return;
         }
         if (progress==null) {
-            progress=new AlertDialog.Builder(ui).setTitle("一键继承原桌面").setMessage(job.progress)
+            progress=new Prompt.Builder(ui).setTitle("一键继承原桌面").setMessage(job.progress)
                     .setNegativeButton("停止",(d,w)->job.cancel()).setOnCancelListener(d->job.cancel()).show();
         }
         progress.setMessage(job.cancelled?"正在停止…":job.progress);
@@ -237,7 +236,7 @@ final class HomeCopyEditor {
         }
         if (icons==0) { ui.receiveCopy(home,layout,partial,mergeSync); return; }
         String counts=layout.pages.size()+" 页 · "+icons+" 个应用"+(folders==0?"":" · "+folders+" 个文件夹");
-        new AlertDialog.Builder(ui).setTitle(counts)
+        new Prompt.Builder(ui).setTitle(counts)
                 .setMessage(detail+"\n\n"+(layout.themed?"已提取匹配图标的外观。":"当前使用系统图标。")+
                         (mergeSync ? "将合并到现有布局，保留本地调整和小组件。点「应用布局」才会保存。" :
                         "小组件需要重新添加。载入会替换本页草稿，点「应用布局」才更新伊布桌面。"))

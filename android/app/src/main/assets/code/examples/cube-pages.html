@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>立方体翻页</title>
+<style>html,body{margin:0;overflow:hidden;background:transparent}</style>
+</head>
+<body>
+<script>
+'use strict';
+ee.onDesktop(() => []);
+ee.onPageTransform(p => {
+    // 两个面的转轴始终落在同一条接缝上，左右反滑时沿原轨迹返回。
+    const left = p.incoming ? p.direction < 0 : p.direction > 0;
+    const arc = Math.sin(Math.PI * p.progress);
+    const angle = p.position * 90;
+    return {
+        x: p.position,
+        pivotX: left ? 1 : 0,
+        pivotY: .5,
+        rotationY: angle,
+        camera: 2.2,
+        scaleX: 1 - .22 * arc,
+        scaleY: 1 - .045 * arc,
+        shade: .08 * arc + .34 * (1 - Math.cos(angle * Math.PI / 180))
+    };
+}, {duration: 360, ease: t => 1 - (1 - t) ** 3});
+</script>
+</body>
+</html>

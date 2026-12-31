@@ -22,6 +22,18 @@ import java.io.OutputStream;
 final class PhotoImages {
     private static final int EDGE = 2048, AREA = 2500000;
 
+    // MediaStore can discard DATE_TAKEN while indexing a PNG without an embedded capture time.
+    static void datePng(java.io.FileDescriptor fd) throws IOException {
+        if (Build.VERSION.SDK_INT < 30) return;
+        java.time.OffsetDateTime now=java.time.OffsetDateTime.now();
+        String time=now.format(java.time.format.DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss",java.util.Locale.ROOT));
+        String offset=now.format(java.time.format.DateTimeFormatter.ofPattern("xxx",java.util.Locale.ROOT));
+        ExifInterface exif=new ExifInterface(fd);
+        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL,time);
+        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL,offset);
+        exif.saveAttributes();
+    }
+
     static void requireDocument(Uri uri) throws IOException {
         if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException();
     }

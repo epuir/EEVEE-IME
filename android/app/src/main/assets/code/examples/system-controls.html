@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-runtime" content="1">
+<title>系统遥控台</title>
+<style>
+:root{color-scheme:light;--bg:#f3f5fb;--card:#fff;--ink:#1f2943;--muted:#5f6981;--line:#dfe4ef;--wash:#eef0fd;--accent:#43549b;--note:#fff4d3;--warn:#795000}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121723;--card:#202738;--line:#313c51;--ink:#f2f4ff;--muted:#b6c2da;--wash:#2c3654;--accent:#c2ccff;--note:#493821;--warn:#ffdf96}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+main{max-width:650px;margin:auto;padding:12px 14px 32px}button,input,select{min-height:42px;font:inherit;color:inherit;border-radius:13px;min-width:0}
+button{font-weight:600;color:var(--accent);padding:8px 14px;border:0;background:var(--wash);touch-action:manipulation}
+button:disabled{opacity:.48}button:active{transform:scale(.98)}button.main,button[aria-selected=true]{color:white;background:#415091}
+input,select{border:1px solid var(--line);background:var(--card);padding:7px 9px;max-width:100%}
+article,nav{border-radius:20px;border:1px solid var(--line);padding:15px;background:var(--card);margin:0 0 12px}
+nav,header,.row{display:flex;align-items:center;gap:8px}nav{padding:4px;gap:3px;border-radius:16px}nav button{padding:6px 2px;flex:1;background:none;color:var(--muted)}
+header{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:17px;letter-spacing:.3px}h3{font-size:15px}p{color:var(--muted);font-size:13px;margin:5px 0}
+.row{margin-top:12px}.row>*{flex:1}.row :is(select,input){width:100%}label{display:block;color:var(--muted);font-size:13px}
+label input{display:block;font-size:15px;margin-top:5px;color:var(--ink)}.value{font-weight:700;font-size:21px;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;margin:5px 0 -4px;accent-color:#5265b4;padding:0}
+.first{position:relative;overflow:hidden;background:linear-gradient(125deg,#243462,#40528e);color:white;padding:17px;border:none}
+.first:before{content:"";position:absolute;width:190px;height:190px;top:-112px;right:-32px;border-radius:50%;border:1px solid #fffdde35;box-shadow:0 0 0 24px #fffdde0a,0 0 0 46px #fffdde08;pointer-events:none}
+.first p{color:#d8e3ff}.first button{color:white;background:#ffffff20}.first button.main{background:#ffe5a3;color:#493711}.first .value{color:#ffe5a3}.first input{accent-color:#ffde87}
+.tip{padding:0 4px;font-size:13px}.sep{margin:15px 0;height:1px;background:var(--line)}
+#message{background:var(--note);color:var(--warn);border-radius:12px;padding:10px 14px;margin:0 0 12px;overflow-wrap:anywhere}
+#stats header{margin:13px 0 4px;align-items:baseline}#stats header span{font-size:12px;color:var(--muted);white-space:nowrap}
+#stats h3{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}progress{accent-color:#596dc4;width:100%;height:9px;display:block}
+[hidden]{display:none!important}
+@media(max-width:345px){main{padding:9px}article{padding:12px}button{padding:6px 8px}header select{max-width:105px}}
+</style>
+</head><body>
+<main>
+<nav aria-label="系统控制">
+<button>调节</button><button>用量与时钟</button><button>遥控与磁贴</button>
+</nav>
+<div id="message" role="status" hidden></div>
+<section>
+<article class="first">
+<header><h2>屏幕亮度</h2><span id="brightValue" class="value">—</span></header>
+<p id="lightState">拖动后松手应用</p>
+<input aria-label="屏幕亮度" type="range" id="bright" min="1" max="100">
+<div class="row"><button id="auto" class="main">随环境光</button><button id="restoreLight">恢复亮度</button></div>
+</article>
+<article>
+<header><h2>系统音量</h2><select id="stream" aria-label="声音类型"><option value="music">媒体</option><option value="ring">铃声</option><option value="alarm">闹钟</option></select></header>
+<div class="row"><input aria-label="音量百分比" type="range" id="volume" min="0" max="100" style="flex:3"><span id="volumeValue" style="text-align:right" class="value">—</span></div>
+<header><p>松手应用 · 按系统档位调节</p><button id="restoreAudio">恢复</button></header>
+</article>
+<article>
+<header><div><h2>专注勿扰</h2><p id="zenStatus">使用伊布的优先通知规则</p></div><button id="zen">开启</button></header>
+</article>
+<p class="tip">设置可能在退出后保留。去「终端 → 工具 → 系统控制」可停止联动并恢复。</p>
+</section>
+<section hidden>
+<article>
+<header><h2>应用使用统计</h2><select id="days" aria-label="统计范围"><option value="1">今天</option><option value="3">近 3 天</option><option value="7">近 7 天</option></select></header>
+<p>仅在本机汇总前台时长和估算的打开次数。</p>
+<div class="row"><button class="main" id="query">读取统计</button><button id="forget">撤销授权</button></div>
+<div id="stats"></div></article>
+<article>
+<h2>系统时钟</h2><p>将请求交给手机的时钟应用。</p>
+<div class="row"><input aria-label="起床时间" id="wake" type="time" value="07:30"><button id="alarm">设闹钟</button></div>
+<div class="sep"></div>
+<div class="row"><input aria-label="计时分钟数" id="minutes" type="number" min="1" max="1440" value="25"><button id="timer">计时（分钟）</button></div>
+<p id="clockState"></p></article>
+</section>
+<section hidden>
+<article><h2>控制中心磁贴</h2><p id="tileInfo">将此作品固定到下拉控制中心。</p>
+<div class="row"><button id="bind" class="main">绑定本作品</button><button id="unbind">解绑</button></div></article>
+<article><h2>红外遥控</h2><p id="irInfo">NEC 38 kHz · 按设备说明填写十进制码。</p>
+<div class="row"><label>地址<input id="address" type="number" min="0" max="255" placeholder="0 – 255"></label><label>指令<input id="command" type="number" min="0" max="255" placeholder="0 – 255"></label></div>
+<div class="row"><button id="send">发送一次</button></div></article>
+<p class="tip">更多作品可以在「终端 → 工具 → 系统控制 → 控制中心磁贴」绑定。</p>
+</section>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),sys=ee.system;
+function info(text=''){ $('message').textContent=text;$('message').hidden=!text }
+function fail(e){info(e.message||String(e))}
+function listen(id,handler,type='click'){
+ const item=$(id);
+ item.addEventListener(type,async()=>{
+  if(item.dataset.busy)return;
+  item.dataset.busy='1';info();
+  try{await handler()}catch(e){
+   fail(e);
+   if(id==='bright'||id==='volume'||id==='stream')setTimeout(update,160)
+  }finally{delete item.dataset.busy}
+ })
+}
+const tabs=[...document.querySelectorAll('nav button')],panels=[...document.querySelectorAll('section')];
+function select(n){
+ tabs.forEach((t,i)=>t.setAttribute('aria-selected',i===n));
+ panels.forEach((p,i)=>p.hidden=i!==n);
+ info()
+}
+tabs.forEach((t,i)=>t.onclick=()=>select(i));select(0);
+const stream=()=>$('stream').value;
+let lightAuto=false,lastLight=0,previous=-1,setting=false,lux;
+function control(id,state){
+ const value=id==='bright'?state.percent:state.streams?.[stream()]?.percent;
+ if(value!=null){$(id).value=value;$(id+'Value').textContent=value+'%'}
+ $(id).disabled=!state.supported || !!state.automatic;
+ if(id==='bright'){
+  $('auto').disabled=!state.supported || state.automatic;
+  $('lightState').textContent=!state.supported?'获取亮度失败':state.automatic?'如需手动调节，请先关闭手机的自动亮度':lightAuto?'环境光联动中':'松手应用 · 可按环境光调整';
+  $('restoreLight').disabled=!state.canRestore
+ }else $('restoreAudio').disabled=!state.streams?.[stream()]?.canRestore
+}
+function zen(state){
+ $('zen').dataset.owned=state.owned?'yes':'no';
+ $('zen').textContent=state.owned?'停止':'开启';
+ $('zenStatus').textContent=state.owned?(state.ruleEnabled?'已启用伊布规则':'规则已暂停'):state.enabled?'其他勿扰规则已开启':'仅允许优先通知';
+ $('zen').disabled=!state.supported
+}
+function tile(s){
+ $('bind').disabled=!s.saved||s.bound;$('unbind').disabled=!s.bound;
+ $('tileInfo').textContent=!s.saved?'请先保存作品，再从「我的作品」打开绑定。':s.bound?'已绑定「伊布作品 '+s.slot+'」。未显示时请在控制中心编辑添加。':'将此作品固定到下拉控制中心。'
+}
+function update(){
+ sys.status('brightness').then(s=>control('bright',s)).catch(fail);
+ sys.status('volume',stream()).then(s=>control('volume',s)).catch(fail);
+ sys.status('dnd').then(zen).catch(fail)
+}
+function stop(){if(!lightAuto)return;lightAuto=false;$('auto').textContent='随环境光';$('lightState').textContent='环境光联动已停止'}
+async function follow(){
+ if(!lightAuto || setting || !Number.isFinite(lux) || Date.now()-lastLight<1200)return;
+ const target=Math.round(Math.min(96,14+22*Math.log10(1+lux)));
+ if(Math.abs(previous-target)<5)return;
+ lastLight=Date.now();setting=true;
+ try{control('bright',await sys.brightness(target));previous=target}
+ catch(e){stop();fail(e)}finally{setting=false}
+}
+ee.onSensors(s=>{lux=s&&s.lightAvailable?s.lux:undefined;if(lightAuto)follow()});
+listen('auto',async()=>{
+ if(lightAuto){stop();return}
+ if(!Number.isFinite(lux)){info('请先点上方「设备」，开启环境光感应。');return}
+ await sys.connect('brightness');
+ lightAuto=true;previous=-1;$('auto').textContent='停止跟随';follow()
+});
+for(const id of ['bright','volume'])$(id).oninput=()=>$(id+'Value').textContent=$(id).value+'%';
+listen('bright',async()=>{stop();control('bright',await sys.brightness(Number($('bright').value)))},'change');
+listen('volume',async()=>control('volume',await ee.audio.volume(Number($('volume').value),stream())),'change');
+listen('stream',async()=>control('volume',await sys.status('volume',stream())),'change');
+listen('restoreAudio',async()=>control('volume',await sys.restore('volume',stream())));
+listen('restoreLight',async()=>{stop();control('bright',await sys.restore('brightness'))});
+listen('zen',async()=>zen(await sys.dnd($('zen').dataset.owned!=='yes')));
+listen('query',async()=>{
+ const data=await ee.usage.query(Number($('days').value)),box=$('stats');box.replaceChildren();
+ const max=Math.max(1,...data.apps.map(a=>a.foregroundMs));
+ for(const app of data.apps){
+  const row=document.createElement('header'),bar=document.createElement('progress');
+  const name=document.createElement('h3'),time=document.createElement('span');
+  name.textContent=app.label;
+  time.textContent=(app.foregroundMs<60000?'不足 1 分钟':Math.floor(app.foregroundMs/60000)+' 分钟')+' · 约 '+app.opens+' 次';
+  row.append(name,time);bar.max=max;bar.value=app.foregroundMs;box.append(row,bar)
+ }
+ const note=document.createElement('p');
+ note.textContent=data.apps.length?(data.truncated?'显示使用时长前 50 名。':'')+'以手机保留的事件为准，较早日期可能不完整。':'所选时间内暂时没有使用记录';
+ box.append(note)
+});
+listen('forget',async()=>{await sys.disconnect('usage');$('stats').replaceChildren();info('已撤销此作品的统计授权')});
+listen('alarm',async()=>{
+ if(!$('wake').value)throw Error('请选择时间');
+ const [h,m]=$('wake').value.split(':').map(Number);
+ await ee.alarm.set(h,m,'伊布提醒')
+});
+listen('timer',async()=>{await ee.alarm.timer(Number($('minutes').value)*60,'专注时间')});
+listen('bind',async()=>{const s=await ee.tiles.bind('系统遥控台');tile({...s,saved:true})});
+listen('unbind',async()=>tile({...await ee.tiles.unbind(),saved:true}));
+listen('send',async()=>{
+ if(!$('address').value||!$('command').value)throw Error('请填写设备地址和指令');
+ await ee.infrared.nec(Number($('address').value),Number($('command').value));
+ info('已发射一次，请确认设备是否响应。')
+});
+ee.events.on('devices',()=>{stop();$('stats').replaceChildren();info('联动已断开')});
+ee.events.on('brightness',s=>{if(s.event==='revoked')stop()});
+ee.events.on('usage',s=>{if(s.event==='revoked')$('stats').replaceChildren()});
+ee.events.on('systemAccess',()=>{stop();$('stats').replaceChildren()});
+if(ee.runtime.host!=='app'){
+ document.querySelector('main').textContent='请在作品主窗口打开系统遥控台。';return
+}
+update();ee.tiles.status().then(tile).catch(fail);
+sys.status('alarm').then(s=>{
+ $('alarm').disabled=!s.alarm;$('timer').disabled=!s.timer;
+ if(!s.alarm||!s.timer)$('clockState').textContent='灰色按钮表示本机时钟没有提供相应接口。'
+}).catch(fail);
+sys.status('infrared').then(s=>{
+ if(!s.supported){$('address').disabled=$('command').disabled=$('send').disabled=true;$('irInfo').textContent='这台设备没有向应用提供红外发射器。'}
+}).catch(fail)
+})();
+</script></body></html>

@@ -147,7 +147,7 @@ final class WebKeys {
 
     static String candidatePrompt(String command, List<WebPage> excerpts) throws IOException {
         String prompt = command + SearchIntent.SOURCE_MARKER + WebTools.forPrompt(excerpts);
-        if (prompt.length() > 8000) throw new IOException("资料太长，请减少勾选的来源");
+        if (prompt.length() > ChatActivity.MAX_QUESTION) throw new IOException("资料太长，请减少勾选的来源");
         return prompt;
     }
 }

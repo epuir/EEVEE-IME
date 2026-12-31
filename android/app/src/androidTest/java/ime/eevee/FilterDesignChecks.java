@@ -86,7 +86,10 @@ final class FilterDesignChecks {
         check(snapshot.layers.size() == 2, "snapshot after editing");
         String eight = String.join(",", Collections.nCopies(8, TINT));
         check(FilterDesign.parse(recipe(eight)).layers.size() == 8, "eight layers");
-        reject(recipe(eight + "," + TINT));
+        String max = String.join(",", Collections.nCopies(FilterDesign.MAX_LAYERS, TINT));
+        FilterDesign layered = FilterDesign.parse(recipe(max));
+        check(FilterDesign.parse(layered.encode()).layers.size() == FilterDesign.MAX_LAYERS, "full stack round trip");
+        reject(recipe(max + "," + TINT));
 
         for (String bad : new String[]{null, "", "{}", "[]", valid + valid, valid + " trailing", "```json\n" + valid,
                 "```js\n" + valid + "\n```", "{title:'a',strength:1,layers:[]}", recipe(""), recipe("null"),
@@ -107,7 +110,7 @@ final class FilterDesignChecks {
                 "\"react\":-101", "\"react\":101", "\"source\":\"js\"", "\"layers\":[]", "\"color2\":{}"}) {
             reject(recipe("{\"type\":\"tint\"," + field + "}"));
         }
-        char[] pad = new char[8192];
+        char[] pad = new char[FilterDesign.MAX_SOURCE];
         Arrays.fill(pad, ' ');
         reject(valid + new String(pad));
         Arrays.fill(pad, 0, 4000, '[');

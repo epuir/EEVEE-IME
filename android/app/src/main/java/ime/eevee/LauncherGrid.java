@@ -4,11 +4,11 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Outline;
+import android.graphics.PointF;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.SystemClock;
@@ -16,6 +16,7 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewOutlineProvider;
@@ -33,6 +34,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import ime.eevee.LocalOpen.App;
+import ime.eevee.LauncherPageTransform.Sheet;
 
 /** A native launcher page. The script may transform the actual targets, never supply one. */
 @android.annotation.SuppressLint("ViewConstructor") // The grid is never inflated from XML.
@@ -41,36 +43,78 @@ final class LauncherGrid extends FrameLayout {
     private final LauncherAppsStore store;
     private final Runnable layoutChanged;
     private final BiConsumer<String,Integer> gesture;
-    private FrameLayout sheet, previous, next;
+    private Sheet sheet, previous, next;
+    private LauncherPageTransform transition;
+    private LauncherPageTransform.Live live;
+    private DesktopShaders pageShader;
+    private int liveVersion, turnTicket, turnDirection;
+    private long turnTime;
+    private float velocityPages;
+    private float scrollOffset;
     private final FrameLayout pinnedBar;
     private HomeWorkspace home;
+    String pendingWork;
     final HomeTools tools;
     private View nativeTarget;
-    private final Runnable widgetHold = this::openWidgetMenu;
-    private void openWidgetMenu() {
+    private WidgetFrame frame;
+    private HomeWorkTile.Lift workLift;
+    private int resizeEdges;
+    private WidgetDrag widgetDrag;
+    private WidgetPlacement iconPlacement;
+    private final Runnable widgetHold = this::holdWidget;
+    private void holdWidget() {
         View target = nativeTarget;
-        if (target == null || !finger || !target.isAttachedToWindow() || !hasWindowFocus()) return;
+        if (target == null || !finger || paging() || !target.isAttachedToWindow() || !hasWindowFocus()) return;
+        // Cancel only the RemoteViews stream. The grid still owns this finger,
+        // including when the initial down landed on a clickable widget child.
         MotionEvent cancel = MotionEvent.obtain(SystemClock.uptimeMillis(),SystemClock.uptimeMillis(),
                 MotionEvent.ACTION_CANCEL,startX,startY,0);
-        dispatchTouchEvent(cancel);
+        super.dispatchTouchEvent(cancel);
         cancel.recycle();
-        target.performLongClick();
+        heldTile = target;
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        selectWidget(target, target instanceof HomeWorkTile work ? work.lift() : null);
+    }
+
+    private void selectWidget(View tile, HomeWorkTile.Lift lift) {
+        dismissFrame();
+        workLift=lift;
+        frame = new WidgetFrame(this, tile, () -> {
+            dismissFrame();
+            tile.performLongClick();
+        }, this::dismissFrame);
+        addView(frame,new LayoutParams(-1,-1));
+    }
+
+    private void dismissFrame() {
+        if (frame != null) removeView(frame);
+        frame = null;
+        workLift = null;
     }
     private String saved = "";
     private int iconRevision = HomeSync.revision();
-    private View heldIcon;
+    private View heldTile, hiddenOrigin, swapTarget;
+    private final LauncherReorder reorder = new LauncherReorder();
+    private int dragStartPage, previewCell = -1;
     private ImageView ghost;
+    private View iconShadow, dragShade;
+    private TextView dropHint;
+    private VelocityTracker velocityTracker;
+    private final View marker;
+    private int hover = -1, markedCell = -1, pageStep;
+    private boolean merging, edgeTurning, repeatedEdge, extraPage;
+    private float dragX, dragY;
     private boolean finger;
     private ValueAnimator settling;
     private long sampledAt;
     private float sampledX, speed, carry;
-    private final LinearLayout dots;
+    private final LauncherPageDots dots;
     private final TextView empty;
     private final ArrayList<View> targets = new ArrayList<>();
     private final List<View> exposed = Collections.unmodifiableList(targets);
     private final int slop;
     private List<App> inventory = Collections.emptyList(), order = Collections.emptyList();
-    private AlertDialog menu;
+    private Prompt menu;
     private LauncherAppsDrawer drawer;
     private int columns = 1, rows = 1, page, generation;
     private int anchorLeft, anchorTop;
@@ -84,6 +128,10 @@ final class LauncherGrid extends FrameLayout {
     LauncherGrid(Activity activity, Runnable layoutChanged, BiConsumer<String,Integer> gesture) {
         super(activity);
         owner = activity;
+        marker = new View(activity);
+        GradientDrawable landing = new GradientDrawable();
+        landing.setCornerRadius(dp(18));
+        marker.setBackground(landing);
         this.layoutChanged = layoutChanged;
         this.gesture = gesture;
         store = new LauncherAppsStore(activity);
@@ -94,17 +142,16 @@ final class LauncherGrid extends FrameLayout {
         previous = newSheet();
         next = newSheet();
         pinnedBar = newSheet();
-        dots = new LinearLayout(activity);
-        dots.setGravity(Gravity.CENTER);
-        addView(dots, new LayoutParams(-1, dp(28), Gravity.BOTTOM));
+        dots = new LauncherPageDots(activity, this::move);
+        addView(dots, new LayoutParams(-2, dp(28), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         empty = label("正在读取应用…", 14);
         empty.setOnClickListener(v -> refresh());
         addView(empty, new LayoutParams(-1, dp(52), Gravity.CENTER));
         setClickable(true);
     }
 
-    private FrameLayout newSheet() {
-        FrameLayout layer = new FrameLayout(owner);
+    private Sheet newSheet() {
+        Sheet layer = new Sheet(owner);
         layer.setLayoutDirection(LAYOUT_DIRECTION_LTR);
         layer.setClipChildren(false);
         layer.setVisibility(INVISIBLE);
@@ -113,23 +160,63 @@ final class LauncherGrid extends FrameLayout {
     }
 
     boolean paging() { return dragging || settling != null; }
-    float pageOffset() { return sheet.getTranslationX(); }
+    // Gesture thresholds, neighbour selection and dot progress never depend on the
+    // transform. For instance, a card stack can keep the outgoing page stationary.
+    float pageOffset() { return scrollOffset; }
+
+    void pageTransform(LauncherPageTransform value, LauncherPageTransform.Live dynamic, DesktopShaders shader) {
+        if (transition==value && pageShader==shader && live==dynamic && (live==null || live.version==liveVersion)) return;
+        transition = value;
+        live = dynamic;
+        liveVersion = dynamic==null ? 0 : dynamic.version;
+        if (pageShader!=shader) {
+            if (pageShader!=null) pageShader.pages(false);
+            pageShader=shader;
+            if (shader!=null) shader.pages(true);
+        }
+        if (scrollOffset != 0) position(scrollOffset);
+    }
+
+    boolean singlePageDemo() {
+        return (transition!=null || live!=null || pageShader!=null)
+                && owner instanceof DesktopPreviewActivity && pages()==1 && !arranging();
+    }
+
+    int turnDirection() { return turnDirection; }
+    float turnProgress() {
+        return turnDirection==0 ? 0 : Math.min(1,Math.abs(scrollOffset)/Math.max(1,getWidth()));
+    }
+    View turnFace(boolean incoming) { return !incoming ? sheet : turnDirection<0 ? previous : next; }
+
+    int appendTurn(StringBuilder out) {
+        int target=page;
+        if (turnDirection!=0 && !singlePageDemo() && turnFace(true).getTag() instanceof Integer p) target=p;
+        out.append(",\"turn\":{\"active\":").append(turnDirection!=0)
+                .append(",\"direction\":").append(turnDirection)
+                .append(",\"target\":").append(target)
+                .append(",\"progress\":").append(turnProgress())
+                .append(",\"velocity\":").append(SystemClock.uptimeMillis()-turnTime>90 ? 0 : velocityPages)
+                .append(",\"dragging\":").append(dragging)
+                .append(",\"demo\":").append(singlePageDemo()).append('}');
+        return turnTicket;
+    }
     List<View> icons() { return exposed; }
     int contentHeight() { return Math.max(1, getHeight() - (inherited() ? 0 : dp(28))); }
     boolean inherited() { return home != null; }
     int dockCount() { return inherited() ? home.layout.dockCount : 0; }
     private int dockHeight() { return dockCount() == 0 ? 0 : Math.min(dp(84), getHeight()/6); }
     private int barHeight() {
-        return home != null && home.layout.searchBar ? Math.min(dp(60), getHeight()/7) : 0;
+        return tools != null && (home == null || home.layout.searchBar) ? Math.min(dp(60), getHeight()/7) : 0;
     }
-    private int bodyTop() { return home != null && home.layout.searchTop ? barHeight() : 0; }
+    private int bodyTop() { return home == null || home.layout.searchTop ? barHeight() : 0; }
     private int bodyHeight() { return Math.max(1, getHeight() - dp(28) - dockHeight() - barHeight()); }
     boolean hasSearch() { return barHeight()>0; }
     boolean nativeArea(float x,float y) {
-        return inherited() && !paging() && tools != null && tools.target(sheet,x,y)!=null;
+        if (frame != null && (frame.inMenu(x,y) || frame.hit(x,y) >= 0)) return true;
+        return !paging() && tools != null && tools.target(sheet,x,y)!=null;
     }
     String controlsGeometry(int left,int top) {
-        return tools != null && inherited() ? tools.geometry(sheet,left,top) : ",\"searchBar\":null,\"widgets\":[]";
+        return tools != null ? tools.geometry(sheet,left,top) : ",\"searchBar\":null,\"widgets\":[]";
     }
     HomeLayout.Action binding(int index, HomeLayout.Action fallback) {
         return inherited() ? home.layout.gestures[index] : fallback;
@@ -138,7 +225,19 @@ final class LauncherGrid extends FrameLayout {
     int rows() { return rows; }
     int pageIndex() { return page; }
     int generation() { return generation; }
-    int pages() { return inherited() ? home.layout.pages.size() : Math.max(1, (order.size() + columns * rows - 1) / (columns * rows)); }
+    private int savedPages() {
+        return inherited() ? home.layout.pages.size() : Math.max(1, (order.size() + columns * rows - 1) / (columns * rows));
+    }
+
+    int pages() { return savedPages() + (extraPage ? 1 : 0); }
+
+    void appendPager(StringBuilder out, int left, int top, double time, boolean preview) {
+        LayoutParams rail = (LayoutParams)dots.getLayoutParams();
+        dots.appendFrame(out,left,top+getHeight()-rail.bottomMargin-rail.height,getWidth(),rail.height,time,preview,
+                singlePageDemo() ? -scrollOffset / Math.max(1,getWidth()) : Float.NaN);
+    }
+
+    void customPager(boolean enabled) { dots.custom(enabled); }
 
     // Every guest uses the same untransformed cells. Tiles have fixed bounds for a published
     // sheet. The sheet's page translation and the individual icon poses are never anchors.
@@ -146,7 +245,7 @@ final class LauncherGrid extends FrameLayout {
         left += sheet.getLeft() - sheet.getScrollX();
         top += sheet.getTop() - sheet.getScrollY();
         if (anchors != null && anchorLeft == left && anchorTop == top) return anchors;
-        if (targets.isEmpty()) return inherited() ? "[]" : null;
+        if (targets.isEmpty()) return inherited() || !order.isEmpty() ? "[]" : null;
         float density = getResources().getDisplayMetrics().density;
         StringBuilder json = new StringBuilder(targets.size() * 80).append('[');
         for (int i = 0; i < targets.size(); i++) {
@@ -159,8 +258,8 @@ final class LauncherGrid extends FrameLayout {
             json.append("{\"x\":").append(x / density).append(",\"y\":").append(y / density)
                     .append(",\"w\":").append(icon.getWidth() / density)
                     .append(",\"h\":").append(icon.getHeight() / density)
-                    .append(",\"row\":").append(slot == null ? i/columns : slot.row)
-                    .append(",\"col\":").append(slot == null ? i%columns : slot.col);
+                    .append(",\"row\":").append(slot == null ? positionOf(icon)/columns%rows : slot.row)
+                    .append(",\"col\":").append(slot == null ? positionOf(icon)%columns : slot.col);
             if (slot != null) json.append(",\"slot\":\"").append(slot.key).append("\"")
                     .append(",\"dock\":").append(slot.dock).append(",\"folder\":").append(slot.cell.folder());
             json.append('}');
@@ -192,8 +291,9 @@ final class LauncherGrid extends FrameLayout {
             store.artwork(items, revision, send);
             return;
         }
-        int start = page * columns * rows;
-        store.artwork(new ArrayList<>(order.subList(start, start + targets.size())), revision, send);
+        ArrayList<App> items = new ArrayList<>();
+        for (View target : targets) items.add(order.get(positionOf(target)));
+        store.artwork(items, revision, send);
     }
 
     void cancelArtwork() { store.cancelArtwork(); }
@@ -219,6 +319,23 @@ final class LauncherGrid extends FrameLayout {
 
     void refresh() { refresh(false); }
 
+    void reveal(String key) {
+        pendingWork = key;
+        refresh();
+    }
+
+    void removeWork(HomeLayout.Widget w) {
+        if (home==null || !w.local()) return;
+        new Prompt.Builder(owner).setTitle("从伊布桌面移除？")
+                .setMessage("已保存的作品和其他小组件都会保留。")
+                .setNegativeButton("取消",null).setPositiveButton("移除",(d,i) -> {
+                    if (home!=null && home.layout.widgets.remove(w)) {
+                        saveWorkspace(home.layout);
+                        HomeLayout.cleanup(owner);
+                    }
+                }).show();
+    }
+
     void refresh(boolean checkSource) {
         boolean iconsChanged = iconRevision != HomeSync.revision();
         if (iconsChanged) store.invalidateIcons();
@@ -231,7 +348,7 @@ final class LauncherGrid extends FrameLayout {
             if (checkSource) HomeSync.onHome(owner,list);
             List<App> next = store.arranged(list);
             String raw = HomeLayout.saved(owner);
-            if (!iconsChanged && identical(list, inventory) && identical(next, order) && saved.equals(raw)) return;
+            if (pendingWork==null && !iconsChanged && identical(list, inventory) && identical(next, order) && saved.equals(raw)) return;
             iconRevision = HomeSync.revision();
             if (home != null) home.menu.dismiss();
             saved = raw;
@@ -257,12 +374,17 @@ final class LauncherGrid extends FrameLayout {
         if (a.size() != b.size()) return false;
         for (int i = 0; i < a.size(); i++) {
             App l = a.get(i), r = b.get(i);
-            if (!l.component.equals(r.component) || !l.label.equals(r.label)) return false;
+            if (l == r) continue;
+            if (l == null || r == null || !l.component.equals(r.component) || !l.label.equals(r.label)) return false;
         }
         return true;
     }
 
     boolean firstPage() {
+        if (frame != null || arranging()) {
+            cancelArrange();
+            return true;
+        }
         boolean changed = page != 0 || paging() || drawer != null || menu != null || (home != null && home.menu.showing()) || (tools != null && tools.showing());
         dismissMenus();
         if (page != 0 || paging()) move(0);
@@ -325,7 +447,7 @@ final class LauncherGrid extends FrameLayout {
             else confirmOpen(slot.apps.get(0));
             return;
         }
-        App item = order.get(page * columns * rows + index);
+        App item = order.get(positionOf(target));
         if (launch) confirmOpen(item);
         else actions(item);
     }
@@ -333,11 +455,12 @@ final class LauncherGrid extends FrameLayout {
     private void confirmOpen(App item) {
         if (closed || menu != null || owner.isFinishing()) return;
         // Artwork can represent anything. Confirm the real native target, independent of JS.
-        AlertDialog dialog = new AlertDialog.Builder(owner).setTitle("打开「" + item.label + "」？")
-                .setMessage("桌面作品请求打开此应用。\n" + item.component.getPackageName())
+        Prompt dialog = new Prompt.Builder(owner).application(item, "桌面作品")
                 .setNegativeButton("取消", null).setPositiveButton("打开", (d,w) -> open(item)).create();
         menu = dialog;
         dialog.setOnDismissListener(d -> { if (menu == dialog) menu = null; });
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        MiniService.protect(dialog);
         dialog.show();
     }
 
@@ -350,7 +473,7 @@ final class LauncherGrid extends FrameLayout {
         ArrayList<LauncherShortcuts.Entry> shortcuts = new ArrayList<>();
         android.widget.ArrayAdapter<String> choices = new android.widget.ArrayAdapter<>(owner,
                 android.R.layout.simple_list_item_1, new ArrayList<>(java.util.Arrays.asList(options)));
-        menu = new AlertDialog.Builder(owner).setTitle(item.label)
+        menu = new Prompt.Builder(owner).setTitle(item.label)
                 .setAdapter(choices, (d, which) -> {
                     if (closed) return;
                     if (which >= options.length) {
@@ -366,19 +489,19 @@ final class LauncherGrid extends FrameLayout {
                         }
                         return;
                     }
-                    store.pin(item, which == 1);
+                    store.pin(item, which == 1, inventory);
                     order = store.arranged(inventory);
                     dismissMenus();
                     page = which == 1 ? 0 : Math.max(0, order.indexOf(item)) / (columns * rows);
                     rebuild();
                 }).setNegativeButton("取消", null).create();
         if (owner instanceof LauncherActivity launcher) {
-            menu.setButton(AlertDialog.BUTTON_NEUTRAL, "桌面管理",
+            menu.setButton(Prompt.BUTTON_NEUTRAL, "桌面管理",
                     (android.content.DialogInterface.OnClickListener)(d, w) -> launcher.manage());
         }
         menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
         menu.show();
-        AlertDialog current = menu;
+        Prompt current = menu;
         LauncherShortcuts.load(owner, item, entries -> {
             if (menu != current || !current.isShowing()) return;
             shortcuts.addAll(entries);
@@ -395,6 +518,7 @@ final class LauncherGrid extends FrameLayout {
     private void rebuild() {
         if (closed || getWidth() == 0 || getHeight() == 0) return;
         stopPaging();
+        extraPage = false;
         sheet.setTag(null);
         previous.setTag(null);
         next.setTag(null);
@@ -407,42 +531,67 @@ final class LauncherGrid extends FrameLayout {
         dots.setLayoutParams(rail);
         empty.setVisibility(!inherited() && order.isEmpty() ? VISIBLE : GONE);
         columns = Math.max(1, Math.min(8, getWidth() / dp(84)));
-        rows = Math.max(1, Math.min(7, contentHeight() / dp(90)));
+        rows = Math.max(1, Math.min(7, bodyHeight() / dp(90)));
         if (home != null) {
             columns = home.layout.cols;
             rows = home.layout.rows;
             if (dockCount() > 0) populateHome(pinnedBar,-1);
+            if (pendingWork!=null) {
+                for (HomeLayout.Widget w : home.layout.widgets) if (pendingWork.equals(w.idKey)) page=w.page;
+                pendingWork=null;
+            }
         }
         page = Math.min(page, pages() - 1);
         populate(sheet, page);
         publish();
     }
 
+    // The public target list contains only visible icons. Keep their sparse grid positions private.
+    private static final class TileParams extends LayoutParams {
+        final int position;
+        TileParams(int width, int height, int position) {
+            super(width, height, Gravity.TOP | Gravity.START);
+            this.position = position;
+        }
+    }
+
+    private static int positionOf(View tile) { return ((TileParams)tile.getLayoutParams()).position; }
+
     // Keep both neighbours measured and their real app artwork loaded before a swipe.
     // An inactive sheet never owns a hit target in the desktop program.
     private void populate(FrameLayout layer, int index) {
         if (Integer.valueOf(index).equals(layer.getTag())) return;
-        layer.removeAllViews();
         layer.setTag(index);
-        if (index < 0 || index >= pages()) return;
+        if (index < 0 || index >= savedPages()) { layer.removeAllViews(); return; }
         if (home != null) { populateHome(layer,index); return; }
-        int width = getWidth(), height = contentHeight();
+        layer.removeAllViews();
+        int width = getWidth(), height = bodyHeight();
         int offset = index * columns * rows;
         int cellWidth = width / columns;
         int cellHeight = height / rows;
         int tileWidth = Math.max(1, Math.min(dp(90), cellWidth - dp(4)));
         int tileHeight = Math.max(1, Math.min(dp(88), cellHeight - dp(2)));
         for (int i = 0; i < columns * rows && offset + i < order.size(); i++) {
+            if (order.get(offset + i) == null) continue;
             View tile = icon(order.get(offset + i), null, tileWidth, tileHeight);
-            LayoutParams lp = new LayoutParams(tileWidth, tileHeight, Gravity.TOP | Gravity.START);
+            LayoutParams lp = new TileParams(tileWidth, tileHeight, offset+i);
             lp.leftMargin = (i % columns * 2 + 1) * width / (2 * columns) - tileWidth / 2;
-            lp.topMargin = (i / columns * 2 + 1) * height / (2 * rows) - tileHeight / 2;
+            lp.topMargin = bodyTop() + (i / columns * 2 + 1) * height / (2 * rows) - tileHeight / 2;
             layer.addView(tile, lp);
+            if (ghost != null && positionOf(heldTile) == offset+i) hideOrigin(tile);
         }
     }
 
     private void populateHome(FrameLayout layer, int p) {
         boolean dock = p < 0;
+        // Keep the same host across a same-page move or resize. Recreating a
+        // WebView here would flash a blank frame and reset the program.
+        java.util.HashMap<String,View> retained = new java.util.HashMap<>();
+        for (int i=layer.getChildCount()-1;i>=0;i--) {
+            View tile=layer.getChildAt(i);
+            if (tile.getTag() instanceof HomeLayout.Widget w) retained.put(w.idKey,tile);
+            else layer.removeViewAt(i);
+        }
         HomeLayout.Cell[] cells = dock ? home.layout.dock : home.layout.pages.get(p);
         int count = dock ? dockCount() : columns, lines = dock ? 1 : rows;
         int h = dock ? dockHeight() : bodyHeight(), top = dock ? getHeight()-h : bodyTop();
@@ -457,15 +606,27 @@ final class LauncherGrid extends FrameLayout {
             lp.leftMargin = (2*(i%count)+1)*w/(2*count) - tw/2;
             lp.topMargin = top + (2*(i/count)+1)*h/(2*lines) - th/2;
             layer.addView(tile,lp);
+            if (ghost != null && heldTile.getTag() instanceof HomeWorkspace.Slot original
+                    && original.cell == slot.cell) hideOrigin(tile);
         }
         // Keep widgets last. They follow page translation, never the programs' icon transforms.
-        if (!dock && tools!=null) for (HomeLayout.Widget widget : home.layout.widgets)
-            if (widget.page==p) tools.mount(layer,widget,top,w,h,count,lines);
+        if (!dock && tools!=null) for (HomeLayout.Widget widget : home.layout.widgets) {
+            if (widget.page != p) continue;
+            View reuse = retained.remove(widget.idKey);
+            if (reuse!=null && reuse.getTag() instanceof HomeLayout.Widget old
+                    && (old.widgetId!=widget.widgetId || !old.provider.equals(widget.provider))) {
+                layer.removeView(reuse);
+                reuse=null;
+            }
+            View tile = tools.mount(layer,widget,top,w,h,count,lines,reuse);
+            if (ghost != null && heldTile.getTag() == widget) hideOrigin(tile);
+        }
+        for (View unused:retained.values()) layer.removeView(unused);
     }
 
     private void publish() {
         int ticket = ++generation;
-        if (tools!=null) tools.invalidate();
+        if (tools!=null) { tools.invalidate(); tools.show(sheet); }
         anchors = null;
         sheet.setVisibility(VISIBLE);
         sheet.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
@@ -524,8 +685,8 @@ final class LauncherGrid extends FrameLayout {
             if (index < 0) return true;
             if (owner instanceof LauncherActivity launcher && launcher.customHold(index)) return true;
             gesture.accept("hold", index);
-            if (slot == null) actions(item);
-            else if (finger) heldIcon = v;
+            if (finger) heldTile = v;
+            else if (slot == null) actions(item);
             else home.show(v,true);
             return true;
         });
@@ -576,46 +737,45 @@ final class LauncherGrid extends FrameLayout {
     }
 
     private void indicators() {
-        dots.removeAllViews();
-        int count = pages();
-        if (count <= 1) return;
-        int first = Math.max(0, Math.min(page - 3, count - 7));
-        for (int i = first; i < Math.min(count, first + 7); i++) {
-            int destination = i;
-            FrameLayout target = new FrameLayout(owner);
-            target.setTag(i);
-            target.setContentDescription("第 " + (i + 1) + " 页，共 " + count + " 页");
-            target.setSelected(i == page);
-            target.setOnClickListener(v -> move(destination));
-            View mark = new View(owner);
-            GradientDrawable shape = new GradientDrawable();
-            shape.setColor(Color.WHITE);
-            shape.setCornerRadius(dp(4));
-            mark.setBackground(shape);
-            target.addView(mark, new LayoutParams(dp(5), dp(5), Gravity.CENTER));
-            dots.addView(target, new LinearLayout.LayoutParams(dp(27), -1));
-        }
+        dots.bind(pages(), page);
     }
 
     private void position(float x) {
-        sheet.setTranslationX(x);
-        previous.setTranslationX(x - getWidth());
-        next.setTranslationX(x + getWidth());
+        float old = scrollOffset;
+        scrollOffset = x;
+        boolean demo = singlePageDemo();
+        boolean back = x > 0 && (page > 0 || demo);
+        boolean forward = x < 0 && (page + 1 < pages() || demo);
+        int width = getWidth();
+        int direction = back ? -1 : forward ? 1 : 0;
+        if (direction!=turnDirection) {
+            turnDirection=direction;
+            turnTicket++;
+            velocityPages=0;
+            turnTime=SystemClock.uptimeMillis();
+        } else if (old!=x && direction!=0 && width>0) {
+            long now=SystemClock.uptimeMillis();
+            velocityPages=Math.max(-20,Math.min(20,(old-x)*1000f/width/Math.max(1,now-turnTime)));
+            turnTime=now;
+        }
+        if ((transition!=null || live!=null || pageShader!=null) && width > 0 && direction!=0) {
+            Sheet incoming = back ? previous : next;
+            (back ? next : previous).flat(x + (back ? width : -width));
+            incoming.mirror(demo ? sheet : null);
+            int top = bodyTop(), height = bodyHeight();
+            LauncherPageTransform.apply(sheet,false,x,width,top,height,transition,live,turnTicket);
+            LauncherPageTransform.apply(incoming,true,x,width,top,height,transition,live,turnTicket);
+        } else {
+            sheet.flat(x);
+            previous.flat(x-width);
+            next.flat(x+width);
+        }
         if (x > 0 && previous.getVisibility() != VISIBLE || x < 0 && next.getVisibility() != VISIBLE) {
             alignNeighbour();
         }
-        previous.setVisibility(x > 0 && page > 0 ? VISIBLE : INVISIBLE);
-        next.setVisibility(x < 0 && page + 1 < pages() ? VISIBLE : INVISIBLE);
-        if (dots.getChildCount() == 0) return;
-        Object incoming = (x > 0 ? previous : next).getTag();
-        float progress = Math.abs(x) / Math.max(1, getWidth());
-        for (int i = 0; i < dots.getChildCount(); i++) {
-            FrameLayout dot = (FrameLayout)dots.getChildAt(i);
-            float amount = dot.isSelected() ? 1 - progress : dot.getTag().equals(incoming) ? progress : 0;
-            View mark = dot.getChildAt(0);
-            mark.setScaleX(1 + 2.4f * amount);
-            mark.setAlpha(.4f + .6f * amount);
-        }
+        previous.setVisibility(back ? VISIBLE : INVISIBLE);
+        next.setVisibility(forward ? VISIBLE : INVISIBLE);
+        dots.follow((x > 0 ? previous : next).getTag(), x / Math.max(1, getWidth()));
     }
 
     // An incoming page uses the current program's per-cell transforms until the
@@ -629,7 +789,7 @@ final class LauncherGrid extends FrameLayout {
             if (inherited()) {
                 HomeWorkspace.Slot a=(HomeWorkspace.Slot)src.getTag(), b=(HomeWorkspace.Slot)dst.getTag();
                 if (a.index!=b.index) continue;
-            }
+            } else if (positionOf(src) % (rows*columns) != positionOf(dst) % (rows*columns)) continue;
             dst.setTranslationX(src.getTranslationX());
             dst.setTranslationY(src.getTranslationY());
             dst.setTranslationZ(src.getTranslationZ());
@@ -694,36 +854,48 @@ final class LauncherGrid extends FrameLayout {
         sampledAt = now;
         float x = dxPx + carry;
         boolean edge = x > 0 ? page == 0 : page + 1 == pages();
-        if (edge) x /= 3f + Math.abs(x) / dp(54);
+        if (edge && !singlePageDemo()) x /= 3f + Math.abs(x) / dp(54);
         position(Math.max(-getWidth(), Math.min(getWidth(), x)));
     }
 
     void finishPageDrag(boolean cancel) {
+        finishPageDrag(cancel, SystemClock.uptimeMillis() - sampledAt > 100 ? 0 : speed);
+    }
+
+    private void finishPageDrag(boolean cancel, float velocity) {
         if (!dragging) return;
         dragging = false;
         float x = pageOffset();
-        float velocity = SystemClock.uptimeMillis() - sampledAt > 100 ? 0 : speed;
-        boolean fling = Math.abs(velocity) > dp(550) && Math.abs(x) > slop * 1.5f;
-        boolean turn = !cancel && (fling ? velocity * x > 0 : Math.abs(x) >= Math.min(getWidth() * .22f, dp(92)));
-        int destination = turn ? Math.max(0, Math.min(pages() - 1, page + (x < 0 ? 1 : -1))) : page;
+        boolean fling = Math.abs(velocity) > dp(350) && Math.abs(x) > slop * 1.3f;
+        boolean turn = !cancel && (fling ? velocity * x > 0 : Math.abs(x) >= Math.min(getWidth() * .15f, dp(60)));
+        int destination = turn ? page + (x < 0 ? 1 : -1) : page;
+        if (!singlePageDemo()) destination = Math.max(0, Math.min(pages()-1,destination));
         settle(destination, Math.abs(velocity));
     }
 
     private void settle(int destination, float velocity) {
+        // A completed preview rotation returns to the same sheet, never a stored page.
+        int landing = singlePageDemo() ? page : destination;
         float start = pageOffset(), end = Integer.compare(page, destination) * getWidth();
         float distance = Math.abs(end - start);
-        if (distance < 1) { land(destination); return; }
-        float duration = 100 + 175 * distance / getWidth();
-        if (velocity > 0) duration = Math.min(duration, 1800 * distance / velocity);
+        if (distance < 1) { land(landing); return; }
+        float duration = 104 + 138 * distance / getWidth();
+        float floor = 108;
+        if (transition != null && transition.duration > 0) {
+            float base = Math.min(104, transition.duration * .5f);
+            duration = base + (transition.duration - base) * distance / getWidth();
+            floor = Math.min(floor, transition.duration * .5f);
+        }
+        if (velocity > 0) duration = Math.min(duration, 2050 * distance / velocity);
         settling = ValueAnimator.ofFloat(start, end);
-        settling.setDuration(Math.round(Math.max(90, duration)));
-        settling.setInterpolator(new DecelerateInterpolator(1.5f));
+        settling.setDuration(Math.max(1, Math.round(Math.max(floor, duration))));
+        settling.setInterpolator(transition == null ? new DecelerateInterpolator(1.25f) : transition);
         settling.addUpdateListener(animation -> position((float)animation.getAnimatedValue()));
         settling.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (animation != settling) return;
                 settling = null;
-                land(destination);
+                land(landing);
             }
         });
         settling.start();
@@ -739,7 +911,7 @@ final class LauncherGrid extends FrameLayout {
         }
         // Promote the exact views already on screen. Rebinding the visible sheet here
         // would replace the last frame with blank icons while their bitmaps reload.
-        FrameLayout old = sheet;
+        Sheet old = sheet;
         if (destination > page) {
             sheet = next;
             next = previous;
@@ -751,91 +923,492 @@ final class LauncherGrid extends FrameLayout {
         }
         page = destination;
         publish();
-    }
-
-    boolean arranging() { return heldIcon != null; }
-
-    void cancelArrange() {
-        removeCallbacks(widgetHold);
-        nativeTarget=null;
-        finger = false;
-        heldIcon = null;
-        if (ghost != null) {
-            getOverlay().remove(ghost);
-            ghost = null;
+        if (edgeTurning) {
+            reorder.reset();
+            edgeTurning = false;
+            if (ghost != null) updateDrop();
         }
     }
 
-    // Wait for release before opening the menu. Motion after the hold instead picks up
-    // the tile. Its temporary image is drawn from our own View, never a screen capture.
+    boolean arranging() { return heldTile != null; }
+
+    // Keep the slot occupied but do not draw it twice. A program may change tile
+    // alpha every frame, and a trip of two pages can recycle the original sheet.
+    private void hideOrigin(View tile) {
+        if (hiddenOrigin != null) hiddenOrigin.setVisibility(VISIBLE);
+        hiddenOrigin = tile;
+        tile.setVisibility(INVISIBLE);
+    }
+
+    void cancelArrange() {
+        dismissFrame();
+        removeCallbacks(widgetHold);
+        removeCallbacks(turnPage);
+        pageStep = 0;
+        edgeTurning = repeatedEdge = false;
+        resetHover();
+        nativeTarget=null;
+        finger = false;
+        if (hiddenOrigin != null) hiddenOrigin.setVisibility(VISIBLE);
+        hiddenOrigin = null;
+        reorder.reset();
+        heldTile = null;
+        widgetDrag = null;
+        resizeEdges = 0;
+        if (ghost != null) {
+            if (iconShadow != null) {
+                getOverlay().remove(iconShadow);
+                iconShadow = null;
+            } else getOverlay().remove(marker);
+            ghost.animate().cancel();
+            getOverlay().remove(ghost);
+            View shade = dragShade;
+            dragShade = null;
+            shade.animate().alpha(0).setDuration(115).withEndAction(() -> getOverlay().remove(shade)).start();
+            getOverlay().remove(dropHint);
+            dropHint = null;
+            ghost = null;
+        }
+        if (velocityTracker != null) {
+            velocityTracker.recycle();
+            velocityTracker = null;
+        }
+        if (extraPage) {
+            extraPage = false;
+            stopPaging();
+            if (page >= savedPages()) land(savedPages()-1);
+            else { indicators(); position(0); }
+        }
+    }
+
+    // Keep an ordinary tap with the host. After a hold, icons and widgets use
+    // one pointer stream, one overlay, one edge timer and one commit on UP.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        float x = event.getX(), y = event.getY();
         if (action == MotionEvent.ACTION_DOWN) {
+            if (frame != null && frame.inMenu(x,y)) {
+                nativeTarget = frame;
+                return super.dispatchTouchEvent(event);
+            }
+            int edge = frame == null ? WidgetFrame.OUTSIDE : frame.hit(x,y);
+            View selected = edge >= 0 ? frame.tile : null;
+            HomeWorkTile.Lift lift = workLift;
             cancelArrange();
             finger = true;
-            if (home!=null && !paging() && tools!=null) nativeTarget=tools.target(sheet,event.getX(),event.getY());
+            if (selected != null && selected.isAttachedToWindow()) {
+                startX = x;
+                startY = y;
+                heldTile = selected;
+                workLift = lift;
+                resizeEdges = edge;
+                return true;
+            }
+            velocityTracker = VelocityTracker.obtain();
+            if (!paging() && tools!=null) nativeTarget=tools.target(sheet,x,y);
             if (nativeTarget!=null && nativeTarget.getTag() instanceof HomeLayout.Widget)
                 postDelayed(widgetHold,ViewConfiguration.getLongPressTimeout());
         }
         if (action != MotionEvent.ACTION_DOWN && (action != MotionEvent.ACTION_MOVE || distance(event)>slop))
             removeCallbacks(widgetHold);
-        if (action == MotionEvent.ACTION_CANCEL) cancelArrange();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            boolean owned = ghost != null || heldTile != null && heldTile.getTag() instanceof HomeLayout.Widget;
+            cancelArrange();
+            if (owned) return true;
+        }
         if (action == MotionEvent.ACTION_UP) finger = false;
-        if (heldIcon == null) {
+        if (heldTile == null) {
+            if (velocityTracker != null) velocityTracker.addMovement(event);
             boolean handled = super.dispatchTouchEvent(event);
-            if (action == MotionEvent.ACTION_UP) nativeTarget=null;
+            if (action == MotionEvent.ACTION_UP) {
+                nativeTarget = null;
+                if (velocityTracker != null) {
+                    velocityTracker.recycle();
+                    velocityTracker = null;
+                }
+            }
             return handled;
         }
-        float x = event.getX(), y = event.getY();
-        if (ghost == null && distance(event) > slop) {
+        if (ghost == null && distance(event) > slop) beginDrag(event);
+        int dest = -1;
+        if (ghost != null) {
+            // A release mid-animation belongs to the incoming page, never the old one.
+            if (action == MotionEvent.ACTION_UP && edgeTurning && settling != null) settling.end();
+            dragX = x;
+            dragY = y;
+            if (widgetDrag != null) widgetDrag.follow(ghost,x,y,getWidth(),bodyTop(),bodyHeight(),columns,rows);
+            else {
+                int pad = dp(5);
+                ghost.setX(Math.max(pad,Math.min(getWidth()-ghost.getWidth()-pad,x-ghost.getWidth()*.5f)));
+                ghost.setY(Math.max(pad,y-ghost.getHeight()*.5f-dp(15)));
+            }
+            dest = updateDrop();
+        }
+        if (action == MotionEvent.ACTION_UP) releaseTile(event,dest);
+        return true;
+    }
+
+    private void beginDrag(MotionEvent event) {
+        View art;
+        if (heldTile.getTag() instanceof HomeLayout.Widget widget) {
+            HomeWorkTile.Lift previous = workLift;
+            dismissFrame();
+            workLift=previous;
+            widgetDrag = new WidgetDrag(widget,resizeEdges,dp(5),startX,startY);
+            art = heldTile;
+        } else {
             MotionEvent cancel = MotionEvent.obtain(event);
             cancel.setAction(MotionEvent.ACTION_CANCEL);
             super.dispatchTouchEvent(cancel);
             cancel.recycle();
-            int w = Math.max(1,heldIcon.getWidth()), h = Math.max(1,heldIcon.getHeight());
-            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
-            heldIcon.draw(new android.graphics.Canvas(image));
-            ghost = new ImageView(owner);
+            art = ((LinearLayout)heldTile).getChildAt(0);
+        }
+        int w = Math.max(1,art.getWidth()), h = Math.max(1,art.getHeight());
+        dragStartPage = page;
+        ghost = new ImageView(owner);
+        // A bounded local rendering of this view only. No screen capture or
+        // widget contents go to a desktop program, disk or another process.
+        float scale = Math.min(1f, 1200f/Math.max(w,h));
+        if (workLift!=null) {
+            GradientDrawable backing=new GradientDrawable();
+            backing.setCornerRadius(dp(18));
+            backing.setColor(0xff122036);
+            ghost.setBackground(backing);
+            ghost.setClipToOutline(true);
+            workLift.attach(ghost);
+        } else try {
+            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(Math.max(1,Math.round(w*scale)),
+                    Math.max(1,Math.round(h*scale)),android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(image);
+            canvas.scale(scale,scale);
+            art.draw(canvas);
             ghost.setImageBitmap(image);
-            ghost.layout(0,0,w,h);
-            ghost.setScaleX(1.14f);
-            ghost.setScaleY(1.14f);
-            getOverlay().add(ghost);
+        } catch (RuntimeException hardwareOnly) {
+            // Some providers supply hardware-only bitmaps to RemoteViews.
+            GradientDrawable placeholder = new GradientDrawable();
+            placeholder.setColor(0xab264357);
+            placeholder.setCornerRadius(dp(18));
+            ghost.setBackground(placeholder);
         }
-        if (ghost != null) {
-            ghost.setX(x-ghost.getWidth()*.5f);
-            ghost.setY(y-ghost.getHeight()*.5f);
+        hideOrigin(heldTile);
+        ghost.setScaleType(ImageView.ScaleType.FIT_XY);
+        ghost.layout(0,0,w,h);
+        // Separate the lifted object from bright live wallpapers. This visual
+        // layer lives only in the launcher's overlay, never in WindowManager.
+        dragShade = new View(owner);
+        dragShade.setBackgroundColor(0x5107192b);
+        dragShade.setAlpha(0);
+        dragShade.layout(0,0,getWidth(),getHeight());
+        getOverlay().add(dragShade);
+        dragShade.animate().alpha(1).setDuration(105).setInterpolator(LauncherReorder.EASE).start();
+        dropHint = label("", 12);
+        dropHint.setSingleLine();
+        dropHint.setEllipsize(TextUtils.TruncateAt.END);
+        dropHint.setMaxWidth(Math.min(dp(260),getWidth()));
+        dropHint.setPadding(dp(10),dp(4),dp(10),dp(4));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xef122337);
+        pill.setCornerRadius(dp(16));
+        dropHint.setBackground(pill);
+        if (widgetDrag == null) {
+            // Keep the full grid cell as the hit target. Only a soft, icon-sized
+            // shadow marks the landing point, even in a very tall row.
+            GradientDrawable shade = new GradientDrawable();
+            shade.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+            shade.setGradientRadius(w*.5f);
+            shade.setColors(new int[]{0x70061223,0x36061223,0x00061223});
+            iconShadow = new View(owner);
+            iconShadow.setBackground(shade);
+            iconShadow.layout(0,0,w,w);
+            iconShadow.setScaleY(.26f);
+            iconShadow.setVisibility(INVISIBLE);
+            getOverlay().add(iconShadow);
+        } else {
+            getOverlay().add(marker);
         }
-        if (action == MotionEvent.ACTION_UP) {
-            View tile = heldIcon;
-            boolean dropping = ghost != null;
-            cancelArrange();
-            if (!dropping) super.dispatchTouchEvent(event);
-            if (home != null && targets.contains(tile)) {
-                if (dropping) drop((HomeWorkspace.Slot)tile.getTag(),x,y);
-                else home.show(tile,true);
-            }
-        }
-        return true;
+        getOverlay().add(ghost);
+        float lift = widgetDrag==null ? 1.09f : widgetDrag.resizing() ? 1f : 1.025f;
+        ghost.animate().scaleX(lift).scaleY(lift).setDuration(118).setInterpolator(LauncherReorder.EASE).start();
+        getOverlay().add(dropHint);
     }
 
-    private void drop(HomeWorkspace.Slot origin,float x,float y) {
-        if (x<0 || x>=getWidth() || y<0 || y>=getHeight()) return;
-        boolean dock = dockCount()>0 && y>=getHeight()-dockHeight();
-        if (!dock) {
-            y-=bodyTop();
-            if (y<0 || y>=bodyHeight()) return;
+    private void showLanding(int x, int y, int rowHeight, boolean dock) {
+        int side = iconShadow.getWidth();
+        int caption = dock || rowHeight < dp(62) ? 0 : dp(10);
+        int baseline = Math.min(rowHeight/2 - dp(4),side/2 - caption + dp(2));
+        iconShadow.setX(x - side*.5f);
+        iconShadow.setY(y + baseline - side*.5f);
+        iconShadow.setVisibility(VISIBLE);
+    }
+
+    private void releaseTile(MotionEvent event, int dest) {
+        View tile = heldTile;
+        HomeWorkTile.Lift lift = workLift;
+        if (ghost == null) {
+            cancelArrange();
+            if (tile.getTag() instanceof HomeLayout.Widget) {
+                if (tile.getParent() == sheet) selectWidget(tile,lift);
+            } else {
+                super.dispatchTouchEvent(event);
+                if (targets.contains(tile)) {
+                    if (home == null) actions(order.get(positionOf(tile)));
+                    else home.show(tile,true);
+                }
+            }
+            return;
         }
-        int n = dock ? dockCount() : columns;
-        float col = x*n/getWidth(), row = dock ? .5f : y*rows/bodyHeight();
-        int dest = (int)row*n + (int)col;
-        if (!dock && home.layout.widgetAt(page,(int)col,(int)row)!=null) return;
-        HomeLayout.Cell[] cells = dock ? home.layout.dock : home.layout.pages.get(page);
-        boolean merge = Math.abs(col-(int)col-.5f)<.27f && Math.abs(row-(int)row-.5f)<.29f;
-        if (dest<cells.length && HomeLayout.move(origin.cells,origin.index,cells,dest,merge)) {
-            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        boolean merge = merging;
+        LauncherReorder.Drop released = new LauncherReorder.Drop(ghost);
+        boolean resize = widgetDrag != null && widgetDrag.resizing();
+        WidgetPlacement plan = widgetDrag == null ? iconPlacement : widgetDrag.placement;
+        var hosts = plan == null ? null : reorder.captureHosts(plan);
+        int[] path = reorder.path();
+        boolean dock = dest >= columns*rows;
+        PointF[] landing = plan != null ? reorder.captureWidget(gridTiles(false),plan)
+                : path != null ? reorder.capture(gridTiles(dock)) : null;
+        // The tentative sheet becomes real only on a valid release in its grid.
+        if (extraPage && page == savedPages() && dest >= 0 && !dock) {
+            extraPage = false;
+            if (home != null && plan == null) home.layout.insertPage(page);
+        }
+        cancelArrange();
+        if (dest < 0) {
+            if (resize && tile.getParent() == sheet) selectWidget(tile,lift);
+            return;
+        }
+        if (plan != null) {
+            if (!saved.equals(HomeLayout.saved(owner))) { refresh(); return; }
+            plan.apply(home.layout);
+            saveWorkspace(home.layout);
+            reorder.finishHosts(sheet,hosts);
+            if (plan.target!=null) for (int i = 0; i < sheet.getChildCount(); i++) {
+                View updated = sheet.getChildAt(i);
+                if (updated.getTag() == plan.target) {
+                    reorder.landWidget(updated,released);
+                    if (updated instanceof HomeWorkTile work) work.arrive(lift);
+                    if (resize) selectWidget(updated,lift);
+                    break;
+                }
+            }
+        } else drop(tile, dest, merge, path);
+        LinearLayout[] tiles = gridTiles(dock);
+        if (landing != null) reorder.finish(tiles, landing);
+        if (!merge && (plan==null || plan.target==null)) {
+            int at = dock ? dest-columns*rows : dest;
+            if (at>=0 && at<tiles.length) reorder.landIcon(tiles[at],released);
+        }
+    }
+
+    private void resetHover() {
+        if (widgetDrag != null) {
+            widgetDrag.clear();
+            reorder.retreat();
+        }
+        clearPreview();
+        disarmFolder();
+        markedCell = -1;
+        if (iconShadow != null) iconShadow.setVisibility(INVISIBLE);
+        marker.setVisibility(INVISIBLE);
+    }
+
+    private void disarmFolder() {
+        removeCallbacks(armFolder);
+        hover = -1;
+        if (merging) markedCell = -1;
+        merging = false;
+    }
+
+    private final Runnable armFolder = () -> {
+        if (ghost == null || hover < 0) return;
+        merging = true;
+        reorder.retreat();
+        iconShadow.setVisibility(INVISIBLE);
+        hint("松开合并");
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+    };
+
+    private final Runnable turnPage = () -> {
+        int destination = page + pageStep;
+        if (ghost == null || pageStep == 0 || destination < 0) return;
+        if (destination == pages() && !extraPage && destination < 12) {
+            extraPage = true;
+            indicators();
+        }
+        if (destination >= pages()) return;
+        resetHover();
+        pageStep = 0;
+        edgeTurning = repeatedEdge = true;
+        hint("第 " + (destination+1) + " 页");
+        settle(destination, 0);
+    };
+
+    private void clearPreview() {
+        if (previewCell < 0) return;
+        reorder.retreat();
+        previewCell = -1;
+        iconPlacement = null;
+        swapTarget = null;
+    }
+
+    private LinearLayout[] gridTiles(boolean dock) {
+        LinearLayout[] tiles = new LinearLayout[dock ? dockCount() : columns*rows];
+        for (View tile : targets) {
+            if (home == null) tiles[positionOf(tile) % tiles.length] = (LinearLayout)tile;
+            else {
+                HomeWorkspace.Slot slot = (HomeWorkspace.Slot)tile.getTag();
+                if (slot.dock == dock) tiles[slot.index] = (LinearLayout)tile;
+            }
+        }
+        return tiles;
+    }
+
+    private void previewDrop(int dest, int index, boolean dock) {
+        if (previewCell == dest) return;
+        iconPlacement = null;
+        previewCell = dest;
+        LinearLayout[] tiles = gridTiles(dock);
+        swapTarget = tiles[index];
+        if (swapTarget == null) {
+            reorder.retreat();
+            return;
+        }
+        HomeWorkspace.Slot source = (HomeWorkspace.Slot)heldTile.getTag();
+        boolean fromDock = source != null && source.dock;
+        int direction = fromDock ? 0 : Integer.compare(dragStartPage, page);
+        int from = fromDock != dock || direction != 0 ? -1
+                : source == null ? positionOf(heldTile) % tiles.length : source.index;
+        reorder.preview(tiles, from, index, dock ? dockCount() : columns, (LinearLayout)heldTile, direction);
+    }
+
+    private void hint(String text) {
+        if (swapTarget != null && merging) text += " · " + swapTarget.getContentDescription();
+        if (!text.contentEquals(dropHint.getText())) {
+            dropHint.setText(text);
+            dropHint.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
+            dropHint.layout(0,0,dropHint.getMeasuredWidth(),dropHint.getMeasuredHeight());
+        }
+        dropHint.setVisibility(text.isEmpty() ? INVISIBLE : VISIBLE);
+        float top = ghost.getY() - dropHint.getHeight() - dp(9);
+        dropHint.setX(Math.max(0,Math.min(getWidth()-dropHint.getWidth(),dragX-dropHint.getWidth()*.5f)));
+        dropHint.setY(top >= 0 ? top : ghost.getY()+ghost.getHeight()+dp(8));
+    }
+
+    // Use the actual cell under the finger, including holes. Dock indices follow the page.
+    private int updateDrop() {
+        if (edgeTurning) return -1;
+        int width = getWidth();
+        boolean resizing = widgetDrag != null && widgetDrag.resizing();
+        boolean dock = widgetDrag == null && dockCount()>0 && dragY >= getHeight()-dockHeight();
+        int height = dock ? dockHeight() : bodyHeight();
+        int top = dock ? getHeight()-height : bodyTop();
+        boolean inside = dragX>=-dp(12) && dragX<width+dp(12) && dragY>=top && dragY<top+height;
+        // Keep the centre of the outside columns available for swaps on dense grids.
+        int edge = Math.min(dp(40), Math.round(width*.42f/columns));
+        int step = 0;
+        if (!inside || dock || (dragX >= edge && dragX < width-edge)) repeatedEdge = false;
+        boolean canExtend = !extraPage && !repeatedEdge && pages() < 12;
+        if (inside && !dock && !resizing) {
+            if (dragX < edge && page>0) step = -1;
+            else if (dragX >= width-edge && (page+1<pages() || canExtend)) step = 1;
+        }
+        boolean creating = step > 0 && page+1 == pages();
+        String edgeHint = creating ? "停留新建一页" : step > 0 ? "下一页 →" : "← 上一页";
+        if (step != pageStep) {
+            removeCallbacks(turnPage);
+            pageStep = step;
+            if (step != 0) postDelayed(turnPage, creating ? 650 : repeatedEdge ? 460 : 265);
+        }
+        if (!inside && !resizing) { resetHover(); hint("松开取消"); return -1; }
+        if (widgetDrag != null) {
+            if (widgetDrag.update(home.layout,page,dragX,dragY,width,top,height,marker)) {
+                if (widgetDrag.placement != null)
+                    reorder.previewWidget(sheet,gridTiles(false),widgetDrag.placement,columns,width,height);
+                else reorder.retreat();
+            }
+            hint(step != 0 ? edgeHint : widgetDrag.hint());
+            return widgetDrag.placement == null ? -1 : widgetDrag.placement.target.row*columns + widgetDrag.placement.target.col;
+        }
+        int n = dock ? dockCount() : columns, lines = dock ? 1 : rows;
+        float fx = Math.max(0,Math.min(width-1,dragX))*n/width, fy = (dragY-top)*lines/height;
+        int col = Math.min(n-1, (int)fx), row = Math.min(lines-1, (int)fy);
+        // Two neighbouring hit zones share a small dead band. Finger tremor
+        // around the boundary must not repeatedly reverse the slide.
+        if (markedCell >= 0 && (markedCell >= columns*rows) == dock && step == 0) {
+            int last = dock ? markedCell-columns*rows : markedCell;
+            int oldCol = last%n, oldRow = last/n;
+            if (Math.abs(fx-oldCol-.5f) < .5f + dp(5)*n/(float)width) col = oldCol;
+            if (Math.abs(fy-oldRow-.5f) < .5f + dp(5)*lines/(float)height) row = oldRow;
+        }
+        int index = row*n + col, dest = (dock ? columns*rows : 0) + index;
+        int cx = (2*col+1)*width/(2*n), cy = top + (2*row+1)*height/(2*lines);
+        if (!dock && home != null && home.layout.widgetAt(page,col,row) != null) {
+            disarmFolder();
+            if (previewCell != dest) {
+                previewCell = markedCell = dest;
+                swapTarget = null;
+                HomeWorkspace.Slot origin = (HomeWorkspace.Slot)heldTile.getTag();
+                iconPlacement = WidgetPlacement.icon(home.layout,origin.cells,origin.index,page,index);
+                if (iconPlacement != null)
+                    reorder.previewWidget(sheet,gridTiles(false),iconPlacement,columns,width,height);
+                else reorder.retreat();
+                if (iconPlacement == null) iconShadow.setVisibility(INVISIBLE);
+                else showLanding(cx,cy,height/lines,false);
+            }
+            hint(step != 0 ? edgeHint : iconPlacement == null ? "无法放置 · 松开取消" : iconPlacement.hint(savedPages()));
+            return iconPlacement == null ? -1 : dest;
+        }
+        boolean centre = step == 0 && Math.abs(fx-col-.5f)<.22f && Math.abs(fy-row-.5f)<.25f;
+        HomeLayout.Cell other = home == null || (!dock && page >= savedPages()) ? null
+                : (dock ? home.layout.dock : home.layout.pages.get(page))[index];
+        if (hover != dest || !centre) {
+            if (hover >= 0) {
+                if (merging) clearPreview();
+                disarmFolder();
+            }
+            if (home != null && centre && pageStep == 0) {
+                HomeWorkspace.Slot origin = (HomeWorkspace.Slot)heldTile.getTag();
+                if (HomeLayout.canMerge(origin.cell, other)) {
+                    hover = dest;
+                    postDelayed(armFolder, 1100);
+                }
+            }
+        }
+        int absolute = page*columns*rows+dest;
+        boolean occupied = home != null ? other != null : absolute < order.size() && order.get(absolute) != null;
+        boolean same = home != null ? other == ((HomeWorkspace.Slot)heldTile.getTag()).cell : absolute == positionOf(heldTile);
+        // Retarget only on a cell change. The hit grid stays fixed while the
+        // neighbours move, so their animation cannot trigger another move.
+        if (!occupied || same) clearPreview();
+        else if (!merging) previewDrop(dest, index, dock);
+        if (step != 0) hint(edgeHint);
+        else if (merging) hint("松开合并");
+        else hint(hover >= 0 ? "停留合并" : "");
+        if (markedCell != dest) {
+            markedCell = dest;
+            showLanding(cx,cy,height/lines,dock);
+        }
+        return dest;
+    }
+
+    private void drop(View tile, int dest, boolean merge, int[] path) {
+        int perPage = columns*rows;
+        if (home == null) {
+            int from = positionOf(tile), to = page*perPage + dest;
+            if (from == to) return;
+            if (path != null) {
+                order = new ArrayList<>(order);
+                LauncherReorder.apply(order, page*perPage, path);
+            } else order = LauncherAppsStore.relocate(order, from, to);
+            store.place(order);
+            rebuild();
+        } else {
+            HomeWorkspace.Slot origin = (HomeWorkspace.Slot)tile.getTag();
+            HomeLayout.Cell[] cells = dest >= perPage ? home.layout.dock : home.layout.pages.get(page);
+            if (path != null) LauncherReorder.apply(java.util.Arrays.asList(cells), 0, path);
+            else if (!HomeLayout.move(origin.cells,origin.index,cells,dest >= perPage ? dest-perPage : dest,merge)) return;
             saveWorkspace(home.layout);
         }
+        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent event) {
@@ -854,7 +1427,7 @@ final class LauncherGrid extends FrameLayout {
                     moved = distance(event) > slop;
                     return moved;
                 }
-                if (nativeTarget != null && !horizontal(event)) return false;
+                if (nativeTarget instanceof HomeWorkTile || nativeTarget != null && !horizontal(event)) return false;
                 // This event cancels a tile. A fast fling may leave only UP for onTouchEvent.
                 if (horizontal(event)) {
                     dragPage(event.getX() - startX);
@@ -872,7 +1445,7 @@ final class LauncherGrid extends FrameLayout {
 
     private boolean horizontal(MotionEvent event) {
         float dx = Math.abs(event.getX() - startX);
-        return dx > slop && dx > 1.25f * Math.abs(event.getY() - startY);
+        return dx > slop && dx > Math.abs(event.getY() - startY);
     }
 
     @Override public boolean performClick() {
@@ -908,7 +1481,10 @@ final class LauncherGrid extends FrameLayout {
                 if (dragging) {
                     setPressed(false);
                     if (dx != sampledX) dragPage(dx);
-                    finishPageDrag(false);
+                    if (velocityTracker != null) {
+                        velocityTracker.computeCurrentVelocity(1000);
+                        finishPageDrag(false, velocityTracker.getXVelocity());
+                    } else finishPageDrag(false);
                     return true;
                 }
                 if (moved || swallow) return true;

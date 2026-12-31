@@ -90,8 +90,9 @@ final class DesktopManager extends ActionSheet {
             line.addView(button("重新设计", false, () -> launch(CodeStudioActivity.desktop(ui, true))));
         } else task(scene, base, 0);
 
-        section("叠加功能   " + count + " / " + DesktopTask.MAX_LAYERS,
-                count > 1 ? "同一手势优先响应上层" : "");
+        int active = DesktopTask.runningLayers(tasks);
+        int budget = DesktopTask.layerBudget(ui);
+        section("叠加功能   " + count, "运行 " + active + " / " + budget);
         LinearLayout layers = group();
         if (count == 0) {
             link(item(layers), icon(R.drawable.task_petal, accent, 24), "挑一个功能试试",
@@ -100,7 +101,8 @@ final class DesktopManager extends ActionSheet {
             for (int i = tasks.size() - 1; i >= 0 && tasks.get(i).layer; i--)
                 task(layers, tasks.get(i), tasks.size() - i);
         }
-        if (count == DesktopTask.MAX_LAYERS) note("移除一项后可继续添加，作品仍会保留。");
+        if (active >= budget) note(DesktopTask.capacityMessage(ui) + "。");
+        else if (count > 1) note("暂停的功能不占运行名额。同一手势优先响应上层。");
         LinearLayout system = row();
         system.addView(text("滤镜、悬浮窗和全局特效可在终端直接使用。", 12, muted, false), flex(0));
         Button settings = button("主屏设置", false, () -> { dismiss(); DesktopTask.settings(ui); });
@@ -216,7 +218,8 @@ final class DesktopManager extends ActionSheet {
                     DesktopTask.defaultLayer(ui, code) ? "叠加功能" : "基础场景",
                     () -> launch(DesktopPreviewActivity.saved(ui, id)));
         }
-        int[] examples = {DesktopTask.PULSE, DesktopTask.PETALS, DesktopTask.HALO, DesktopTask.DANCE,
+        int[] examples = {DesktopTask.AURORA, DesktopTask.CUBE, DesktopTask.COMET, DesktopTask.PULSE, DesktopTask.PETALS, DesktopTask.HALO,
+                DesktopTask.DANCE,
                 DesktopTask.COMPASS, DesktopTask.ORBIT, DesktopTask.FLOAT, EeveeRuntime.EXAMPLE};
         LinearLayout layers = null, scenes = null;
         for (int i : examples) try {

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="eevee-widget" content="1">
+<title>律动星海</title>
+<style>
+html,body,canvas{margin:0;width:100%;height:100%;display:block;overflow:hidden;background:#0a1130;touch-action:none;user-select:none}
+</style>
+</head>
+<body>
+<canvas id="sea" aria-label="律动星海，轻点泛起涟漪，倾斜手机移动星球"></canvas>
+<script>
+'use strict';
+const canvas=document.getElementById('sea'), c=canvas.getContext('2d',{alpha:false});
+const sky=document.createElement('canvas'), planet=document.createElement('canvas');
+const {PI,sin,cos,min,max,abs,exp}=Math, tau=2*PI;
+const clamp=(x,a=0,b=1)=>min(b,max(a,x));
+let w,h,dpr,r,horizon,center,wide,tiny,water,sheen,ring,spark;
+let t=0,tiltX=0,tiltY=0,tx=0,ty=0,tilting=false;
+let lens=null;
+let music={},level=0,bass=0,mid=0,high=0,beat=0,lastBeat=0,burst=0;
+const ripples=[];
+function colors(g,...stops){
+    stops.forEach((v,i)=>g.addColorStop(i/(stops.length-1),v));
+    return g;
+}
+function disk(p,x,y,r,color){
+    p.fillStyle=color;
+    p.beginPath();p.arc(x,y,r,0,tau);p.fill();
+}
+function glow(p,x,y,size,from,to){
+    disk(p,x,y,size,colors(p.createRadialGradient(x,y,0,x,y,size),from,to));
+}
+function resize(){
+    w=max(1,innerWidth);h=max(1,innerHeight);
+    dpr=min(devicePixelRatio||1,2,Math.sqrt(320000/(w*h)));
+    canvas.width=sky.width=Math.round(w*dpr);
+    canvas.height=sky.height=Math.round(h*dpr);
+    c.setTransform(dpr,0,0,dpr,0,0);
+    wide=w>=150 && w>h*1.48;
+    tiny=w<135 || h<65;
+    center=w*(wide ? .655 : .5);
+    horizon=h*(wide ? .71 : .68);
+    r=min(w*(wide ? .128 : .188),h*(wide ? .185 : .173));
+    const p=sky.getContext('2d');
+    p.setTransform(dpr,0,0,dpr,0,0);
+    p.fillStyle=colors(p.createLinearGradient(0,0,0,horizon),'#080f31','#243776','#a967a2','#ffc58e');
+    p.fillRect(0,0,w,h);
+    glow(p,w,horizon*.55,w*.78,'#22aadaaf','#296ccb00');
+    glow(p,w*.25,horizon*.92,w*.59,'#ff97a36b','#d9589b00');
+    // A fixed sky avoids random sparkle when the widget is resized.
+    let seed=157;
+    function rand(){seed=seed*16807%2147483647;return seed/2147483647}
+    for(let i=0;i<min(340,48+w*h/250);i++){
+        const x=w*rand(),y=horizon*rand(),a=rand();
+        p.globalAlpha=.24+.75*a;
+        disk(p,x,y,.23+a*a*.63,'#fbfaff');
+        if(a>.975){
+            p.fillStyle='#ffe4c8';p.fillRect(x-.3,y-2.3,.6,4.6);p.fillRect(x-1.8,y-.3,3.6,.6);
+        }
+    }
+    p.globalAlpha=1;
+    if(wide) {
+        p.fillStyle=colors(p.createLinearGradient(0,0,w*.53,0),'#091433bf','#10205600');
+        p.fillRect(0,0,w*.54,h);
+    }
+    // Prepaint a banded planet and its soft atmosphere. Animation only moves this sprite.
+    const size=planet.width=planet.height=max(2,Math.ceil(4*r*dpr));
+    const a=planet.getContext('2d');
+    a.translate(size/2,size/2);a.scale(size/4,size/4);
+    glow(a,0,0,2,'#ff8eaaef','#ff9d9700');
+    a.rotate(-.32);
+    disk(a,0,0,1,colors(a.createLinearGradient(0,-1,0,1),'#ffffd2','#ffbf8c','#ff748a','#b555ac','#422478'));
+    a.save();a.clip();
+    for(let i=0;i<34;i++){
+        const y=rand()*1.9-1,dy=.13*sin(y*3);
+        a.beginPath();a.moveTo(-1.1,y);
+        a.bezierCurveTo(-.4,y+dy,.65,y+dy+.10,1.1,y);
+        a.lineWidth=.008+rand()*.05;
+        a.strokeStyle=i%2?'#ffffda30':'#702f8423';a.stroke();
+    }
+    glow(a,-.55,-.82,1.5,'#fffce0ee','#fffbd500');
+    a.restore();
+    a.strokeStyle='#fff9dda1';a.lineWidth=.021;a.beginPath();a.arc(0,0,.988,0,tau);a.stroke();
+    water=colors(c.createLinearGradient(0,0,0,h*.33),'#4e86bc','#3f4389','#1d2458','#0b1135');
+    sheen=colors(c.createLinearGradient(0,0,0,h*.31),'#fff8cd','#ffaca0','#ec77bd00');
+    ring=colors(c.createLinearGradient(-2*r,0,2*r,0),'#82faff','#fff8de','#ffda92');
+    spark=colors(c.createLinearGradient(0,horizon,0,h),'#ffffff00','#070b2a99');
+    paint();
+}
+function orbit(x,y){
+    c.save();
+    c.translate(x,y);c.rotate(-.3+tiltX*.49+sin(t*.76)*.04);
+    const size=r*(1+min(.22,beat*.17+bass*.08+burst*.15));
+    const a=1.76*size,b=size*(.49+tiltY*.2);
+    c.strokeStyle=ring;
+    c.lineWidth=max(.8,r*.039);
+    c.beginPath();c.ellipse(0,0,a,b,0,PI,tau);c.stroke();
+    c.rotate(.3);
+    c.drawImage(planet,-2*size,-2*size,4*size,4*size);
+    if(lens){
+        // Crop the latest local frame to the globe, leaving the bright rim and rings intact.
+        const side=min(lens.naturalWidth,lens.naturalHeight), radius=size*.94;
+        c.save();
+        c.rotate(-tiltX*.49-sin(t*.76)*.04);
+        c.beginPath();c.arc(0,0,radius,0,tau);c.clip();
+        c.drawImage(lens,(lens.naturalWidth-side)/2,(lens.naturalHeight-side)/2,side,side,
+            -radius,-radius,2*radius,2*radius);
+        glow(c,-radius*.48,-radius*.62,2*radius,'#fff5d744','#18206600');
+        c.restore();
+    }
+    c.rotate(-.3);
+    c.beginPath();c.ellipse(0,0,a,b,0,0,PI);c.stroke();
+    c.globalAlpha=.60;c.lineWidth=max(.5,r*.017);
+    c.beginPath();c.ellipse(0,0,a*.87,b*.87,0,0,PI);c.stroke();
+    // The low, mid and high bands each animate one third of the visible arc.
+    c.globalAlpha=.92;c.lineCap='round';c.lineWidth=max(.85,r*.051);
+    c.beginPath();
+    for(let i=0;i<38;i++){
+        const u=(i+.5)*PI/38,dx=cos(u),dy=sin(u);
+        const band=i<13?high:i<25?mid:bass;
+        const length=size*(.035+.095*burst+(.5+.42*cos(i*1.7+4*t))*band*.52);
+        c.moveTo((a+size*.07)*dx,(b+size*.08)*dy);
+        c.lineTo((a+size*.07+length)*dx,(b+size*.08+length)*dy);
+    }
+    c.stroke();
+    const phi=t*.74,px=cos(phi)*a,py=sin(phi)*b;
+    if(py>0 || abs(px)>size){
+        glow(c,px,py,r*.37,'#cfffffe6','#b8fcff00');
+        disk(c,px,py,max(1.4,r*.094),'#ffffed');
+    }
+    c.restore();
+}
+function ocean(x){
+    c.save();
+    c.translate(w*.5,horizon+tiltY*h*.055);
+    c.rotate(tiltX*min(.19,h/w*.29));
+    const wave=h*(.013+.023*bass+.024*beat+.023*burst);
+    const edge=w*.72;
+    c.beginPath();
+    for(let i=0;i<=42;i++){
+        const u=i/42, y=wave*(sin(13*u+1.6*t)+.47*cos(23*u-1.7*t));
+        c.lineTo((2*u-1)*edge,y);
+    }
+    c.lineTo(edge,h);c.lineTo(-edge,h);c.closePath();
+    c.fillStyle=water;c.fill();
+    c.strokeStyle='#ffedcd9e';c.lineWidth=max(.8,r*.037);c.stroke();
+    c.clip();
+    // Broken ribbons of reflected light follow the moving planet.
+    const shine=x-w*.5;
+    for(let i=0;i<42;i++){
+        const f=i/42,y=h*(.43*f-.046);
+        const length=r*(1-f)*(.18+.36*cos(i*16.7+t*1.6)+.79+level*.43);
+        const xx=shine+r*(.38*sin(i*5.63+t)+.16*cos(i*1.92+2*t));
+        c.globalAlpha=.92-.69*f;c.fillStyle=sheen;
+        c.fillRect(xx-length*.5,y,length,max(.76,h*.006));
+    }
+    c.fillStyle='#93f3ff';c.globalAlpha=.5;
+    for(let i=0;i<24;i++){
+        const y=h*(i%7)*.052+wave*sin(i+t);
+        c.fillRect(edge*sin(i*2.23+t*.13),y,r*(.21+.18*cos(i+1.6*t)),max(.55,h*.004));
+    }
+    c.restore();
+    c.fillStyle=spark;c.fillRect(0,horizon,w,h-horizon);
+}
+function label(){
+    const status=music.status;
+    const live=status==='live', demo=status==='demo';
+    const state=live?'音乐同步':demo?'演示节拍':status==='silent'?'等待播放':
+        status==='permission'?'未授权':status==='unavailable'?'频谱不可用':tilting?'重力感应':'轻触泛波';
+    const pad=clamp(min(w,h)*.09,7,18);
+    const font=clamp(min(h*.094,w*.061),10,15);
+    c.fillStyle='#fff';
+    if(!tiny){
+        c.font='600 '+(font*1.32)+'px sans-serif';
+        c.fillText('律动星海',pad,pad+font);
+    }
+    if(w<61 || h<52)return;
+    const y=wide&&!tiny?pad+font*2.68:h-pad;
+    c.fillStyle=demo?'#ffe3b2':live?'#98fff2':'#dfedff';
+    if(live||demo){
+        for(let i=0;i<3;i++){
+            const m=i===0?bass:i===1?mid:high, length=font*(.21+.88*m);
+            c.fillRect(pad+i*.34*font,y-.39*font-length/2,.18*font,length);
+        }
+    }
+    c.font='500 '+font+'px sans-serif';
+    const start=pad+((live||demo)?font*1.3:0);
+    c.fillText(state,start,y,w-start-pad);
+}
+function paint(){
+    c.drawImage(sky,0,0,w,h);
+    const x=center+r*(tiltX*.73+.06*sin(t*.73));
+    const rise=min(.60,beat*.47+level*.13+burst*.43);
+    const y=max((wide||tiny ? .23 : .32)*h,h*(wide ? .424 : .43)+r*(tiltY*.33+.055*sin(t*1.3)-rise));
+    orbit(x,y);
+    ocean(x);
+    for(const v of ripples){
+        const age=(t-v.time)/.91;
+        c.globalAlpha=(1-age)*(1-age);
+        c.strokeStyle='#ceffff'; c.lineWidth=max(.8,r*.044);
+        c.beginPath();c.ellipse(v.x*w,v.y*h,r*(.09+age*2.8),r*(.04+age*1.1),tiltX*.23,0,tau);c.stroke();
+    }
+    c.globalAlpha=1;
+    label();
+}
+ee.onCamera(frame=>{
+    lens=frame && frame.image || null;
+    if(!lens)paint();
+});
+ee.onMusic(frame=>{
+    music=frame||{};
+    if(music.status!=='live' && music.status!=='demo'){lastBeat=0;return;}
+    const energy=clamp(music.beat||0);
+    if(energy>lastBeat)beat=max(beat,energy);
+    lastBeat=energy;
+});
+ee.onSensors(s=>{
+    tilting=!!(s && s.tiltAvailable);
+    tx=tilting?clamp(s.tiltX||0,-1,1):0;
+    ty=tilting?clamp(s.tiltY||0,-1,1):0;
+});
+let press=null;
+canvas.addEventListener('pointerdown',e=>{
+    if(e.isPrimary)press={x:e.clientX,y:e.clientY,time:e.timeStamp};
+});
+canvas.addEventListener('pointercancel',()=>press=null);
+canvas.addEventListener('pointerup',e=>{
+    const down=press;press=null;
+    if(!down||!e.isPrimary||e.timeStamp-down.time>350||Math.hypot(e.clientX-down.x,e.clientY-down.y)>10)return;
+    const x=clamp(e.clientX/w),y=clamp(e.clientY/h);
+    if(ripples.length===5)ripples.shift();
+    ripples.push({x,y,time:t});burst=1;
+    if(ee.sound.enabled)ee.sound.play({id:'drop',wave:'sine',freq:330+260*y,endFreq:1100,
+        duration:.095,gain:.10,pan:x*1.6-.8,attack:.006,decay:.05,sustain:.21,release:.09,reverb:.08});
+});
+let frameId=0,prev=0;
+function animate(now){
+    frameId=requestAnimationFrame(animate);
+    const playing=music.status==='live'||music.status==='demo';
+    const moving=abs(tx-tiltX)+abs(ty-tiltY)>.016;
+    if(now-prev<(moving||ripples.length?15:playing?30:63))return;
+    const dt=min(.09,(now-prev)/1000);prev=now;t+=dt;
+    const a=1-exp(-10*dt),b=1-exp(-19*dt);
+    tiltX+=(tx-tiltX)*a;tiltY+=(ty-tiltY)*a;
+    bass+=((playing?clamp(music.bass||0):0)-bass)*b;
+    mid+=((playing?clamp(music.mid||0):0)-mid)*b;
+    high+=((playing?clamp(music.treble||0):0)-high)*b;
+    level+=((playing?clamp(music.level||0):0)-level)*b;
+    beat*=exp(-6.7*dt);burst*=exp(-5.3*dt);
+    while(ripples.length && t-ripples[0].time>=.91)ripples.shift();
+    paint();
+}
+function visibility(){
+    cancelAnimationFrame(frameId);prev=performance.now();
+    if(!document.hidden)frameId=requestAnimationFrame(animate);
+}
+resize();
+if(window.ResizeObserver)new ResizeObserver(resize).observe(document.body);
+else addEventListener('resize',resize);
+document.addEventListener('visibilitychange',visibility);
+visibility();
+</script>
+</body>
+</html>

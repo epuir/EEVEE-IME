@@ -71,6 +71,120 @@ test('coincident centers separate and invalid samples remain bounded', () => {
     assert.throws(()=>sim.step(.01,[...balls,{}],area),/64/);
 });
 
+test('per-ball accelerations sample the same state at each fixed substep', () => {
+    const run = hz => {
+        const sim=physics(), balls=[{x:100,y:100,r:10,mass:1},{x:260,y:200,r:10,mass:3}];
+        let count=0, observed;
+        const options={gx:5,drag:0,force(b,i){
+            assert.equal(b,balls[i]);
+            count++;
+            if (!i) observed=b.x;
+            else assert.equal(balls[0].x,observed);
+            return [i ? -15 : 25,12];
+        }};
+        for (let t=0;t<hz;t++) sim.step(1/hz,balls,area,options);
+        assert.equal(count,240);
+        nearly(balls[0].vx,30);
+        nearly(balls[1].vx,-10);
+        nearly(balls[1].vy,12);
+        return balls;
+    };
+    assert.deepEqual(run(30),run(144));
+});
+
+test('links conserve momentum, follow a held anchor and ignore stale endpoints', () => {
+    const sim=physics(), a={x:120,y:230,r:10}, b={x:240,y:230,r:10,mass:2};
+    const options={drag:0,links:[{a:0,b:1,length:60,stiffness:24},{a:0,b:2},{a:0,b:0}]};
+    sim.step(1/120,[a,b],area,options);
+    nearly(a.vx,12);
+    nearly(a.vx+2*b.vx,0);
+    nearly(a.vy,0);
+    sim.drag(0,110,230);
+    for (let i=0;i<200;i++) sim.step(.05,[a,b],area,{...options,drag:5});
+    nearly(a.x,110);
+    nearly(b.x,170);
+    sim.release();
+    const v=b.vx;
+    sim.step(.1,[a,b],area,{drag:0});
+    nearly(b.vx,v);
+});
+
+test('switching off pair collisions preserves walls and limits pathological inputs', () => {
+    const sim=physics(), balls=[{x:100,y:140,r:10,vx:250},{x:118,y:140,r:10,vx:-250}];
+    assert.equal(sim.step(.1,balls,area,{collisions:false,drag:0}),null);
+    assert.ok(balls[0].x>balls[1].x);
+    balls[1].x=20;
+    const hit=sim.step(.01,balls,area,{collisions:false,bounce:1,drag:0});
+    assert.equal(hit.j,-1);
+    nearly(balls[1].vx,250);
+    balls[0].x=balls[1].x;
+    sim.step(.1,balls,area,{force:()=>[NaN,1e99],links:[{a:0,b:1,length:1e99,stiffness:Infinity}]});
+    for (const b of balls) {
+        assert.ok(Number.isFinite(b.x) && Number.isFinite(b.y));
+        assert.ok(Math.hypot(b.vx,b.vy)<=600.0001);
+    }
+    assert.throws(()=>sim.step(.01,balls,area,{links:Array(129)}),/128/);
+    assert.throws(()=>sim.step(.01,balls,area,{force:async()=>[0,0]}),/同步/);
+});
+
+test('layout preserves dock and folder slots and produces native scene rows', () => {
+    const sim=physics();
+    const f={icons:[{x:42,y:62,folder:true},{x:90,y:120},{x:110,y:500,dock:true}]};
+    const rows=sim.layout(f,(a,i,state)=>{
+        assert.equal(state,f);
+        assert.equal(a,f.icons[i]);
+        if (a.dock) return;
+        if (a.folder) return {x:NaN,y:78,rotation:25,scale:.8,rotationY:20,z:40,alpha:.5};
+        return {x:104,y:120,rotationX:110,rotationY:-110,scale:0,z:5000,alpha:-1};
+    });
+    assert.deepEqual([...rows[0]],[42,78,25,.8,0,20,40,.5]);
+    assert.deepEqual([...rows[1]],[104,120,0,.35,80,-80,2000,.35]);
+    assert.deepEqual([...rows[2]],[110,500,0,1,0,0,0,1]);
+    assert.equal(sim.layout({icons:[]}).length,0);
+    assert.throws(()=>sim.layout({icons:Array(57)}),/56/);
+    assert.throws(()=>sim.layout(f,async()=>({})),/同步/);
+});
+
+test('primary pointer follows its id, reports dp/s and releases inertia only once', () => {
+    const sim=physics(), f={dt:.02,page:0,revision:1};
+    const point=(x,y,id=3)=>({x,y,id});
+    const sample=(touches,gesture)=>sim.pointer({...f,touches,gesture});
+    const a=sample([point(24,25)],{type:'down'});
+    assert.ok(a.pressed && a.down && !a.released);
+    const b=sample([point(12,4,8),point(32,21)]);
+    assert.deepEqual({...b},{x:32,y:21,dx:8,dy:-4,vx:400,vy:-200,down:true,pressed:false,released:false});
+    const c=sample([point(38,21)]);
+    nearly(c.dx,14);
+    nearly(c.vx,300);
+    const d=sample([],{type:'up',x:38,y:21});
+    assert.ok(d.released && !d.down && !d.pressed);
+    nearly(d.vx,300);
+    const idle=sample([]);
+    assert.ok(!idle.released && !idle.down && !idle.pressed);
+    nearly(idle.vx,0);
+});
+
+test('no fling on cancellation, contact replacement, page change or grid refresh', () => {
+    for (const end of [{gesture:{type:'cancel'}},{touches:[{id:4,x:180,y:12}]},
+            {page:1},{revision:2},{gesture:{type:'page'}}]) {
+        const sim=physics();
+        const f={dt:1/30,page:0,revision:1,touches:[{id:2,x:24,y:60}]};
+        sim.pointer(f);
+        f.touches[0].x=34;
+        assert.ok(sim.pointer(f).vx>0);
+        const release=sim.pointer({...f,...end});
+        assert.ok(release.released && !release.down);
+        nearly(release.vx,0);
+        nearly(release.dx,0);
+        const blocked=sim.pointer({...f,...end,gesture:null});
+        assert.ok(!blocked.down && !blocked.released);
+        sim.pointer({...f,...end,touches:[]});
+        const next=sim.pointer({...f,...end,gesture:{type:'down'}});
+        assert.ok(next.pressed && next.down);
+        nearly(next.vx,0);
+    }
+});
+
 test('floating launcher responds to touch and tilt, and paints only available artwork', () => {
     let frame, tones=0, icons=0;
     const ee={physics,onDesktop(fn){frame=fn;},sound:{enabled:true,play(){tones++;}}};

@@ -99,7 +99,7 @@ final class SearchIntentChecks {
         WebKeys web = new WebKeys();
         web.prepareCandidates(context, XHS, "摄影博主");
         check(web.searchScene == XHS && web.confirmSearch && web.query.equals("小红书 摄影博主"));
-        check(WebKeys.candidateSources(Collections.nCopies(8, new WebPage("演示","https://example.org","")))
+        check(WebKeys.candidateSources(Collections.nCopies(WebTools.MAX_SELECTED + 1, new WebPage("演示","https://example.org","")))
                 .size() == WebTools.MAX_SELECTED);
         List<WebPage> pages = Collections.singletonList(new WebPage("测试摄影师", "https://example.org/p", "摄影笔记"));
         String data = WebKeys.candidatePrompt("摄影博主", pages);

@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -12,7 +11,6 @@ import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -120,10 +118,8 @@ public final class ApkExportActivity extends Page {
     }
 
     private void review() {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导出内容")
-                .setMessage(job.work.source).setPositiveButton("关闭", null).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
+        new Prompt.Builder(this).setTitle("导出内容")
+                .setMessage(job.work.source).setPositiveButton("关闭", null).show();
     }
 
     private void render() {

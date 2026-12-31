@@ -2,7 +2,6 @@ package ime.eevee;
 
 import android.app.Activity;
 import android.app.Application;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -14,7 +13,6 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -107,7 +105,7 @@ public final class DeviceBridgeActivity extends Page {
 
     private Session session;
     private EditText pairingPort, code, connectPort;
-    private AlertDialog confirmation;
+    private Prompt confirmation;
 
     private void closeBridge(String report) {
         Toast.makeText(getApplicationContext(), report, Toast.LENGTH_LONG).show();
@@ -129,7 +127,6 @@ public final class DeviceBridgeActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
         if (Build.VERSION.SDK_INT < 30) {
             header("本机 ADB");
@@ -307,7 +304,8 @@ public final class DeviceBridgeActivity extends Page {
         if (Build.VERSION.SDK_INT >= 30) field.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
         field.setSaveEnabled(false);
         field.setContentDescription(name);
-        if (!secret) field.setText(value);
+        if (secret) ScreenPrivacy.mask(field);
+        else field.setText(value);
         return field;
     }
 
@@ -405,11 +403,11 @@ public final class DeviceBridgeActivity extends Page {
     }
 
     private void confirm(String title, String message, String positive, Runnable accept) {
-        confirmation = new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        confirmation = new Prompt.Builder(this).setTitle(title).setMessage(message)
                 .setNegativeButton("取消", null)
                 .setPositiveButton(positive, (dialog, which) -> {
                     if (session.host == this && !isFinishing()) accept.run();
                 }).show();
-        confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        confirmation.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 }

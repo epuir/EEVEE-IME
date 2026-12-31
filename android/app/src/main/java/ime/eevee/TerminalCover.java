@@ -49,7 +49,80 @@ final class TerminalCover extends View {
 
         void draw(String key) {
             switch (key) {
+                case "speech":
+                    sky(0xff391c26,0xff853f36,0xffca7849);
+                    dot(100,52,40,0x23ffb867);dot(100,52,32,0x44ffc375);
+                    for(int n=0;n<27;n++){
+                        float h=4+(float)(1+Math.cos((n-13)*1.46))*Math.max(2,21-Math.abs(n-13)*1.5f);
+                        box(20+n*6,50-h/2,3,h,1.5f,0xffffda9f);
+                    }
+                    shape(0xfffcceb0,69,26,96,34,99,37,99,82,91,77,69,71);
+                    shape(0xffffedcf,131,26,104,34,101,37,101,82,109,77,131,71);
+                    shape(0xffbc4937,118,30,125,28,125,54,121,51,118,55);
+                    break;
+                case "auto-voice":
+                    sky(0xff092635,0xff15605f);
+                    for(int n=0;n<25;n++){
+                        float h=5+(float)(1+Math.sin(n*1.63))*13;
+                        box(14+n*7,50-h/2,3,h,1.5f,0xb481e5c7);
+                    }
+                    dot(100,50,37,0xff183e45);dot(100,50,33,0xffffe9bd);
+                    dot(100,50,30,0xff173b4a);
+                    for(int n=0;n<12;n++)dot((float)(100+25*Math.cos(Math.PI*n/6)),(float)(50+25*Math.sin(Math.PI*n/6)),1,0xfff6dbaf);
+                    box(98,32,4,20,2,0xffffd68d);box(98,48,17,4,2,0xff98ead9);
+                    dot(100,50,3,0xffffbc6a);
+                    break;
+                case "auto-focus":
+                    sky(0xff111830,0xff333964);
+                    for(int i=0;i<45;i++)dot(i*83%252-26,i*37%100,.65f,0x88eaedff);
+                    dot(100,50,39,0xffffc681); dot(100,50,36,0xff252e52);
+                    for(int i=0;i<48;i++){
+                        double a=Math.PI*i/24;
+                        dot((float)(100+31*Math.cos(a)),(float)(50+31*Math.sin(a)),.7f,0x99d8e6fa);
+                    }
+                    dot(100,50,18,0xffffd69d);dot(107,43,16,0xff252e52);
+                    dot(113,38,2,0xff9eebd2);
+                    break;
+                case "auto-power":
+                    sky(0xff154a49,0xff0f3139);
+                    box(58,26,80,48,12,0xffc7f2d5);box(140,42,5,16,2,0xffc7f2d5);
+                    box(61,29,74,42,9,0xff174545);
+                    for(int n=0;n<4;n++)box(66+n*17,34,13,32,4,n<3?0xffa9efd4:0x446fb9a5);
+                    break;
                 case "runtime": tide(); break;
+                case "aurora-pages":
+                    sky(0xff080e2e,0xff1b2f63,0xff484082);
+                    for (int i=0;i<78;i++) dot(i*83%260-30,i*23%77,i%8==0?1:.48f,0x99cbfcff);
+                    for (int i=-40; i<=240; i+=2) {
+                        float y=(float)(43+14*Math.sin(i*.039)+9*Math.sin(i*.064+.4));
+                        int hue=android.graphics.Color.rgb(68+Math.max(i,0)/2,252-Math.max(i,0)/2,225);
+                        for(int j=0;j<9;j++) box(i,y-3*j,2.2f,4,0,(hue&0xffffff)|((170-20*j)<<24));
+                    }
+                    shape(0xff151d42,-42,68,20,49,77,81,133,64,165,71,210,45,255,74,255,130,-42,130);
+                    shape(0xff070e23,-45,72,51,86,112,77,160,84,220,61,261,79,261,130,-45,130);
+                    sparkle(143,16,4,0xffeffff9);
+                    break;
+                case "cube-pages":
+                    sky(0xff101d3b,0xff203456,0xff453f7a);
+                    shape(0xffc6f8ff,56,26,100,10,144,26,100,43);
+                    shape(0xff51a9ed,56,26,100,43,100,92,56,74);
+                    shape(0xff7668e4,144,26,100,43,100,92,144,74);
+                    for (int i=0;i<3;i++) for (int j=0;j<3;j++) {
+                        dot(66+i*12,39+i*4.8f+j*13,3.4f,0xffdbfeff);
+                        dot(134-i*12,39+i*4.8f+j*13,3.4f,0xfff3e5ff);
+                    }
+                    sparkle(149,23,5,0xffffecbd);
+                    break;
+                case "comet-pager":
+                    sky(0xff132142,0xff334980,0xff6b649c);
+                    for (int i=0;i<44;i++) dot(i*83%240-20,i*47%96, i%6==0 ? 1.1f : .58f,0x9dcbf7ff);
+                    for (int x=52;x<=148;x+=24) dot(x,50,4.5f,0x91ebeefe);
+                    shape(0x8874beff,55,57,103,42,102,56);
+                    shape(0xff92faff,68,54,103,46,103,52);
+                    dot(100,50,19,0x3d7eebff);
+                    shape(0xfffff9d5,100,29,105,45,119,50,105,54,100,71,95,55,81,50,95,45);
+                    dot(100,50,5,0xffffffff);
+                    break;
                 case "frequency":
                     sky(0xff0d2e30, 0xff20574e);
                     int[] widths = {128,105,81,77,58,36};
@@ -60,6 +133,7 @@ final class TerminalCover extends View {
                         box(37, 12+13*i, widths[i], 8, 4, colors[i]);
                     }
                     break;
+                case "native-camera":
                 case "prism": sunset(); break;
                 case "gravity": marbles(); break;
                 case "gesture": orbit(); break;
@@ -70,6 +144,7 @@ final class TerminalCover extends View {
                 case "orbit": planet(); break;
                 case "compass": compass(); break;
                 case "float": bubbles(); break;
+                case "studio": studio(); break;
                 case "synth": synth(); break;
                 case "fish": aquarium(); break;
                 case "water": glass(); break;
@@ -180,6 +255,21 @@ final class TerminalCover extends View {
                 dot(x,y,r*.23f,0xff10506c);
                 dot(x,y,r*.09f,0xffe3ffff);
             }
+        }
+
+        void studio() {
+            sky(0xff171632,0xff292744,0xff10142d);
+            int[] colors = {0xff7be5cf,0xffaea1ff,0xffffb77b,0xfff27fa7};
+            for(int col=0;col<17;col++) box(21+10*col,12,1,76,0,col%4==0?0x38ffffff:0x10ffffff);
+            for(int row=0;row<4;row++) {
+                int ink=colors[row], y=15+row*19;
+                dot(13,y+6,3,ink);
+                box(20,y,161,13,3,0x13ffffff);
+                for(int i=0;i<16;i++)
+                    if((i*7+row*3)%(row+3)<2)box(22+10*i,y+2,8,9,2,ink);
+            }
+            box(97,10,1.5f,79,0,0xfff9f2ff);
+            dot(98,10,3,0xfff9f2ff);
         }
 
         void synth() {

@@ -1,5 +1,6 @@
 package ime.eevee;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -8,6 +9,7 @@ import android.os.SystemClock;
 import android.util.JsonReader;
 import android.util.JsonToken;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -43,7 +45,7 @@ import javax.net.ssl.HttpsURLConnection;
 final class StickerStore {
     private static final int PAGE = 6, MIB = 1024 * 1024, INDEX_LIMIT = 128 * 1024;
     private static final int IMAGE_LIMIT = 4 * MIB, MAX_EDGE = 2048, PREVIEW_EDGE = 320;
-    private static final int FAVORITES = 36, FAVORITE_BYTES = 24 * MIB;
+    private static final int ALBUM_ITEMS = 36, ALBUM_BYTES = 24 * MIB;
     private static final long FRESH_MILLIS = TimeUnit.MINUTES.toMillis(10);
     private static final Object DISK = new Object();
     private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(
@@ -54,7 +56,7 @@ final class StickerStore {
         byte[] read(String url, int limit) throws IOException;
     }
 
-    private final File cache, favorites, recent;
+    private final File cache, favorites, recent, custom;
     private final Fetch fetch;
 
     StickerStore(Context context) {
@@ -65,6 +67,7 @@ final class StickerStore {
     StickerStore(File saved, File cache, Fetch fetch) {
         this.favorites = new File(saved, "favorites");
         this.recent = new File(saved, "recent");
+        this.custom = new File(saved, "custom");
         this.cache = cache;
         this.fetch = fetch;
     }
@@ -100,6 +103,35 @@ final class StickerStore {
     // Preserve the original (including animated GIFs) but hold only a small first frame in memory.
     static Item decode(byte[] raw) throws IOException {
         return decode(raw, "");
+    }
+
+    // Retain animation only after validating the whole GIF. Still photos are re-encoded
+    // from oriented pixels so that sharing a sticker does not share the photo's EXIF data.
+    static Item fromPhoto(ContentResolver resolver, Uri uri) throws IOException {
+        try (BufferedInputStream in = new BufferedInputStream(PhotoImages.open(resolver, uri))) {
+            in.mark(3);
+            if (in.read() == 'G' && in.read() == 'I' && in.read() == 'F') {
+                in.reset();
+                return decode(bytes(in, IMAGE_LIMIT));
+            }
+        }
+        Bitmap photo = PhotoImages.read(resolver, uri);
+        Bitmap image = photo;
+        try {
+            int w = photo.getWidth(), h = photo.getHeight();
+            int edge = Math.max(w, h);
+            if (edge > 960) {
+                image = Bitmap.createScaledBitmap(photo, Math.max(1, w * 960 / edge),
+                        Math.max(1, h * 960 / edge), true);
+            }
+            if (image.hasAlpha()) return decode(StickerArt.png(image));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!image.compress(Bitmap.CompressFormat.JPEG, 93, out)) throw new IOException();
+            return decode(out.toByteArray());
+        } finally {
+            if (image != photo) image.recycle();
+            photo.recycle();
+        }
     }
 
     private static Item decode(byte[] raw, String topic) throws IOException {
@@ -326,6 +358,7 @@ final class StickerStore {
     }
 
     List<Item> favorites() { return read(favorites, null, "", new HashSet<>()); }
+    List<Item> custom() { return read(custom, null, "", new HashSet<>()); }
     List<Item> recent() { return read(recent, null, "", new HashSet<>()); }
     boolean isFavorite(Item item) { return item != null && find(favorites, item.id) != null; }
 
@@ -347,13 +380,39 @@ final class StickerStore {
         synchronized (DISK) {
             File existing = find(favorites, item.id);
             if (existing != null) return !existing.delete();
-            File[] saved = newest(favorites);
-            long size = item.bytes.length;
-            for (File entry : saved) size += entry.length();
-            // Explicit saves never evict another favorite.
-            return saved.length < FAVORITES && size <= FAVORITE_BYTES
-                    && write(named(favorites, item, topic), item.bytes, timestamp(saved));
+            return add(favorites, item, topic);
         }
+    }
+
+    boolean saveCustom(Item item) {
+        return item != null && saveCustom(item, item.topic);
+    }
+
+    boolean saveCustom(Item item, String topic) {
+        if (item == null) return false;
+        synchronized (DISK) {
+            File existing = find(custom, item.id);
+            if (existing == null) return add(custom, item, topic);
+            existing.setLastModified(timestamp(newest(custom)));
+            return true;
+        }
+    }
+
+    boolean removeCustom(Item item) {
+        if (item == null) return false;
+        synchronized (DISK) {
+            File existing = find(custom, item.id);
+            return existing != null && existing.delete();
+        }
+    }
+
+    // Each private album has an independent budget. Explicit saves never evict older ones.
+    private static boolean add(File album, Item item, String topic) {
+        File[] saved = newest(album);
+        long size = item.bytes.length;
+        for (File entry : saved) size += entry.length();
+        return saved.length < ALBUM_ITEMS && size <= ALBUM_BYTES
+                && write(named(album, item, topic), item.bytes, timestamp(saved));
     }
 
     void remember(Item item) {

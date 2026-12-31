@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -42,10 +41,10 @@ public final class WebActivity extends Page {
     static Intent intent(Context context, String query, List<WebPage> pages, boolean selected) {
         ArrayList<WebPage> copy = new ArrayList<>();
         for (WebPage p : pages) {
-            if (copy.size() >= 13) break;
-            if (WebUrls.clean(p.url) != null) copy.add(new WebPage(p.title, p.url, WebPage.limit(p.excerpt, 3600)));
+            if (copy.size() >= WebTools.MAX_SELECTED + 8) break;
+            if (WebUrls.clean(p.url) != null) copy.add(new WebPage(p.title, p.url, p.excerpt));
         }
-        return new Intent(context, WebActivity.class).putExtra(QUERY, query)
+        return new Intent(context, WebActivity.class).putExtra(QUERY, WebPage.limit(query, ChatActivity.MAX_QUESTION))
                 .putExtra(PAGES, copy).putExtra(PICKED, selected ? WebTools.MAX_SELECTED : 0);
     }
 
@@ -79,7 +78,7 @@ public final class WebActivity extends Page {
     @SuppressWarnings("deprecation")
     private Session initial() {
         Session value = new Session();
-        value.draft = WebPage.limit(getIntent().getStringExtra(QUERY), 400);
+        value.draft = WebPage.limit(getIntent().getStringExtra(QUERY), ChatActivity.MAX_QUESTION);
         Object extras = getIntent().getSerializableExtra(PAGES);
         if (extras instanceof List<?> items) {
             for (Object item : items) if (item instanceof WebPage p && WebUrls.clean(p.url) != null) {
@@ -196,7 +195,7 @@ public final class WebActivity extends Page {
         next.setEnabled(idle);
         clear.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
         clear.setEnabled(idle);
-        stitch.setAlpha(count < 2 ? 0.65f : 1f);
+        stitch.setAlpha(count < 2 || count > WebDocuments.MAX_PANES ? 0.65f : 1f);
         generate.setEnabled(idle);
         stitch.setEnabled(idle);
         message(session.status);
@@ -208,7 +207,7 @@ public final class WebActivity extends Page {
         add(cards, links, 6);
         if (visible.isEmpty()) {
             counter.setText("从这里开始");
-            add(cards, text("勾选 1–5 个来源制作资料页，或选 2–5 个原站分栏浏览。资料库可打开已保存的网页和导入 HTML。", 14, MUTED, false), 12);
+            add(cards, text("勾选 1–" + WebTools.MAX_SELECTED + " 个来源制作资料页，或选 2–" + WebDocuments.MAX_PANES + " 个原站分栏浏览。资料库可打开已保存的网页和导入 HTML。", 14, MUTED, false), 12);
         } else {
             counter.setText(getString(R.string.web_count, count, WebTools.MAX_SELECTED));
             for (WebPage p : visible) source(p, idle);
@@ -227,7 +226,7 @@ public final class WebActivity extends Page {
         String[] labels = new String[items.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = WebTools.name(items.get(i)) + "\n"
                 + (i < temporary.size() ? "短期 · " : "本机 · ") + WebTools.host(items.get(i).url);
-        new AlertDialog.Builder(this).setTitle("从最近网站添加来源").setItems(labels, (d, i) -> {
+        new Prompt.Builder(this).setTitle("从最近网站添加来源").setItems(labels, (d, i) -> {
             List<WebPage> current = WebTools.merge(WebMemory.recent(this), RecentSites.list(this));
             for (WebPage item : current) if (items.get(i).url.equals(item.url)) {
                 include(item);
@@ -253,7 +252,7 @@ public final class WebActivity extends Page {
     private List<WebPage> chosen() { return new ArrayList<>(session.selected.values()); }
     private void include(WebPage page) {
         if (!session.selected.containsKey(page.url) && session.selected.size() >= WebTools.MAX_SELECTED) {
-            toast("最多勾选 5 个，请先取消一项");
+            toast("最多勾选 " + WebTools.MAX_SELECTED + " 个，请先取消一项");
             return;
         }
         session.selected.put(page.url, page);
@@ -279,7 +278,7 @@ public final class WebActivity extends Page {
             if (check.isChecked()) {
                 if (session.selected.size() == WebTools.MAX_SELECTED) {
                     check.setChecked(false);
-                    toast("最多勾选 5 个");
+                    toast("最多勾选 " + WebTools.MAX_SELECTED + " 个");
                     return;
                 }
                 session.selected.put(p.url, p);
@@ -312,7 +311,7 @@ public final class WebActivity extends Page {
 
     private void remember(WebPage p) {
         if (!WebMemory.enabled(this) && !RecentSites.enabled(this)) {
-            new AlertDialog.Builder(this).setTitle("开启网页短期记忆？")
+            new Prompt.Builder(this).setTitle("开启网页短期记忆？")
                     .setMessage("记住这页和之后在伊布打开的公开网页。最近两页的链接、标题和摘录只在内存中保留 10 分钟，可在其他应用的伊布键盘里引用。")
                     .setNegativeButton("取消", null).setNeutralButton("设置", (d, w) -> memory())
                     .setPositiveButton("开启并记住", (d, w) -> {
@@ -337,7 +336,7 @@ public final class WebActivity extends Page {
                 session.selected.put(result.url, result);
             }
             message("已读取正文，可勾选后生成资料页。");
-            new AlertDialog.Builder(this).setTitle(WebTools.name(result))
+            new Prompt.Builder(this).setTitle(WebTools.name(result))
                     .setMessage(result.url + "\n\n" + result.excerpt)
                     .setNegativeButton("存资料库", (d, w) ->
                             work("正在保存本机摘录…", () -> WebDocuments.snapshot(this, result), id -> {
@@ -359,7 +358,7 @@ public final class WebActivity extends Page {
         }
         EditText link = editor("https://…", 2, 4, false);
         link.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        new AlertDialog.Builder(this).setTitle("添加公开网址").setView(link)
+        new Prompt.Builder(this).setTitle("添加公开网址").setView(link)
                 .setPositiveButton("添加", (d, w) -> addAll(WebTools.links(link.getText().toString())))
                 .setNegativeButton("取消", null).show();
     }
@@ -417,6 +416,7 @@ public final class WebActivity extends Page {
     private void stitch() {
         List<WebPage> sources = chosen();
         if (sources.size() < 2) {message("勾选至少两个网址，或点「添加网址」。"); return;}
+        if (sources.size() > WebDocuments.MAX_PANES) {message("分栏同时打开最多 " + WebDocuments.MAX_PANES + " 页。更多来源可点「制作资料页」。"); return;}
         work("正在保存拼接页…", () -> WebDocuments.stitch(this, sources), id -> {
             message("拼接页已保存到资料库");
             WebViewerActivity.open(this, sources);
@@ -433,7 +433,7 @@ public final class WebActivity extends Page {
         String q = query();
         List<WebPage> sources = chosen();
         boolean lookup = sources.isEmpty();
-        if (q.length() > (lookup ? 240 : 400) || (lookup && (q.isEmpty() || WebTools.noSearch(q) || q.contains("://")))) {
+        if (q.length() > (lookup ? 240 : ChatActivity.MAX_QUESTION) || (lookup && (q.isEmpty() || WebTools.noSearch(q) || q.contains("://")))) {
             message("请填写公开查询主题，或勾选来源。网址请先点「添加网址」。");
             return;
         }
@@ -442,9 +442,9 @@ public final class WebActivity extends Page {
             return;
         }
         String topic = q.isEmpty() ? "整理并比较这些网页的主要内容" : q;
-        String plan = lookup ? "先将主题发送给" + WebSearch.provider(this) + "搜索，使用前 5 个可用来源。"
+        String plan = lookup ? "先将主题发送给" + WebSearch.provider(this) + "搜索，使用前 " + WebTools.MAX_SELECTED + " 个可用来源。"
                 : "使用已勾选的 " + sources.size() + " 个来源，不再搜索。";
-        new AlertDialog.Builder(this).setTitle("生成本地资料页？")
+        new Prompt.Builder(this).setTitle("生成本地资料页？")
                 .setMessage(plan + "缺少摘要时会访问对应网页。主题、公开网址及摘录将发给 "
                         + model.service.label + " · " + model.model + "，可能计费。文件保存在本机。")
                 .setNegativeButton("取消", null).setPositiveButton("确认生成", (d, w) ->

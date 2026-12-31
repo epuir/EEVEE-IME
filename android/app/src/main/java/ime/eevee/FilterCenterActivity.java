@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -273,13 +272,13 @@ public final class FilterCenterActivity extends Page {
         }
         if (!enable && TaskSession.filters != null && TaskSession.filters.hasTone()) {
             if (ToneSession.restoring()) { notice("请等待系统原色恢复后再切换"); return; }
-            new AlertDialog.Builder(this).setTitle("切换到免调试模式？")
+            new Prompt.Builder(this).setTitle("切换到免调试模式？")
                     .setMessage("将停止系统调色与其定时联动，尝试通过原 ADB 连接恢复原色。悬浮图层和原配方保留。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("恢复并切换", (d, w) -> {
                         ToneSession.restoreNow(this);
                         setMode(false);
-                    }).show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                    }).show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         } else setMode(enable);
     }
 
@@ -419,7 +418,7 @@ public final class FilterCenterActivity extends Page {
             flex(card, description, 8);
             card.setOnClickListener(v -> select(recipe));
             if (favorite) card.setOnLongClickListener(v -> {
-                new AlertDialog.Builder(this).setTitle("移除「" + recipe.title + "」？")
+                new Prompt.Builder(this).setTitle("移除「" + recipe.title + "」？")
                         .setPositiveButton("移除", (d, w) -> {
                             FilterBook.remove(this, recipe.title);
                             saved = FilterBook.items(this);
@@ -438,10 +437,10 @@ public final class FilterCenterActivity extends Page {
         title.setSingleLine();
         title.setText(draft.title);
         title.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("收藏配方").setView(title)
+        Prompt dialog = new Prompt.Builder(this).setTitle("收藏配方").setView(title)
                 .setMessage("最多保留 12 个。使用已有名称会更新该收藏。")
                 .setNegativeButton("取消", null).setPositiveButton("收藏", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             String label = title.getText().toString().trim();
             if (!FilterDesign.validTitle(label)) { title.setError("请输入 1 至 24 个字，避免特殊符号"); return; }
             FilterDesign recipe = new FilterDesign(label, draft.strength, draft.layers, draft.tone);
@@ -457,20 +456,23 @@ public final class FilterCenterActivity extends Page {
     private void renderLayers() {
         LinearLayout commands = row();
         flex(commands, button("添加图层", CLAY, WASH, v -> {
-            if (draft.layers.size() >= 8) { notice("最多叠加 8 层"); return; }
+            if (draft.layers.size() >= FilterDesign.MAX_LAYERS) { notice("最多叠加 " + FilterDesign.MAX_LAYERS + " 层"); return; }
             String[] names = new String[FilterDesign.TYPES.length];
             for (int i = 0; i < names.length; i++) names[i] = FilterDesign.label(FilterDesign.TYPES[i]);
-            new AlertDialog.Builder(this).setTitle("添加到最上方").setItems(names, (d, w) ->
+            new Prompt.Builder(this).setTitle("添加到最上方").setItems(names, (d, w) ->
                     new FilterLayerDialog(this, draft, draft.layers.size(),
                             FilterDesign.defaultLayer(FilterDesign.TYPES[w]), this::select)).show();
         }), 0);
         flex(commands, button("叠加配方", CLAY, WASH, v -> pickRecipe(other -> {
-            if (other.layers.size() + draft.layers.size() > 8) { notice("合计超过 8 层，请先移除部分图层"); return; }
+            if (other.layers.size() + draft.layers.size() > FilterDesign.MAX_LAYERS) {
+                notice("合计超过 " + FilterDesign.MAX_LAYERS + " 层，请先移除部分图层");
+                return;
+            }
             List<Layer> layers = new ArrayList<>(draft.layers);
             layers.addAll(other.layers);
             SystemTone current = draft.tone;
             if (current != null && other.tone != null && !current.equals(other.tone)) {
-                new AlertDialog.Builder(this).setTitle("保留哪组系统调色？")
+                new Prompt.Builder(this).setTitle("保留哪组系统调色？")
                         .setItems(new String[]{"当前 · " + current.summary(), "叠加 · " + other.tone.summary()},
                                 (dialog, which) -> select(new FilterDesign(draft.title, draft.strength, layers,
                                         which == 0 ? current : other.tone))).show();
@@ -518,16 +520,16 @@ public final class FilterCenterActivity extends Page {
             labels[i] = (i < saved.size() ? "★ " : "") + design.title + " · " + design.layers.size() + " 层"
                     + (design.tone == null ? "" : " · ADB");
         }
-        new AlertDialog.Builder(this).setTitle("选择配方").setItems(labels, (d, w) -> picked.accept(choices.get(w))).show();
+        new Prompt.Builder(this).setTitle("选择配方").setItems(labels, (d, w) -> picked.accept(choices.get(w))).show();
     }
 
     private void json() {
         EditText code = editor("粘贴 JSON 配方", 5, 10, true);
         code.setText(draft.encode());
         code.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("复制或导入配方").setView(code)
+        Prompt dialog = new Prompt.Builder(this).setTitle("复制或导入配方").setView(code)
                 .setPositiveButton("本机预览", null).setNegativeButton("取消", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 FilterDesign result = FilterDesign.parse(code.getText().toString());
                 dialog.dismiss();
@@ -545,7 +547,7 @@ public final class FilterCenterActivity extends Page {
         try {
             // Changes are only previews. Keep the old draft for undo and require
             // the normal full-screen confirmation even when an overlay is active.
-            select(FilterDesign.parse(TerminalCompose.output(data)));
+            select(FilterDesign.parse(TerminalCompose.takeOutput(this, data)));
             String note = TerminalCompose.note(data);
             if (!note.isEmpty()) notice(note);
         } catch (IOException invalid) { notice(invalid.getMessage()); }
@@ -593,9 +595,9 @@ public final class FilterCenterActivity extends Page {
         if (available || blur > 0) add(panel, FilterLayerDialog.slider(this, "柔焦", 0, FilterPlan.MAX_BLUR, blur, n -> values[2] = n), 8);
         add(panel, text(available ? "柔焦由系统模糊下层画面，可能影响文字清晰度，设为 0 可关闭。"
                 : "当前系统未启用跨窗口模糊，柔焦暂不可用。", 13, MUTED, false), 6);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("定时与柔焦").setView(panel)
+        Prompt dialog = new Prompt.Builder(this).setTitle("定时与柔焦").setView(panel)
                 .setNegativeButton("取消", null).setPositiveButton("保留", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (enable.isChecked() && values[0] == values[1]) { notice("开始和结束时间不能相同"); return; }
             alternate = enable.isChecked() ? other[0] : null;
             if (values[0] != values[1]) { start = values[0]; end = values[1]; }
@@ -622,7 +624,7 @@ public final class FilterCenterActivity extends Page {
             return;
         }
         if (!Settings.canDrawOverlays(this)) {
-            new AlertDialog.Builder(this).setTitle("允许显示在其他应用上层")
+            new Prompt.Builder(this).setTitle("允许显示在其他应用上层")
                     .setMessage("在系统列表选择「伊布输入法」并开启权限。返回后再点应用。滤镜不读取屏幕，不拦截触摸。")
                     .setPositiveButton("去设置", (d, w) -> {
                         try {
@@ -636,16 +638,16 @@ public final class FilterCenterActivity extends Page {
             return;
         }
         if (testing) {
-            new AlertDialog.Builder(this).setTitle("试用 10 秒，检查点击穿透")
+            new Prompt.Builder(this).setTitle("试用 10 秒，检查点击穿透")
                     .setMessage("返回桌面后，左右滑动并点开一个图标。即使桌面没有反应，10 秒后也会自动关闭滤镜。\n\n只试用「"
                             + proposed.main.title + "」的悬浮图层和柔焦，不连接 ADB，不修改系统颜色。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("开始试用", (d, w) -> applyPlan(proposed, true))
-                    .show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                    .show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
             return;
         }
         FilterPlan layers = proposed.withoutTone();
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+        Prompt.Builder dialog = new Prompt.Builder(this)
                 .setTitle(proposed.hasTone() ? "应用滤镜和系统调色？" : "应用全局滤镜？")
                 .setMessage("主配方「" + proposed.main.title + "」" + signals(proposed.main)
                         + (alternate == null ? "" : "\n" + FilterPlan.clock(start) + " – " + FilterPlan.clock(end)
@@ -664,7 +666,7 @@ public final class FilterCenterActivity extends Page {
                 });
         if (proposed.hasTone() && layers != null)
             dialog.setNeutralButton("仅用图层", (d, w) -> applyPlan(layers, false));
-        dialog.show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private static void openBridge(Page ui) {
@@ -677,7 +679,7 @@ public final class FilterCenterActivity extends Page {
             Toast.makeText(ui, "请先在滤镜中心切换到 ADB 增强", Toast.LENGTH_LONG).show();
             return;
         }
-        AlertDialog progress = new AlertDialog.Builder(ui).setTitle("正在检查本机 ADB")
+        Prompt progress = new Prompt.Builder(ui).setTitle("正在检查本机 ADB")
                 .setMessage("连接成功后再应用这次设置。").setNegativeButton("取消", null).show();
         ToneSession.preflight(ui, result -> {
             if (!progress.isShowing() || ui.isFinishing() || ui.isDestroyed()) return;
@@ -687,7 +689,7 @@ public final class FilterCenterActivity extends Page {
                 ready.run();
                 return;
             }
-            AlertDialog.Builder failure = new AlertDialog.Builder(ui).setTitle("系统调色未启动")
+            Prompt.Builder failure = new Prompt.Builder(ui).setTitle("系统调色未启动")
                     .setMessage(result.getString("text", "请检查本机 ADB 连接。")
                             + "\n\n本次设置尚未应用。" + (layersOnly == null ? "" : "普通悬浮图层可以单独使用。"))
                     .setNegativeButton("取消", null)

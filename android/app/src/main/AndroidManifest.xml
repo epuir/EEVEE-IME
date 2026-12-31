@@ -5,14 +5,20 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <!-- Persist only the opt-in desktop sync job. No boot receiver or foreground service. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
@@ -21,6 +27,17 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.READ_CALENDAR"/>
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="31"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.NFC"/>
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-feature android:name="android.software.midi" android:required="false"/>
+    <uses-feature android:name="android.hardware.nfc" android:required="false"/>
     <uses-permission android:name="android.permission.TRANSMIT_IR"/>
     <uses-feature android:name="android.hardware.consumerir" android:required="false"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
@@ -30,7 +47,11 @@
     <uses-feature android:name="android.hardware.location.network" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <queries>
-        <intent><action android:name="android.appwidget.action.APPWIDGET_PICK"/></intent>
+        <intent><action android:name="android.intent.action.SET_ALARM"/></intent>
+        <intent><action android:name="android.intent.action.SET_TIMER"/></intent>
+        <intent><action android:name="android.settings.USAGE_ACCESS_SETTINGS"/></intent>
+        <intent><action android:name="android.settings.USAGE_ACCESS_SETTINGS"/><data android:scheme="package"/></intent>
+        <intent><action android:name="android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS"/></intent>
         <intent><action android:name="android.appwidget.action.APPWIDGET_BIND"/></intent>
         <intent><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
@@ -55,7 +76,7 @@
         android:fullBackupContent="false" android:dataExtractionRules="@xml/backup"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
         <service android:name=".HomeBadges" android:exported="false"
-            android:label="伊布桌面 · 通知圆点"
+            android:label="伊布 · 通知圆点与设备联动"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService"/>
@@ -109,6 +130,14 @@
             android:label="选择伊布小应用">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>
         </activity>
+        <service android:name=".TrialService" android:exported="false" android:process=":trial"/>
+        <service android:name=".AutomationWorker" android:exported="false"
+            android:process=":automation" android:isolatedProcess="true"/>
+        <service android:name=".AutomationService" android:exported="false"
+            android:stopWithTask="false" android:foregroundServiceType="specialUse|location">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started, ongoing local automations for sensor, power, network and quick setting events. Visible notification and stop action."/>
+        </service>
         <service android:name=".MiniService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started interactive floating mini app and local event rules, with visible controls to stop each session."/>
@@ -141,6 +170,8 @@
         <activity android:name=".WebMemoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".RecentSitesActivity" android:exported="false"/>
         <activity android:name=".OwnerMemoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".PersonaActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:taskAffinity="ime.eevee.persona" android:excludeFromRecents="true" />
         <activity android:name=".WebViewerActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".WebLibraryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".WebShareActivity" android:exported="true"
@@ -167,6 +198,10 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:taskAffinity="ime.eevee.voice" android:excludeFromRecents="true"
             android:windowSoftInputMode="stateUnchanged"/>
+        <activity android:name=".StickerImportActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="ime.eevee.stickerimport" android:excludeFromRecents="true"
+            android:windowSoftInputMode="stateUnchanged"/>
         <activity android:name=".ScreenConsentActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:taskAffinity="ime.eevee.capture" android:excludeFromRecents="true"
@@ -186,6 +221,22 @@
                 <action android:name="android.service.wallpaper.WallpaperService"/>
             </intent-filter>
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/eevee_wallpaper"/>
+        </service>
+        <service android:name=".SystemAdjustDnd" android:label="伊布 · 作品勿扰" android:exported="true"
+            android:permission="android.permission.BIND_CONDITION_PROVIDER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.ConditionProviderService"/></intent-filter>
+        </service>
+        <service android:name=".WorkTileService$Slot1" android:exported="true" android:label="伊布作品 1"
+            android:icon="@drawable/work_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".WorkTileService$Slot2" android:exported="true" android:label="伊布作品 2"
+            android:icon="@drawable/work_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".WorkTileService$Slot3" android:exported="true" android:label="伊布作品 3"
+            android:icon="@drawable/work_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>
         <service android:name=".FilterTileService" android:exported="true" android:label="伊布滤镜"
             android:icon="@drawable/filter_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">

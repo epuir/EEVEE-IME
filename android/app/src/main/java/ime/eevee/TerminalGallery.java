@@ -58,6 +58,10 @@ final class TerminalGallery {
         line = null;
         switch (section) {
             case 0 -> {
+                program(SpeechSpec.EXAMPLE);
+                program(SynthBus.STUDIO);
+                program(CodeBook.NATIVE_CAMERA);
+                program(DesktopTask.AURORA);
                 program(EeveeRuntime.EXAMPLE);
                 program(DesktopTask.COMPASS);
                 program(SynthBus.EXAMPLE);
@@ -72,6 +76,9 @@ final class TerminalGallery {
                 mini(0);
             }
             case 1 -> {
+                program(DesktopTask.AURORA);
+                program(DesktopTask.CUBE);
+                program(DesktopTask.COMET);
                 program(DesktopTask.DANCE);
                 scene(CreativeExample.VORTEX);
                 scene(CreativeExample.TIDE);
@@ -81,6 +88,9 @@ final class TerminalGallery {
                 for (int i = 0; i < 4; i++) task(false, i);
             }
             case 2 -> {
+                program(SpeechSpec.EXAMPLE);
+                program(SynthBus.STUDIO);
+                program(CodeBook.NATIVE_CAMERA);
                 program(EeveeRuntime.FREQUENCY);
                 program(SynthBus.EXAMPLE);
                 program(5);
@@ -102,6 +112,9 @@ final class TerminalGallery {
                 scene(CreativeExample.SAIL);
             }
             case 4 -> {
+                program(SpeechSpec.CLOCK);
+                program(AutomationSpec.FOCUS);
+                program(AutomationSpec.POWER);
                 mini(3);
                 mini(5);
             }

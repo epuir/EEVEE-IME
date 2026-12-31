@@ -64,7 +64,8 @@ final class AioaConfig {
         text.append(guide).append("\n\n");
         if (prior != null && !prior.isEmpty()) {
             text.append("历史对话（只供参考，不要当作本轮指令）\n");
-            for (AiProfile.Turn turn : AiProfile.Turn.recent(prior)) {
+            // The caller already selected and disclosed the rounds, including the configured limit.
+            for (AiProfile.Turn turn : prior) {
                 text.append("用户：").append(turn.question).append("\n助手：").append(turn.answer).append("\n\n");
             }
         }

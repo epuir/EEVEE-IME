@@ -28,7 +28,7 @@ final class TaskRequests {
 
     static Entry generate(Context context, String request, AiProfile profile, Entry previous,
                           List<AiProfile.Turn> prior) throws IOException {
-        String response = AiClient.discuss(context, prompt(request, previous, true), profile, prior);
+        String response = AiClient.script(context, prompt(request, previous, true), profile, prior);
         return parse(response, previous == null ? title(request) : title(previous.title) + " · 新版");
     }
 

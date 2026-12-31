@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.widget.CompoundButton;
@@ -59,7 +58,7 @@ final class SynthControls {
     private void open(String source) {
         ScrollView scroll = new ScrollView(ui);
         scroll.addView(body);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(ui)
+        Prompt.Builder dialog = new Prompt.Builder(ui)
                 .setTitle(source == null ? "终端声音" : "合成声音")
                 .setView(scroll).setPositiveButton("完成", null);
         if (source != null) {

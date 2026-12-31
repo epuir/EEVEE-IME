@@ -147,19 +147,18 @@ final class EffectFlowChecks {
         Intent intent = new Intent(test.getTargetContext(), TerminalActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         TerminalActivity terminal = (TerminalActivity) test.startActivitySync(intent);
-        Instrumentation.ActivityMonitor library = test.addMonitor(TerminalLibraryActivity.class.getName(), null, false);
         try {
             test.runOnMainSync(() -> {
                 EditText request = terminal.findViewById(R.id.terminal_request);
                 request.setText("保留草稿");
                 check(terminal.page.getFocusables(View.FOCUS_FORWARD).stream()
                         .filter(v -> v instanceof EditText).count() == 1, "single composer");
-                check(hasText(terminal.page, "任务管理") && !hasText(terminal.page, "全局滤镜")
+                check((hasText(terminal.page, "任务管理") || hasText(terminal.page, "生成记录"))
+                        && !hasText(terminal.page, "全局滤镜")
                         && !hasText(terminal.page, "写代码"), "task management instead of tools");
-                tap(terminal, "高级设置");
+                check(hasText(terminal.page,"灵感广场"), "examples at composer");
+                tap(terminal, "灵感广场");
             });
-            test.waitForIdleSync();
-            test.runOnMainSync(() -> tapPanel(terminal, "灵感广场"));
             test.waitForIdleSync();
             test.runOnMainSync(() -> {
                 for (String name : new String[]{"特效", "工具", "游戏", "自动化", "精选"}) tapPanel(terminal, name);
@@ -196,26 +195,42 @@ final class EffectFlowChecks {
                 tap(terminal, "关闭");
                 check(terminal.scroll.getLayerType() == View.LAYER_TYPE_NONE, "preview closed");
                 tap(terminal, "生成");
-                tap(terminal, "我的作品");
+                tap(terminal, terminal.compactLabels() ? "作品" : "我的作品");
                 check(terminal.scroll.getLayerType() == View.LAYER_TYPE_NONE, "history keeps original colors");
             });
-            TerminalLibraryActivity list = (TerminalLibraryActivity) test.waitForMonitorWithTimeout(library, 5000);
-            check(list != null, "open unified library");
             test.waitForIdleSync();
             test.runOnMainSync(() -> {
-                tap(list, "最近任务");
-                tap(list, "收藏");
-                tap(list, "全部");
-                for (View v : list.page.getFocusables(View.FOCUS_FORWARD)) if (v instanceof EditText query) {
+                check(!terminal.page.isShown() && hasText(terminal.scroll,"最近任务"), "inline shelf");
+                tap(terminal, "最近任务");
+                tap(terminal, "收藏");
+                tap(terminal, "全部");
+                boolean searched = false;
+                for (View v : terminal.scroll.getFocusables(View.FOCUS_FORWARD)) if (v instanceof EditText query && query.isShown()) {
+                    check(query.getId()!=R.id.terminal_request, "hidden composer in shelf");
                     query.setText("unmatched-e2e-search-term");
-                    tap(list, "清除");
+                    tap(terminal, "清除");
                     check(query.length() == 0, "clear work search");
+                    query.setText("窗口");
+                    searched = true;
                 }
-                list.finish();
+                check(searched,"one visible search field");
+                tap(terminal, terminal.compactLabels() ? "桌面" : "我的桌面");
+                check(hasText(terminal.scroll,"组合预览") && hasText(terminal.scroll,"叠加功能"), "inline desktop");
+                tap(terminal, terminal.compactLabels() ? "作品" : "我的作品");
+                check(hasText(terminal.scroll,"窗口"), "query preserved across sections");
+                tap(terminal, "任务");
+                EditText request = terminal.findViewById(R.id.terminal_request);
+                check(request.isShown() && "我想让屏幕变成灰色".contentEquals(request.getText()), "draft survives navigation");
+                tap(terminal, "工具");
+            });
+            test.waitForIdleSync();
+            test.runOnMainSync(() -> {
+                check(hasText(terminal.panelSheet.body,"设备联动") && !hasText(terminal.panelSheet.body,"我的桌面")
+                        && !hasText(terminal.panelSheet.body,"灵感广场"), "tools have no duplicate entrances");
+                terminal.panelSheet.dismiss();
             });
             test.waitForIdleSync();
         } finally {
-            test.removeMonitor(library);
             test.runOnMainSync(terminal::finish);
             test.waitForIdleSync();
         }
@@ -264,7 +279,7 @@ final class EffectFlowChecks {
     private static void shortcut(Instrumentation test, TerminalActivity screen, String title, Class<?> destination) {
         Instrumentation.ActivityMonitor route = test.addMonitor(destination.getName(), null, true);
         try {
-            test.runOnMainSync(() -> tap(screen, "高级设置"));
+            test.runOnMainSync(() -> tap(screen, "工具"));
             test.waitForIdleSync();
             test.runOnMainSync(() -> tapPanel(screen, title));
             check(route.getHits() == 1, "shortcut " + title);
@@ -301,7 +316,7 @@ final class EffectFlowChecks {
 
     private static void tap(Page terminal, String label) {
         ArrayList<View> matches = new ArrayList<>();
-        terminal.page.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+        terminal.getWindow().getDecorView().findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
         for (View view : matches) {
             if (view instanceof android.widget.Button button && label.contentEquals(button.getText())
                     && button.isShown() && button.performClick()) return;

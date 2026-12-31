@@ -30,11 +30,13 @@ final class WebResearch {
         JSONObject data = new JSONObject();
         try {
             data.put("日期", LocalDate.now().toString());
-            data.put("问题", WebDocuments.limit(topic, 700));
+            data.put("问题", WebDocuments.limit(topic, ChatActivity.MAX_QUESTION));
             JSONArray evidence = new JSONArray();
-            for (WebPage page : sources) {
+            int[] lengths = WebTools.excerptLengths(sources);
+            for (int i = 0; i < lengths.length; i++) {
+                WebPage page = sources.get(i);
                 evidence.put(new JSONObject().put("编号", evidence.length() + 1).put("标题", page.title)
-                        .put("网址", page.url).put("摘录", page.excerpt));
+                        .put("网址", page.url).put("摘录", WebPage.limit(page.excerpt, lengths[i])));
             }
             data.put("资料", evidence);
         } catch (JSONException invalid) {

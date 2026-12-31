@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -204,14 +203,14 @@ final class HomeMenu {
         name.setTextColor(skin.ink);
         name.setBackground(round(skin.wash, 14));
         name.setPadding(dp(14), dp(10), dp(14), dp(10));
-        AlertDialog dialog = new AlertDialog.Builder(owner, alertTheme()).setTitle("重命名文件夹")
+        Prompt dialog = new Prompt.Builder(owner).setTitle("重命名文件夹")
                 .setView(name).setNegativeButton("取消", null)
                 .setPositiveButton("保存", (d, which) -> {
                     if (alive()) actions.rename(folder, HomeLayout.Cell.name(name.getText().toString()));
                 }).create();
         name.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_DONE || dialog != current) return false;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            dialog.getButton(Prompt.BUTTON_POSITIVE).performClick();
             return true;
         });
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
@@ -220,14 +219,9 @@ final class HomeMenu {
     }
 
     private void confirm(String title, String message, String ok, Runnable accept) {
-        display(new AlertDialog.Builder(owner, alertTheme()).setTitle(title).setMessage(message)
+        display(new Prompt.Builder(owner).setTitle(title).setMessage(message)
                 .setNegativeButton("取消", null)
                 .setPositiveButton(ok, (d, w) -> { if (alive()) accept.run(); }).create());
-    }
-
-    private int alertTheme() {
-        return skin.dark ? android.R.style.Theme_Material_Dialog_Alert
-                : android.R.style.Theme_Material_Light_Dialog_Alert;
     }
 
     private void heading(LinearLayout panel, ImageView image, String title, String action, Runnable click) {

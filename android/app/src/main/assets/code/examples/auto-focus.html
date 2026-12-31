@@ -1,0 +1,77 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-runtime" content="1"><title>专注节拍</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#fcfaff;font:15px system-ui;background:#111830}
+main{max-width:560px;margin:auto;padding:20px 20px 28px}header,nav{display:flex;align-items:center;justify-content:space-between;gap:9px}
+h1{margin:0;font-size:24px;letter-spacing:1px}small,#hint{color:#c0cbe6}small{font:12px system-ui}
+#badge{color:#aaf6cf;background:#1b3942;border-radius:24px;padding:7px 11px;font-size:13px}
+section{display:grid;place-items:center;position:relative;isolation:isolate;padding:18px 0}
+section:before{content:"";position:absolute;inset:0;background:radial-gradient(circle,#3d3876 0%,#232c55 43%,transparent 68%);z-index:-2}
+svg{width:min(75vw,40vh,310px);max-width:100%}article{position:absolute;text-align:center}
+#time{font:500 clamp(38px,13vw,58px) system-ui;font-variant-numeric:tabular-nums;letter-spacing:-2px}
+#ring{stroke-dasharray:628;stroke-dashoffset:0;transition:stroke-dashoffset .4s;transform:rotate(-90deg);transform-origin:center}
+#phase{color:#ffce94;font-size:14px}button{border:none;font:bold 15px system-ui;flex:1;min-height:48px;border-radius:15px;background:#293455;color:white;padding:0 8px}
+button:active{opacity:.8}button:disabled{opacity:.48}nav{padding-top:13px}#start{background:#ffcf93;color:#32243f;flex:2}
+#dur button{font-size:14px;min-height:41px;font-weight:500}button.active{background:#a9ebdc;color:#111830}
+#hint{font-size:14px;line-height:1.65;margin:17px 0 0;min-height:2em}#detail{font-size:12px;color:#abbddd;margin-top:12px;text-align:center}
+</style></head><body><main>
+<header><h1>专注节拍</h1><span id="badge">读取中</span></header>
+<section><svg viewBox="0 0 240 240">
+<defs><linearGradient id="glow"><stop stop-color="#ffb687"/><stop offset="1" stop-color="#ffe8bf"/></linearGradient></defs>
+<circle cx="120" cy="120" r="100" fill="none" stroke="#36436d" stroke-width="6"/>
+<circle id="ring" cx="120" cy="120" r="100" stroke-linecap="round" fill="none" stroke="url(#glow)" stroke-width="6"/>
+<circle cx="120" cy="120" r="88" stroke="#c7d7ff" stroke-opacity=".6" fill="none" stroke-width="4" stroke-dasharray="1.1 8.115"/>
+<path fill="#ffe2ab" d="M123 48a11 11 0 1 0 10 15 12 12 0 0 1-10-15"/><path d="M133 44l1.6 4 4 1.5-4 1.6-1.6 4-1.5-4-4-1.6 4-1.5Z" fill="#fff8d6"/>
+</svg><article><div id="phase">准备开始</div><div id="time">25:00</div><small id="cycles">已完成 0 轮</small></article></section>
+<nav id="dur"><button data-m="1">1 分钟</button><button data-m="25" class="active">25 分钟</button><button data-m="45">45 分钟</button></nav>
+<nav><button id="start">开启自动化</button><button id="bind">绑定磁贴</button></nav>
+<div id="hint"></div><div id="detail"></div></main>
+<script type="application/eevee-automation" data-events="start,manual,tile,interval,message" data-interval="10" data-actions="tile,notify,vibrate">
+const now=event.time;
+state.minutes=state.minutes||25;
+if(event.type==='start')state.end=0;
+if(event.type==='message'&&!state.end&&[1,25,45].includes(event.value))state.minutes=event.value;
+if(state.end && state.end<=now){
+  state.end=0;state.rounds=(state.rounds||0)+1;
+  ee.vibrate(160);ee.notify('本轮专注已完成，休息片刻吧。');
+}else if(event.type==='tile'||event.type==='manual'){
+  state.end=state.end?0:now+state.minutes*60000;
+}
+const minutes=state.end?Math.ceil((state.end-now)/60000):0;
+if(state.shown!==minutes||event.type!=='interval'){
+  state.shown=minutes;
+  ee.tile(!!state.end,state.end?'剩余 '+minutes+' 分钟':'点按开始 '+state.minutes+' 分钟');
+}
+</script>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),a=ee.automation;
+let job={},s={},active=false;
+function clock(){
+ const left=active?Math.max(0,Math.ceil((s.end-Date.now())/1000)):(s.minutes||25)*60;
+ $('time').textContent=[Math.floor(left/60),left%60].map(x=>String(x).padStart(2,'0')).join(':');
+ $('ring').style.strokeDashoffset=628*(1-left/((s.minutes||25)*60));
+}
+function render(v){
+ job=v;s=v.state;active=!!(v.running&&s.end);
+ $('badge').textContent=!v.saved?'预览':v.paused?'已暂停':v.running?'后台已开启':'未开启';
+ $('phase').textContent=v.paused?'等待继续':active?'专注中':'准备开始';
+ $('start').textContent=!v.saved?'请先保存':v.paused?'管理自动化':!v.running?'开启自动化':active?'结束本轮':'开始专注';
+ $('start').disabled=$('bind').disabled=!v.saved;
+ $('cycles').textContent='已完成 '+(s.rounds||0)+' 轮';
+ $('hint').textContent=!v.saved?'点上方「保存」后开启自动化，再选择专注时长。':!v.running?'开启后可退出页面，倒计时结束会振动并通知。':v.paused?'继续后按原截止时间检查，暂停期间不会提醒。':'从下拉控制中心一键开始或结束专注。休眠时提醒可能延迟。';
+ $('detail').textContent=v.running?v.last:'';
+ for(const b of document.querySelectorAll('[data-m]')){
+ b.disabled=!v.running||v.paused||active;b.classList.toggle('active',Number(b.dataset.m)===(s.minutes||25))}
+ clock();
+}
+const fail=e=>$('hint').textContent=e.message||String(e);
+function update(){a.status().then(render).catch(fail)}
+a.on(render);update();setInterval(clock,1000);
+$('start').onclick=()=>((job.running&&!job.paused)?a.run():a.manage()).catch(fail);
+$('bind').onclick=()=>ee.tiles.bind('专注节拍',undefined,'trigger').then(()=>$('hint').textContent='已绑定。如未显示，请在控制中心编辑磁贴。').catch(fail);
+for(const b of document.querySelectorAll('[data-m]'))b.onclick=()=>a.send(Number(b.dataset.m)).catch(fail);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)update()})
+})();
+</script></body></html>

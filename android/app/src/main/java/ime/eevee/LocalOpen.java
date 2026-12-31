@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -178,7 +177,7 @@ final class LocalOpen {
         if (exact.size() == 1) launch(activity, exact.get(0));
         else if (!exact.isEmpty()) choose(activity, "请选择同名应用", exact);
         else if (!partial.isEmpty()) choose(activity, "请选择要打开的应用", partial);
-        else new AlertDialog.Builder(activity).setTitle("未找到应用")
+        else new Prompt.Builder(activity).setTitle("未找到应用")
                     .setMessage("请确认已安装「" + name + "」，或从本机可启动的应用中选择。")
                     .setPositiveButton("查看全部", (d, w) -> choose(activity, "打开应用", apps))
                     .setNegativeButton("取消", null).show();
@@ -194,7 +193,7 @@ final class LocalOpen {
                 return row;
             }
         };
-        new AlertDialog.Builder(activity).setTitle(title).setAdapter(adapter, (d, i) -> launch(activity, apps.get(i)))
+        new Prompt.Builder(activity).setTitle(title).setAdapter(adapter, (d, i) -> launch(activity, apps.get(i)))
                 .setNegativeButton("取消", null).show();
     }
 

@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -25,7 +24,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/** Optional local dots. No notification title, payload, count, or history is stored or sent to a guest. */
+/** Dots and opt-in package events only. No titles, notification payloads or history. */
 public final class HomeBadges extends NotificationListenerService {
     private static final WeakHashMap<Icon,Boolean> visible = new WeakHashMap<>();
     private static WeakReference<HomeBadges> listener = new WeakReference<>(null);
@@ -36,6 +35,7 @@ public final class HomeBadges extends NotificationListenerService {
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("home_workspace",MODE_PRIVATE);
     }
+    static boolean connected() { return listener.get()!=null; }
     private static boolean enabled(Context c) { return prefs(c).getBoolean("dots",false); }
 
     static void settings(Activity ui) {
@@ -47,9 +47,9 @@ public final class HomeBadges extends NotificationListenerService {
         } catch (RuntimeException unavailable) { granted = listener.get()!=null; }
         boolean on = enabled(ui);
         boolean open = !granted;
-        AlertDialog.Builder dialog = new AlertDialog.Builder(ui).setTitle("通知圆点")
+        Prompt.Builder dialog = new Prompt.Builder(ui).setTitle("通知圆点")
                 .setMessage((on ? granted ? "已开启" : "等待系统授权" : "未开启")
-                        + "。有新通知时在图标右上角显示圆点。\n\n系统的通知使用权可以读取通知内容。伊布只在本机判断哪些应用有可显示的通知，不读取正文、不保存记录、不提供给 AI。关闭圆点后可在系统设置里撤销授权。")
+                        + "。有新通知时在图标右上角显示圆点。\n\n系统的通知使用权可以读取通知内容。圆点只在本机判断应用是否有可显示的通知。另行授权的联动作品能收到所选应用的通知变化或播放器信息。伊布不读取通知正文。关闭圆点后可在系统设置里撤销授权。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton(on ? "关闭圆点" : granted ? "开启圆点" : "开启并去授权",(d,v) -> {
                     prefs(ui).edit().putBoolean("dots",!on).apply();
@@ -61,7 +61,7 @@ public final class HomeBadges extends NotificationListenerService {
                         catch (RuntimeException denied) { access(ui); }
                 });
         if (on || granted) dialog.setNeutralButton("系统设置",(d,v) -> access(ui));
-        dialog.show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private static void access(Activity ui) {
@@ -84,8 +84,14 @@ public final class HomeBadges extends NotificationListenerService {
             publish(Collections.emptySet());
         }
     }
-    @Override public void onNotificationPosted(StatusBarNotification n, RankingMap ranks) { schedule(); }
-    @Override public void onNotificationRemoved(StatusBarNotification n, RankingMap ranks) { schedule(); }
+    private void onChange(StatusBarNotification n,boolean posted) {
+        schedule();
+        if (listener.get()==this && n!=null && !n.isOngoing()
+                && android.os.Process.myUserHandle().equals(n.getUser()))
+            ScenePorts.notice(n.getPackageName(),posted);
+    }
+    @Override public void onNotificationPosted(StatusBarNotification n, RankingMap ranks) { onChange(n,true); }
+    @Override public void onNotificationRemoved(StatusBarNotification n, RankingMap ranks) { onChange(n,false); }
     @Override public void onNotificationRankingUpdate(RankingMap ranks) { schedule(); }
 
     private void schedule() {

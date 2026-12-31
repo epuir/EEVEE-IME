@@ -26,8 +26,7 @@ public final class NativeScene {
             base = (float) effect.optDouble("wind", 0);
             Context context = view.getContext();
             prefs = context.getSharedPreferences("player", Context.MODE_PRIVATE);
-            // A wallpaper is drawn directly into the surface and has no attached View display.
-            stream = new SensorStream(context, null, (signal, values) -> {
+            stream = new SensorStream(view, (signal, values) -> {
                 if (visible && values.length > 0) view.setWind(base + values[0]);
             });
         }

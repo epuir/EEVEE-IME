@@ -46,11 +46,11 @@ final class ProgramAppsChecks {
             picks.add(main);
             for (LocalOpen.App app : LocalOpen.launchers(c)) {
                 if (!picks.contains(app.component)) picks.add(app.component);
-                if (picks.size() >= 7) break;
+                if (picks.size() >= 19) break;
             }
             first.save(picks);
             JSONArray apps = new JSONArray(first.json());
-            check(apps.length() == Math.min(4, picks.size() - 2), "enabled launchers only, distinct and capped");
+            check(apps.length() == Math.min(16, picks.size() - 2), "enabled launchers only, distinct and capped");
             Set<String> handles = new HashSet<>();
             for (int i = 0; i < apps.length(); i++) {
                 JSONObject app = apps.getJSONObject(i);

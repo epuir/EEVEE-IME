@@ -19,6 +19,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -46,6 +47,8 @@ final class CodeView extends FrameLayout {
     private long deadline;
     private String windowId = "", latestMusic;
     private boolean musicBusy;
+    private boolean widget;
+    private boolean widgetAudible;
     private long tap;
     private Consumer<JSONObject> commands;
     private Consumer<String> desktopReply;
@@ -54,8 +57,24 @@ final class CodeView extends FrameLayout {
     private boolean soundPaused;
     private String workId;
     private EeveeRuntime runtime;
+    private Consumer<String> trial;
+
+    void trial(boolean desktop,Consumer<String> observer) {
+        if (browser!=null || observer==null) throw new IllegalStateException("not an empty host");
+        trial=observer;
+        if (desktop) {
+            desktopReply=observer;
+            desktopPixels=260000;
+        }
+    }
 
     void work(String id) { workId = id; }
+    void resumeLinks() { if (runtime!=null) runtime.resume(); }
+    void manageLinks() { if (runtime!=null) runtime.manageDevices(); }
+    void disconnectLinks() { if (runtime!=null) runtime.disconnect(); }
+    boolean linkPermission(int code,String[] names,int[] grants) {
+        return runtime!=null && runtime.permission(code,names,grants);
+    }
     boolean picking() { return runtime != null && runtime.picking(); }
     boolean toolResult(int request, int result, android.content.Intent data) {
         return runtime != null && runtime.result(request, result, data);
@@ -78,7 +97,19 @@ final class CodeView extends FrameLayout {
 
     @Override public void onVisibilityAggregated(boolean visible) {
         super.onVisibilityAggregated(visible);
+        if (runtime!=null) runtime.visibility(visible && !soundPaused);
         if (sound != null) sound.pause(!visible || soundPaused);
+    }
+
+    static int pixelBudget(Context c) {
+        android.app.ActivityManager am=c.getSystemService(android.app.ActivityManager.class);
+        android.util.DisplayMetrics metrics=c.getResources().getDisplayMetrics();
+        int limit=am==null || am.isLowRamDevice()?1_100_000:am.getMemoryClass()>=256?4_500_000:2_500_000;
+        return (int)Math.min(limit,Math.max(1_100_000L,(long)metrics.widthPixels*metrics.heightPixels));
+    }
+
+    void showFinder() {
+        setBackgroundColor(android.graphics.Color.BLACK);
     }
 
     void bindDesktop(Consumer<String> reply, Runnable ready) {
@@ -87,7 +118,8 @@ final class CodeView extends FrameLayout {
 
     void bindDesktop(Consumer<String> reply, Runnable ready, boolean shared, boolean layer) {
         // Canvas backing-store budget, not the viewport or the native icon/hit grid.
-        desktopPixels = shared ? (layer ? 480_000 : 750_000) : 1_100_000;
+        int pixels=pixelBudget(getContext());
+        desktopPixels = shared ? (layer ? Math.max(480_000,pixels/3) : Math.max(750_000,pixels/2)) : pixels;
         desktopReply = reply;
         connected = ready;
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
@@ -101,6 +133,38 @@ final class CodeView extends FrameLayout {
         this.connected = connected;
     }
 
+    void bindWidget(String name, Consumer<JSONObject> commands, Runnable connected) {
+        bind(name, commands, connected);
+        widget = true;
+        desktopPixels = Math.max(360_000,pixelBudget(getContext())/3);
+    }
+
+    void widgetSound(boolean enabled) {
+        if (!widget) return;
+        widgetAudible=enabled;
+        if (sound!=null) sound.widgetSound(enabled);
+    }
+
+    private JSONObject descriptor() throws JSONException {
+        if (runtime == null) return null;
+        JSONObject info = runtime.descriptor();
+        if (!widget) return info;
+        // These are supported interfaces. Only the native sheet starts a stream.
+        JSONArray caps = info.getJSONArray("capabilities");
+        JSONArray local = new JSONArray();
+        for (int i = 0; i < caps.length(); i++) {
+            switch (caps.getString(i)) {
+                case "physics", "filter", "effect", "state", "events", "window", "music", "sound", "speech", "media", "notifications", "system", "haptics" -> local.put(caps.getString(i));
+            }
+        }
+        JSONArray signals=new JSONArray();
+        for (Signal s:DesktopSensors.inputs(getContext(),-1)) signals.put(s.available.replace("Available",""));
+        if (signals.length()>0) local.put("sensors");
+        if ("main".equals(windowId) && getContext().getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) local.put("camera");
+        return info.put("capabilities",local).put("signals",signals);
+    }
+
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
         if (desktopReply != null) return false;
         if (runtime != null) runtime.touch(event);
@@ -111,6 +175,10 @@ final class CodeView extends FrameLayout {
             tap = SystemClock.uptimeMillis();
         else tap = 0;
         return super.dispatchTouchEvent(event);
+    }
+
+    boolean audible() {
+        return sound!=null && sound.enabled() && !soundPaused && isShown() && getWindowVisibility()==VISIBLE;
     }
 
     boolean takeTap() {
@@ -159,17 +227,27 @@ final class CodeView extends FrameLayout {
         try {
             boolean unified = EeveeRuntime.uses(source);
             String shell = host(desktopReply != null || unified);
-            if (SynthBus.uses(source)) {
-                sound = new SynthBus(getContext(), source, CodeBook.title(source));
-                sound.listen(active -> event('V', String.valueOf(active)));
+            if (trial==null && SynthBus.uses(source)) {
+                sound = widget ? SynthBus.widget(getContext(),source,CodeBook.title(source))
+                        : new SynthBus(getContext(), source, CodeBook.title(source));
+                if (widget) sound.widgetSound(widgetAudible);
+                sound.listen(active -> {
+                    if (!active && runtime!=null) runtime.stopSpeech();
+                    event('V', String.valueOf(active));
+                });
                 pauseSound(soundPaused);
             }
             // Exact target for postWebMessage, fresh per run. The URL is a base only, never fetched.
             String origin = "https://" + UUID.randomUUID() + ".invalid/";
             String initial = savedJson == null || savedJson.trim().isEmpty() ? "{}" : savedJson;
-            if (unified) runtime = new EeveeRuntime(this, source, workId, initial, windowId, desktopReply != null, save);
-            String payload = new JSONObject().put("source", source).put("saved", unified ? runtime.state() : initial)
-                    .put("runtime", unified ? runtime.descriptor() : null)
+            if (unified && trial==null) runtime = new EeveeRuntime(this, source, workId, initial, windowId, desktopReply != null, save);
+            JSONObject info=descriptor();
+            if (trial!=null && unified) info=new JSONObject().put("host",desktopReply==null?"app":"desktop")
+                    .put("capabilities",new JSONArray().put("physics").put("state")).put("signals",new JSONArray());
+            String payload = new JSONObject().put("source", source).put("saved", runtime!=null ? runtime.state() : initial)
+                    .put("trial",trial!=null).put("runtime",info).put("widget", widget)
+                    .put("canvasHost",(trial!=null || getContext() instanceof CodeRunActivity) && !widget && desktopReply==null && windowId.isEmpty())
+                    .put("cameraHost",getContext() instanceof CodeRunActivity && source.contains("camera"))
                     .put("audible", sound != null && sound.enabled())
                     .put("desktopPixels", desktopPixels)
                     .put("windowId", windowId).put("desktop", desktopReply != null).toString();
@@ -180,7 +258,7 @@ final class CodeView extends FrameLayout {
                 view.setVerticalScrollBarEnabled(false);
                 view.setHorizontalScrollBarEnabled(false);
             }
-            if (!windowId.isEmpty() || desktopReply != null) {
+            if (!windowId.isEmpty() || desktopReply != null || getContext() instanceof CodeRunActivity) {
                 view.setBackgroundColor(android.graphics.Color.TRANSPARENT);
                 view.setOverScrollMode(OVER_SCROLL_NEVER);
             }
@@ -250,17 +328,46 @@ final class CodeView extends FrameLayout {
 
     private void receive(String msg) {
         if (msg == null || msg.isEmpty()) return;
+        // No persistent state, Android bridges, permissions, actions or real input in the trial host.
+        if (trial!=null) {
+            if ("R".equals(msg)) ready=true;
+            if ("P".equals(msg)) { waiting=false; return; }
+            if (msg.length()<=32768) trial.accept(msg);
+            return;
+        }
         switch (msg.charAt(0)) {
             case 'R' -> {
                 if (ready) return;
                 ready = true;
                 if (runtime != null) runtime.ready();
-                if (sound != null) event('V', String.valueOf(sound.enabled()));
+                if (sound != null) { event('V', String.valueOf(sound.enabled())); sound.studioReady(); }
                 if (connected != null) connected.run();
                 drain();
             }
             case 'I' -> {
                 if (desktopReply != null && msg.length() <= 32768) desktopReply.accept(msg.substring(1));
+            }
+            case 'Z' -> {
+                if (sound == null || msg.length() < 2 || msg.length() > StudioSession.LIMIT + 2 || soundPaused) return;
+                StudioSession session = sound.studio(data -> event('Z', data));
+                if (!widget && desktopReply == null && windowId.isEmpty() && getContext() instanceof CodeRunActivity page) {
+                    page.connectStudio(this, session);
+                    session.accept(msg.substring(1), () -> {
+                        if (!page.active(this) || !takeTap()) return null;
+                        long tapped = SystemClock.uptimeMillis();
+                        return (kind, slot, score) -> {
+                            if (page.active(this) && SystemClock.uptimeMillis() - tapped < 4500)
+                                page.studioAction(kind, slot, score);
+                        };
+                    });
+                } else {
+                    session.listenToWork(getContext(), workId);
+                    session.accept(msg.substring(1), null);
+                }
+            }
+            case 'X' -> {
+                if (!widget && desktopReply == null && windowId.isEmpty() &&
+                        getContext() instanceof CodeRunActivity page) page.receiveCanvas(this,msg);
             }
             case 'Y' -> {
                 if (sound != null && msg.length() <= 4097) sound.send(msg.substring(1));
@@ -273,23 +380,23 @@ final class CodeView extends FrameLayout {
             }
             case 'M' -> { musicBusy = false; drain(); }
             case 'P' -> waiting = false;
-            case 'C' -> { cameraBusy = false; drain(); }
+            case 'C' -> { cameraBusy = false; framePending=latestCamera!=null; drain(); }
             case 'S' -> { sensorsBusy = false; drain(); }
             case 'J', 'K', 'N' -> {
-                if (runtime == null || msg.length() > 65537) return;
+                if (runtime == null || msg.length() > (msg.charAt(0)=='K'?CodeBook.STATE_BYTES+3:262145)) return;
                 try {
                     JSONObject obj = new JSONObject(msg.substring(1));
                     if (msg.charAt(0) == 'J') runtime.call(obj);
                     else if (msg.charAt(0) == 'K') runtime.patch(obj);
                     else if (msg.length() <= 4097) runtime.emit(obj);
                 } catch (JSONException invalid) {
-                    fail(msg.charAt(0) == 'K' ? "请检查存档格式，所有窗口合计最多 16 KiB" : "运行请求格式有误");
+                    fail(msg.charAt(0) == 'K' ? "请检查存档格式，所有窗口合计最多 256 KiB" : "运行请求格式有误");
                 }
             }
             case 'D' -> {
                 if (runtime != null) return;
                 String raw = msg.substring(1);
-                if (save != null && raw.startsWith("{") && raw.getBytes(StandardCharsets.UTF_8).length <= 16384)
+                if (save != null && raw.startsWith("{") && CodeBook.validState(raw))
                     save.accept(raw);
             }
             case 'E' -> fail(msg.substring(1, Math.min(msg.length(), 241))
@@ -298,7 +405,11 @@ final class CodeView extends FrameLayout {
     }
 
     // Keep just the newest pending sample of either type when a drawing frame is slow.
+    private volatile boolean framePending;
+    boolean canProcessFrame() { return !framePending; }
+
     void camera(String frameJson) {
+        framePending=frameJson!=null;
         if (closed || browser == null) return;
         latestCamera = frameJson == null ? "null" : frameJson;
         drain();
@@ -366,6 +477,7 @@ final class CodeView extends FrameLayout {
         if (sound != null) { sound.close(); sound = null; }
         ready = waiting = cameraBusy = sensorsBusy = musicBusy = false;
         latestCamera = latestSensors = latestMusic = null;
+        framePending=false;
         tap = 0;
         WebMessagePort old = channel;
         channel = null;

@@ -56,6 +56,14 @@ final class Skin {
         new Skin(ALL[8], 0xFFFFEBF4, 0xFFFFA9D4, 0xFF201621, 0xFF2C1E2C, 0xFF3A283B, 0xFF8A5476, 0xFF522D46, 0xFF6B3958)
     };
 
+    // Match the dark canvas and mint controls already used by the launcher sheets.
+    private static final Skin DESKTOP = new Skin(ALL[5], 0xfff5faff, 0xff80f3d0, 0xff0e1b2e,
+            0xff192c42, 0xff234755, 0xff426177, 0xff264852, 0xff31545f);
+
+    static Skin panel(Context context) {
+        return context instanceof LauncherActivity ? DESKTOP : current(context);
+    }
+
     final int id, image, ink, accent, paper, wash, soft, border, selected, highlight, muted, line;
     final int card, key, onAccent, warning;
     final boolean dark;

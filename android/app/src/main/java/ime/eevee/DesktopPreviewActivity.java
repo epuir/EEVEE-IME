@@ -10,7 +10,7 @@ public final class DesktopPreviewActivity extends LauncherActivity {
     }
 
     static Intent preview(Context c, String source) {
-        return new Intent(c, DesktopPreviewActivity.class).putExtra("preview", source);
+        return ProgramTransfer.put(c, new Intent(c, DesktopPreviewActivity.class), "preview", source);
     }
 
     static Intent saved(Context c, String id) {

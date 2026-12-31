@@ -96,11 +96,11 @@ final class MiniStore {
     static void delete(Context c, String id) {
         List<String> list = ids(c);
         if (!list.remove(id)) return;
-        for (boolean rule : new boolean[]{false, true}) {
-            if (id.equals(MiniService.active(rule))) MiniService.stop(c, rule);
-        }
+        MiniService.stopRule(c, id);
+        if (id.equals(MiniService.active(false))) MiniService.stop(c, false);
         prefs(c).edit().putString("index", String.join(",", list)).remove("doc_" + id).remove("data_" + id)
                 .remove("created_" + id).remove("favorite_" + id).apply();
+        WorkTiles.delete(c,"mini:"+id);
         live.remove(id);
         documents.remove(id);
         queued.remove(id);

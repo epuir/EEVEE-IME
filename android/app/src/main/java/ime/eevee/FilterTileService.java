@@ -92,7 +92,7 @@ public final class FilterTileService extends TileService {
                 startActivityAndCollapse(PendingIntent.getActivity(this, 1, open, PendingIntent.FLAG_IMMUTABLE));
             } else openLegacy(open);
         } catch (RuntimeException unavailable) {
-            Toast.makeText(this, "请在「伊布终端 → 高级设置」中打开全局滤镜中心", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "请在「伊布终端 → 工具」中打开全局滤镜中心", Toast.LENGTH_LONG).show();
         }
     }
 

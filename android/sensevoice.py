@@ -1,4 +1,4 @@
-"""Stage the pinned SenseVoiceSmall INT8 model and Android runtime at build time."""
+"""Stage the pinned SenseVoiceSmall ASR and multi-speaker VITS models and Android runtime at build time."""
 import hashlib
 import os
 from pathlib import Path
@@ -39,6 +39,30 @@ def fetch(name, url, expected):
     return dest
 
 
+def stage_tts(out, notices):
+    name = "vits-icefall-zh-aishell3"
+    url = RELEASE + "tts-models/" + name + ".tar.bz2"
+    archive = fetch(name + ".tar.bz2", url,
+                    "ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1")
+    output = out / "assets/tts"
+    output.mkdir(parents=True, exist_ok=True)
+    # Use the individual number/date/phone normalizers, not the 180 MB rule.far.
+    wanted = {name + "/" + key: output / key for key in
+              ("model.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "date.fst", "number.fst")}
+    with tarfile.open(archive, "r|bz2") as src:
+        for item in src:
+            if item.name in wanted and item.isfile():
+                with src.extractfile(item) as data, wanted.pop(item.name).open("wb") as dest:
+                    shutil.copyfileobj(data, dest)
+    if wanted or sha256(output / "model.onnx") != "5511d651b7840c0a93a6bbfd4afd070a2c7f39ca1ec3ff2ecd73191519bbb852":
+        sys.exit("Unexpected Mandarin speech synthesis model")
+    (notices / "vits-icefall-zh-aishell3.txt").write_text(
+        "VITS Mandarin TTS, icefall / sherpa-onnx, unmodified ONNX model and runtime data.\n"
+        + url + "\nhttps://huggingface.co/csukuangfj/icefall-tts-aishell3-vits-low-2024-04-06\n"
+        "Trained on AISHELL-3, Beijing Shell Shell Technology Co., Ltd. https://www.openslr.org/93/\n"
+        "Apache License 2.0 (see sherpa-onnx.txt).\n", encoding="utf-8")
+
+
 def prepare(out):
     if out.resolve() != (ROOT / "app/build/generated/sensevoice").resolve():
         raise ValueError("Unexpected SenseVoice output path")
@@ -47,6 +71,7 @@ def prepare(out):
     samples = out / "samples/speech"
     for directory in (assets, notices, samples):
         directory.mkdir(parents=True, exist_ok=True)
+    stage_tts(out, notices)
     runtime = fetch("sherpa.aar", RELEASE + "v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar",
                     "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087")
     shutil.copyfile(runtime, out / "sherpa-onnx.aar")

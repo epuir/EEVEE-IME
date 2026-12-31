@@ -13,8 +13,8 @@ import java.util.regex.Pattern;
 
 /** Source envelope only. JavaScript must run exclusively in the isolated drawing worker. */
 final class CreativeProgram {
-    static final int MAX_SOURCE = 32000;
-    static final int MAX_ANSWER = 33000;
+    static final int MAX_SOURCE = 240_000;
+    static final int MAX_ANSWER = MAX_SOURCE + 1000;
     private static final Pattern HEADER = Pattern.compile("(?i)^//\\s*EEVEE\\s+(\\S+)(?:\\s+(.+))?$");
     private static final Pattern DRAW = Pattern.compile("\\bfunction\\s+draw\\s*\\(");
     private static final Pattern GL = Pattern.compile("\\bgl\\s*\\.|\\bgl_(?:FragColor|Position)\\b");
@@ -42,7 +42,7 @@ final class CreativeProgram {
 
     static CreativeProgram of(String title, String engine, String source) throws IOException {
         if (source == null || source.length() > MAX_SOURCE || source.indexOf(0) != -1) {
-            throw new IOException("请提供不超过 32000 字符的完整特效代码");
+            throw new IOException("请提供不超过 " + MAX_SOURCE + " 字符的完整特效代码");
         }
         String body = source.trim();
         if (body.startsWith("<") || body.startsWith("#!") || !DRAW.matcher(body).find()) {

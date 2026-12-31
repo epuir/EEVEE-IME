@@ -27,7 +27,7 @@ output{font:14px monospace;color:#ffd3a9;width:42px;text-align:right}#freeze{bac
 <label><span>曝光</span><input id="light" type="range" min="-15" max="15" value="0"><output id="ev"></output></label>
 </section>
 <div class="row"><button id="reset">重置参数</button><button id="freeze">冻结画面</button></div>
-<small id="tip">在顶部「设备」打开前置或后置相机。冻结后仍可调色，画面仅保留在当前页面。</small>
+<small id="tip">点「设备」开启相机。冻结后可继续调色，点「存效果图」保存当前画面。「拍原片」只拍实时原图。</small>
 </main>
 <script>
 (()=>{
@@ -119,6 +119,7 @@ $('reset').onclick=()=>{$('grain').value=5;$('light').value=0;select(0)};
 $('freeze').onclick=()=>{frozen=!frozen;if(!frozen){resize();source='';stamp=-100}badge()};
 resize();landscape(0);select(0);requestAnimationFrame(update);
 window.addEventListener('resize',resize);
+if(!ee.camera.output||!ee.camera.output(view))$('tip').textContent='冻结后仍可调色。请在新版伊布终端的运行页保存效果图。';
 ee.onCamera(f=>{
  if(!f){source='';frozen=false;resize();stamp=-100;badge();return}
  if(frozen)return;

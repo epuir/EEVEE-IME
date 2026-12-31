@@ -1,10 +1,8 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -24,7 +22,6 @@ public final class RecentSitesActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
     }
 
@@ -93,7 +90,7 @@ public final class RecentSitesActivity extends Page {
     }
 
     private void erase(boolean disable) {
-        new AlertDialog.Builder(this).setTitle(disable ? "关闭并清空本机记录？" : "清空本机记录？")
+        new Prompt.Builder(this).setTitle(disable ? "关闭并清空本机记录？" : "清空本机记录？")
                 .setMessage("已保存的最近网站会被删除，短期记忆和官网记忆不变。")
                 .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> {
                     if (!(disable ? RecentSites.enable(this, false) : RecentSites.clear(this))) notice("未能清空，请重试");
@@ -131,6 +128,7 @@ public final class RecentSitesActivity extends Page {
         title.setEllipsize(TextUtils.TruncateAt.END);
         host.add(words, title, 0);
         TextView link = host.text(item.url, 13, host.MUTED, false);
+        host.privacy.watch(title, link);
         link.setSingleLine();
         link.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         host.add(words, link, 2);

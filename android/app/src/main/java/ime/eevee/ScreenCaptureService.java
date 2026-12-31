@@ -172,7 +172,7 @@ public final class ScreenCaptureService extends Service {
                 && target.fieldId == pending.field && target.inputType == pending.type;
     }
 
-    static void request(KeyboardService owner, EditorInfo target, boolean pick, int existing) {
+    static void request(KeyboardService owner, EditorInfo target, boolean pick, int existing, int usedPixels) {
         if (pending != null) pending.finish(null, null);
         if (pick || !untilLock(owner)) stopSharing();
         Request request = new Request(owner, target, !pick && direct(owner));
@@ -199,7 +199,8 @@ public final class ScreenCaptureService extends Service {
             owner.startActivity(new Intent(owner, ScreenConsentActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                     .putExtra("id", request.id).putExtra("pick", pick)
-                    .putExtra("existing", existing).putExtra("remaining", KeyboardImages.MAX - existing));
+                    .putExtra("existing", existing).putExtra("usedPixels", usedPixels)
+                    .putExtra("remaining", KeyboardImages.MAX - existing));
         } catch (RuntimeException e) {
             request.finish(null, "无法打开系统窗口，请检查弹窗权限");
         }

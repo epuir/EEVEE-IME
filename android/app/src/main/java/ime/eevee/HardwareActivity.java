@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.hardware.ConsumerIrManager;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
@@ -37,7 +36,7 @@ public final class HardwareActivity extends Page {
         super.onCreate(state);
         setup();
         header("硬件测试");
-        add(page, text("仅由你手动触发，每次测试一次。AI 和画布无法操作这些硬件。", 14, MUTED, false), 12);
+        add(page, text("此页每次测试一次。终端作品也可请求发送红外指令，由你逐次确认。", 14, MUTED, false), 12);
         status = text("", 14, CLAY, true);
         status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(page, status, 6);
@@ -88,7 +87,7 @@ public final class HardwareActivity extends Page {
         Button send = button("发送一次", ON_ACCENT, CLAY, v -> {
             int a = parse(address), c = parse(command);
             if (a < 0 || c < 0) return;
-            new AlertDialog.Builder(this).setTitle("发送红外指令？")
+            new Prompt.Builder(this).setTitle("发送红外指令？")
                     .setMessage("将向地址 " + a + " 发送指令 " + c + "，附近兼容设备可能响应。")
                     .setNegativeButton("取消", null).setPositiveButton("发送", (d,w) -> {
                         try {

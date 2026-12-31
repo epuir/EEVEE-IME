@@ -7,7 +7,8 @@ import java.util.Arrays;
 
 /** One session on the audio thread. No platform audio I/O or allocations in render(). */
 final class SynthMixer {
-    private static final int POLYPHONY = 12;
+    static final int POLYPHONY = 16;
+    static final int MAX_TABLE = 512;
     private static final float[] SINE = new float[2048];
     static {
         for (int i = 0; i < SINE.length; i++) SINE[i] = (float)Math.sin(2 * Math.PI * i / SINE.length);
@@ -51,7 +52,7 @@ final class SynthMixer {
     }
 
     private float frequency(JSONObject p, String key, float fallback) {
-        return param(p, key, fallback, 20, Math.min(12000, rate * .45f));
+        return param(p, key, fallback, 20, Math.min(20000, rate * .45f));
     }
 
     private int duration(JSONObject p) {
@@ -104,7 +105,7 @@ final class SynthMixer {
     private static float[] custom(Object raw) {
         if (!(raw instanceof JSONArray)) throw new IllegalArgumentException();
         JSONArray table = (JSONArray)raw;
-        if (table.length() < 2 || table.length() > 128) throw new IllegalArgumentException();
+        if (table.length() < 2 || table.length() > MAX_TABLE) throw new IllegalArgumentException();
         float[] cycle = new float[table.length()];
         for (int i = 0; i < cycle.length; i++) cycle[i] = bounded(table.opt(i), -1, 1);
         return cycle;

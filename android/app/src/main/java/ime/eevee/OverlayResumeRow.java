@@ -86,7 +86,7 @@ final class OverlayResumeRow extends LinearLayout {
                         Toast.makeText(ui, "上次使用了系统调色，请先在滤镜中心切换到 ADB 增强。", Toast.LENGTH_LONG).show();
                         return;
                     }
-                    new android.app.AlertDialog.Builder(ui).setTitle("恢复桌面效果和系统调色？")
+                    new Prompt.Builder(ui).setTitle("恢复桌面效果和系统调色？")
                             .setMessage(last.description() + FilterCenterActivity.toneNotice(last.plan))
                             .setNegativeButton("取消", null)
                             .setPositiveButton("确认恢复", (d, w) -> FilterCenterActivity.checkBridge(ui, () -> {
@@ -95,7 +95,7 @@ final class OverlayResumeRow extends LinearLayout {
                                     Toast.makeText(ui, "无法恢复桌面效果，请检查权限", Toast.LENGTH_LONG).show();
                                 }
                             }, null))
-                            .show().getButton(android.app.AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                            .show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
                 } else OverlayService.recover(ui);
             } catch (RuntimeException blocked) {
                 Toast.makeText(ui, "请检查悬浮窗权限后重试", Toast.LENGTH_LONG).show();

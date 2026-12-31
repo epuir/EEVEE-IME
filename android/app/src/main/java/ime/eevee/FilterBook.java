@@ -41,6 +41,7 @@ final class FilterBook {
         List<FilterDesign> recipes = items(c);
         if (recipes.removeIf(item -> item.title.equals(title))) {
             write(prefs(c).edit().remove("modified_" + title), recipes);
+            WorkTiles.delete(c,"filter:"+title);
         }
     }
 

@@ -24,7 +24,7 @@ public final class ScreenConsentActivity extends Activity {
     private static final int CONSENT = 9;
     private static final int PICK = 10;
     private long id;
-    private int existing, remaining;
+    private int existing, remaining, usedPixels;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -38,6 +38,7 @@ public final class ScreenConsentActivity extends Activity {
         boolean pick = getIntent().getBooleanExtra("pick", false);
         if (pick) {
             existing = Math.max(0, getIntent().getIntExtra("existing", 0));
+            usedPixels = Math.max(0, getIntent().getIntExtra("usedPixels", 0));
             remaining = Math.min(KeyboardImages.MAX - existing, getIntent().getIntExtra("remaining", KeyboardImages.MAX));
             if (remaining <= 0) {
                 ScreenCaptureService.reject(id, "最多可添加 " + KeyboardImages.MAX + " 张图片");
@@ -96,7 +97,7 @@ public final class ScreenConsentActivity extends Activity {
             List<Bitmap> images = new ArrayList<>(uris.size());
             try {
                 for (Uri uri : uris) {
-                    images.add(SelectedImage.read(getContentResolver(), uri, existing + uris.size()));
+                    images.add(SelectedImage.read(getContentResolver(), uri, existing + uris.size(), existing, usedPixels));
                 }
             } catch (IOException | RuntimeException | OutOfMemoryError failed) {
                 KeyboardImages.discardUnpublished(images);

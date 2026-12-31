@@ -77,7 +77,7 @@ final class MiniDesign {
     static String protocol(String command, String kind, MiniSpec base, boolean motion, boolean pin) {
         return """
                 伊布 Android 小应用设计协议。返回一个完整 JSON 对象，禁止 Markdown、HTML、JS、脚本、权限请求、意图、网址、外部控制和额外字段。
-                顶层 title 1..26 字、kind 为 app 独立页/float 悬浮/widget 桌面/automation 自动化、color 为 #RRGGBB、blocks 数组 1..16 项。
+                顶层 title 1..26 字、kind 为 app 独立页/float 悬浮/widget 桌面/automation 自动化、color 为 #RRGGBB、blocks 数组 1..64 项。完整 JSON 最多 48000 字符。
                 可选 subtitle 72 字内、initial 初始变量对象、rule 单条规则。用户会单独预览、保存和确认启动。不要把个人信息写入设计。
                 变量 key 用字母开头的英文标识符，最长24位，只含字母数字下划线。变量共享，值为整数或文本。可在 text 中用 {变量名}，如 {n}，缺省显示 0。只读 {time} {date} {battery}。不用 null、浮点数字面量或布尔值。
                 每项必须有 type。可选 label 标题、key 变量名。只选需要的组件，布局自上而下，相邻按钮可成行。
@@ -85,7 +85,7 @@ final class MiniDesign {
                 input 输入框用 label 提示、key 保存；toggle 开关用 key 切换0/1。timer 用 key、value 秒数1..86400，轻触开始暂停，长按复位，无后台响铃。
                 art 的 text 仅 fish/plant/orbit，轻触默认给 key 加一。button 必须有 label、action、key。动作只能修改本作品的状态。
                 action 可选 add 加整数 value（默认1，可为负），set 写入 text（支持插值）或整数 value，reset 恢复该变量初值，toggle 切换，random 从 value 到 max 随机整数，
-                pick 随机抽取或 cycle 顺序切换 options（2..20项短文本），calc 将 text 四则运算结果保存到 key，公式只允许数字、{变量}、括号和 + - * / %，例如 {total}/{people}。
+                pick 随机抽取或 cycle 顺序切换 options（2..64项短文本），calc 将 text 四则运算结果保存到 key，公式只允许数字、{变量}、括号和 + - * / %，例如 {total}/{people}。
                 automation 必须有 rule，其他类型可附带一条。rule 包含 trigger、按需 value、可选 message 提醒文案（可插值，100字内），可选 action 对象（与 button 使用同样字段，省略 type、label）。提醒和动作至少一个。
                 触发器 interval 间隔10..86400秒、daily 每日当地时间从午夜算起0..1439分钟、batteryLow 电量降至1..99、charging 插电、unplugged 拔电
                 """ + (motion ? "、shake 摇动。" : "。没有摇动能力，必要时用手动按钮。")

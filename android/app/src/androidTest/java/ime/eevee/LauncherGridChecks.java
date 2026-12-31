@@ -20,6 +20,26 @@ final class LauncherGridChecks {
                 "app.removed/.Old", two.component.flattenToString()));
         check(sorted.equals(Arrays.asList(three, two, one)), "component ranking with stale pin");
         check(inventory.get(0) == one, "drawer keeps original order");
+        List<App> moved = LauncherAppsStore.relocate(inventory, 0, 5);
+        check(moved.equals(Arrays.asList(null, two, three, null, null, one)), "drop into empty slot");
+        check(LauncherGrid.identical(moved, LauncherAppsStore.restore(inventory, LauncherAppsStore.encode(moved))),
+                "preserve empty slots on reload");
+        check(LauncherAppsStore.relocate(moved, 5, 0).equals(inventory), "trim trailing gaps");
+        check(LauncherAppsStore.relocate(inventory, 0, 2).equals(Arrays.asList(three,two,one)),
+                "swap without editing inventory");
+        int[] path = LauncherReorder.route(0, 2, 4, i -> true);
+        List<App> page = Arrays.asList(null, null, null, null, one, two, three);
+        LauncherReorder.apply(page, 4, path);
+        check(page.equals(Arrays.asList(null,null,null,null,two,three,one)), "insert on later page");
+        LauncherReorder.apply(page, 4, LauncherReorder.route(2, 0, 4, i -> true));
+        check(page.subList(4,7).equals(inventory), "reverse insertion");
+        check(Arrays.equals(LauncherReorder.route(9,1,4,i -> true), new int[]{9,5,1}), "slide up a column");
+        check(Arrays.equals(LauncherReorder.route(0,6,4,i -> i!=1), new int[]{0,4,5,6}), "bend around widget");
+        check(Arrays.equals(LauncherReorder.route(0,3,4,i -> i!=2), new int[]{0,3}), "preserve gap");
+        check(LauncherAppsStore.restore(Arrays.asList(one,three), LauncherAppsStore.encode(moved))
+                .equals(Arrays.asList(null,null,three,null,null,one)), "removed app leaves empty slot");
+        check(LauncherAppsStore.restore(inventory, LauncherAppsStore.encode(Arrays.asList(two,two,one)))
+                .equals(Arrays.asList(two,null,one,three)), "unique placements with new installation");
         check(LauncherAppsStore.arrange(inventory, Collections.singletonList(three.component.flattenToString()))
                 .equals(Arrays.asList(three, one, two)), "unpinned order");
         check(LauncherAppsStore.filter(inventory, "  相册 ").equals(Collections.singletonList(two)), "label");

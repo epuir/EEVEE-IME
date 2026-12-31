@@ -1,10 +1,8 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,7 +26,6 @@ public final class OwnerMemoryActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
         memory = OwnerMemory.store(this);
         header("主人记忆");
@@ -49,6 +46,7 @@ public final class OwnerMemoryActivity extends Page {
         LinearLayout style = section();
         add(style, text("伊布怎么称呼你", 16, INK, true), 0);
         nickname = editor("留空时叫你「主人」", 1, 1, false);
+        privacy.watch(nickname, welcome, summary);
         nickname.setContentDescription("称呼，1 到 6 个汉字、字母或数字");
         nickname.setSingleLine(true);
         nickname.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -194,7 +192,7 @@ public final class OwnerMemoryActivity extends Page {
         String title = clear ? "清空并关闭主人记忆？" : "忘记学习记录？";
         String message = clear ? "将删除称呼、手动偏好和学习记录，关闭主人记忆。此操作无法撤销。"
                 : "将清除学习计数和自动学到的偏好，保留手动设置的称呼、语气和篇幅。";
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("取消", null)
+        new Prompt.Builder(this).setTitle(title).setMessage(message).setNegativeButton("取消", null)
                 .setPositiveButton(clear ? "清空并关闭" : "忘记", (d, i) -> {
                     try {
                         if (clear) {

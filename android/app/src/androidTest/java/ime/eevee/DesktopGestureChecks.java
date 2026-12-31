@@ -119,6 +119,20 @@ final class DesktopGestureChecks {
 
     private static void send(DesktopPreviewActivity ui, long start, int action, int count, boolean moved) {
         View root = ui.getWindow().getDecorView();
+        // A saved widget may occupy the old 40%/40% test point. Its input is
+        // intentionally private. Exercise the desktop program on a grid row.
+        LauncherGrid page=grid(root);
+        int[] offset=new int[2];
+        page.getLocationInWindow(offset);
+        float startX=root.getWidth()*.4f-offset[0], y=root.getHeight()*.4f;
+        if (page.nativeArea(startX,y-offset[1])) {
+            View icon=page.icons().get(0);
+            y=offset[1]+icon.getTop()+icon.getHeight()*.5f;
+            for (View candidate : page.icons()) {
+                float middle=candidate.getTop()+candidate.getHeight()*.5f;
+                if (!page.nativeArea(startX,middle)) { y=offset[1]+middle; break; }
+            }
+        }
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
         for (int i=0; i<count; i++) {
@@ -127,7 +141,7 @@ final class DesktopGestureChecks {
             props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
             coords[i] = new MotionEvent.PointerCoords();
             coords[i].x = root.getWidth() * (.5f + (moved ? .3f : .1f) * (i==0 ? -1 : 1));
-            coords[i].y = root.getHeight() * .40f;
+            coords[i].y = y;
             coords[i].pressure = 1;
         }
         MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, count,

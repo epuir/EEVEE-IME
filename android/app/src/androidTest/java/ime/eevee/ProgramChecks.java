@@ -65,6 +65,11 @@ final class ProgramChecks {
                 "preserve motion and geometry");
         require(!p.source.contains("\n") && EffectProgram.parse(p.source).source.equals(p.source), "round trip");
 
+        String full = scene(String.join(",", java.util.Collections.nCopies(EffectProgram.MAX_LAYERS, DOT)));
+        require(EffectProgram.parse(full).layers.length == EffectProgram.MAX_LAYERS,
+                "extended layer count");
+        require(EffectProgram.parse(scene("{\"shape\":\"dot\",\"count\":256}")).layers[0].count==256,
+                "expanded emitter capacity");
         for (String bad : new String[]{null, "", "{}", "[]", SINGLE + SINGLE, SINGLE + " trailing",
                 "{layers:[{shape:'dot'}]}", "{\"layers\":[]}", "{\"layers\":[null]}",
                 "{\"layers\":[{\"shape\":\"dot\"}]", "{\"layers\":[" + DOT + "],\"script\":\"code\"}",
@@ -73,12 +78,12 @@ final class ProgramChecks {
                 scene("{\"shape\":\"dot\",\"shape\":\"heart\"}"), scene("{\"shape\":\"dot,star\"}"),
                 scene("{\"shape\":\"polygon\"}"), scene("{\"shape\":\"polygon\",\"points\":[0,0,1,1,2,0]}"),
                 scene("{\"shape\":\"polygon\",\"points\":[0,0,1,1,0,1,0]}"),
-                scene("{\"shape\":\"crack\",\"count\":13}"), scene("{\"shape\":\"bolt\",\"count\":13}"),
-                scene("{\"shape\":\"dot\",\"count\":64},{\"shape\":\"dot\",\"count\":64},"
+                scene("{\"shape\":\"crack\",\"count\":33}"), scene("{\"shape\":\"bolt\",\"count\":33}"),
+                scene("{\"shape\":\"dot\",\"count\":256},{\"shape\":\"dot\",\"count\":256},"
                         + "{\"shape\":\"dot\",\"count\":53}"),
-                scene(String.join(",", Arrays.asList(DOT,DOT,DOT,DOT,DOT,DOT,DOT,DOT,DOT)))}) reject(bad);
+                scene(String.join(",", java.util.Collections.nCopies(EffectProgram.MAX_LAYERS + 1, DOT)))}) reject(bad);
 
-        for (String bad : new String[]{"\"count\":0", "\"count\":1.5", "\"count\":\"2\"", "\"count\":65",
+        for (String bad : new String[]{"\"count\":0", "\"count\":1.5", "\"count\":\"2\"", "\"count\":257",
                 "\"trigger\":\"eval\"", "\"origin\":\"url\"", "\"colors\":[]", "\"colors\":[\"#ffffff00\"]",
                 "\"colors\":[\"white\"]", "\"points\":[0,1,0,0,1,1]", "\"x\":null", "\"x\":true",
                 "\"y\":1.01", "\"speed\":-1", "\"life\":0", "\"size\":1e999", "\"size\":NaN", "\"opacity\":0",
@@ -86,7 +91,7 @@ final class ProgramChecks {
                 "\"spin\":\"sin(time)\"", "\"speed\":1,\"speed\":2", "\"url\":\"https://example.com\""}) {
             reject(scene("{\"shape\":\"dot\"," + bad + "}"));
         }
-        char[] oversized = new char[12001];
+        char[] oversized = new char[EffectProgram.MAX_SOURCE + 1];
         Arrays.fill(oversized, ' ');
         reject(SINGLE + new String(oversized));
         char[] depth = new char[4000];

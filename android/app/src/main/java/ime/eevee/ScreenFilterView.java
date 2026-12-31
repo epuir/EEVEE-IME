@@ -2,9 +2,12 @@ package ime.eevee;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.View;
 
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.EnumSet;
 
@@ -18,7 +21,8 @@ final class ScreenFilterView extends View {
     private final java.util.function.BiConsumer<SystemTone, float[]> onToneSample;
     private int mixAlpha = 255;
     private boolean active, visible, running, animated, released, pending;
-    private long started, elapsed, lastDraw;
+    private long started, elapsed, lastDraw, checkPower;
+    private int delay;
     private final Runnable frame = () -> {
         pending = false;
         if (running) invalidate();
@@ -104,8 +108,10 @@ final class ScreenFilterView extends View {
         pending = false;
         boolean shouldRun = active && visible && isAttachedToWindow() && (animated || !requested.isEmpty());
         if (shouldRun != running) {
-            if (shouldRun) started = SystemClock.uptimeMillis();
-            else elapsed += SystemClock.uptimeMillis() - started;
+            if (shouldRun) {
+                started = SystemClock.uptimeMillis();
+                checkPower = 0;
+            } else elapsed += SystemClock.uptimeMillis() - started;
             running = shouldRun;
         }
         if (running) feed.start(requested);
@@ -118,16 +124,41 @@ final class ScreenFilterView extends View {
 
     private void sample(Signal signal, float... values) {
         if (!running || !requested.contains(signal)) return;
-        if (signal.valid(values)) readings.put(signal, values);
-        else readings.remove(signal);
         if (onToneSample != null && tone != null && signal == tone.signal) onToneSample.accept(tone, values);
-        schedule();
+        float[] next = signal.valid(values) ? values : null;
+        if (Arrays.equals(readings.get(signal), next)) return;
+        if (next == null) readings.remove(signal);
+        else readings.put(signal, next);
+        // A signal used only for system tint does not require redrawing static filter layers.
+        for (FilterPaint layer : layers) {
+            if (layer != null && layer.spec.signal == signal && layer.spec.react != 0) {
+                schedule();
+                return;
+            }
+        }
+    }
+
+    // GPU rendering follows vsync. On the software path or in battery saver, target
+    // approximately 30 Hz by scheduling halfway before the desired display frame.
+    static int frameDelay(float hz, boolean hardware, boolean saving) {
+        if (hardware && !saving) return 0;
+        if (!Float.isFinite(hz) || hz <= 0) hz = 60;
+        int frames = Math.round(hz / 30f);
+        return frames <= 1 ? 0 : Math.round((frames - .5f) * 1000 / hz);
     }
 
     private void schedule() {
         if (!running || pending) return;
         pending = true;
-        postOnAnimationDelayed(frame, Math.max(0, lastDraw + 32 - SystemClock.uptimeMillis()));
+        long now = SystemClock.uptimeMillis();
+        if (now >= checkPower) {
+            Display display = getDisplay();
+            PowerManager power = getContext().getSystemService(PowerManager.class);
+            delay = frameDelay(display == null ? 60 : display.getRefreshRate(), isHardwareAccelerated(),
+                    power != null && power.isPowerSaveMode());
+            checkPower = now + 2000;
+        }
+        postOnAnimationDelayed(frame, Math.max(0, lastDraw + delay - now));
     }
 
     @Override protected void onDraw(Canvas canvas) {

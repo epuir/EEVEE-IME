@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.text.InputType;
@@ -43,7 +42,7 @@ public final class TypingSettingsActivity extends Page {
         LinearLayout manage = item(smart);
         saved = text("", 13, MUTED, false);
         flex(manage, saved, 0);
-        Button clear = button("清空词库", CLAY, WASH, v -> new AlertDialog.Builder(this)
+        Button clear = button("清空词库", CLAY, WASH, v -> new Prompt.Builder(this)
                 .setTitle("清空个人词库？")
                 .setMessage("这将删除本机学到的词、词频和联想记录。内置词库与 AI 主人记忆会保留。")
                 .setNegativeButton("取消", null)
@@ -112,7 +111,7 @@ public final class TypingSettingsActivity extends Page {
         label.setGravity(Gravity.END);
         line.addView(label);
         int[] current = {selected};
-        line.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(name)
+        line.setOnClickListener(v -> new Prompt.Builder(this).setTitle(name)
                 .setSingleChoiceItems(labels, current[0], (dialog, index) -> {
                     write.accept(index);
                     current[0] = index;

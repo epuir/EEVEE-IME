@@ -17,7 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
-/** A validated AIOA receipt or completed answer. Progress is for display only. */
+/** Shared JSON and event parser for Responses, Chat Completions and AIOA.
+ * Only assistant text may enter progress callbacks or the editable checkpoint. */
 final class AioaResponse {
     final String answer, summary, pending;
 
@@ -27,7 +28,15 @@ final class AioaResponse {
         this.pending = pending;
     }
 
-    private static final int LIMIT = 1024 * 1024;
+    // Nothing from an unfinished stream is executable.
+    interface Activity {
+        void advanced() throws IOException;
+        void receipt(String id) throws IOException;
+        void completed(String id) throws IOException;
+    }
+
+    private static final int LIMIT = 4 * 1024 * 1024; // characters per JSON document / event
+    private static final int STREAM_LIMIT = 192 * 1024 * 1024; // aggregate framing overhead, never buffered
 
     static AioaResponse read(InputStream input, boolean events, boolean accepted, int answerLimit,
                              boolean includeSummary) throws IOException {
@@ -41,7 +50,21 @@ final class AioaResponse {
 
     static AioaResponse read(InputStream input, boolean events, boolean accepted, int answerLimit,
                              boolean includeSummary, Consumer<String> progress, Consumer<Integer> codeChars) throws IOException {
-        Parser parser = new Parser(answerLimit, includeSummary, progress, codeChars);
+        return read(input, events, accepted, answerLimit, includeSummary, progress, codeChars, null);
+    }
+
+    static AioaResponse read(InputStream input, boolean events, boolean accepted, int answerLimit,
+                             boolean includeSummary, Consumer<String> progress, Consumer<Integer> codeChars,
+                             Activity activity) throws IOException {
+        return read(input, events, accepted, answerLimit, includeSummary, progress, codeChars,
+                activity, AiProfile.Service.AIOA, false, null);
+    }
+
+    static AioaResponse read(InputStream input, boolean events, boolean accepted, int answerLimit,
+                             boolean includeSummary, Consumer<String> progress, Consumer<Integer> codeChars,
+                             Activity activity, AiProfile.Service service, boolean segment, Consumer<String> delta)
+            throws IOException {
+        Parser parser = new Parser(answerLimit, includeSummary, progress, codeChars, activity, service, segment, delta);
         // The owner closes the HTTP stream. Bound even a single line with no line break.
         InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder());
         StringBuilder row = new StringBuilder();
@@ -53,9 +76,12 @@ final class AioaResponse {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消 AIOA 请求");
                 int count = reader.read(buffer);
                 if (count < 0) break;
-                if ((total += count) > LIMIT * 16) throw tooLong();
+                if ((total += count) > STREAM_LIMIT) throw tooLong();
                 for (int i = 0; i < count; i++) {
                     char c = buffer[i];
+                    // NUL and other raw C0 controls are neither JSON nor SSE whitespace.
+                    // Reject before trimming so a corrupt frame cannot become an empty heartbeat.
+                    if (c < ' ' && c != '\n' && c != '\r' && c != '\t') throw invalid();
                     if (first) {
                         if ((total == count && i == 0 && c == '\ufeff') || Character.isWhitespace(c)) continue;
                         first = false;
@@ -78,23 +104,36 @@ final class AioaResponse {
             throw new Invalid("AIOA 返回了无效的 UTF-8 数据。");
         }
         if (json) {
+            // Includes a recovered AIOA snapshot. Do not append a full document to old deltas.
+            parser.revised = true;
             JSONObject obj = decode(row.toString());
             String status = str(obj, "status");
             if (accepted && "in_progress".equals(status) && obj.isNull("error") && obj.isNull("incomplete_details")) {
-                String id = str(obj, "id");
-                if (id == null || !id.matches("resp_[0-9a-f]{32}")) throw invalid();
+                String id = receiptId(obj);
+                if (id == null) throw invalid();
                 return new AioaResponse("", "", id);
             }
-            if (!"completed".equals(status)) throw failed();
-            parser.complete(obj);
+            if (!obj.isNull("error")) throw failed();
+            if (parser.chat && obj.has("choices")) parser.choice(obj, false);
+            else {
+                if (!"completed".equals(status) && !"incomplete".equals(status)) throw failed();
+                parser.complete(obj);
+            }
         } else if (!parser.line(row) && !parser.dispatch()) {
-            throw new Invalid("AIOA 流式响应中断，未采用部分结果。");
+            throw new Invalid("AIOA 流式响应中断，未采用部分结果。", true);
         }
         return parser.finish();
     }
 
     static final class Invalid extends IOException {
-        Invalid(String message) { super(message); }
+        final boolean interrupted;
+        Invalid(String message) { this(message, false); }
+        Invalid(String message, boolean interrupted) { super(message); this.interrupted = interrupted; }
+    }
+
+    private static String receiptId(JSONObject response) {
+        String id = str(response, "id");
+        return id != null && id.matches("resp_[0-9a-f]{32}") ? id : null;
     }
 
     private static Invalid failed() {
@@ -168,12 +207,23 @@ final class AioaResponse {
         final Summary summary;
         final Consumer<String> progress;
         final Consumer<Integer> codeChars;
-        final StringBuilder frame = new StringBuilder(), text = new StringBuilder();
+        final StringBuilder frame = new StringBuilder(), raw = new StringBuilder(), text = new StringBuilder();
+        final boolean chat, segment, aioa;
+        final Consumer<String> delta;
+        int scanned;
+        boolean hidden, revised;
         String event = "", previous;
         long lastUpdate;
-        int partStart;
+        int partStart, highWater;
+        final Activity activity;
 
-        Parser(int limit, boolean show, Consumer<String> progress, Consumer<Integer> codeChars) {
+        Parser(int limit, boolean show, Consumer<String> progress, Consumer<Integer> codeChars, Activity activity,
+               AiProfile.Service service, boolean segment, Consumer<String> delta) {
+            this.activity = activity;
+            this.chat = service == AiProfile.Service.CUSTOM || service == AiProfile.Service.DEEPSEEK;
+            this.aioa = service == AiProfile.Service.AIOA;
+            this.segment = segment;
+            this.delta = delta;
             this.limit = limit;
             this.summary = show ? new Summary() : null;
             this.progress = progress;
@@ -188,8 +238,8 @@ final class AioaResponse {
             } else if (row.charAt(0) == 'd' && row.indexOf("data:") == 0) {
                 // Trim in place so each token doesn't allocate a row, substring and trimmed payload.
                 int start = 5, end = row.length();
-                while (start < end && row.charAt(start) <= ' ') start++;
-                while (end > start && row.charAt(end - 1) <= ' ') end--;
+                while (start < end && (row.charAt(start) == ' ' || row.charAt(start) == '\t')) start++;
+                while (end > start && (row.charAt(end - 1) == ' ' || row.charAt(end - 1) == '\t')) end--;
                 // AIOA gateways can omit blank separators between complete data rows.
                 if (frame.length() > 0 && frame.charAt(frame.length() - 1) == '}' && start < end
                         && (row.charAt(start) == '{' || end - start == 6 && row.indexOf("[DONE]", start) == start)
@@ -204,22 +254,40 @@ final class AioaResponse {
         boolean dispatch() throws IOException {
             String kind = event;
             event = "";
-            if (kind.equals("error") || kind.equals("response.failed") || kind.equals("response.incomplete")
+            if (kind.equals("error") || kind.equals("response.failed")
                     || kind.equals("response.cancelled") || kind.startsWith("response.refusal.")) throw failed();
+            if (kind.equals("response.incomplete") && frame.length() == 0) throw failed();
             if (frame.length() == 0) return false;
             String data = frame.toString();
             frame.setLength(0);
-            if (data.equals("[DONE]")) return true;
+            if (data.equals("[DONE]")) {
+                if (kind.equals("response.incomplete")) throw failed();
+                return true;
+            }
             JSONObject obj = decode(data);
             String type = str(obj, "type");
             String status = str(obj, "status");
-            if (!obj.isNull("error") || "failed".equals(status) || "incomplete".equals(status)
-                    || "cancelled".equals(status)) throw failed();
+            if (!obj.isNull("error") || "failed".equals(status) || "cancelled".equals(status)) throw failed();
             if (kind.isEmpty() || kind.equals("message")) kind = type == null ? "" : type;
             else if (type != null && !type.equals(kind)) throw invalid();
+            if ("incomplete".equals(status) || kind.equals("response.incomplete")) {
+                JSONObject stopped = obj.has("response") ? obj.optJSONObject("response") : obj;
+                if (stopped == null || !cutForLength(stopped)) throw failed();
+                complete(stopped); // throws GenerationCut with the validated snapshot or accumulated text
+                throw failed();
+            }
             switch (kind) {
-                case "error", "response.failed", "response.incomplete", "response.cancelled",
+                case "error", "response.failed", "response.cancelled",
                         "response.refusal.delta", "response.refusal.done" -> throw failed();
+                case "response.created", "response.in_progress" -> {
+                    JSONObject response = obj.optJSONObject("response");
+                    if (response != null && (!response.isNull("error") || !response.isNull("incomplete_details")))
+                        throw failed();
+                    if (aioa && activity != null && "in_progress".equals(str(response, "status"))) {
+                        String id = receiptId(response);
+                        if (id != null) activity.receipt(id);
+                    }
+                }
                 case "response.output_text.delta", "text_delta", "delta" -> {
                     String delta = str(obj, "delta");
                     if (delta == null) delta = str(obj, "text");
@@ -227,11 +295,8 @@ final class AioaResponse {
                     append(delta);
                 }
                 case "response.output_text.done" -> {
-                    if (obj.has("text")) {
-                        text.setLength(partStart);
-                        append(str(obj, "text"));
-                    }
-                    partStart = text.length();
+                    if (obj.has("text")) snapshot(partStart, str(obj, "text"));
+                    partStart = raw.length();
                 }
                 case "response.completed" -> {
                     complete(obj.has("response") ? obj.optJSONObject("response") : obj);
@@ -243,25 +308,69 @@ final class AioaResponse {
                     if (summary != null) summary.event(kind, obj);
                 }
                 case "" -> {
-                    if (obj.has("role") && !"assistant".equals(str(obj, "role"))) return false;
-                    if (str(obj, "delta") != null) append(str(obj, "delta"));
-                    else if (obj.optJSONArray("choices") != null) {
-                        JSONObject first = obj.optJSONArray("choices").optJSONObject(0);
-                        if (first == null) return false;
-                        if (!first.isNull("finish_reason") && !"stop".equals(str(first, "finish_reason"))) throw failed();
-                        String content = str(first.optJSONObject("delta"), "content");
-                        if (content != null) append(content);
-                    }
+                    if (!obj.isNull("role") && !"assistant".equals(str(obj, "role"))) return false;
+                    if (aioa && str(obj, "delta") != null) append(str(obj, "delta"));
+                    else if ((chat || aioa) && obj.optJSONArray("choices") != null) return choice(obj, true);
                 }
                 // Ignore tool arguments, raw reasoning and annotations.
             }
             return false;
         }
 
+        boolean choice(JSONObject obj, boolean streaming) throws IOException {
+            JSONArray choices = obj.optJSONArray("choices");
+            if (choices == null) throw invalid();
+            if (streaming && choices.length() == 0) return false; // usage-only tail
+            JSONObject first = choices.optJSONObject(0);
+            if (first == null) throw invalid();
+            String reason = str(first, "finish_reason");
+            boolean lengthStop = "length".equals(reason) || "max_tokens".equals(reason);
+            if (!streaming) {
+                // Some gateways include a partial message with a failed or pending job.
+                // Older Chat endpoints omit status and finish_reason altogether.
+                String status = str(obj, "status");
+                if ("failed".equals(status) || "cancelled".equals(status) || "canceled".equals(status)
+                        || "in_progress".equals(status) || "queued".equals(status) || "pending".equals(status)
+                        || first.has("finish_reason") && first.isNull("finish_reason")
+                        || "incomplete".equals(status) && !lengthStop
+                        || !obj.isNull("incomplete_details") && !(lengthStop && cutForLength(obj))) throw failed();
+            }
+            JSONObject message = first.optJSONObject(streaming ? "delta" : "message");
+            if (message != null) {
+                if (!message.isNull("role") && !"assistant".equals(str(message, "role"))
+                        || !message.isNull("refusal")) throw failed();
+                // Never read reasoning_content, tool_calls, logprobs or the original prompt.
+                String content = str(message, "content");
+                if (content != null) append(content);
+                else if (message.optJSONArray("content") != null) {
+                    JSONArray parts = message.optJSONArray("content");
+                    for (int i = 0; i < parts.length(); i++) {
+                        JSONObject part = parts.optJSONObject(i);
+                        if ("refusal".equals(str(part, "type"))) throw failed();
+                        if ("text".equals(str(part, "type")) || "output_text".equals(str(part, "type")))
+                            append(str(part, "text"));
+                    }
+                }
+            } else if (!streaming) throw invalid();
+            if (first.isNull("finish_reason")) return false;
+            if (lengthStop) throw cut();
+            if ("content_filter".equals(reason)) throw new Invalid("服务未返回完整结果，内容过滤已停止输出。");
+            if (!"stop".equals(reason)) throw failed();
+            return chat;
+        }
+
+        boolean cutForLength(JSONObject obj) {
+            String reason = str(obj.optJSONObject("incomplete_details"), "reason");
+            return "max_output_tokens".equals(reason) || "max_tokens".equals(reason) || "length".equals(reason);
+        }
+
         void complete(JSONObject obj) throws IOException {
             if (obj == null) throw invalid();
-            if (!obj.isNull("error") || !obj.isNull("incomplete_details")
-                    || obj.has("status") && !"completed".equals(str(obj, "status"))) throw failed();
+            boolean cut = cutForLength(obj);
+            if (!obj.isNull("error") || (!obj.isNull("incomplete_details") && !cut)
+                    || obj.has("status") && !"completed".equals(str(obj, "status"))
+                    && !(cut && "incomplete".equals(str(obj, "status")))) throw failed();
+            if (activity != null) activity.completed(str(obj, "id"));
             String flat = str(obj, "output_text");
             JSONArray items = obj.optJSONArray("output");
             StringBuilder body = new StringBuilder();
@@ -270,7 +379,8 @@ final class AioaResponse {
                 if (summary != null) summary.item(i, item);
                 if (!"message".equals(str(item, "type"))
                         || item.has("role") && !"assistant".equals(str(item, "role"))) continue;
-                if (item.has("status") && !"completed".equals(str(item, "status"))) throw failed();
+                if (item.has("status") && !"completed".equals(str(item, "status"))
+                        && !(cut && "incomplete".equals(str(item, "status")))) throw failed();
                 JSONArray parts = item.optJSONArray("content");
                 if (parts == null) throw invalid();
                 for (int p = 0; p < parts.length(); p++) {
@@ -285,15 +395,71 @@ final class AioaResponse {
             }
             // Terminal snapshots replace their deltas. Status-only events retain them.
             if (flat != null || body.length() > 0) {
-                text.setLength(0);
-                text.append(flat != null ? flat : body.toString());
+                String terminal = flat != null ? flat : body.toString();
+                if (!cut || !terminal.isEmpty()) snapshot(0, terminal);
             }
+            if (cut) throw cut();
         }
 
-        void append(String delta) throws IOException {
-            if (delta == null) throw invalid();
-            if (text.length() + delta.length() > LIMIT) throw tooLong();
-            text.append(delta);
+        // Snapshots often repeat the preceding deltas. Only emit the suffix when it matches.
+        // A provider revision invalidates that append-only channel; use its final answer instead.
+        void snapshot(int from, String value) throws IOException {
+            if (value == null) throw invalid();
+            String previousPart = raw.substring(from);
+            if (value.startsWith(previousPart)) {
+                append(value.substring(previousPart.length()));
+                return;
+            }
+            revised = true;
+            raw.setLength(from);
+            text.setLength(0);
+            scanned = 0;
+            hidden = false;
+            append(value);
+        }
+
+        void append(String part) throws IOException {
+            if (part == null) throw invalid();
+            if (raw.length() + part.length() > LIMIT) throw tooLong();
+            raw.append(part);
+            publish(false);
+        }
+
+        // Some compatible providers put <think> blocks in content. Hold partial tags and
+        // surrogate pairs across network chunks so neither UI nor checkpoints see private data.
+        void publish(boolean end) throws IOException {
+            int previousSize = text.length();
+            while (scanned < raw.length()) {
+                char c = raw.charAt(scanned);
+                if (c == '<') {
+                    String tag = hidden ? "</think>" : "<think>";
+                    int n = Math.min(tag.length(), raw.length() - scanned);
+                    if (tag.regionMatches(true, 0, raw.substring(scanned, scanned + n), 0, n)) {
+                        if (n == tag.length()) {
+                            hidden = !hidden;
+                            scanned += n;
+                            continue;
+                        }
+                        if (!end) break;
+                    }
+                }
+                if (!end && scanned + 1 == raw.length() && Character.isHighSurrogate(c)) break;
+                if (!hidden) text.append(c);
+                scanned++;
+            }
+            if (text.length() == previousSize) return;
+            if (text.length() > limit && segment) throw tooLong();
+            // Renew on new output even with progress display disabled or throttled.
+            // Heartbeats, repeated snapshots and raw reasoning do not keep a stalled task alive.
+            if (text.length() > highWater) {
+                highWater = text.length();
+                if (activity != null) activity.advanced();
+            }
+            if (delta != null && !revised) {
+                String increment = text.substring(previousSize);
+                if (badText(increment)) throw invalid();
+                delta.accept(increment);
+            }
             if ((progress == null && codeChars == null) || text.length() > limit || text.length() == 0) return;
             long now = System.nanoTime();
             if (lastUpdate != 0 && now - lastUpdate < (codeChars != null ? 500_000_000L : 85_000_000L)) return;
@@ -309,16 +475,17 @@ final class AioaResponse {
             progress.accept(visible);
         }
 
+        GenerationCut cut() throws IOException {
+            publish(true);
+            String partial = text.toString();
+            if (partial.length() > limit) throw tooLong();
+            if (badText(partial)) throw invalid();
+            return new GenerationCut(partial);
+        }
+
         AioaResponse finish() throws IOException {
-            // Some compatible backends embed a private block in otherwise ordinary text.
-            StringBuilder body = new StringBuilder();
-            int offset = 0, start;
-            while ((start = text.indexOf("<think>", offset)) >= 0) {
-                body.append(text, offset, start);
-                int end = text.indexOf("</think>", start + 7);
-                offset = end < 0 ? text.length() : end + 8;
-            }
-            String answer = body.append(text, offset, text.length()).toString().trim();
+            publish(true);
+            String answer = segment ? text.toString() : text.toString().trim();
             if (answer.isEmpty()) throw new Invalid("AIOA 没有返回可用文字，请检查权限或调整查询。");
             if (answer.length() > limit) throw tooLong();
             if (badText(answer)) throw invalid();

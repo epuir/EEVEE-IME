@@ -81,7 +81,7 @@ final class AioaIntegrationChecks {
                 && !request.contains(prior.summary) && !body.has("messages"), "prior answer only");
         Fake success = new Fake();
         byte[] bytes = request.getBytes(UTF_8);
-        check("你好".equals(AioaTransport.send(profile, KEY, bytes, false, 16000, null, () -> true, success, 0))
+        check("你好".equals(AioaTransport.send(profile, KEY, bytes, false, AiProfile.Purpose.TEXT, null, () -> true, success, 0, android.os.SystemClock::elapsedRealtime))
                 && success.requests == 2 && success.sent == 1 && success.closed == 2, "safe 202 poll");
         Fake sse = new Fake();
         sse.streaming = true;
@@ -89,8 +89,8 @@ final class AioaIntegrationChecks {
         AiProfile live = new AiProfile(new AioaConfig("gpt-test", expert, Collections.emptyList(), true, true), "");
         java.util.List<Integer> received = new java.util.ArrayList<>();
         AioaTransport.Display counts = new AioaTransport.Display(null, received::add);
-        String code = AioaTransport.send(live, KEY, live.request("本轮").getBytes(UTF_8), false, 16000, counts,
-                () -> true, sse, 0);
+        String code = AioaTransport.send(live, KEY, live.request("本轮").getBytes(UTF_8), false, AiProfile.Purpose.TEXT, counts,
+                () -> true, sse, 0, android.os.SystemClock::elapsedRealtime);
         check("<html></html>".equals(code) && received.equals(Collections.singletonList(6))
                 && counts.summary.isEmpty() && sse.requests == 1 && sse.sent == 1 && sse.closed == 1,
                 "single streaming request with code character counts only");
@@ -99,7 +99,7 @@ final class AioaIntegrationChecks {
             failure.status = status;
             failure.changeId = status == 202;
             try {
-                AioaTransport.send(profile, KEY, bytes, false, 16000, null, () -> true, failure, 0);
+                AioaTransport.send(profile, KEY, bytes, false, AiProfile.Purpose.TEXT, null, () -> true, failure, 0, android.os.SystemClock::elapsedRealtime);
                 throw new AssertionError("invalid poll or HTTP error");
             } catch (IOException safe) {
                 check(!safe.getMessage().contains(KEY) && failure.requests == (status == 202 ? 2 : 1)
@@ -108,7 +108,7 @@ final class AioaIntegrationChecks {
         }
         Fake switched = new Fake();
         try {
-            AioaTransport.send(profile, KEY, bytes, false, 16000, null, () -> switched.closed == 0, switched, 0);
+            AioaTransport.send(profile, KEY, bytes, false, AiProfile.Purpose.TEXT, null, () -> switched.closed == 0, switched, 0, android.os.SystemClock::elapsedRealtime);
             throw new AssertionError("continued with changed service");
         } catch (IOException stopped) { check(switched.requests == 1, "configuration changed"); }
 
@@ -121,7 +121,13 @@ final class AioaIntegrationChecks {
         try {
             AiProfile deep = new AiProfile(AiProfile.Service.DEEPSEEK, "deepseek-test", "");
             AiClient.save(sandbox, deep, "synthetic-deepseek");
-            prefs.edit().remove("useAioa").commit();
+            AiProfile first = AiClient.current(sandbox);
+            check(!first.credentialId.isEmpty(), "non-AIOA credential identity");
+            AiClient.save(sandbox, deep, "");
+            check(first.sameModel(AiClient.current(sandbox)), "blank password preserves credential identity");
+            AiClient.save(sandbox, deep, "synthetic-deepseek-new");
+            check(!first.sameModel(AiClient.current(sandbox)), "non-AIOA key rotation");
+            prefs.edit().remove("useAioa").remove("credential").commit();
             check(deep.sameModel(AiClient.current(sandbox)), "legacy upgrade");
             AiClient.save(sandbox, profile, KEY);
             AiProfile saved = AiClient.current(sandbox);

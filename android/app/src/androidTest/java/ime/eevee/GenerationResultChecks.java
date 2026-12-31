@@ -18,6 +18,9 @@ final class GenerationResultChecks {
         roundTrip(GenerationResult.code(html), "口袋星图");
         roundTrip(GenerationResult.mini(mini), mini.title);
         roundTrip(GenerationResult.filter(filter, ""), filter.title);
+        check(GenerationResult.previous("MINI\n"+mini.source).title().equals(mini.title),"original mini");
+        check(GenerationResult.previous("FILTER\n"+filter.encode()).title().equals(filter.title),"original filter");
+        check(GenerationResult.previous("CODE\n"+html).codeSource().equals(html),"original HTML");
 
         for (TaskBook.Entry entry : new TaskBook.Entry[]{
                 TaskRequests.parse("Python\nprint(123)", "数字"),
@@ -25,6 +28,9 @@ final class GenerationResultChecks {
                 TaskBook.sample(0).variant(), EffectDesigns.example(0),
                 TaskBook.creative(CreativeProgram.parse(CreativeExample.SAIL.open(app).creative.format()))}) {
             GenerationResult draft = roundTrip(GenerationResult.task(entry), entry.title);
+            String kind=entry.creative!=null?"CREATIVE":entry.visual()?"DESIGN":"SCRIPT";
+            TaskBook.Entry restored=GenerationResult.previous(kind+"\n"+entry.encode()).taskEntry();
+            check(!entry.id.equals(restored.id) && entry.kind.equals(restored.kind),"old task must open independently");
             check(draft.forOwner("") == null, "disk draft must not impersonate a discussion");
             check(entry.encode().equals(new JSONObject(draft.encode()).getString("source")), "task changed");
         }

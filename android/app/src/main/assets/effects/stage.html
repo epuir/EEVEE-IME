@@ -44,7 +44,24 @@ function renderThread(createDraw) {
                     return enabled;
                 } catch (_) { return false; }
             }
+            let studioState = {playing:false,beat:0,bpm:0,peak:0};
+            function studio(cmd) {
+                if (!batch || batch.length >= 12 || cmd.length > 1572865) return false;
+                batch.push('Z'+cmd);
+                return enabled;
+            }
             const sound = Object.freeze({
+                get state() { return studioState; },
+                score:project=>studio('='+JSON.stringify(project)),
+                start:(beat=0)=>studio(JSON.stringify({op:'start',beat})),
+                seek:beat=>studio(JSON.stringify({op:'seek',beat})),
+                pause:()=>studio('{"op":"pause"}'),
+                control:(id,{gain,pan,mute})=>studio(JSON.stringify({op:'control',id,gain,pan,mute})),
+                pcm(fn,seconds,rate=24000) {
+                    const n=Math.round(seconds*rate);
+                    if(!Number.isInteger(rate)||rate<8000||rate>48000||!(n>=2&&n<=96000))throw Error('采样长度或采样率超出范围');
+                    return Array.from({length:n},(_,i)=>Math.round(1e5*Math.max(-1,Math.min(1,Number(fn(i/rate,i))||0)))/1e5);
+                },
                 get enabled() { return enabled; },
                 play: opts => submit({...opts, op:'play'}),
                 set: (id, opts) => submit({...opts, id, op:'set'}),
@@ -59,6 +76,8 @@ function renderThread(createDraw) {
                         if (gl) gl.viewport(0, 0, f.w, f.h);
                     }
                     if (gl && gl.isContextLost()) throw Error('图形上下文已丢失，请重新打开预览');
+                    studioState = f.playhead;
+                    delete f.playhead;
                     enabled = f.audible;
                     delete f.audible;
                     batch = [];
@@ -78,8 +97,12 @@ function renderThread(createDraw) {
 (() => {
     const canvas = document.querySelector('canvas');
     const webgl = __WEBGL__;
-    const software = !webgl && __CPU_CANVAS__;
+    const emulated = __CPU_CANVAS__, software = !webgl && emulated;
     const overlay = __OVERLAY__;
+    // Standalone exports have no host budget. Use a coarse memory tier there.
+    // Keep a stable backing size for persistent drawings, including mid-stroke.
+    const memory = navigator.deviceMemory || 4;
+    let pixelBudget = memory <= 2 ? 1100000 : memory >= 8 ? 4500000 : 2500000;
     let worker, port, blob, timeout, raf;
     let stopped = false, waiting = false, initial = true, paused = true;
     let last = 0, t = 0, x = .5, y = .5, down = false, tap = false;
@@ -88,9 +111,12 @@ function renderThread(createDraw) {
     let speed = 1, intensity = 1, wind = 0;
     let output, soundEpoch = 0, frameEpoch = 0, audible = false;
     const sent = [];
+    let playhead={playing:false,beat:0,bpm:0,peak:0}, scoreBytes=3145728, scoreTime=0;
     window.addEventListener('message', event => {
-        if (!stopped && !output && event.data === 'fx-sound' && event.ports.length === 1)
+        if (!stopped && !output && event.data === 'fx-sound' && event.ports.length === 1) {
             output = event.ports[0];
+            output.onmessage = ({data}) => { playhead=JSON.parse(data); };
+        }
     });
     function forwardSounds(batch) {
         if (!output || paused || stopped || !waiting || frameEpoch !== soundEpoch || !soundEpoch) return;
@@ -98,7 +124,13 @@ function renderThread(createDraw) {
         while (sent.length && now - sent[0] >= 1000) sent.shift();
         for (const text of batch.slice(0, 12)) {
             if (sent.length >= 60) break;
-            if (typeof text !== 'string' || text.length > 4096 || text[0] !== '{') continue;
+            if (typeof text !== 'string') continue;
+            if (text.startsWith('Z=')) {
+                scoreBytes=Math.min(3145728, scoreBytes+(now-scoreTime)*1572);
+                scoreTime=now;
+                if(text.length>1572866||text.length>scoreBytes) continue;
+                scoreBytes-=text.length;
+            } else if (text.length>4096 || (text[0]!=='{' && !text.startsWith('Z{'))) continue;
             sent.push(now);
             output.postMessage(frameEpoch + ':' + text);
         }
@@ -123,11 +155,13 @@ function renderThread(createDraw) {
     function frame(now) {
         raf = 0;
         if (paused || stopped) return;
-        if (last && now - last < (overlay || software ? 32 : 15)) return schedule();
+        // The worker must finish before scheduling the next vsync. No 30/60 Hz
+        // gate on real displays. Emulators may need a full RGBA copy per frame.
+        if (emulated && last && now - last < 32) return schedule();
         const ow = innerWidth * devicePixelRatio, oh = innerHeight * devicePixelRatio;
         if (!ow || !oh) return schedule();
-        const budget = webgl ? (overlay ? 245000 : 410000) : (software ? 410000 : overlay ? 510000 : 920000);
-        const scale = Math.min(1, Math.sqrt(budget / (ow*oh)), 1600 / Math.max(ow,oh));
+        const budget = emulated ? 410000 : pixelBudget;
+        const scale = Math.min(1, Math.sqrt(budget / (ow*oh)), 4096 / Math.max(ow,oh));
         const w = Math.max(1,Math.round(ow*scale)), h = Math.max(1,Math.round(oh*scale));
         const dt = (last ? Math.min(.066, (now-last)/1000) : 1/60) * speed;
         last = now;
@@ -138,10 +172,11 @@ function renderThread(createDraw) {
         const stroke = path.map(p => ({x:p.x*w, y:p.y*h, phase:p.phase}));
         path = [];
         port.postMessage({...noSignals,...readings,w,h,t,dt,x:x*w,y:y*h,down,tap,stroke,
-                          speed,intensity,wind,overlay,audible});
+                          speed,intensity,wind,overlay,audible,playhead});
         tap = false;
     }
-    window.control = (pause, rate, amount, breeze, epoch, enabled) => {
+    window.control = (pause, rate, amount, breeze, epoch, enabled, maxPixels) => {
+        if (Number.isSafeInteger(maxPixels) && maxPixels > 0) pixelBudget = maxPixels;
         soundEpoch = epoch;
         audible = !!enabled;
         speed = rate; intensity = amount; wind = breeze;
@@ -177,6 +212,22 @@ function renderThread(createDraw) {
         }
     };
     window.sensorFrame = sample => { readings = sample; };
+    // Only grid widgets opt in. Worker messages clone these scalars with the
+    // next frame. Sensor snapshots cannot overwrite the independent music bus.
+    window.widgetMusic = json => {
+        let sample;
+        try { sample = json && JSON.parse(json); } catch (_) {}
+        const music = {status:'off', beat:0, level:0, bass:0, mid:0, treble:0};
+        if (sample && ['demo','live','silent','unavailable','permission'].includes(sample.status)) {
+            music.status = sample.status;
+            if (sample.status === 'live' || sample.status === 'demo') {
+                for (const key of ['beat','level','bass','mid','treble']) {
+                    if (Number.isFinite(sample[key])) music[key] = Math.max(0,Math.min(1,sample[key]));
+                }
+            }
+        }
+        noSignals.music = music;
+    };
     window.addEventListener('pagehide', () => stop());
     try {
         if (!canvas.transferControlToOffscreen) throw Error('请更新 Android 系统 WebView 后重试');

@@ -1,7 +1,6 @@
 package ime.eevee;
 
-import android.os.Handler;
-import android.os.Looper;
+import android.view.Choreographer;
 import android.view.View;
 import org.json.JSONArray;
 import java.util.EnumSet;
@@ -12,8 +11,8 @@ public final class PlayerSensors {
     private final EnumSet<Signal> inputs = EnumSet.noneOf(Signal.class);
     private final SensorFrame frame = new SensorFrame();
     private final SensorStream stream;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable publish;
+    private final Choreographer display = Choreographer.getInstance();
+    private final Choreographer.FrameCallback publish;
     private boolean active, scheduled;
 
     public PlayerSensors(View screen, JSONArray requested, Consumer<String> output) {
@@ -23,7 +22,7 @@ public final class PlayerSensors {
                 if (signal.supported(screen.getContext())) inputs.add(signal);
             } catch (IllegalArgumentException unknown) { /* Ignore unsupported input names. */ }
         }
-        publish = () -> {
+        publish = now -> {
             scheduled = false;
             output.accept(frame.json());
         };
@@ -32,7 +31,7 @@ public final class PlayerSensors {
             frame.sample(signal, values);
             if (!scheduled) {
                 scheduled = true;
-                main.postDelayed(publish, 40);
+                display.postFrameCallback(publish);
             }
         });
     }
@@ -50,8 +49,8 @@ public final class PlayerSensors {
         else {
             stream.stop();
             frame.clear();
-            main.removeCallbacks(publish);
-            publish.run(); // Explicitly revoke the last sample.
+            display.removeFrameCallback(publish);
+            publish.doFrame(0); // Explicitly revoke the last sample.
         }
     }
 }

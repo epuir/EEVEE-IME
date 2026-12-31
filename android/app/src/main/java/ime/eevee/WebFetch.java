@@ -157,7 +157,7 @@ final class WebFetch {
             }
             body = TAG.matcher(body).replaceAll(" ");
         }
-        String excerpt = compact(body, 6000);
+        String excerpt = compact(body, WebPage.MAX_EXCERPT);
         if (excerpt.isEmpty()) throw new IOException("未读到正文，网页可能需要登录或运行脚本");
         return new WebPage(title, url, excerpt);
     }

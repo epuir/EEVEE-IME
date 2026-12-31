@@ -2,8 +2,6 @@ package ime.eevee;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.View;
 
 import java.util.EnumSet;
@@ -17,11 +15,12 @@ final class DesktopSensors implements AutoCloseable {
             Signal.MAGNET, Signal.COMPASS, Signal.LIGHT, Signal.NEAR, Signal.PRESSURE, Signal.BATTERY);
     private final SensorFeed feed;
     private final SensorFrame frame = new SensorFrame();
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final View host;
     private final Consumer<String> sink;
     private boolean pending, closed;
 
     DesktopSensors(View host, String source, int mask, Consumer<String> sink) {
+        this.host = host;
         this.sink = sink;
         feed = new SensorFeed(host, this::sample);
         sink.accept(frame.json());
@@ -34,16 +33,20 @@ final class DesktopSensors implements AutoCloseable {
         // Coalesce fast, simultaneous readings without dropping a slower sensor's last value.
         if (pending) return;
         pending = true;
-        main.postDelayed(() -> {
-            pending = false;
-            sink.accept(frame.json());
-        }, 32);
+        host.postOnAnimation(publish);
+    }
+
+    private final Runnable publish = this::publishSensors;
+
+    private void publishSensors() {
+        pending = false;
+        if (!closed) sink.accept(frame.json());
     }
 
     @Override public void close() {
         if (closed) return;
         closed = true;
-        main.removeCallbacksAndMessages(null);
+        host.removeCallbacks(publish);
         feed.stop();
         frame.clear();
     }

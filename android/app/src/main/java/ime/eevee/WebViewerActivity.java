@@ -38,6 +38,35 @@ public final class WebViewerActivity extends Page {
     private boolean foreground;
 
     static void open(Context context, List<WebPage> pages) {
+        // A research document may cite more sources than can safely run as live WebViews.
+        // Let the reader choose the actual sites instead of silently dropping later ones.
+        if (pages.size() > WebDocuments.MAX_PANES) {
+            String limit = "请选择 1 至 " + WebDocuments.MAX_PANES + " 个网站";
+            if (!(context instanceof android.app.Activity)) {
+                Toast.makeText(context, limit, Toast.LENGTH_LONG).show();
+                return;
+            }
+            String[] names = new String[pages.size()];
+            boolean[] selected = new boolean[pages.size()];
+            for (int i = 0; i < names.length; i++) {
+                WebPage page = pages.get(i);
+                names[i] = (i + 1) + ". " + WebTools.name(page) + "\n" + page.url;
+            }
+            Prompt dialog = new Prompt.Builder(context).setTitle(limit)
+                    .setMultiChoiceItems(names, selected, null).setNegativeButton("取消", null)
+                    .setPositiveButton("打开", null).show();
+            dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
+                List<WebPage> picked = new ArrayList<>();
+                for (int i = 0; i < selected.length; i++) if (selected[i]) picked.add(pages.get(i));
+                if (picked.isEmpty() || picked.size() > WebDocuments.MAX_PANES) {
+                    Toast.makeText(context, limit, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                dialog.dismiss();
+                open(context, picked);
+            });
+            return;
+        }
         ArrayList<String> urls = new ArrayList<>();
         for (WebPage page : WebDocuments.pages(pages)) urls.add(page.url);
         if (urls.isEmpty()) return;
@@ -50,7 +79,7 @@ public final class WebViewerActivity extends Page {
         super.onCreate(state);
         setup();
         List<String> urls = getIntent().getStringArrayListExtra("urls");
-        if (urls == null || urls.isEmpty() || urls.size() > 5) { finish(); return; }
+        if (urls == null || urls.isEmpty() || urls.size() > WebDocuments.MAX_PANES) { finish(); return; }
         LinearLayout heading = header(urls.size() == 1 ? "网页" : "网页拼接");
         heading.addView(button("资料库", CLAY, WASH, v -> WebLibraryActivity.open(this, null)));
         page.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -221,7 +250,7 @@ public final class WebViewerActivity extends Page {
                 notice("只可提取公开网页链接，请先打开具体文章或原站");
                 return;
             }
-            new android.app.AlertDialog.Builder(WebViewerActivity.this)
+            new Prompt.Builder(WebViewerActivity.this)
                     .setTitle("带回网页中心？").setMessage(url)
                     .setNegativeButton("取消", null)
                     .setPositiveButton("取回网址", (dialog, which) -> WebActivity.collect(WebViewerActivity.this,

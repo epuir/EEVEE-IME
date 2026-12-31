@@ -37,6 +37,16 @@ final class MiniChecks {
                     panel.refresh();
                 }
             }
+            String block = "{\"type\":\"text\",\"text\":\"" + String.join("", Collections.nCopies(210, "字")) + "\"}";
+            String many = String.join(",", Collections.nCopies(MiniSpec.MAX_BLOCKS, block));
+            String full = "{\"title\":\"长面板\",\"blocks\":[" + many + "]}";
+            MiniSpec expanded = MiniSpec.parse(full);
+            check(expanded.source.length() > 12000 && expanded.blocks.size() == MiniSpec.MAX_BLOCKS
+                    && MiniSpec.parse(expanded.source).blocks.size() == MiniSpec.MAX_BLOCKS, "expanded component budget");
+            try {
+                MiniSpec.parse(full.substring(0, full.length() - 2) + "," + block + "]}");
+                throw new AssertionError("accepted too many components");
+            } catch (IOException expected) { /* bounded */ }
             MiniSpec water = MiniSpec.parse(MiniDesign.EXAMPLES[1]);
             MiniState drinks = new MiniState(app, water, null);
             drinks.act(water.blocks.get(2));

@@ -21,7 +21,7 @@ final class MultiImageRequestChecks {
     static void run() throws Exception {
         List<Bitmap> photos = new ArrayList<>();
         try {
-            for (int n = 0; n < 9; n++) {
+            for (int n = 0; n < AiProfile.MAX_IMAGES; n++) {
                 Bitmap photo = Bitmap.createBitmap(30 + n, 48, Bitmap.Config.ARGB_8888);
                 photo.eraseColor(0xff334455 + (n << 20));
                 photos.add(photo);
@@ -43,7 +43,7 @@ final class MultiImageRequestChecks {
             }
             AiProfile model = new AiProfile(Service.OPENAI, Service.OPENAI.model, "");
             invalid(model, Collections.emptyList());
-            invalid(model, Collections.nCopies(10, photos.get(0)));
+            invalid(model, Collections.nCopies(AiProfile.MAX_IMAGES + 1, photos.get(0)));
             invalid(model, Arrays.asList(photos.get(0), null));
             photos.get(1).recycle();
             invalid(model, photos);

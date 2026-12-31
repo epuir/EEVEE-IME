@@ -85,9 +85,9 @@ final class CodeViewChecks {
             test.runOnMainSync(() -> { check(view.ready(), "handshake"); view.camera(null); });
             await(() -> saved.get().contains("\"off\":true"), error, "camera disable");
 
-            test.runOnMainSync(() -> view.load("<script>ee.set('s','你'.repeat(6000))</script>", null));
+            test.runOnMainSync(() -> view.load("<script>ee.set('s','你'.repeat(88000))</script>", null));
             await(() -> error.get() != null, error, "storage bound");
-            check(error.getAndSet(null).contains("16 KiB"), "UTF-8 byte limit");
+            check(error.getAndSet(null).contains("256 KiB"), "UTF-8 byte limit");
 
             test.runOnMainSync(() -> view.load("<!doctype html>\n<script>\nthrow Error('line-check');\n</script>", null));
             await(() -> error.get() != null, error, "line error");
@@ -97,10 +97,17 @@ final class CodeViewChecks {
             test.runOnMainSync(() -> view.load("<script>if(ee.get('count')!==1)throw Error('lost');"
                     + "ee.set('restored',true)</script>", saved.get()));
             await(() -> saved.get().contains("\"restored\":true"), error, "restore after error");
+            String packed = ProjectEngineChecks.runnableProject();
+            test.runOnMainSync(() -> view.load(packed,"{}"));
+            await(() -> saved.get()!=null && saved.get().length()>80000, error, "multi-file JS and storage");
+            check("rgb(1, 2, 3)".equals(new JSONObject(saved.get()).getString("project")), "bundled CSS");
             for (String name : CodeBook.EXAMPLES) {
                 String source = CodeBook.example(ui, name);
                 java.util.concurrent.atomic.AtomicBoolean boot = new java.util.concurrent.atomic.AtomicBoolean();
                 test.runOnMainSync(() -> {
+                    // Pager and shader examples require the same desktop handshake as the launcher.
+                    boolean desktop=DesktopTask.uses(source);
+                    view.bindDesktop(desktop ? ignored->{} : null,null,false,false);
                     view.load(source, "{}");
                     view.sensors("{\"tiltAvailable\":true,\"tiltX\":0.2,\"tiltY\":0.1,\"micAvailable\":true,\"level\":0.4,\"bass\":0.2,\"treble\":0.5,\"mid\":0.3}");
                     view.camera(frame);

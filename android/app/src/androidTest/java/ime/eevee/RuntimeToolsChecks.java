@@ -17,9 +17,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** No real chooser, file write, script binding or ADB connection is needed for these boundary checks. */
 final class RuntimeToolsChecks {
     static void run(Instrumentation test) throws Exception {
-        char[] chars = new char[8000];
+        char[] chars = new char[RuntimeTools.LIMIT / 3];
         Arrays.fill(chars, '伊');
-        String limit = new String(chars);
+        String limit = new String(chars) + "xx".substring(0, RuntimeTools.LIMIT % 3);
+        check(limit.length() > 8000 && limit.getBytes(UTF_8).length == RuntimeTools.LIMIT, "expanded UTF-8 budget");
         check(limit.equals(RuntimeTools.text(new JSONObject().put("text", limit), "text")), "UTF-8 limit");
         check(limit.equals(read(limit.getBytes(UTF_8))), "file at limit");
         check(read("\ufeff中😀\n".getBytes(UTF_8)).equals("中😀\n"), "BOM and supplementary character");

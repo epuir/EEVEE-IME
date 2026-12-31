@@ -28,6 +28,7 @@ import android.widget.TextView;
 
 abstract class Page extends Activity {
     Skin skin;
+    ScreenPrivacy privacy;
     int INK, CLAY, PAPER, SAND, MUTED, CARD, ON_ACCENT, SAGE, WASH, SELECTED, BORDER;
     ScrollView scroll;
     LinearLayout page;
@@ -61,6 +62,7 @@ abstract class Page extends Activity {
         // Apply the platform theme before inflating any controls, dialogs or menus.
         if (Skin.current(this).dark) setTheme(R.style.AppThemeDark);
         super.onCreate(state);
+        privacy = new ScreenPrivacy(getWindow());
     }
 
     void setup() {

@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -38,7 +37,7 @@ final class HomeIconCrop extends View {
         setClickable(true);
     }
 
-    static AlertDialog show(Page ui, String label, Bitmap image,int columns,Consumer<Bitmap> save) {
+    static Prompt show(Page ui, String label, Bitmap image,int columns,Consumer<Bitmap> save) {
         LinearLayout body=new LinearLayout(ui);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(ui.dp(18),0,ui.dp(18),0);
@@ -63,7 +62,7 @@ final class HomeIconCrop extends View {
             }
         });
         body.addView(size,-1,ui.dp(44));
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("校正「"+label+"」")
+        Prompt dialog = new Prompt.Builder(ui).setTitle("校正「"+label+"」")
                 .setView(body).setNegativeButton("取消",null)
                 .setPositiveButton("使用图标",(d,w) -> {
                     if (crop.source.isEmpty()) return;
@@ -71,7 +70,7 @@ final class HomeIconCrop extends View {
                     new Canvas(result).drawBitmap(image,crop.source,new Rect(0,0,160,160),crop.paint);
                     save.accept(result);
                 }).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         return dialog;
     }
 

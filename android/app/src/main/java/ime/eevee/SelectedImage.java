@@ -20,12 +20,17 @@ final class SelectedImage {
     }
 
     static Bitmap read(ContentResolver resolver, Uri uri, int totalCount) throws IOException {
+        return read(resolver, uri, totalCount, 0, 0);
+    }
+
+    static Bitmap read(ContentResolver resolver, Uri uri, int totalCount, int existing, int usedPixels)
+            throws IOException {
         if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException();
         Bitmap image;
         if (Build.VERSION.SDK_INT >= 28) {
             image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri), (decoder, info, source) -> {
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
-                double scale = KeyboardImages.scaleFor(width, height, totalCount);
+                double scale = KeyboardImages.scaleFor(width, height, totalCount, existing, usedPixels);
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
                 decoder.setTargetSize(Math.max(1, (int) (width * scale)), Math.max(1, (int) (height * scale)));
@@ -37,7 +42,7 @@ final class SelectedImage {
                 BitmapFactory.decodeStream(stream, null, options);
             }
             if (options.outWidth <= 0 || options.outHeight <= 0) throw new IOException();
-            double scale = KeyboardImages.scaleFor(options.outWidth, options.outHeight, totalCount);
+            double scale = KeyboardImages.scaleFor(options.outWidth, options.outHeight, totalCount, existing, usedPixels);
             options.inJustDecodeBounds = false;
             options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
             options.inSampleSize = 1;

@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.appwidget.AppWidgetHost;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
@@ -35,8 +34,8 @@ import static android.appwidget.AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREE
 
 /** Local Android widget host. Its RemoteViews and provider metadata never cross the scene bridge. */
 final class HomeWidgets {
-    private static final int HOST = 0x4545;
-    private static final int PICK = 0x4b01, BIND = 0x4b02, CONFIGURE = 0x4b03, LIST = 1;
+    static final int HOST = 0x4545;
+    private static final int BIND = 0x4b02, CONFIGURE = 0x4b03, LIST = 1;
     private static final String STATE = "eevee.home.widgets";
     // Uncommitted widget IDs belong to the editor, including while it is behind a system dialog.
     private static final Set<Integer> active = new HashSet<>();
@@ -47,7 +46,7 @@ final class HomeWidgets {
     private int stage, pending;
     private String expected;
     private Consumer<Selection> accept;
-    private AlertDialog chooser;
+    private Prompt chooser;
     private boolean closed, stateSaved;
 
     HomeWidgets(Activity ui) {
@@ -98,6 +97,7 @@ final class HomeWidgets {
     }
 
     String label(HomeLayout.Widget widget) {
+        if (widget.local()) return HomeWork.title(ui,widget);
         AppWidgetProviderInfo info = lookup(widget.widgetId, widget.provider);
         return info == null ? "组件暂不可用" : title(ui, info);
     }
@@ -113,10 +113,6 @@ final class HomeWidgets {
             message("当前系统没有提供桌面小组件服务");
             return;
         }
-        allocate(callback, true);
-    }
-
-    private void allocate(Consumer<Selection> callback, boolean tryPicker) {
         try { pending = host.allocateAppWidgetId(); }
         catch (RuntimeException unavailable) { pending = 0; }
         if (pending <= 0) {
@@ -126,12 +122,17 @@ final class HomeWidgets {
         draft.add(pending);
         active.add(pending);
         accept = callback;
-        if (!tryPicker || !systemDialog(PICK, new Intent(ACTION_APPWIDGET_PICK))) list();
+        // Some ROMs advertise a picker that exits immediately after launch. Enumerate
+        // providers here and leave only authorization and configuration to Android.
+        list();
     }
 
     // Never pass the pending ID to an arbitrary third-party intent handler.
-    private boolean systemDialog(int code, Intent intent) {
+    private boolean requestBind(ComponentName provider) {
         try {
+            Intent intent = new Intent(ACTION_APPWIDGET_BIND)
+                    .putExtra(EXTRA_APPWIDGET_PROVIDER, provider)
+                    .putExtra(EXTRA_APPWIDGET_PROVIDER_PROFILE, Process.myUserHandle());
             List<ResolveInfo> targets = ui.getPackageManager().queryIntentActivities(intent,
                     PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY);
             for (ResolveInfo target : targets) {
@@ -140,13 +141,13 @@ final class HomeWidgets {
                 options.putInt(OPTION_APPWIDGET_HOST_CATEGORY, WIDGET_CATEGORY_HOME_SCREEN);
                 intent.setClassName(target.activityInfo.packageName, target.activityInfo.name)
                         .putExtra(EXTRA_APPWIDGET_ID, pending).putExtra(EXTRA_APPWIDGET_OPTIONS, options);
-                stage = code;
+                stage = BIND;
                 try {
-                    ui.startActivityForResult(intent, code);
+                    ui.startActivityForResult(intent, BIND);
                     return true;
                 } catch (RuntimeException unavailable) { /* Try the next system handler. */ }
             }
-        } catch (RuntimeException unavailable) { /* Some ROMs omit the system picker. */ }
+        } catch (RuntimeException unavailable) { /* Some ROMs omit the system authorization UI. */ }
         return false;
     }
 
@@ -158,9 +159,11 @@ final class HomeWidgets {
             List<Selection> entries = new ArrayList<>();
             try {
                 for (AppWidgetProviderInfo info : manager.getInstalledProvidersForProfile(Process.myUserHandle())) {
-                    if (!available(info) || (Build.VERSION.SDK_INT >= 28
-                            && (info.widgetFeatures & AppWidgetProviderInfo.WIDGET_FEATURE_HIDE_FROM_PICKER) != 0)) continue;
-                    entries.add(new Selection(context, id, info));
+                    try {
+                        if (!available(info) || (Build.VERSION.SDK_INT >= 28
+                                && (info.widgetFeatures & AppWidgetProviderInfo.WIDGET_FEATURE_HIDE_FROM_PICKER) != 0)) continue;
+                        entries.add(new Selection(context, id, info));
+                    } catch (RuntimeException unavailable) { /* Skip this provider, not the rest of the list. */ }
                 }
                 entries.sort(Comparator.comparing(choice -> choice.label));
             } catch (RuntimeException unavailable) { /* Keep any entries already read. */ }
@@ -175,17 +178,13 @@ final class HomeWidgets {
                     Selection choice = entries.get(i);
                     names[i] = choice.label + "  " + choice.spanX + " × " + choice.spanY;
                 }
-                int theme = Skin.current(ui).dark ? android.R.style.Theme_Material_Dialog_Alert
-                        : android.R.style.Theme_Material_Light_Dialog_Alert;
-                chooser = new AlertDialog.Builder(ui, theme).setTitle("选择桌面小组件")
+                chooser = new Prompt.Builder(ui).setTitle("选择桌面小组件")
                         .setItems(names, (d, index) -> {
                             if (!live() || pending != id || stage != LIST) return;
                             chooser = null;
                             expected = entries.get(index).provider;
-                            Intent bind = new Intent(ACTION_APPWIDGET_BIND)
-                                    .putExtra(EXTRA_APPWIDGET_PROVIDER, ComponentName.unflattenFromString(expected))
-                                    .putExtra(EXTRA_APPWIDGET_PROVIDER_PROFILE, Process.myUserHandle());
-                            if (!systemDialog(BIND, bind)) cancel("系统无法打开小组件授权页面");
+                            if (!requestBind(ComponentName.unflattenFromString(expected)))
+                                cancel("系统无法打开小组件授权页面");
                         })
                         .setNegativeButton("取消", (d, which) -> cancel(null))
                         .setOnCancelListener(d -> cancel(null)).create();
@@ -196,7 +195,7 @@ final class HomeWidgets {
     }
 
     boolean result(int code, int result, Intent data) {
-        if (code != PICK && code != BIND && code != CONFIGURE) return false;
+        if (code != BIND && code != CONFIGURE) return false;
         if (code != stage || !live() || pending <= 0) return true;
         if (result != Activity.RESULT_OK) {
             cancel(null);
@@ -210,13 +209,6 @@ final class HomeWidgets {
                 return true;
             }
             info = lookup(pending, expected);
-            if (code == PICK && info == null) {
-                // Some system pickers return OK without binding the allocated ID.
-                Consumer<Selection> callback = accept;
-                cancel("系统未完成绑定，请从本机列表选择");
-                allocate(callback, false);
-                return true;
-            }
             if (info == null) {
                 cancel("未能确认组件绑定，请重新选择当前用户的小组件");
                 return true;
@@ -375,17 +367,32 @@ final class HomeWidgets {
         return new Slot(widget, widthPx, heightPx);
     }
 
+    void updateSize(View tile, int widthPx, int heightPx) {
+        if (tile instanceof Slot slot) slot.setBounds(widthPx,heightPx);
+    }
+
     private final class Slot extends FrameLayout {
         final HomeLayout.Widget widget;
-        final int width, height;
+        int width, height;
 
         Slot(HomeLayout.Widget widget, int widthPx, int heightPx) {
             super(ui);
             this.widget = widget;
-            float density = getResources().getDisplayMetrics().density;
-            width = Math.max(1, Math.round(widthPx / density));
-            height = Math.max(1, Math.round(heightPx / density));
+            setBounds(widthPx,heightPx);
             setSaveFromParentEnabled(false);
+        }
+
+        void setBounds(int widthPx, int heightPx) {
+            float density = getResources().getDisplayMetrics().density;
+            int w = Math.max(1, Math.round(widthPx / density));
+            int h = Math.max(1, Math.round(heightPx / density));
+            if (width==w && height==h) return;
+            width=w;
+            height=h;
+            if (getChildAt(0) instanceof AppWidgetHostView hostView) {
+                try { resize(hostView); }
+                catch (RuntimeException unsupported) { /* Provider can keep its original layout. */ }
+            }
         }
 
         @Override protected void onAttachedToWindow() {

@@ -14,7 +14,7 @@ import android.os.RemoteException;
 /** Main-thread coordinator. Each result belongs to a single binding. */
 final class ScriptRunner implements ServiceConnection {
     static final int TIMEOUT = 30000;
-    static final int LIMIT = 24000;
+    static final int LIMIT = 64_000;
     interface Result { void finish(int code, String output); }
 
     private final Handler main = new Handler(Looper.getMainLooper());

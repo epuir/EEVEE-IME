@@ -130,6 +130,10 @@ class ActionSheet extends Dialog {
         Button key = button(name, true, action);
         key.setTextSize(16);
         key.setMinHeight(dp(50));
+        footer(key);
+    }
+
+    void footer(View key) {
         // Retain the whole scroll range on short landscape displays.
         add(ui.getResources().getConfiguration().screenHeightDp < 440 ? body : panel, key, 12);
     }

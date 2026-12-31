@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-runtime" content="1"><title>伊布朗读室</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#38261f;background:#f7f1e8;font:15px system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:16px 17px 25px}
+button,input,textarea{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;padding:0 11px;min-height:42px;border-radius:12px;font-weight:600;touch-action:manipulation}
+button:active{transform:scale(.97)}button:disabled{opacity:.45}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid #b7502a;outline-offset:2px}
+header{position:relative;overflow:hidden;isolation:isolate;height:128px;border-radius:22px 22px 0 0;color:#fff2d8;background:#472434}
+header svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+header div{padding:24px 21px}header small{color:#ffdab6;font-weight:500;letter-spacing:2px}h1{font-size:26px;letter-spacing:1px;margin:8px 0 0}
+section{background:#fffdf9;padding:13px 17px 16px;border-radius:0 0 21px 21px;box-shadow:0 6px 18px #602b1510}
+.row,.tools,label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.tools{color:#80675a;font-size:13px;margin:-4px -8px 5px 0}.tools button{font-size:14px;color:#964124;padding:0 8px}
+textarea{display:block;width:100%;height:clamp(100px,20vh,220px);resize:vertical;border:0;background:transparent;line-height:1.9;font-size:17px;padding:0;outline:none}
+.track{height:5px;background:#f2e6dc;border-radius:10px;overflow:hidden;margin:12px 0 7px}
+#bar{height:100%;width:0;background:#b84e26;transition:width .15s}
+.note{font-size:12px;color:#826458;margin-bottom:12px;font-variant-numeric:tabular-nums}
+#status{overflow-wrap:anywhere}#count{white-space:nowrap}
+#play,#stop{height:50px;border-radius:15px;font-size:16px;display:flex;align-items:center;justify-content:center;gap:10px}
+#play{flex:1;background:#a23e21;color:white}#stop{background:#f4e8de;color:#74361e;padding:0 22px}
+#stop:before{content:"";background:currentColor;border-radius:2px;width:12px;height:12px}
+#play:before{content:"";border-left:12px solid currentColor;border-top:8px solid transparent;border-bottom:8px solid transparent}
+#play.pause:before{height:15px;width:5px;border:4px solid currentColor;border-top:0;border-bottom:0}
+h2{font-size:16px;margin:0 auto 0 0}.voice{margin:14px 1px 9px}
+#voice{border:1px solid #e2cdba;background:#fffdf9;border-radius:10px;width:70px;padding:7px 5px;text-align:center}
+label{color:#74584b;font-size:14px}.voices{display:flex;gap:7px;margin-bottom:12px}.voices button{padding:0 4px;font-size:14px;background:#fffdf9;color:#77452f;flex:1}
+.voices button[aria-pressed=true]{color:#883716;background:#ffe1c6;box-shadow:inset 0 0 0 1.5px #d77b4b}
+.sliders{background:#fffdf9;padding:4px 15px;border-radius:17px}.sliders label{height:43px;gap:15px}.sliders input{flex:1;min-width:0;accent-color:#a94121}
+output{color:#74351b;font-variant-numeric:tabular-nums;font-weight:600;width:46px;text-align:right}footer{font-size:12px;color:#7c665b;margin:14px 2px;line-height:1.65}
+@media(max-height:680px){header{height:96px}header div{padding:15px 19px}main{padding:10px 12px 5px}textarea{height:90px}footer{margin:9px 2px}}
+</style>
+</head><body>
+<main>
+<header>
+<svg viewBox="0 0 400 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<linearGradient id="sunset" x1="0" y1=".1" x2="1" y2=".55"><stop stop-color="#351926"/><stop offset=".51" stop-color="#7f342e"/><stop offset="1" stop-color="#ee9255"/></linearGradient>
+<linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fffacf"/><stop offset="1" stop-color="#ffbb55"/></linearGradient>
+</defs>
+<path fill="url(#sunset)" d="M0 0h400v130H0z"/>
+<circle fill="#ffdfa129" cx="308" cy="69" r="58"/><circle fill="url(#sun)" cx="308" cy="69" r="44"/>
+<path fill="#da6741" d="M120 130Q168 94 210 98T314 81Q367 48 400 59V130Z"/>
+<path fill="#993e2f" d="M111 130Q206 89 269 98T400 76V130Z"/>
+<path fill="#562334" d="M0 102Q80 94 128 115T278 116Q327 117 400 94V130H0Z"/>
+<g stroke-linecap="round" fill="none"><path stroke="#6e352d" stroke-width="2" d="M335 35q6-2 9 4q4-6 10-6m-29 12q3-1 6 2q3-4 7-4"/>
+<path stroke="#913628" stroke-width="3.4" d="M282 64v6m7-11v16m7-19v22m7-29v36m7-26v16m7-21v26m7-21v16m7-11v6"/>
+<path stroke="#ffdda3" stroke-width="1.4" d="M208 34v9m-4-5h8m23 27v6m-3-3h6m15-52v5m-2-3h4"/></g>
+<g fill="#ffe8b9"><circle cx="186" cy="72" r="1.6"/><circle cx="234" cy="30" r="1.4"/><circle cx="379" cy="43" r="1.8"/></g>
+</svg>
+<div><small>普通话 · 离线合成</small><h1>听一段文字</h1></div>
+</header>
+<section>
+<div class="tools"><span>朗读内容</span><div><button id="dictate">口述</button><button id="load">导入 TXT</button><button id="clear">清空</button></div></div>
+<textarea aria-label="朗读内容" id="text" maxlength="16000" placeholder="在这里输入或粘贴中文…">你好，我是伊布。傍晚的风翻过山丘，吹动窗前的书页。今天想听什么故事？</textarea>
+<div class="track"><div id="bar"></div></div>
+<div class="row note"><span id="status" role="status">准备就绪</span><span id="count"></span></div>
+<div class="row"><button id="play">开始朗读</button><button id="stop" disabled>停止</button></div>
+</section>
+<div class="row voice"><h2>选择音色</h2><label>编号 0–173<input id="voice" type="number" inputmode="numeric" min="0" max="173" value="20"></label></div>
+<div class="voices"><button data-v="20">柔和</button><button data-v="10">沉稳</button><button data-v="31">明亮</button><button data-v="0">自然</button></div>
+<div class="sliders">
+<label>语速<input id="speed" type="range" min=".6" max="2" step=".05" value="1"><output id="speedOut"></output></label>
+<label>音调<input id="pitch" type="range" min=".75" max="1.35" step=".05" value="1"><output id="pitchOut"></output></label>
+<label>音量<input id="volume" type="range" min="0" max="1" step=".05" value="1"><output id="volumeOut"></output></label>
+</div>
+<footer>文字不保存。音色和语速下次播放生效。英文、特殊符号可能跳过。</footer>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),tts=ee.speech,txt=$('text');
+const stateNames={idle:'准备就绪',preparing:'正在合成',queued:'等待朗读',playing:'正在朗读',finished:'朗读完毕',stopped:'已停止',paused:'已暂停'};
+let state='idle';
+function render(s){
+ state=s.state;
+ const busy=['preparing','queued','playing'].includes(state);
+ $('status').textContent=s.error||stateNames[state]||'准备就绪';
+ $('play').textContent=busy?'暂停':state==='paused'?'继续朗读':'开始朗读';
+ $('play').classList.toggle('pause',busy);
+ $('stop').disabled=!busy&&state!=='paused';
+ const n=txt.value.length,p=s.length===n&&state!=='stopped'?s.position||0:0;
+ $('bar').style.width=(n?p*100/n:0)+'%';
+ $('count').textContent=p+' / '+n+' 字';
+}
+function error(e){$('status').textContent=e.message||String(e)}
+function reset(){
+ if(!$('stop').disabled)tts.stop().catch(error);
+ render({state:'idle'});
+}
+const fields=['speed','pitch','volume','voice'];
+function settings(){
+ const v=Number($('voice').value);
+ document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',v===Number(b.dataset.v)));
+ for(const k of fields.slice(0,3)){
+   const x=Number($(k).value);
+   $(k+'Out').textContent=k==='volume'?Math.round(x*100)+'%':x.toFixed(2)+'×';
+ }
+}
+function options(){
+ const o={};for(const key of fields)o[key]=Number($(key).value);return o;
+}
+const saved=ee.get('readingPrefs',{});
+for(const key of fields){if(typeof saved[key]==='number')$(key).value=saved[key];$(key).oninput=settings}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{$('voice').value=b.dataset.v;settings()});
+$('clear').onclick=()=>{reset();txt.value='';render({state:'idle'});txt.focus()};
+txt.oninput=reset;
+$('dictate').hidden=!ee.runtime.has('dictate');
+$('load').hidden=!ee.runtime.has('readText');
+$('dictate').onclick=async()=>{
+ try{
+  if(!$('stop').disabled){throw Error('请先停止朗读，再开始口述')}
+  const line=await ee.runtime.call('dictate');
+  if(!line)return;
+  if(txt.value.length+line.length>16000)throw Error('内容已超过 16000 字');
+  txt.value+=line;reset();
+ }catch(e){error(e)}
+};
+$('load').onclick=async()=>{
+ try{
+  const body=await ee.runtime.call('readText');
+  if(body.length>16000)throw Error('请选择不超过 16000 字的段落');
+  txt.value=body;reset();
+ }catch(e){error(e)}
+};
+$('play').onclick=async()=>{
+ try{
+   if(state==='paused'){await tts.resume();return}
+   if(!$('stop').disabled){await tts.pause();return}
+   if(!txt.value.trim())throw Error('请先输入一段中文');
+   if(!$('voice').value||!$('voice').checkValidity())throw Error('音色编号为 0 到 173 的整数');
+   const prefs=options();
+   await tts.speak(txt.value,prefs);
+   ee.set('readingPrefs',prefs);
+ }catch(e){error(e)}
+};
+$('stop').onclick=()=>tts.stop().catch(error);
+settings();render({state:'idle'});tts.on(render);tts.status().then(render).catch(error);
+})();
+</script></body></html>

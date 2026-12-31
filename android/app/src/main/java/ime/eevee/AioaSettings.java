@@ -1,13 +1,11 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -205,7 +203,7 @@ final class AioaSettings {
         labels.add(group == models ? "默认模型" : "不使用专家");
         if (group.rows != null) for (Option item : group.rows)
             labels.add(item.name + (group == models || item.description.isEmpty() ? "" : "\n" + item.description));
-        AlertDialog.Builder dialog = new AlertDialog.Builder(ui).setTitle("选择" + group.title)
+        Prompt.Builder dialog = new Prompt.Builder(ui).setTitle("选择" + group.title)
                 .setSingleChoiceItems(labels.toArray(new String[0]), current.isEmpty() ? 0 : group.index(current) + 1,
                         (d, which) -> {
                             String next = which == 0 ? "" : group.rows.get(which - 1).id;
@@ -216,7 +214,7 @@ final class AioaSettings {
                         }).setNegativeButton("取消", null);
         if (group == models) dialog.setNeutralButton("手填 ID", (d, i) -> manual());
         if (group.rows == null) dialog.setPositiveButton("刷新列表", (d, i) -> reload());
-        secure(dialog);
+        dialog.show();
     }
 
     private void manual() {
@@ -226,11 +224,11 @@ final class AioaSettings {
         input.setSaveEnabled(false);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(512)});
         input.setText(modelId);
-        secure(new AlertDialog.Builder(ui).setTitle("AIOA 模型 ID").setView(input)
+        new Prompt.Builder(ui).setTitle("AIOA 模型 ID").setView(input)
                 .setNegativeButton("取消", null).setPositiveButton("确定", (d, w) -> {
                     modelId = input.getText().toString().trim();
                     render();
-                }));
+                }).show();
     }
 
     private void chooseConnectors() {
@@ -239,7 +237,7 @@ final class AioaSettings {
             labels.add(item.name + (item.description.isEmpty() ? "" : "\n" + item.description));
         boolean[] checked = new boolean[labels.size()];
         for (int i = 0; i < checked.length; i++) checked[i] = selected.contains(tools.rows.get(i).id);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(ui).setTitle("连接器 · 可多选")
+        Prompt.Builder dialog = new Prompt.Builder(ui).setTitle("连接器 · 可多选")
                 .setNegativeButton("取消", null).setNeutralButton("全部取消", (d, w) -> {
                     firstSelection = false;
                     selected.clear();
@@ -254,12 +252,6 @@ final class AioaSettings {
                     for (int i = 0; i < checked.length; i++) if (checked[i]) selected.add(tools.rows.get(i).id);
                     render();
                 });
-        secure(dialog);
-    }
-
-    private void secure(AlertDialog.Builder builder) {
-        AlertDialog dialog = builder.create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

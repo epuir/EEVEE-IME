@@ -1,23 +1,26 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.widget.Switch;
 
 import java.util.EnumSet;
 import java.util.regex.Pattern;
 
 /** Source inspection only suggests controls. It never changes a grant or requests a system permission. */
-final class DesktopAccess {
+final class DesktopAccess extends ActionSheet {
     private static final Pattern ART = Pattern.compile(
             "\\.\\s*art\\b|\\[\\s*['\"]art['\"]\\s*\\]|[{,]\\s*art\\s*[,}:=]");
     private static final String REVIEW = "reviewed_";
@@ -80,92 +83,97 @@ final class DesktopAccess {
         new DesktopAccess(ui).open(source, legacyTilt, mode, onSaved);
     }
 
-    private final Activity ui;
-    private final LinearLayout body, more;
-    private final int gap;
+    private LinearLayout suggested, more;
+    private Button expand;
 
-    private DesktopAccess(Activity ui) {
-        this.ui = ui;
-        gap = Math.round(8 * ui.getResources().getDisplayMetrics().density);
-        body = new LinearLayout(ui);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(gap * 3, gap, gap * 3, gap);
-        more = new LinearLayout(ui);
-        more.setOrientation(LinearLayout.VERTICAL);
-    }
+    private DesktopAccess(Activity ui) { super(ui); }
 
     private void open(String source, boolean legacyTilt, String mode, java.util.function.Consumer<String> onSaved) {
-        note("仅在桌面或预览可见时使用。全部可选，修改代码后需重新授权。");
+        title("作品权限 · " + CodeBook.title(source), "", false);
+        add(body, text("仅在桌面或预览可见时生效。修改代码后需重新授权。", 13, muted, false), 2);
+        suggested = group();
+        LinearLayout actions = row();
+        add(body, actions, 10);
+        more = group();
+        more.setVisibility(View.GONE);
         EnumSet<Signal> requested = requestedSensors(source);
         EnumSet<Signal> enabled = DesktopSensors.inputs(null, DesktopSensors.selected(ui, source, legacyTilt));
         EnumSet<Signal> available = DesktopSensors.inputs(ui, -1);
         for (Signal s : available) {
-            CheckBox item = option(s.title, s.description, requested.contains(s), enabled.contains(s));
+            Switch item = option(s.title, s.description, requested.contains(s), enabled.contains(s));
             item.setOnCheckedChangeListener((v, on) -> {
                 if (on) enabled.add(s);
                 else enabled.remove(s);
             });
         }
-        CheckBox sound = option("合成声音", SynthBus.level(ui) > 0 ? "在本机生成声音，无需录音"
+        Switch sound = option("合成声音", SynthBus.level(ui) > 0 ? "在本机生成声音，无需录音"
                 : "当前合成总音量已关闭，可在高级设置中调整",
                 SynthBus.uses(source), SynthBus.prefs(ui).contains(SynthBus.key(source)));
-        CheckBox art = option("图标自绘", "单独运行时可读取浏览过的每页应用名称和图标，打开应用需确认。多项同时运行时由伊布统一绘制。",
+        Switch art = option("图标自绘", "单独运行时可读取浏览过的各页应用名和图标，打开应用前需确认。组合时由伊布绘制。",
                 ART.matcher(source).find(), DesktopTask.art(ui, source));
-        CheckBox music = mode == null ? null : option("跟随手机播放的音乐",
-                "需要系统录音权限。只分析播放频谱，不打开麦克风，不保存音频。部分播放器可能没有信号。",
+        Switch music = mode == null ? null : option("跟随手机播放的音乐",
+                "需要录音权限来分析播放频谱。不启用麦克风，不保存音频。部分播放器不支持。",
                 usesMusic(source), DesktopTask.LIVE.equals(mode));
         requested.removeAll(available);
         if (!requested.isEmpty()) note("本机暂不支持" + Signal.names(requested) + "。");
+        if (suggested.getChildCount() == 0) suggested.setVisibility(View.GONE);
         if (more.getChildCount() > 0) {
-            Button expand = new Button(ui, null, android.R.attr.borderlessButtonStyle);
-            expand.setMinHeight(gap * 6);
-            expand.setText("更多可选权限");
-            more.setVisibility(View.GONE);
-            expand.setOnClickListener(v -> {
+            expand = button("更多可选权限", false, () -> {
                 boolean open = more.getVisibility() == View.GONE;
                 more.setVisibility(open ? View.VISIBLE : View.GONE);
                 expand.setText(open ? "收起其他权限" : "更多可选权限");
             });
-            body.addView(expand, -1, -2);
-            body.addView(more, -1, -2);
+            expand.setSingleLine(false);
+            actions.addView(expand, flex(0));
         }
-        ScrollView scroll = new ScrollView(ui);
-        scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(CodeBook.title(source) + " · 作品权限")
-                .setView(scroll).setNegativeButton("取消", null)
-                .setNeutralButton("全部关闭", (d, w) -> {
-                    save(ui, source, EnumSet.noneOf(Signal.class), false, false);
-                    onSaved.accept(mode == null ? null : DesktopTask.OFF);
-                })
-                .setPositiveButton("保存选择", (d, w) -> {
-                    save(ui, source, enabled, sound.isChecked(), art.isChecked());
-                    onSaved.accept(music == null ? null : music.isChecked() ? DesktopTask.LIVE
-                            : DesktopTask.LIVE.equals(mode) ? DesktopTask.DEMO : mode);
-                }).show();
-        MiniService.protect(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        Button off = button("全部关闭", false, () -> {
+            dismiss();
+            save(ui, source, EnumSet.noneOf(Signal.class), false, false);
+            onSaved.accept(mode == null ? null : DesktopTask.OFF);
+        });
+        off.setTextColor(ink);
+        off.setSingleLine(false);
+        actions.addView(off, flex(actions.getChildCount() == 0 ? 0 : 8));
+        primary("保存选择", () -> {
+            dismiss();
+            save(ui, source, enabled, sound.isChecked(), art.isChecked());
+            onSaved.accept(music == null ? null : music.isChecked() ? DesktopTask.LIVE
+                    : DesktopTask.LIVE.equals(mode) ? DesktopTask.DEMO : mode);
+        });
+        show();
     }
 
-    private void note(String message) {
-        TextView note = new TextView(ui);
-        note.setText(message);
-        note.setTextSize(14);
-        note.setAlpha(.8f);
-        note.setPadding(0, gap, 0, gap);
-        body.addView(note, -1, -2);
-    }
-
-    private CheckBox option(String title, String detail, boolean suggested, boolean enabled) {
-        CheckBox item = new CheckBox(ui);
+    private Switch option(String title, String detail, boolean requested, boolean enabled) {
+        // A single focusable switch lets the entire row toggle and exposes its state to TalkBack.
+        Switch item = new Switch(ui);
         SpannableString label = new SpannableString(title + "\n" + detail);
-        label.setSpan(new RelativeSizeSpan(.82f), title.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int start = title.length() + 1;
+        label.setSpan(new StyleSpan(Typeface.BOLD), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new RelativeSizeSpan(.84f), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new ForegroundColorSpan(muted), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         item.setText(label);
-        item.setTextSize(16);
-        item.setMinHeight(gap * 7);
-        item.setPadding(gap, gap, 0, gap);
+        item.setTextColor(ink);
+        item.setTextSize(15);
+        item.setSingleLine(false);
+        item.setLineSpacing(dp(2), 1);
+        item.setMinHeight(dp(58));
+        item.setPadding(dp(10), dp(9), dp(4), dp(9));
+        item.setShowText(false);
+        item.setSwitchPadding(dp(12));
+        item.setSwitchMinWidth(dp(44));
+        item.setSplitTrack(false);
+        GradientDrawable thumb = round(contrast, 9);
+        thumb.setSize(dp(18), dp(18));
+        item.setThumbDrawable(new InsetDrawable(thumb, dp(3)));
+        GradientDrawable track = round(wash, 12);
+        track.setSize(dp(44), dp(24));
+        item.setTrackDrawable(track);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        item.setThumbTintList(new ColorStateList(states, new int[]{contrast, muted}));
+        item.setTrackTintList(new ColorStateList(states, new int[]{accent, wash}));
         item.setFilterTouchesWhenObscured(true);
         item.setChecked(enabled);
-        (suggested || enabled ? body : more).addView(item, -1, -2);
+        item(requested || enabled ? suggested : more).addView(item, -1, -2);
         return item;
     }
 }

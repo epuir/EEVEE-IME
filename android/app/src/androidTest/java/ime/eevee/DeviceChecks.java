@@ -16,6 +16,10 @@ public final class DeviceChecks extends Instrumentation {
     private boolean apkFixtures;
     private boolean stickersOnly;
     private boolean typingOnly;
+    private boolean launcherOnly;
+    private boolean miniWidgetHost;
+    private boolean widgetInputs;
+    private String cameraDemo, studioTest;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         shareUi = args != null && "true".equals(args.getString("webUi"));
@@ -25,12 +29,189 @@ public final class DeviceChecks extends Instrumentation {
         apkFixtures = args != null && "true".equals(args.getString("apkFixtures"));
         stickersOnly = args != null && "true".equals(args.getString("stickersOnly"));
         typingOnly = args != null && "true".equals(args.getString("typingOnly"));
+        launcherOnly = args != null && "true".equals(args.getString("launcherOnly"));
+        miniWidgetHost = args != null && "true".equals(args.getString("miniWidgetHost"));
+        studioTest = args == null ? null : args.getString("studioTest");
+        cameraDemo = args==null ? null : args.getString("cameraDemo");
+        widgetInputs = args != null && "true".equals(args.getString("widgetInputs"));
         start();
     }
 
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
+            if ("large71".equals(studioTest)) {
+                report.putString("stream",PerformanceChecks.large(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("shelfSpeed".equals(studioTest)) {
+                report.putString("stream",LibrarySpeedChecks.run(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("desktopSpeed".equals(studioTest) || "desktopLayers".equals(studioTest)) {
+                report.putString("stream",DesktopSpeedChecks.run(this,"desktopLayers".equals(studioTest)));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("jobs71".equals(studioTest)) {
+                new GenerationQueueChecks(this).managedTrials();
+                report.putString("stream","PASS concurrent trial queue, complete after exit, original read/opt-out and deletion");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("perf71".equals(studioTest)) {
+                report.putString("stream",PerformanceChecks.run(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("draftSpeed".equals(studioTest)) {
+                report.putString("stream",SpeedChecks.checkpoint(getTargetContext()));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("examples71".equals(studioTest)) {
+                report.putString("stream",TrialChecks.corpus(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("trialEdge".equals(studioTest)) {
+                report.putString("stream",TrialChecks.interruptions(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("trial".equals(studioTest)) {
+                report.putString("stream",TrialChecks.run(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("desktop71".equals(studioTest)) {
+                DesktopEngineChecks.run();
+                DesktopGestureChecks.run(this);
+                report.putString("stream",DesktopEngineChecks.ui(this,false));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("speed".equals(studioTest)) {
+                report.putString("stream",SpeedChecks.run(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("checkpoint".equals(studioTest) || "resume".equals(studioTest)) {
+                ProjectEngineChecks.acrossRestart(getTargetContext(),"resume".equals(studioTest));
+                report.putString("stream","PASS: process restart test " + studioTest);
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("project".equals(studioTest)) {
+                ProjectFilesChecks.run();
+                ProjectEngineChecks.run(getTargetContext());
+                CodeViewChecks.run(this);
+                report.putString("stream","PASS: multi-file WebView, deltas, resume, scope, smart context, syntax preflight, repair, cancel");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("engine".equals(studioTest)) {
+                AioaResponseChecks.run();
+                AioaWaitChecks.run();
+                TransportChecks.run();
+                AioaIntegrationChecks.run(getTargetContext());
+                ProjectFilesChecks.run();
+                ProjectEngineChecks.run(getTargetContext());
+                report.putString("stream","PASS: providers, streaming, project files, incremental edits");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("aioa".equals(studioTest)) {
+                AioaResponseChecks.run();
+                AioaWaitChecks.run();
+                TransportChecks.run();
+                AioaIntegrationChecks.run(getTargetContext());
+                report.putString("stream","PASS: AIOA long streams, idle/total limits, receipts, recovery and cancellation");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("speech".equals(studioTest)) {
+                SpeechChecks.run(this);
+                report.putString("stream","PASS: offline VITS, AudioTrack, queue, pause, cancel, isolation, JS automation, routes");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("automations".equals(studioTest)) {
+                AutomationJsChecks.run();
+                AutomationChecks.run(this);
+                WorkTileChecks.run(getTargetContext());
+                MiniServiceChecks.parallel(this);
+                report.putString("stream","PASS: QuickJS, event/action validation, examples, concurrent tasks, isolation, tiles, legacy reminders");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("system".equals(studioTest)) {
+                SystemAdjustChecks.run(getTargetContext());
+                SystemToolsChecks.run(getTargetContext());
+                SystemIntegrationChecks.run(getTargetContext());
+                WorkTileChecks.run(getTargetContext());
+                SystemIntegrationChecks.bridge(this);
+                SystemAdjustChecks.device(getTargetContext());
+                SystemToolsChecks.device(getTargetContext());
+                report.putString("stream","PASS: system changes, automatic zen rule, restoration, usage, alarms, IR and tile isolation");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("links".equals(studioTest)) {
+                LinkChecks.run(getTargetContext());
+                LinkChecks.player(this);
+                LinkChecks.signals(this);
+                CodeViewChecks.run(this);
+                report.putString("stream","PASS: device links, active media session, transport, notification isolation, revocation and guest WebView");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("audio".equals(studioTest)) {
+                StudioMixerChecks.run();
+                StudioMediaChecks.run(getTargetContext());
+                StudioTransportChecks.run(this);
+                report.putString("stream", "PASS: studio PCM, playback, pause, WAV and private samples");
+                finish(Activity.RESULT_OK, report);
+                return;
+            }
+            if ("album".equals(cameraDemo)) {
+                CameraAlbumChecks.run(getTargetContext());
+                report.putString("stream","PASS: gallery output, legacy photos, pixels and invalid input");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("demo".equals(studioTest) || "native".equals(cameraDemo) || "legacy".equals(cameraDemo)) {
+                // Explicit, interactive smoke test. No hardware is opened until the tester selects a lens.
+                String demo = "demo".equals(studioTest) ? "studio" : "native".equals(cameraDemo) ? "native-camera" : "prism";
+                Activity ui=startActivitySync(new android.content.Intent(getTargetContext(),CodeRunActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("preview",CodeBook.example(getTargetContext(),demo)));
+                for(int i=0;i<360 && !ui.isFinishing() && !ui.isDestroyed();i++)
+                    android.os.SystemClock.sleep(500);
+                runOnMainSync(ui::finish);
+                report.putString("stream","Closed "+demo);
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if (widgetInputs) {
+                HomeLayoutChecks.interactive(this);
+                report.putString("stream","PASS: isolated widget, tilt, rhythm, sound and synthetic cameras");
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if (launcherOnly) {
+                LauncherGridChecks.run();
+                LauncherSearchChecks.run();
+                HomeLayoutChecks.run(this,miniWidgetHost);
+                DesktopGestureChecks.run(this);
+                HomeWidgetPickerChecks.run(this);
+                report.putString("stream", "PASS: launcher placement, search, widget picker, layout and gestures"
+                        + (miniWidgetHost ? ", hosted MiniWidget" : ""));
+                finish(Activity.RESULT_OK, report);
+                return;
+            }
             if (apkFixtures) {
                 ApkExportChecks.run(this, true);
                 report.putString("stream", "PASS: standalone APK fixtures");
@@ -52,9 +233,11 @@ public final class DeviceChecks extends Instrumentation {
             ChatLexiconChecks.run(getTargetContext());
             KeyGestureChecks.run(getTargetContext());
             TypingSessionChecks.run(getTargetContext());
+            PersonaChecks.run(getTargetContext());
+            runOnMainSync(() -> ToolbarChecks.run(getTargetContext()));
             if (typingOnly) {
                 KeyboardChecks.run(getTargetContext());
-                report.putString("stream", "PASS: typing memory, modern words, composition, context, corrections, gestures, privacy, stickers");
+                report.putString("stream", "PASS: typing memory, modern words, composition, context, corrections, gestures, privacy, stickers, personas, toolbar and selection");
                 finish(Activity.RESULT_OK, report);
                 return;
             }
@@ -69,6 +252,8 @@ public final class DeviceChecks extends Instrumentation {
             AiChecks.run();
             AioaCatalogChecks.run();
             AioaResponseChecks.run();
+            AioaWaitChecks.run();
+            TransportChecks.run();
             AioaIntegrationChecks.run(getTargetContext());
             KeyboardReplyChecks.run();
             InputSceneChecks.run();
@@ -99,17 +284,29 @@ public final class DeviceChecks extends Instrumentation {
             FilterDesignChecks.run(getTargetContext());
             VisualCapabilitiesChecks.run();
             MiniServiceChecks.run();
+            ProjectFilesChecks.run();
+            ProjectEngineChecks.run(getTargetContext());
             CodeBookChecks.run(getTargetContext());
             MiniExportChecks.run();
             ApkExportChecks.run(this, false);
             RuntimeToolsChecks.run(this);
             RuntimeChecks.routing(getTargetContext());
+            SystemAdjustChecks.run(getTargetContext());
+            SystemToolsChecks.run(getTargetContext());
+            SystemIntegrationChecks.run(getTargetContext());
+            WorkTileChecks.run(getTargetContext());
+            ExternalPortsChecks.run();
+            WorkspacePortChecks.run();
+            LinkChecks.run(getTargetContext());
             runOnMainSync(() -> RuntimeLayerChecks.run(getTargetContext()));
             runOnMainSync(() -> DesktopAccessChecks.run(getTargetContext()));
             runOnMainSync(() -> DesktopStackChecks.run(getTargetContext()));
             DesktopEngineChecks.run();
             SynthMixerChecks.run();
+            StudioMixerChecks.run();
+            StudioMediaChecks.run(getTargetContext());
             LauncherGridChecks.run();
+            LauncherSearchChecks.run();
             HomeScanChecks.run(getTargetContext());
             HomeExportChecks.run(getTargetContext());
             HomeCopyChecks.run(getTargetContext());
@@ -121,6 +318,7 @@ public final class DeviceChecks extends Instrumentation {
             WindowChecks.bounds();
             TerminalRouteChecks.run(getTargetContext());
             runOnMainSync(() -> TerminalWorksChecks.run(getTargetContext()));
+            CameraControlsChecks.run(getTargetContext());
             CodeCameraChecks.run(getTargetContext(), getContext());
             runOnMainSync(() -> {
                 MiniChecks.run(getTargetContext());
@@ -132,6 +330,8 @@ public final class DeviceChecks extends Instrumentation {
             PhotoFilterChecks.run(getTargetContext());
             runOnMainSync(() -> FilterRenderChecks.run(getTargetContext()));
             if (grayUi) EffectFlowChecks.grayPreview(this);
+            if (creativeUi) PromptChecks.run(this);
+            if (creativeUi) ScreenshotChecks.run(this);
             if (creativeUi) CreativeUiChecks.run(this);
             if (creativeUi) CodeViewChecks.run(this);
             if (creativeUi) MiniExportChecks.web(this);
@@ -139,6 +339,7 @@ public final class DeviceChecks extends Instrumentation {
             if (creativeUi) CreativeSoundChecks.run(this);
             if (creativeUi) DesktopGestureChecks.run(this);
             if (creativeUi) HomeLayoutChecks.run(this);
+            if (creativeUi) HomeWidgetPickerChecks.run(this);
             if (windowsUi) SynthPlaybackChecks.run(this);
             String desktop = creativeUi ? DesktopEngineChecks.ui(this, windowsUi) : "";
             String windows = desktop + (windowsUi ? "synth output, mute, multi-window overlays, " + WindowChecks.run(this) + ", " : "");
@@ -155,6 +356,9 @@ public final class DeviceChecks extends Instrumentation {
             check(false, "unknown_command_eevee", "", 127, "不支持");
             check(false, "seq 20000", "", 1, "已截断");
             check(false, "if then", "", 2, "shell");
+            String pad = new String(new char[32_000]).replace('\0', 'x');
+            check(true, "#" + pad + "\nprint(len(input()))", pad, 0, "32000");
+            check(false,"#" + pad + "\nwc -c",pad,0,"32000");
             check(true, "import math, sys, json\nprint(math.factorial(5), json.dumps([1]), input())",
                     "伊布", 0, "120 [1] 伊布");
             check(true, "print(1/0)", "", 1, "ZeroDivisionError");
@@ -174,7 +378,7 @@ public final class DeviceChecks extends Instrumentation {
                     + "standalone APK signing, upgrade and isolation, mini export, generation journal, draft round trips, " + (grayUi ? "parallel foreground queue, cancel and preview after exit, " : "")
                     + "sensor data, signal permissions, overlay limits, frequency bands, filter recipes, filter rendering, photo filters, "
                     + windows + "synth DSP, program apps, frequency analysis, code generation protocol, program storage, offline face and hand detection, "
-                    + (creativeUi ? "HTML, JS, camera pixels, sensor delivery, sensor switch persistence and isolation, Canvas 2D, WebGL, gestures, multiple sensors, same-game fullscreen, worker timeout, wallpaper pixels, app and folder routing, " : "")
+                    + (creativeUi ? "system screenshots and masked credentials, HTML, JS, camera pixels, sensor delivery, sensor switch persistence and isolation, Canvas 2D, WebGL, gestures, multiple sensors, same-game fullscreen, worker timeout, wallpaper pixels, app and folder routing, " : "")
                     + (shareUi ? "local share UI, " : "")
                     + "terminal routing, unified library, mini app protocols, interaction, arithmetic, widget rendering and automation triggers, pinyin, passwords, AI protocol, AIOA catalogs, streaming, poll and credential isolation, keyboard reply options, vision requests, screenshot crop, programmable effects, task revisions, overlay rendering, tap isolation, wallpaper, fracture tracking, passive trial window, samples, history, favorites, local ADB routing and limits, shell, Python, isolated files, cancel and restart\n");
             finish(Activity.RESULT_OK, report);

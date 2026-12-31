@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
@@ -25,6 +24,13 @@ import java.util.concurrent.Future;
 import ime.eevee.TaskBook.Entry;
 
 public final class TerminalActivity extends Page {
+    static final String OPEN_WORKS = "terminalWorks";
+    private static final int TASKS = 0, WORKS = 1, DESKTOP = 2;
+    private final Button[] tabs = new Button[3];
+    private final int[] positions = new int[3];
+    private int section = TASKS;
+    private TerminalShelf shelf;
+    private LinearLayout desktopPanel;
     private static final int MICROPHONE = 31, SENSOR_BRIEF = 32;
     private final ExecutorService detectionWorker = Executors.newSingleThreadExecutor();
     private final Runnable refresh = this::render;
@@ -51,16 +57,16 @@ public final class TerminalActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        try { edit = TerminalCompose.from(getIntent()); }
+        try { edit = TerminalCompose.from(this, getIntent()); }
         catch (IOException | RuntimeException invalid) {
             notifyUser("无法打开修改记录，原作品已保留。");
             finish();
             return;
         }
-        if (edit != null) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         setup();
         LinearLayout bar = header("伊布终端");
-        Button settings = button("高级设置", CLAY, CARD, v -> tools());
+        Button settings = button("工具", CLAY, CARD, v -> tools());
+        settings.setContentDescription("终端工具和设置");
         settings.setCompoundDrawablesRelative(icon(R.drawable.home_tune, CLAY, 17), null, null, null);
         settings.setCompoundDrawablePadding(dp(7));
         settings.setTextSize(13);
@@ -83,14 +89,97 @@ public final class TerminalActivity extends Page {
             add(page, toneRecovery, 0);
         }
         add(page, generations.finished, 0);
+        if (edit == null) navigation(bar, state);
         if (state != null) {
             gallerySection = state.getInt("gallery");
             sensorDraft = state.getString("sensorDraft");
             request.setText(state.getString("request", ""));
             request.setSelection(request.length());
             int position = state.getInt("scroll");
-            scroll.post(() -> scroll.scrollTo(0, position));
-        } else resumeTask(getIntent());
+            if (section==WORKS && shelf!=null) shelf.restoreScroll(position);
+            else scroll.post(() -> scroll.scrollTo(0, position));
+        } else {
+            resumeTask(getIntent());
+            if (getIntent().getBooleanExtra("manageWorkTiles",false)) WorkTiles.show(this);
+        }
+    }
+
+    // Pin the terminal switcher above the scroll range. Keep the composer and search in separate
+    // panes so a change of section never overwrites the draft or leaves two editors on screen.
+    private void navigation(LinearLayout bar, Bundle state) {
+        page.removeView(bar);
+        int margin = page.getPaddingLeft();
+        LinearLayout root = column();
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(PAPER);
+        LinearLayout chrome = column();
+        chrome.setPadding(margin, dp(10), margin, dp(3));
+        add(chrome, bar, 0);
+        LinearLayout track = row();
+        track.setPadding(dp(4), dp(4), dp(4), dp(4));
+        track.setBackground(round(WASH, 17));
+        String[] labels = compactLabels() ? new String[]{"任务", "作品", "桌面"}
+                : new String[]{"任务", "我的作品", "我的桌面"};
+        for (int i = 0; i < tabs.length; i++) {
+            final int target = i;
+            Button tab = tabs[i] = button(labels[i], CLAY, WASH, v -> select(target));
+            tab.setPadding(dp(3), dp(5), dp(3), dp(5));
+            tab.setTextSize(15);
+            flex(track, tab, 0);
+        }
+        add(chrome, track, 9);
+        add(root, chrome, 0);
+        ((android.view.ViewGroup) scroll.getParent()).removeView(scroll);
+        scroll.setFitsSystemWindows(false);
+        scroll.removeView(page);
+        LinearLayout panes = column();
+        shelf = new TerminalShelf(this, state, detectionWorker);
+        desktopPanel = column();
+        for (LinearLayout pane : new LinearLayout[]{page, shelf.root, desktopPanel}) {
+            pane.setPadding(margin, 0, margin, dp(28));
+            pane.setFocusableInTouchMode(true);
+            add(panes, pane, 0);
+        }
+        scroll.addView(panes, -1, -2);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+        int first = getIntent().getBooleanExtra(OPEN_WORKS, false) ? WORKS : TASKS;
+        if (state != null) {
+            first = state.getInt("terminalSection", first);
+            int[] saved = state.getIntArray("terminalPositions");
+            if (saved != null && saved.length == positions.length)
+                System.arraycopy(saved, 0, positions, 0, saved.length);
+        }
+        showPane(first);
+    }
+
+    private void showPane(int target) {
+        section = target;
+        page.setVisibility(target == TASKS ? View.VISIBLE : View.GONE);
+        shelf.root.setVisibility(target == WORKS ? View.VISIBLE : View.GONE);
+        desktopPanel.setVisibility(target == DESKTOP ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < tabs.length; i++) {
+            tabs[i].setSelected(target == i);
+            tabs[i].setTextColor(target == i ? CLAY : MUTED);
+            surface(tabs[i], target == i ? CARD : WASH, 13);
+        }
+    }
+
+    private void select(int target) {
+        if (edit != null) return;
+        if (target == section) { scroll.smoothScrollTo(0, 0); return; }
+        if (dictation != null) dictation.close();
+        hideKeyboard();
+        screenColors.hide();
+        positions[section] = scroll.getScrollY();
+        scroll.requestFocus();
+        showPane(target);
+        if (target == WORKS) shelf.render();
+        else shelf.stop();
+        if (target == DESKTOP) TerminalDesktop.render(this, desktopPanel, DesktopTask.all(this));
+        scroll.post(() -> {
+            if (section == target) scroll.scrollTo(0, positions[target]);
+        });
     }
 
     private void composer() {
@@ -104,9 +193,18 @@ public final class TerminalActivity extends Page {
         heading.setCompoundDrawablesRelative(icon(R.drawable.home_ai, CLAY, 20), null, null, null);
         heading.setCompoundDrawablePadding(dp(8));
         flex(top, heading, 0);
+        if (edit == null) {
+            Button examples = button("灵感广场", CLAY, CARD, v -> examples());
+            examples.setCompoundDrawablesRelative(null, null, icon(R.drawable.home_next, CLAY, 15), null);
+            examples.setCompoundDrawablePadding(dp(3));
+            examples.setTextSize(13);
+            examples.setPadding(dp(5), 0, 0, 0);
+            top.addView(examples);
+        }
         add(box, top, 5);
         request = editor(edit == null ? "比如，让桌面图标跟着音乐跳舞" : "说说想调整的地方", 3, 6, false);
         request.setId(R.id.terminal_request);
+        privacy.watch(request);
         request.setContentDescription("输入创作需求或本机指令");
         request.setBackground(null);
         request.setPadding(0, dp(5), 0, dp(9));
@@ -158,24 +256,12 @@ public final class TerminalActivity extends Page {
     }
 
     private void hideKeyboard() {
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(request.getWindowToken(), 0);
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(scroll.getWindowToken(), 0);
     }
 
     private void taskManager() {
-        LinearLayout heading = row();
         taskHeading = text("任务管理", 18, INK, true);
-        flex(heading, taskHeading, 0);
-        Button library = button("我的作品", CLAY, PAPER, v -> {
-            hideKeyboard();
-            screenColors.hide();
-            startActivity(new Intent(this, TerminalLibraryActivity.class));
-        });
-        library.setTextSize(14);
-        library.setPadding(dp(8), 0, 0, 0);
-        library.setCompoundDrawablesRelative(null, null, icon(R.drawable.home_next, CLAY, 16), null);
-        library.setCompoundDrawablePadding(dp(4));
-        heading.addView(library);
-        add(page, heading, 18);
+        add(page, taskHeading, 18);
     }
 
     private void examples() {
@@ -205,6 +291,7 @@ public final class TerminalActivity extends Page {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
+        if (AutomationPanel.permission(this,code)) return;
         if (code != MICROPHONE || isFinishing() || isDestroyed()) return;
         if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) dictate();
         else explain("请在系统设置中允许伊布使用麦克风。也可以直接打字。");
@@ -214,46 +301,71 @@ public final class TerminalActivity extends Page {
         hideKeyboard();
         ActionSheet sheet = panelSheet = new ActionSheet(this);
         sheet.setOnDismissListener(d -> { if (panelSheet == sheet) panelSheet = null; });
-        sheet.title("高级设置", "", false);
+        sheet.title("终端工具", "", false);
         LinearLayout service = sheet.group();
-        item(sheet, service, R.drawable.home_ai, "AI 服务", () -> startActivity(new Intent(this, AiSettingsActivity.class)));
-        item(sheet, service, R.drawable.home_terminal, "本机 ADB", () -> DeviceBridgeActivity.open(this, null));
-        item(sheet, service, R.drawable.task_spark, "灵感广场", this::examples);
-        sheet.section("桌面与设备", "");
-        LinearLayout devices = sheet.group();
-        item(sheet, devices, R.drawable.home_desktop, "我的桌面", () -> DesktopManager.show(this));
-        item(sheet, devices, R.drawable.home_filter, "全局滤镜", () -> FilterCenterActivity.open(this, ""));
-        item(sheet, devices, R.drawable.home_sensor, "传感器", this::sensors);
-        item(sheet, devices, R.drawable.home_signal, "合成器", () -> SynthControls.show(this, null));
+        pair(sheet, service, R.drawable.home_sensor, "设备联动", () -> DeviceGuide.show(this),
+                R.drawable.home_tune, "系统控制", () -> SystemCenter.show(this));
+        pair(sheet, service, R.drawable.home_ai, "AI 服务", () -> startActivity(new Intent(this, AiSettingsActivity.class)),
+                R.drawable.home_terminal, "本机 ADB", () -> DeviceBridgeActivity.open(this, null));
+
+        sheet.link(sheet.item(service), sheet.icon(R.drawable.home_tune, sheet.accent, 21),
+                "生成设置", "续写、自动修复、模型与并发", () -> {
+                    sheet.dismiss();
+                    EngineSettings.show(this);
+                });
+
+        sheet.section("创作工具", "");
+        LinearLayout create = sheet.group();
+        pair(sheet, create, R.drawable.home_filter, "全局滤镜", () -> FilterCenterActivity.open(this, ""),
+                R.drawable.home_sensor, "传感器", this::sensors);
+        pair(sheet, create, R.drawable.home_signal, "音乐工作站", () -> CodeStudioActivity.compose(this, "", SynthBus.STUDIO),
+                R.drawable.home_signal, "合成器", () -> SynthControls.show(this, null));
+        pair(sheet, create, R.drawable.home_code, "编辑 HTML 源码", this::editSource,
+                R.drawable.home_desktop, "小应用编辑器", () -> MiniStudioActivity.open(this, ""));
+
         sheet.section("本机工具", "");
         LinearLayout local = sheet.group();
-        item(sheet, local, R.drawable.home_desktop, "打开应用", () -> LocalOpen.handle(this, "打开应用"));
-        item(sheet, local, R.drawable.home_folder, "打开文件夹", () -> LocalOpen.handle(this, "打开文件夹"));
-        item(sheet, local, R.drawable.home_filter, "屏幕变灰", () -> {
-            screenColors.show();
-            scroll.smoothScrollTo(0, 0);
-        });
-        sheet.section("源码与脚本", "");
-        addEditors(sheet);
+        pair(sheet, local, R.drawable.home_desktop, "打开应用", () -> LocalOpen.handle(this, "打开应用"),
+                R.drawable.home_folder, "打开文件夹", () -> LocalOpen.handle(this, "打开文件夹"));
+        pair(sheet, local, R.drawable.home_terminal, "写脚本", () -> open(TaskBook.draft("新建脚本", TaskBook.SHELL, "")),
+                R.drawable.home_filter, "屏幕变灰", () -> {
+                    select(TASKS);
+                    screenColors.show();
+                });
         sheet.show();
-    }
-
-    private void addEditors(ActionSheet sheet) {
-        LinearLayout group = sheet.group();
-        item(sheet, group, R.drawable.home_code, "编辑 HTML 源码", this::editSource);
-        item(sheet, group, R.drawable.home_desktop, "小应用编辑器", () -> MiniStudioActivity.open(this, ""));
-        item(sheet, group, R.drawable.home_terminal, "写脚本", () -> open(TaskBook.draft("新建脚本", TaskBook.SHELL, "")));
     }
 
     private void editSource() {
         startActivity(new Intent(this, CodeStudioActivity.class).putExtra("editor", true));
     }
 
-    private void item(ActionSheet sheet, LinearLayout group, int icon, String label, Runnable action) {
-        sheet.link(sheet.item(group), sheet.icon(icon, CLAY, 20), label, "", () -> {
+    private void pair(ActionSheet sheet, LinearLayout group, int leftIcon, String left, Runnable leftTap,
+                      int rightIcon, String right, Runnable rightTap) {
+        LinearLayout line = sheet.item(group);
+        boolean stack = getResources().getConfiguration().screenWidthDp < 330 * getResources().getConfiguration().fontScale;
+        if (stack) line.setOrientation(LinearLayout.VERTICAL);
+        tool(sheet, line, leftIcon, left, leftTap);
+        if (!stack) {
+            View rule = new View(this);
+            rule.setBackgroundColor(skin.line);
+            line.addView(rule, 1, dp(21));
+        }
+        tool(sheet, line, rightIcon, right, rightTap);
+    }
+
+    private void tool(ActionSheet sheet, LinearLayout line, int image, String label, Runnable action) {
+        TextView link = text(label, 14, INK, true);
+        link.setMinimumHeight(dp(48));
+        link.setPadding(dp(9), dp(6), dp(4), dp(6));
+        link.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        link.setCompoundDrawablesRelative(icon(image, CLAY, 18), null, null, null);
+        link.setCompoundDrawablePadding(dp(8));
+        sheet.clickable(link, android.graphics.Color.TRANSPARENT, () -> {
             sheet.dismiss();
             action.run();
         });
+        if (line.getOrientation() == LinearLayout.VERTICAL) add(line, link, 0);
+        else flex(line, link, 0);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -264,11 +376,19 @@ public final class TerminalActivity extends Page {
         out.putInt("scroll", scroll.getScrollY());
         out.putString("editSession", generations.owner);
         out.putString("request", request.getText().toString());
+        if (shelf != null) {
+            shelf.save(out);
+            out.putInt("terminalSection", section);
+            positions[section] = scroll.getScrollY();
+            out.putIntArray("terminalPositions", positions);
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (dictation != null) dictation.close();
+        select(intent.getBooleanExtra(OPEN_WORKS, false) ? WORKS : TASKS);
+        positions[section] = 0;
         scroll.smoothScrollTo(0, 0);
         resumeTask(intent);
     }
@@ -277,6 +397,7 @@ public final class TerminalActivity extends Page {
         String sensor = intent.getStringExtra("sensor_prompt");
         String draft = sensor == null ? intent.getStringExtra(TerminalCompose.DRAFT) : sensor;
         if (draft != null) {
+            select(TASKS);
             Runnable fill = () -> {
                 screenColors.hide();
                 sensorDraft = sensor;
@@ -286,7 +407,7 @@ public final class TerminalActivity extends Page {
                 scroll.smoothScrollTo(0, 0);
             };
             if (request.length() == 0 || draft.contentEquals(request.getText())) fill.run();
-            else new AlertDialog.Builder(this).setTitle("替换当前草稿？")
+            else new Prompt.Builder(this).setTitle("替换当前草稿？")
                     .setMessage(draft).setNegativeButton("保留原稿", null)
                     .setPositiveButton("替换", (d,w) -> fill.run()).show();
             return;
@@ -310,6 +431,7 @@ public final class TerminalActivity extends Page {
         updateAction();
         generations.start();
         if (edit != null) return;
+        if (section == WORKS) shelf.render();
         TaskSession.watch(refresh);
         ToneSession.watch(toneRefresh);
         RuntimeTasks.watch(refresh);
@@ -325,6 +447,7 @@ public final class TerminalActivity extends Page {
 
     @Override protected void onStop() {
         cancelDetection();
+        if (shelf != null) shelf.stop();
         if (generations != null) generations.stop();
         TaskSession.unwatch(refresh);
         ToneSession.unwatch(toneRefresh);
@@ -339,14 +462,18 @@ public final class TerminalActivity extends Page {
         if (panelSheet != null) panelSheet.dismiss();
         if (screenColors != null) screenColors.hide();
         detectionWorker.shutdownNow();
+        if (isFinishing()) TerminalCompose.forget(this, getIntent());
         super.onDestroy();
     }
+
+    void systemChanged() { render(); }
 
     private void render() {
         if (edit != null) return;
         active.removeAllViews();
         empty = null;
         List<DesktopTask> desktop = DesktopTask.all(this);
+        if (section == DESKTOP) TerminalDesktop.render(this, desktopPanel, desktop);
         List<ProgramWindows> programs = MiniService.programs();
         for (RuntimeTasks work : RuntimeTasks.list(this, desktop, programs)) {
             boolean paused = work.paused();
@@ -377,20 +504,28 @@ public final class TerminalActivity extends Page {
         if (plan != null) live(plan.now().title, plan.hasTone() ? "滤镜与系统调色" : "悬浮滤镜", () -> FilterCenterActivity.open(this, ""),
                 TaskSession.filtersPaused, () -> TaskSession.filters(plan, !TaskSession.filtersPaused),
                 () -> TaskSession.filters(null, false));
-        for (boolean rule : new boolean[]{false, true}) {
-            String id = MiniService.active(rule);
-            if (id == null || id.isEmpty()) continue;
-            MiniSpec spec = MiniStore.load(this, id);
-            String code = CodeBook.floatingSource(this, id);
-            if (spec == null && code == null) continue;
-            live(code == null ? spec.title : CodeBook.title(code), rule ? "自动化" : "悬浮窗",
-                    () -> startActivity(code == null ? MiniRunActivity.intent(this, id)
-                            : CodeRunActivity.intent(this, id.substring(5))), MiniService.paused(rule),
-                    () -> MiniService.pause(rule, !MiniService.paused(rule)),
-                    () -> MiniService.stop(this, rule));
+        for (String id:MiniService.ruleIds()) {
+            MiniSpec spec=MiniStore.load(this,id);
+            if (spec==null) continue;
+            live(spec.title,"自动化",()->startActivity(MiniRunActivity.intent(this,id)),MiniService.rulePaused(id),
+                    ()->MiniService.pauseRule(id,!MiniService.rulePaused(id)),()->MiniService.stopRule(this,id));
+        }
+        {
+            String id = MiniService.active(false);
+            if (id!=null && !id.isEmpty()) {
+                MiniSpec spec = MiniStore.load(this,id);
+                String code = CodeBook.floatingSource(this,id);
+                if (spec!=null || code!=null) live(code==null?spec.title:CodeBook.title(code),"悬浮窗",
+                        ()->startActivity(code==null?MiniRunActivity.intent(this,id)
+                                :CodeRunActivity.intent(this,id.substring(5))),MiniService.paused(false),
+                        ()->MiniService.pause(false,!MiniService.paused(false)),()->MiniService.stop(this,false));
+            }
         }
         Entry script = TaskSession.running;
         if (script != null) live(script.title, script.kind, () -> open(script), false, null, TaskSession::stopScript);
+        if (SystemAdjust.hasChanges(this)) {
+            live("系统控制","有设置可以恢复",()->SystemCenter.show(this),false,null,()->SystemCenter.restore(this));
+        }
         liveCount = active.getChildCount();
         if (liveCount == 0) {
             LinearLayout empty = column();
@@ -407,7 +542,7 @@ public final class TerminalActivity extends Page {
             TextView note = text("在这里管理桌面功能、程序、滤镜和特效。", 13, MUTED, false);
             note.setGravity(Gravity.CENTER);
             add(empty, note, 6);
-            Button browse = button("浏览离线示例", CLAY, WASH, v -> examples());
+            Button browse = button("试试窗沿接雨", CLAY, WASH, v -> open(TaskBook.sample(0)));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
             params.topMargin = dp(15);
             empty.addView(browse, params);
@@ -424,6 +559,8 @@ public final class TerminalActivity extends Page {
         if (taskHeading == null) return;
         int count = liveCount + generations.currentCount;
         taskHeading.setText(count == 0 ? "任务管理" : "任务管理 · " + count);
+        taskHeading.setVisibility(count == 0 && generations.hasHistory ? View.GONE : View.VISIBLE);
+        tabs[TASKS].setContentDescription(count == 0 ? "任务" : "任务，共 " + count + " 项");
         if (empty != null) empty.setVisibility(count > 0 || generations.hasHistory ? View.GONE : View.VISIBLE);
     }
 
@@ -450,6 +587,8 @@ public final class TerminalActivity extends Page {
         if (code == null) return;
         java.util.LinkedHashMap<String,Runnable> options = new java.util.LinkedHashMap<>();
         options.put("打开独立应用", () -> startActivity(CodeRunActivity.intent(this, work.id)));
+        if (AutomationSpec.marked(code))
+            options.put("管理自动化与磁贴",()->AutomationPanel.show(this,work.id));
         if (work.windows != null) {
             options.put("窗口管理与日志", () -> manage(work.windows));
             options.put("只关闭悬浮窗", () -> MiniService.stopProgram(work.id));
@@ -462,31 +601,23 @@ public final class TerminalActivity extends Page {
         }
         options.put("源码与 AI 修改", () -> startActivity(CodeStudioActivity.edit(this, work.id, "")));
         String[] names = options.keySet().toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle("EEVEE Runtime · " + CodeBook.title(code))
+        new Prompt.Builder(this).setTitle("EEVEE Runtime · " + CodeBook.title(code))
                 .setItems(names, (dialog, i) -> options.get(names[i]).run())
                 .setNegativeButton("返回", null).show();
     }
 
     private void manage(ProgramWindows job) {
-        String[] options = {"重新启动", "选择快捷应用", "高级设置"};
-        new AlertDialog.Builder(this).setTitle(job.title).setItems(options, (d, i) -> {
+        String[] options = {"重新启动", "选择快捷应用", "运行日志", "查看或修改源码"};
+        new Prompt.Builder(this).setTitle(job.title).setItems(options, (d, i) -> {
             if (MiniService.program(job.id) != job) return;
             switch (i) {
                 case 0 -> MiniService.control(job, false, true);
                 case 1 -> new ProgramApps(this, job.id).choose(this, job::refreshApps);
-                case 2 -> programTools(job);
+                case 2 -> new Prompt.Builder(this).setTitle("运行日志")
+                        .setMessage(job.logs()).setPositiveButton("关闭", null).show();
+                case 3 -> startActivity(CodeStudioActivity.edit(this, job.id, "").putExtra("editor", true));
             }
         }).setNegativeButton("取消", null).show();
-    }
-
-    private void programTools(ProgramWindows job) {
-        new AlertDialog.Builder(this).setTitle("高级设置")
-                .setItems(new String[]{"运行日志", "查看或修改源码"}, (d,i) -> {
-                    if (MiniService.program(job.id) != job) return;
-                    if (i == 0) new AlertDialog.Builder(this).setTitle("运行日志")
-                            .setMessage(job.logs()).setPositiveButton("关闭", null).show();
-                    else startActivity(CodeStudioActivity.edit(this, job.id, "").putExtra("editor", true));
-                }).setNegativeButton("返回", (d,w) -> manage(job)).show();
     }
 
     private void live(String name, String type, Runnable details, boolean paused, Runnable pause, Runnable stop) {
@@ -593,7 +724,7 @@ public final class TerminalActivity extends Page {
     }
 
     void open(Entry task) {
-        startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", task.encode()));
+        startActivity(TaskDetailActivity.preview(this, task.encode()));
     }
 
     private void submit() {
@@ -612,11 +743,11 @@ public final class TerminalActivity extends Page {
                 explain("请勿在此输入调试配对信息。");
                 return;
             }
-            if (command.length() > 2000) { explain("请把修改要求精简到 2000 字以内"); return; }
+            if (command.length() > EngineSettings.COMMAND) { explain("请把修改要求精简到 24000 字以内"); return; }
             if (edit.kind == TerminalCompose.EDIT_FILTER && ScreenColors.matches(command)
                     && (!EffectPrefs.enhanced(this)
                     || (ToneSession.supportedChannels() & (ToneSettings.COLOR | ToneSettings.GRAY_SWITCH)) == 0)) {
-                new AlertDialog.Builder(this).setTitle("让全屏变黑白")
+                new Prompt.Builder(this).setTitle("让全屏变黑白")
                         .setMessage("请在系统色彩校正中选择灰度，或在滤镜设置中检测系统调色。此次未发送给 AI。")
                         .setPositiveButton("灰度设置", (d, w) -> DisplayControls.openGrayscale(this))
                         .setNegativeButton("返回", null).show();
@@ -633,11 +764,11 @@ public final class TerminalActivity extends Page {
             return;
         }
         TerminalRoute.Kind kind = route.kind;
-        if (command.length() > 1500 && kind != TerminalRoute.Kind.IMPORT_EFFECT
+        if (command.length() > EngineSettings.COMMAND && kind != TerminalRoute.Kind.IMPORT_EFFECT
                 && kind != TerminalRoute.Kind.IMPORT_FILTER
                 && !(kind == TerminalRoute.Kind.CAMERA_CODE && CodeBook.html(command))
                 && !(kind == TerminalRoute.Kind.MINI && (command.startsWith("{") || command.startsWith("```")))) {
-            explain("请把需求精简到 1500 字以内");
+            explain("请把需求精简到 24000 字以内");
             return;
         }
         if (TerminalPlanner.creates(route, command)) {
@@ -646,7 +777,7 @@ public final class TerminalActivity extends Page {
         }
         int index = route.index;
         switch (kind) {
-            case DESKTOP -> DesktopTask.open(this);
+            case DESKTOP -> select(DESKTOP);
             case CODE_EDITOR -> editSource();
             case MINI_EDITOR -> MiniStudioActivity.open(this, "");
             case CAMERA_CODE -> CodeStudioActivity.compose(this, index < 0 ? command : "", index);
@@ -683,31 +814,33 @@ public final class TerminalActivity extends Page {
         AiProfile profile = AiClient.current(this);
         if (profile == null) {
             if (edit != null && edit.offline()) {
-                generate(command, null, direct);
+                generate(command, null, direct,EngineSettings.get(this));
                 return;
             }
-            new AlertDialog.Builder(this).setTitle("设置 AI 服务")
+            new Prompt.Builder(this).setTitle("设置 AI 服务")
                     .setMessage("设置后，伊布会按需求选择可用的能力。草稿会保留，离线示例可以直接预览。")
                     .setNegativeButton("取消", null).setPositiveButton("去设置", (d,w) ->
                             startActivity(new Intent(this, AiSettingsActivity.class))).show();
             return;
         }
         boolean plan = edit == null && direct == null;
+        EngineSettings settings = EngineSettings.get(this);
         String material = edit == null ? "" : "、" + edit.disclosure();
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle(edit == null ? "确认发送需求？" : "确认发送修改要求？")
+        Prompt confirm = new Prompt.Builder(this).setTitle(edit == null ? "确认发送需求？" : "确认发送修改要求？")
                 .setMessage("将需求" + material + "和所需的设备能力摘要发送给 " + profile.model + "（" + profile.base + "）。"
-                        + (plan ? "AI 会先判断用途再创作，最多调用两次 API。" : "")
-                        + "可能产生费用。不会自动附带照片、录音或传感器读数。关闭终端后继续生成，需求与结果保存在本机，可在任务管理中删除。运行或应用另行确认。")
+                        + settings.budget(plan)
+                        + "续写和修复会发送相关源码及检查结果，可能产生费用。离开后继续生成。需求、进度和草稿保存在本机。"
+                        + settings.localHistory(edit!=null)+"可在任务管理中删除记录。正式运行另行确认。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("发送", (d, w) -> {
-                    if (!isFinishing() && !isDestroyed()) generate(command, profile, direct);
+                    if (!isFinishing() && !isDestroyed()) generate(command, profile, direct,settings);
                 }).show();
-        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        confirm.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
-    private void generate(String command, AiProfile profile, TerminalPlanner.Target direct) {
+    private void generate(String command, AiProfile profile, TerminalPlanner.Target direct,EngineSettings settings) {
         try {
-            GenerationQueue.get(this).submit(command, generations.owner, edit, profile, direct);
+            GenerationQueue.get(this).submit(command, generations.owner, edit, profile, direct,settings);
             if (request.getText().toString().trim().equals(command)) {
                 sensorDraft = null;
                 request.setText("");

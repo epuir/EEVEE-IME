@@ -1,6 +1,7 @@
 package ime.eevee;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
@@ -19,11 +20,38 @@ import java.util.regex.Pattern;
 
 /** A saved HOME scene or feature. No script or grant is accepted from a HOME intent. */
 final class DesktopTask {
-    static final int MAX_LAYERS = 3;
+    static final int COMET = 17;
+    static final int CUBE = 18;
+    static final int AURORA = 19;
     static final int DANCE = 6, ORBIT = 8, FLOAT = 9, COMPASS = 10, PULSE = 13, PETALS = 14, HALO = 15;
     static final String DEMO = "demo", LIVE = "live", OFF = "off";
     private static final Pattern TAG = Pattern.compile("(?i)<meta\\s+[^>]*?name\\s*=\\s*['\"]?eevee-desktop\\b");
     private static final Pattern HANDLER = Pattern.compile("\\bee\\s*\\.\\s*onDesktop\\s*\\(");
+    private static final Pattern PAGER_HANDLER = Pattern.compile("\\bee\\s*\\.\\s*onPager\\s*\\(");
+    private static final Pattern TRANSFORM_HANDLER = Pattern.compile("\\bee\\s*\\.\\s*onPageTransform\\s*\\(");
+    private static final Pattern FRAME_HANDLER = Pattern.compile("\\bee\\s*\\.\\s*onPageFrame\\s*\\(");
+    private static final Pattern SHADER_HANDLER = Pattern.compile("\\bee\\s*\\.\\s*desktopShader\\s*\\(");
+    private static final Pattern PAGER = Pattern.compile("(?is)(?:分页|翻页|切页|页码|页面|桌面|主屏)(?:的)?(?:指示(?:器|条|点|符)|导航点|小?圆点)"
+            + "|(?:桌面|主屏)的?(?:底部|下方|下面|下边)(?:的|那|个|几|一排|排|\\s){0,6}(?:小?圆点|小点点?|指示器|分页点)"
+            + "|(?:分页|翻页)点|ee\\.onPager\\b|(?:page|pager)[ -]?indicator");
+    private static final Pattern OTHER_PAGER = Pattern.compile("(?i)网页|网站|轮播|幻灯片|小组件|桌面组件|微件|小程序|应用内|应用里|小应用|独立应用|"
+            + "悬浮|浮窗|侧边栏|侧栏|widget|carousel|website|(?<![a-z])app(?![a-z])");
+    private static final String TURN = "(?:翻页|换页|切页|翻屏|滑屏|页面切换|切换页面|(?:桌面|主屏)的?左右(?:滑动|切换)|左右滑动时?让?(?:桌面|主屏))(?!的?(?:指示|导航点|小?圆点|点))";
+    private static final Pattern WHOLE_SHEET = Pattern.compile("(?:图标和小组件|小组件和图标)(?:一起|同时|同步|共同)");
+    private static final String SHADER = "(?:着色器|shader|AGSL)";
+    private static final String LIVE_FRAME = "(?:逐帧|每帧|实时|onPageFrame)";
+    private static final String TRANSITION_STYLE = "(?:3D|立体|立方体|魔方|翻转|堆叠|层叠|旋转|视差|缩放|透视|淡入|淡出|折叠|缓动|cube|"
+            + SHADER + "|" + LIVE_FRAME + ")";
+    private static final Pattern PAGE_TRANSFORM = Pattern.compile("(?i)ee\\.onPage(?:Transform|Frame)\\b|(?:launcher|home screen) page transition"
+            + "|(?:桌面|主屏|launcher)的?(?:转场|(?:过渡|切换|(?:左右)?滑动)的?(?:动画|动效|特效))"
+            + "|" + TURN + "(?:时的?|的|切换)?(?:动画|动效|特效|效果|转场|过渡|速度|时长)"
+            + "|" + TURN + ".{0,18}" + TRANSITION_STYLE + "|" + TRANSITION_STYLE + ".{0,14}" + TURN);
+    private static final Pattern HOME = Pattern.compile("(?i)桌面|主屏|launcher|home screen");
+    private static final Pattern LIVE_REQUEST = Pattern.compile("(?i)" + LIVE_FRAME);
+    private static final Pattern NATIVE_SHADER = Pattern.compile("(?i)" + SHADER);
+    private static final Pattern RENDERING = Pattern.compile("(?i)" + SHADER + "|渲染|逐帧|每帧|像素扭曲|折射|流体|后处理");
+    private static final Pattern PHYSICS = Pattern.compile("(?i)物理|弹簧|引力|斥力|弹力|惯性|碰撞|约束|布局|排布|拖拽|拖动|交互|"
+            + "图标排列|连杆|力场|physics|\\.layout\\(|\\.pointer\\(");
     private static final Pattern BASE = Pattern.compile("(?i)(<meta\\s+[^>]*?name\\s*=\\s*['\"]?)eevee-base\\b");
     private static final Set<Runnable> listeners = new LinkedHashSet<>();
     final String id, source, mode, issue;
@@ -47,6 +75,18 @@ final class DesktopTask {
 
     static boolean uses(String code) {
         return code != null && (TAG.matcher(code).find() || HANDLER.matcher(code).find());
+    }
+
+    static boolean usesPager(String source) {
+        return source != null && PAGER_HANDLER.matcher(source).find();
+    }
+
+    static boolean usesPageTransform(String source) {
+        return source != null && TRANSFORM_HANDLER.matcher(source).find();
+    }
+
+    static boolean usesLivePage(String source) {
+        return source != null && (FRAME_HANDLER.matcher(source).find() || SHADER_HANDLER.matcher(source).find());
     }
 
     // A preview never writes the active list. Editing an installed feature keeps its position.
@@ -74,7 +114,8 @@ final class DesktopTask {
 
     static boolean redesign(String request) {
         return request.length() <= 1800 && request.matches("(?is).*(?:重新设计|重做|重新创建|重建|替换|重绘|全新设计|新建|创建全新)"
-                + "(?:一个|一套|我的|当前|整个|整套|全部|完整|全新|伊布|的|基础|手机|\\s){0,9}(?:桌面|主屏|基础场景|launcher)(?!上的|图标|菜单|功能|手势|小组件|组件|长按|快捷方式).*")
+                + "(?:一个|一套|我的|当前|整个|整套|全部|完整|全新|伊布|的|基础|手机|\\s){0,9}(?:桌面|主屏|基础场景|launcher)"
+                + "(?!上的|图标|菜单|功能|手势|小组件|组件|长按|快捷方式|的?(?:分页|翻页|切页|页码|页面|指示|底部|下方|下面|下边|小?圆点|换页|转场|翻屏|滑屏|过渡|切换|着色器|交互|物理|布局|(?:左右)?滑动)).*")
                 && !request.matches("(?s).*(?:不要|不想|不用|无需|别|不必|避免).{0,4}(?:重新设计|重做|重新创建|重建|替换|重绘|新建).*");
     }
 
@@ -94,9 +135,39 @@ final class DesktopTask {
         return true;
     }
 
+    static boolean pagerRequest(String input) {
+        return input.length() <= 1800 && PAGER.matcher(input).find() && !OTHER_PAGER.matcher(input).find();
+    }
+
+    static boolean renderingRequest(String input) {
+        if (input.length()>1800 || OTHER_PAGER.matcher(input).find()) return false;
+        return input.contains("ee.desktopShader") || HOME.matcher(input).find()
+                && (RENDERING.matcher(input).find() || PHYSICS.matcher(input).find());
+    }
+
+    private static boolean needsShader(String command) {
+        return NATIVE_SHADER.matcher(command).find()
+                && !command.matches("(?is).*(?:WebGL|GLSL|(?:不|去掉|删除|取消|避免).{0,5}" + SHADER + ").*");
+    }
+
+    static boolean pageTransformRequest(String input) {
+        if (input.length() > 1800) return false;
+        if (OTHER_PAGER.matcher(input).find()) {
+            if (!WHOLE_SHEET.matcher(input).find()) return false;
+            input = WHOLE_SHEET.matcher(input).replaceAll("整页");
+            if (OTHER_PAGER.matcher(input).find()) return false;
+        }
+        // A request to animate a dot while paging need not change the page itself.
+        if (!PAGER.matcher(input).find()) return PAGE_TRANSFORM.matcher(input).find();
+        for (String part : input.split("[，,。；;、\\n]|同时|并且|以及|还要|顺便|和|与"))
+            if (!PAGER.matcher(part).find() && PAGE_TRANSFORM.matcher(part).find()) return true;
+        return false;
+    }
+
     static boolean requested(String input) {
         if (redesign(input)) return true;
         if (input.length() <= 1800 && input.startsWith("伊布桌面，")) return true;
+        if (pagerRequest(input) || pageTransformRequest(input) || renderingRequest(input)) return true;
         // Distinguish extending a control already on HOME from creating a standalone widget.
         if (input.length() <= 1500 && !input.matches("(?s).*(侧边栏|侧栏|悬浮|浮窗).*")
                 && input.matches("(?s).*(?:桌面|主屏).{0,12}(?:搜索框|搜索栏|搜索条|"
@@ -121,7 +192,7 @@ final class DesktopTask {
             3D 可编写自己的着色器与透视投影，限制分辨率，WebGL 不可用时用单独 Canvas 降级。不要外链或导入库。
             注册同步帧函数，示例：ee.onDesktop(f=>{const scene=f.icons.map(a=>[a.x,a.y,0,1,0,0,0,1]);return {scene};});
             scene 每个图标按原顺序返回 [中心x,中心y,Z旋转角,缩放,X倾角,Y倾角,深度,不透明度]。前四项必需，后四项可省略。
-            屏幕绝对坐标 dp，角度为度。可整圈旋转，缩放 0.35..2.5，倾角 ±80，深度 ±2000 越大越靠前，不透明度 0.35..1。
+            屏幕绝对坐标 dp，角度为度。X、Y、Z 三轴均可整圈旋转，停稳时避免侧立。缩放 0.35..2.5，深度 ±2000 越大越靠前，不透明度 0.35..1。
             f.area={x,y,w,h} 是图标/手势区域，中心留出缩放后半个图标的边距，避免遮挡。尺寸、页码或 f.revision 变化时重建布局。
             immersive:true 自绘时钟与顶部内容。保持此选项稳定，首次开启或由预览切换到主屏时区域会变化。labels:false 隐藏原生图标名称。
             f.touches 是当前按下的触点 [{id,x,y}]，用它实现任意多指组合。f.gesture 是单次事件或 null，{type,index,x,y,dx,dy,fingers,scale,rotation}，非图标 index=-1。基础事件 down/move/up/cancel/tap/hold/empty/page。
@@ -152,6 +223,59 @@ final class DesktopTask {
             旧接口返回数组 [dx,dy,rotation,scale] 的列表或 {layout:绝对坐标列表}，新作品优先使用 {scene}。
             """;
 
+    private static final String PAGER_API = """
+            用户要自定义伊布桌面的分页指示器。直接编写并注册同步函数 ee.onPager((ctx,p,f)=>{...})，替换原有圆点的绘制。
+            只改指示器时保留透明背景，注册 ee.onDesktop(f=>[]) 保持图标原位。修改现有桌面程序时保留其中无关的逻辑和手势。
+            ctx 是每帧已清空、按像素密度缩放好的 Canvas 2D 上下文，局部原点在左上角。p.w 是整行宽度，p.h 约 28，p.cy 为中线，单位 dp。
+            p 即桌面帧 f.pager。p.count 是总页数，p.page 和 p.target 是原页和目标页的索引，从 0 起。p.progress 为 0..1，p.position 为连续页码。
+            p.dots 为可见页数组，每项 {index,x,alpha} 是真实页索引、局部中心横坐标和边缘透明度。p.step 是相邻点间距，p.activeX 是已插值的选中中心横坐标。
+            按 p.dots 绘制各页，按 p.activeX、p.position 和 f.dt 自由编写滑动动画，支持反向、取消及点按跳页。静止时也要有清晰的选中标记。
+            避免另建全屏画布、重复缩放或叠加 f.pageOffset。不要为此声明 swipe、capture 或 overlay，伊布桌面会处理翻页和点按。
+            真实桌面只有一页时自动隐藏。p.demo 为 true 时使用预览给出的模拟分页数据。绘制函数返回 false 可临时显示默认指示器。
+            示例骨架如下，按用户的实际要求设计造型与动效。
+            ee.onPager((ctx,p,f)=>{ctx.fillStyle='#fff';for(const d of p.dots){ctx.globalAlpha=d.alpha*.45;ctx.beginPath();ctx.arc(d.x,p.cy,2,0,Math.PI*2);ctx.fill();}
+            ctx.globalAlpha=1;ctx.beginPath();ctx.arc(p.activeX,p.cy,3,0,Math.PI*2);ctx.fill();});
+            """;
+
+    private static final String PAGE_TRANSFORM_API = """
+            整页转场可选预采样曲线 ee.onPageTransform(fn, options)、逐帧回调 ee.onPageFrame 或页面着色器，也可组合。保留 ee.onDesktop，只改转场时让背景透明。
+            规则的位移、翻转与缓动用 ee.onPageTransform，在初始化时注册一次。
+            fn(p) 是同步纯函数。注册时会预采样两个方向的进场页和退场页，滑动中由宿主按实际进度插值。不要逐帧注册、使用随机数、计时器或依赖运行中的桌面帧。
+            p.direction 为 1 去下一页、-1 去上一页，p.incoming 为 true 表示进场，p.progress 从 0 到 1，反向拖动或取消时会减小。
+            p.position=(p.incoming?p.direction:0)-p.direction*p.progress 表示此页的水平位置。它与分页指示器的连续页码含义不同。
+            返回对象，每项可选。x、y 是绝对平移，分别以页宽、页高为 1，范围 ±2，默认 x=p.position、y=0。pivotX、pivotY 是旋转缩放中心，0..1，默认 0.5。
+            scale 或 scaleX、scaleY 为 0.05..2，默认 1。rotation 为平面旋转角，rotationX、rotationY 为立体倾角，均可 ±720 度。camera 为透视距离，单位页宽，取 2..24。
+            alpha 是不透明度 0..1，shade 是页面黑色阴影浓度 0..0.65，z 是前后顺序 -1..1，越大越靠前。p.position 为 0 时恢复正常位置、大小、角度与亮度。
+            第二参数 options 可省略。duration 是松手后整页归位时长 1..1500 毫秒，0 使用默认时长，实际按剩余距离和速度缩短。ease 是纯同步缓动函数，输入 t 从 0 到 1，输出从 0 到 1。
+            例如立方体翻转可写 ee.onPageTransform(p=>({x:p.position,pivotX:(p.incoming?p.direction<0:p.direction>0)?1:0,rotationY:p.position*90,camera:2.4,shade:Math.abs(p.position)*.3}),{duration:320,ease:t=>1-(1-t)**3});
+            请按用户要求自由设计两页相连的几何变换。原生图标和小组件作为整页移动，固定底栏和搜索框不参与。不要声明 swipe、capture、overlay，不要复制图标或手动叠加 f.pageOffset。
+            修改已有程序时保留其他功能。仅在同时要求自定义分页指示器时另用指示器接口绘制圆点。
+            用户要求逐帧或实时互动时使用 ee.onPageFrame((p,f)=>({...}))，初始化时注册一次。它在实际翻页时对进、退场页各运行一次，p 沿用上面的 direction、incoming、progress、position，f 是实时桌面帧。
+            此回调可单独使用，返回相对基础转场的增量。dx、dy 分别按页宽高平移，rotation、rotationX、rotationY 为附加角度，shade 为附加阴影，scale、alpha 为乘数。
+            用 Math.sin(Math.PI*p.progress) 让增量在两端归零，缩放和透明度回到 1。只在 ee.onDesktop 中推进一次共同物理状态。
+            """;
+
+    private static final String TURN_FRAME_API = """
+            f.turn 含 active、direction（去下一页为 1，上一页为 -1，静止为 0）、progress（0..1）、target（目标页）、velocity（页/秒，向下页为正）、dragging（手指拖动中）、demo（单页预览）。
+            """;
+
+    private static final String SHADER_API = """
+            要直接处理原生图标或小组件所在页面的像素，或编写安卓桌面着色器，在初始化时注册一次 ee.desktopShader({background:bg,page:fx,always:false})。bg 与 fx 是 AGSL 源码字符串，至少一项。每段不超过 6000 字符。
+            每段含 half4 main(float2 xy)，xy 为当前表面的像素坐标，返回预乘透明度的颜色。源码及注释不能出现独立的 uniform、layout、for、while、do、discard 和井号。展开循环，不引用外部资源。避免大量采样与高频闪烁。
+            宿主注入 float2 uSize（像素尺寸）、float uTime（秒）、float uProgress（翻页进度）、float uPosition（此页的位置）、float uDirection（方向）、float uIncoming（0 或 1）。
+            float2 uTouch 是归一化屏幕触点，无触点为 (-1,-1)。float2 uTilt 是倾斜。float4 uMusic 分量依次是 level、bass、mid、beat。float4 uData 接收 ee.onDesktop 帧返回的 uniforms。
+            例如 ee.onDesktop(f=>({scene:f.icons.map(a=>[a.x,a.y,0,1]),uniforms:[f.turn.velocity,0,0,0],visual:false}))。uniforms 恰为四个有限数，范围 ±10000。用 HTML 画布时 visual:true。
+            background 绘制在图标后，没有 content。只有 page 能用 content.eval(xy) 采样本页图标和组件，不能读回或访问其他应用。保持文字可读、透明背景及点击位置。page 默认只在翻页时运行，用户要求静止也处理时才用 always:true。
+            page 例子为 half4 main(float2 xy){half4 c=content.eval(xy);float k=sin(uProgress*3.141593);return half4(c.rgb*(1.0-0.15*k),c.a);}
+            Android 13 及以上且硬件支持时可运行。f.shader 含 supported、background、page、error。相应着色器不可用时保留原生图标，使用 Canvas 2D 或 WebGL 降级。不要重复注册。
+            """;
+
+    private static final String PHYSICS_API = """
+            帧外创建 const sim=ee.physics()。直接用 const scene=sim.layout(f,(a,i,f)=>({x:a.x,y:a.y})) 构造完整 scene，位置为 dp 中心点，回调可只返回想改的 x,y,rotation,scale,rotationX,rotationY,z,alpha，默认保留原位。布局只作用于当前显示，保留真实图标顺序。
+            sim.step 的 options 还可包含 force:(b,i)=>[ax,ay] 自定义加速度、links:[{a:0,b:1,length:90,stiffness:20}] 按球索引建立弹簧、collisions:false 关闭球间碰撞。
+            每帧调用一次 sim.pointer(f) 获取主触点 x,y,dx,dy,vx,vy,down,pressed,released，位置和从按下开始的位移单位 dp，速度 dp/秒。只响应真实触点，松手、取消或翻页时释放拖拽。
+            """;
+
     private static boolean adding(Context c, String command, String source) {
         if (uses(source)) for (DesktopTask t : all(c)) if (source.equals(t.source)) return t.layer;
         return !redesign(command) && (source.isEmpty() || defaultLayer(c, source));
@@ -159,6 +283,15 @@ final class DesktopTask {
 
     static String generated(Context c, String command, String source, String html) throws IOException {
         if (!HANDLER.matcher(html).find()) throw new IOException("模型未注册 ee.onDesktop，请重试。原作品已保留。");
+        if (source.isEmpty() && pagerRequest(command) && !usesPager(html))
+            throw new IOException("模型未注册 ee.onPager，无法自定义分页指示器。请重试。");
+        if (source.isEmpty() && needsShader(command) && !SHADER_HANDLER.matcher(html).find())
+            throw new IOException("模型未注册 ee.desktopShader，无法绘制桌面着色器。请重试。");
+        if (source.isEmpty() && pageTransformRequest(command) && !usesLivePage(html)) {
+            if (LIVE_REQUEST.matcher(command).find())
+                throw new IOException("模型未提供逐帧转场，请使用 ee.onPageFrame 或页面着色器。");
+            if (!usesPageTransform(html)) throw new IOException("模型未注册桌面转场函数。请重试。");
+        }
         // The model cannot promote an additive request to a replacement by changing the meta tag.
         if (adding(c, command, source)) return CodeBook.parse(BASE.matcher(html).replaceAll("$1eevee-layer"), true);
         if (baseSource(html)) return html;
@@ -172,6 +305,9 @@ final class DesktopTask {
 
     static String instructions(Context c, String command, String source) {
         boolean layer = adding(c,command,source);
+        boolean turn = pageTransformRequest(command) || usesPageTransform(source) || FRAME_HANDLER.matcher(source).find();
+        boolean shader = RENDERING.matcher(command).find() || SHADER_HANDLER.matcher(source).find();
+        boolean physics = PHYSICS.matcher(command).find() || PHYSICS.matcher(source).find();
         return API + """
                 同一个伊布主屏内长期保留一个基础场景，可同时运行多个独立功能。f.layer 表示当前为叠加功能，f.combined 表示有其他程序同时运行。
                 各自有独立画布、存档与授权，看不到其他作品源码或数据。组合时由原生统一绘制图标，f.art 为空。相同手势由最上方声明者接收。
@@ -183,19 +319,28 @@ final class DesktopTask {
                 默认不接管点击或滑动，仅声明用户要求的手势。不请求无关的传感器、声音或音乐。菜单由真实手势触发后才开 overlay。
                 """ : """
                 本次只编写基础场景，在 head 加 <meta name="eevee-base">。可重绘背景和图标布局。其上可能有其他功能，不要额外抢占手势。
-                """);
+                """) + (pagerRequest(command) || usesPager(source) ? PAGER_API : "")
+                + (turn || shader ? TURN_FRAME_API : "")
+                + (turn ? PAGE_TRANSFORM_API : "")
+                + (shader ? SHADER_API : "")
+                + (needsShader(command) ? "本次需求明确要求原生着色器，请注册 ee.desktopShader。保留 ee.onDesktop，并处理不支持 AGSL 设备的降级画面。\n" : "")
+                + (physics ? PHYSICS_API : "");
     }
 
     static String prompt(Context context, String command, String source) {
+        return projectGuide(context,command,source)
+                + "\n直接返回完整 HTML，内联 CSS 和 JS，不要 Markdown、解释、外链或第三方库。"
+                + (source.isEmpty() ? "" : "\n原有桌面源码，保留无关功能\n" + source) + "\n用户要求\n" + command;
+    }
+
+    static String projectGuide(Context context,String command,String source) {
         String sound = SynthBus.requested(command) || SynthBus.uses(source)
                 || command.matches("(?is).*(?:声音|声效|音符|发音|鸣叫|音乐|音频|sound|audio|synth|music).*")
                 ? SynthBus.api("ee.sound")
                 + "在 onDesktop 的 gesture.type 为 down 时可按最近图标或触点位置合成音效，勿等待 tap 再播放，点击应用会离开主屏。"
                 + "ee.sound.enabled 表示用户已在管理中允许发声且合成总音量已开。"
                 : "如需音效仅用 ee.sound，在用户开启后以 ee.sound.enabled 判断，按事件调用 ee.sound.play({freq:510,duration:.15,gain:.1})，禁止逐帧播放或使用 Web Audio。";
-        return instructions(context, command, source) + DesktopSensors.api(context) + sound
-                + "\n直接返回完整 HTML，内联 CSS 和 JS，不要 Markdown、解释、外链或第三方库。"
-                + (source.isEmpty() ? "" : "\n原有桌面源码，保留无关功能\n" + source) + "\n用户要求\n" + command;
+        return instructions(context, command, source) + DesktopSensors.api(context) + sound;
     }
 
     private static SharedPreferences prefs(Context c) {
@@ -219,6 +364,35 @@ final class DesktopTask {
         return uses(code) ? new DesktopTask(id, code, s, false) : null;
     }
 
+    // A live layer owns a full-screen compositor and an isolated WebView. Reserve a
+    // share of RAM for the launcher, widgets, IME and foreground apps. This estimate
+    // uses the device class, not transient free memory, so capacity stays stable.
+    static int layerBudget(int heapMiB, long totalBytes, boolean lowRam) {
+        long byRam = totalBytes / (768L << 20);
+        return lowRam ? 3 : (int)Math.max(3, Math.min(heapMiB / 32, byRam));
+    }
+
+    private static volatile int capacity;
+    static int layerBudget(Context c) {
+        int cached = capacity;
+        if (cached != 0) return cached;
+        ActivityManager manager = c.getSystemService(ActivityManager.class);
+        if (manager == null) return 3;
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        return capacity = layerBudget(manager.getMemoryClass(), info.totalMem, manager.isLowRamDevice());
+    }
+
+    static int runningLayers(List<DesktopTask> tasks) {
+        int count = 0;
+        for (DesktopTask task : tasks) if (task.layer && !task.paused) count++;
+        return count;
+    }
+
+    static String capacityMessage(Context c) {
+        return "按本机内存可同时运行 " + layerBudget(c) + " 个叠加功能，请先暂停其中一个";
+    }
+
     // Keep paused entries in the stack to retain their order and settings on resume.
     static List<DesktopTask> all(Context c) {
         SharedPreferences s = prefs(c);
@@ -233,7 +407,6 @@ final class DesktopTask {
             if (id.isEmpty() || !seen.add(id)) continue;
             String code = CodeBook.load(c, id);
             if (uses(code)) tasks.add(new DesktopTask(id, code, s, true));
-            if (tasks.size() == MAX_LAYERS + (base == null ? 0 : 1)) break;
         }
         return tasks;
     }
@@ -243,18 +416,20 @@ final class DesktopTask {
         return null;
     }
 
-    private static List<String> layerIds(Context c) {
+    private static List<String> layerIds(List<DesktopTask> stack) {
         List<String> ids = new ArrayList<>();
-        for (DesktopTask task : all(c)) if (task.layer) ids.add(task.id);
+        for (DesktopTask task : stack) if (task.layer) ids.add(task.id);
         return ids;
     }
 
-    static int layerCount(Context c) { return layerIds(c).size(); }
+    static int layerCount(Context c) { return layerIds(all(c)).size(); }
 
     // Plan the order without mutating the current desktop, including across a HOME role request.
     private static List<String> plan(Context c, String id, boolean layer, String replaceId) {
-        if (!uses(CodeBook.load(c, id))) throw new IllegalArgumentException("桌面程序不存在");
-        List<String> ids = layerIds(c);
+        String code = CodeBook.load(c, id);
+        if (!uses(code)) throw new IllegalArgumentException("桌面程序不存在");
+        List<DesktopTask> stack = all(c);
+        List<String> ids = layerIds(stack);
         if (replaceId != null) {
             DesktopTask base = get(c);
             int index = ids.indexOf(replaceId);
@@ -264,10 +439,11 @@ final class DesktopTask {
                 throw new IllegalArgumentException("这份作品已在桌面上，请先移除再替换");
             if (layer) ids.set(index, id);
         } else if (!layer) ids.remove(id);
-        else if (!ids.contains(id)) {
-            if (ids.size() >= MAX_LAYERS)
-                throw new IllegalArgumentException("最多添加 " + MAX_LAYERS + " 个桌面功能，请先移除一个");
-            ids.add(id);
+        else if (!ids.contains(id)) ids.add(id);
+        if (layer) {
+            DesktopTask draft = new DesktopTask(id, code, OFF, false, true);
+            if (runningLayers(compose(stack, draft, replaceId)) > layerBudget(c))
+                throw new IllegalArgumentException(capacityMessage(c));
         }
         return ids;
     }
@@ -356,7 +532,7 @@ final class DesktopTask {
         if (pending(s, id)) clearPending(edit);
         if (id.equals(s.getString("id", ""))) removeSettings(edit.remove("id"), "");
         else {
-            List<String> ids = layerIds(c);
+            List<String> ids = layerIds(all(c));
             if (!ids.remove(id)) { edit.apply(); return; }
             removeSettings(edit, prefix(id, true));
             edit.putString("layers", String.join(",", ids));
@@ -368,6 +544,10 @@ final class DesktopTask {
     void pause(Context c, boolean value, String error) {
         DesktopTask task = find(c, id);
         if (task == null || task.layer != layer) return;
+        if (layer && task.paused && !value && runningLayers(all(c)) >= layerBudget(c)) {
+            Toast.makeText(c, capacityMessage(c), Toast.LENGTH_LONG).show();
+            return;
+        }
         String key = prefix(id, layer);
         SharedPreferences s = prefs(c);
         SharedPreferences.Editor edit = s.edit();
@@ -384,7 +564,7 @@ final class DesktopTask {
     }
 
     static void raise(Context c, String id) {
-        List<String> ids = layerIds(c);
+        List<String> ids = layerIds(all(c));
         if (!ids.remove(id)) return;
         ids.add(id);
         prefs(c).edit().putString("layers", String.join(",", ids)).apply();

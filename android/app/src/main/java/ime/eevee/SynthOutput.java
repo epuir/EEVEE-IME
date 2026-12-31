@@ -14,7 +14,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 
 /** A single streaming output for all visible scenes. The UI never waits on the audio device. */
 final class SynthOutput {
-    private static final int RATE = 48000, BLOCK = 240, MAX_CHANNELS = 6;
+    private static final int MAX_CHANNELS = 6;
     private static final ArrayBlockingQueue<Event> pending = new ArrayBlockingQueue<>(96);
     private static final class Event {
         final SynthBus bus;
@@ -33,11 +33,12 @@ final class SynthOutput {
     private static final class Channel {
         final SynthBus bus;
         final int generation;
-        final SynthMixer mix = new SynthMixer(RATE);
+        final SynthMixer mix;
 
-        Channel(Event message) {
+        Channel(Event message, int rate) {
             bus = message.bus;
             generation = message.generation;
+            mix = new SynthMixer(rate);
         }
     }
 
@@ -65,8 +66,9 @@ final class SynthOutput {
     }
 
     private final ArrayList<Channel> channels = new ArrayList<>(MAX_CHANNELS);
-    private final float[] voice = new float[BLOCK*2], master = new float[BLOCK*2];
-    private final short[] samples = new short[BLOCK*2];
+    private int rate = 48000, block;
+    private float[] voice, master;
+    private short[] samples;
     private AudioTrack output;
     private float current;
     private int tail, buffer, underruns, blocks;
@@ -83,8 +85,19 @@ final class SynthOutput {
                 }
             }
             if (channels.size() < MAX_CHANNELS && "play".equals(command.opt("op"))) {
-                Channel next = new Channel(e);
-                if (next.mix.command(command)) channels.add(next);
+                // Validate before opening any device. Rebuild the first voice only if the
+                // newly selected route changed its rate since the previous session.
+                Channel next = new Channel(e, rate);
+                if (!next.mix.command(command)) return;
+                if (output == null) {
+                    int previous = rate;
+                    open();
+                    if (rate != previous) {
+                        next = new Channel(e, rate);
+                        if (!next.mix.command(command)) return;
+                    }
+                }
+                channels.add(next);
             }
         } catch (JSONException invalid) { /* Never pass malformed input to the mixer. */ }
     }
@@ -113,19 +126,45 @@ final class SynthOutput {
         }
     }
 
+    private static AudioTrack track() {
+        AudioAttributes attributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+        // An unspecified rate lets Android choose the output route's preferred format.
+        for (int requested : new int[]{0, 48000, 44100}) {
+            AudioTrack next;
+            try {
+                AudioFormat.Builder format = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO);
+                if (requested != 0) format.setSampleRate(requested);
+                AudioTrack.Builder builder = new AudioTrack.Builder().setAudioAttributes(attributes)
+                        .setAudioFormat(format.build()).setTransferMode(AudioTrack.MODE_STREAM)
+                        .setBufferSizeInBytes(7680);
+                if (requested == 0) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+                next = builder.build();
+            } catch (IllegalArgumentException | UnsupportedOperationException unsupported) {
+                continue;
+            }
+            if (next.getState() == AudioTrack.STATE_INITIALIZED
+                    && next.getSampleRate() >= 8000 && next.getSampleRate() <= 192000) return next;
+            next.release();
+        }
+        throw new IllegalStateException("AudioTrack unavailable");
+    }
+
     private void open() {
-        int stereo = AudioFormat.CHANNEL_OUT_STEREO, pcm = AudioFormat.ENCODING_PCM_16BIT;
-        int bytes = Math.max(BLOCK*4*3, AudioTrack.getMinBufferSize(RATE, stereo, pcm));
-        output = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()).setAudioFormat(new AudioFormat.Builder().setEncoding(pcm)
-                .setChannelMask(stereo).setSampleRate(RATE).build())
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(bytes)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
+        output = track();
+        rate = output.getSampleRate();
+        int framesPerBlock = Math.round(rate * .005f);
+        if (block != framesPerBlock) {
+            block = framesPerBlock;
+            voice = new float[block*2];
+            master = new float[block*2];
+            samples = new short[block*2];
+        }
         // Aim for 20 ms on fast routes. Larger hardware periods need room for at least
         // one full device read before the underrun feedback has a chance to run.
         buffer = output.getBufferSizeInFrames();
-        int initial = Math.max(BLOCK * 4, buffer / 3);
+        int initial = Math.max(block * 4, buffer / 3);
         if (buffer > initial) {
             int actual = output.setBufferSizeInFrames(initial);
             if (actual > 0) buffer = actual;
@@ -136,6 +175,7 @@ final class SynthOutput {
     }
 
     private void render() {
+        if (output == null) return;
         Arrays.fill(master, 0);
         boolean sound = false;
         for (int i = channels.size()-1; i >= 0; i--) {
@@ -144,22 +184,21 @@ final class SynthOutput {
                 channels.remove(i);
                 continue;
             }
-            channel.mix.render(voice, BLOCK);
+            channel.mix.render(voice, block);
             if (!channel.mix.active()) channels.remove(i);
             if (channel.bus.generation() != channel.generation) continue;
             for (int j = 0; j < master.length; j++) master[j] += voice[j];
             sound = true;
         }
         if (sound) {
-            if (output == null) open();
             // Short silence at the end drains the last release and keeps rapid taps responsive.
-            tail = buffer + RATE/8;
-        } else if (output == null || (tail -= BLOCK) <= 0) {
+            tail = buffer + rate/8;
+        } else if ((tail -= block) <= 0) {
             release();
             return;
         }
         float target = gain;
-        float step = (target - current) / BLOCK;
+        float step = (target - current) / block;
         for (int i = 0; i < samples.length; i++) {
             if ((i & 1) == 0) current += step;
             float v = master[i] * current;
@@ -171,11 +210,11 @@ final class SynthOutput {
             if (count <= 0) throw new IllegalStateException("AudioTrack unavailable");
             offset += count;
         }
-        if (sound) frames += BLOCK;
+        if (sound) frames += block;
         if (++blocks % 40 == 0 && buffer < output.getBufferCapacityInFrames()) {
             int missed = output.getUnderrunCount();
             if (missed > underruns) {
-                int actual = output.setBufferSizeInFrames(buffer + BLOCK * 2);
+                int actual = output.setBufferSizeInFrames(buffer + block * 2);
                 if (actual > 0) buffer = actual;
             }
             underruns = missed;

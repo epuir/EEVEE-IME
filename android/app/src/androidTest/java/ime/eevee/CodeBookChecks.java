@@ -60,9 +60,10 @@ final class CodeBookChecks {
         }
         String id = CodeBook.create(c, program);
         try {
+            deviceChoices(c, id, program);
             CodeBook.save(c, id, "{\"tag\":\"PRIVATE_TEST_TAG\"}");
             check(CodeBook.data(c,id).contains("PRIVATE_TEST_TAG"), "storage");
-            CodeBook.save(c, id, new String(new char[17000]));
+            CodeBook.save(c, id, new String(new char[CodeBook.STATE_BYTES+1]));
             check(CodeBook.data(c,id).contains("PRIVATE_TEST_TAG"), "quota");
             String prompt = CodeBook.prompt(c, "换主题", CodeBook.load(c,id));
             check(prompt.contains("试算") && !prompt.contains("PRIVATE_TEST_TAG") && prompt.contains("ee.onCamera"), "privacy");
@@ -93,6 +94,32 @@ final class CodeBookChecks {
         JSONObject empty = new JSONObject(f.json());
         check(!empty.getBoolean("tiltAvailable") && !empty.has("tiltY"), "empty after stop");
     }
+    private static void deviceChoices(Context c, String id, String source) throws Exception {
+        CodeDeviceMemory memory = new CodeDeviceMemory(c, id, source, null);
+        check(memory.persistent() && memory.read() == null, "no device access by default");
+        CodeDeviceMemory.Choice choice = new CodeDeviceMemory.Choice(
+                java.util.EnumSet.of(Signal.BATTERY, Signal.TILT), 2, "not-a-camera", true, true);
+        memory.remember(choice);
+        check(choice.equals(new CodeDeviceMemory(c,id,source,null).read()), "remember lens, options and sensors");
+        CodeDeviceMemory.Choice available = choice.available(c);
+        check(available.lens()==0 && !available.vision() && !available.audio()
+                && available.signals().contains(Signal.BATTERY), "missing lens leaves independent sensors");
+        check(!CodeBook.data(c,id).contains("not-a-camera"), "grant hidden from script state");
+        check(new CodeDeviceMemory(c,id,source+" ",null).read()==null, "changed source does not inherit");
+        String copy=CodeBook.create(c,source);
+        try {
+            check(new CodeDeviceMemory(c,copy,source,null).read()==null,"copy does not inherit");
+        } finally {CodeBook.delete(c,copy);}
+        memory.remember(null);
+        check(new CodeDeviceMemory(c,id,source,null).read()==null,"explicit stop clears choice");
+        CodeDeviceMemory draft=new CodeDeviceMemory(c,null,source,"native-camera");
+        draft.remember(choice);
+        check(!draft.persistent() && choice.equals(draft.read())
+                && new CodeDeviceMemory(c,null,source,"native-camera").read()==null,"draft stays local");
+        CodeDeviceMemory sample=new CodeDeviceMemory(c,null,CodeBook.example(c,"native-camera"),"native-camera");
+        check(sample.persistent(), "verified example has its own scope");
+    }
+
     private static void check(boolean ok, String name) {
         if (!ok) throw new AssertionError("code: " + name);
     }

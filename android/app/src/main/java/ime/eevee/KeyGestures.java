@@ -282,13 +282,13 @@ final class KeyGestures {
         if (grid.getVisibility() != View.VISIBLE) return;
         paint.setTypeface(Typeface.DEFAULT);
         paint.setTextAlign(Paint.Align.RIGHT);
-        paint.setColor(skin.muted);
         for (int i = 0; i < grid.getChildCount(); i++) {
             if (!(grid.getChildAt(i) instanceof LinearLayout row)) continue;
             paint.setTextSize(Math.min(11 * density, row.getHeight() * .24f));
             for (int j = 0; j < row.getChildCount(); j++) {
                 View cell = row.getChildAt(j);
                 if (!(cell.getTag() instanceof Key face) || face.symbol.isEmpty()) continue;
+                paint.setColor(Character.isDigit(face.symbol.charAt(0)) ? skin.muted : skin.blend(skin.ink, 44));
                 canvas.drawText(face.symbol, grid.getLeft() + row.getLeft() + cell.getRight() - 3 * density,
                         grid.getTop() + row.getTop() + cell.getTop() + paint.getTextSize(), paint);
             }

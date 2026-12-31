@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -132,7 +131,7 @@ final class SignalChoices {
             return;
         }
         String scope = task == null ? "传感器中心" : "此特效";
-        new AlertDialog.Builder(page).setTitle("开启" + s.title + "？")
+        new Prompt.Builder(page).setTitle("开启" + s.title + "？")
                 .setMessage(s.description + "。离开页面即停止采集，不保存或上传读数。\n\n"
                         + "选「开启并记住」，以后进入" + scope + "时会自动开启，可随时关掉。仅对" + scope + "生效。")
                 .setNegativeButton("取消", null)
@@ -162,7 +161,7 @@ final class SignalChoices {
         if (s.granted(page)) update(s, true, remember);
         else {
             String message = s == Signal.SPEED ? "读取 GPS 速度需要精确位置权限。" : s.title + "未获授权。";
-            new AlertDialog.Builder(page).setTitle("暂未开启").setMessage(message + "需要时可在应用设置里授权后再开启。")
+            new Prompt.Builder(page).setTitle("暂未开启").setMessage(message + "需要时可在应用设置里授权后再开启。")
                     .setNegativeButton("知道了", null).setPositiveButton("去设置", (d, w) -> settings()).show();
         }
     }

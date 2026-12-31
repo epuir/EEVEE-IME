@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 
 /** Declarative, bounded documents. Neither the model nor imported recipes supply executable code. */
 final class MiniSpec {
-    static final int LIMIT = 12000;
+    static final int LIMIT = 48_000, MAX_BLOCKS = 64;
     static final String[] KINDS = {"app", "float", "widget", "automation"};
     static final String[] NAMES = {"独立应用", "悬浮组件", "桌面组件", "自动化"};
     private static final Pattern KEY = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,23}");
@@ -52,7 +52,7 @@ final class MiniSpec {
     }
 
     static MiniSpec parse(String raw) throws IOException {
-        if (raw == null || raw.length() > LIMIT + 40) throw new IOException("小应用设计不能超过 12000 字");
+        if (raw == null || raw.length() > LIMIT + 40) throw new IOException("小应用设计不能超过 " + LIMIT + " 字");
         String text = raw.trim();
         if (text.startsWith("```") && text.endsWith("```") && text.length() >= 6)
             text = text.substring(3, text.length()-3).replaceFirst("(?i)^json", "").trim();
@@ -74,7 +74,7 @@ final class MiniSpec {
                 JSONObject obj = new JSONObject();
                 while (reader.hasNext()) {
                     String key = reader.nextName();
-                    require(key.length() <= 24 && obj.length() < 36 && !obj.has(key), "字段重复或过多");
+                    require(key.length() <= 24 && obj.length() < MAX_BLOCKS && !obj.has(key), "字段重复或过多");
                     obj.put(key, read(reader, depth + 1));
                 }
                 reader.endObject();
@@ -83,7 +83,7 @@ final class MiniSpec {
                 reader.beginArray();
                 JSONArray arr = new JSONArray();
                 while (reader.hasNext()) {
-                    require(arr.length() < 20, "列表最多 20 项");
+                    require(arr.length() < MAX_BLOCKS, "列表最多 " + MAX_BLOCKS + " 项");
                     arr.put(read(reader, depth + 1));
                 }
                 reader.endArray();
@@ -151,7 +151,7 @@ final class MiniSpec {
         initial = Collections.unmodifiableMap(seed);
         List<Block> contents = new ArrayList<>();
         JSONArray items = obj.getJSONArray("blocks");
-        require(items.length() >= 1 && items.length() <= 16, "需要 1 至 16 个组件");
+        require(items.length() >= 1 && items.length() <= MAX_BLOCKS, "需要 1 至 " + MAX_BLOCKS + " 个组件");
         for (int i = 0; i < items.length(); i++) contents.add(new Block(items.getJSONObject(i), false));
         blocks = Collections.unmodifiableList(contents);
         rule = obj.has("rule") ? new Rule(obj.getJSONObject("rule")) : null;

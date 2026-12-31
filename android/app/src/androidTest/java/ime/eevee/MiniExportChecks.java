@@ -58,6 +58,12 @@ final class MiniExportChecks {
             check(data.getJSONArray("blocks").length() == spec.blocks.size(), "all components");
             check(!html.contains("innerHTML") && !html.contains("eval("), "data only");
         }
+        JSONArray many = new JSONArray();
+        for (int i = 0; i < MiniSpec.MAX_BLOCKS; i++)
+            many.put(new JSONObject().put("type", "text").put("text", "面板条目 " + i));
+        MiniSpec expanded = MiniSpec.parse(new JSONObject().put("title", "分组").put("blocks", many).toString());
+        check(design(MiniExport.html(expanded)).getJSONArray("blocks").length() == MiniSpec.MAX_BLOCKS,
+                "full expanded component list survives export");
         String attack = "</script><img src=x onerror='throw 1'><!--";
         JSONObject doc = new JSONObject(FORM).put("subtitle", attack);
         doc.getJSONObject("initial").put("note", attack);

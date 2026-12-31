@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="eevee-desktop">
+<meta name="eevee-layer">
+<title>流星翻页</title>
+<style>html,body{margin:0;background:transparent;overflow:hidden;pointer-events:none}</style>
+</head>
+<body>
+<script>
+'use strict';
+const {min,max,abs,PI,sin}=Math;
+let previous, direction=1;
+
+function disc(c,x,y,r,color) {
+    c.fillStyle=color;
+    c.beginPath();
+    c.arc(x,y,r,0,PI*2);
+    c.fill();
+}
+
+function comet(c,step,amount) {
+    const length=step*1.42*amount;
+    if(length<3)return;
+    const tail=c.createLinearGradient(-length,0,0,0);
+    tail.addColorStop(0,'#80a6ff00');
+    tail.addColorStop(.52,'#5ad4ff');
+    tail.addColorStop(.85,'#a1ffea');
+    tail.addColorStop(1,'#fffbd6');
+    c.globalAlpha=amount;
+    c.fillStyle=tail;
+    c.beginPath();
+    c.moveTo(-length,-2.3);
+    c.quadraticCurveTo(-length*.44,-.3,0,-2.2);
+    c.lineTo(0,2.2);
+    c.quadraticCurveTo(-length*.56,1,-length,-2.3);
+    c.fill();
+    disc(c,-length*.67,-3.7,.85,'#fff7bd');
+    disc(c,-length*.47,3,.65,'#bafff8');
+    c.globalAlpha=1;
+}
+
+ee.onDesktop(f=>[]);
+ee.onPager((c,p,f)=>{
+    if(p.count<2)return false;
+    const step=p.step;
+    const amount=sin(PI*p.progress);
+    const delta=p.position-previous;
+    if(abs(delta)>.001)direction=Math.sign(delta);
+    else if(previous===undefined && p.target<p.page)direction=-1;
+    previous=p.position;
+    c.save();
+    c.translate(p.activeX,p.cy);
+    for(const dot of p.dots) {
+        const x=dot.x-p.activeX;
+        const weight=min(1,max(0,(abs(x)/step-.28)/.72));
+        if(weight===0 || dot.alpha<=0)continue;
+        c.globalAlpha=dot.alpha*weight;
+        const r=2*weight;
+        disc(c,x,0,r+.55,'#21315266');
+        disc(c,x,0,r,'#e7f2ffb8');
+    }
+    c.globalAlpha=1;
+    c.scale(direction,1);
+    comet(c,step,amount);
+
+    const pulse=.5+.5*sin(f.time*2.4);
+    const radius=min(step*.4,p.h*.25,4.8+.52*pulse+.55*amount);
+    const glow=c.createRadialGradient(0,0,0,0,0,radius*1.84);
+    glow.addColorStop(0,'#e2ffffdb');
+    glow.addColorStop(.44,'#54dffb70');
+    glow.addColorStop(1,'#5eb5ff00');
+    disc(c,0,0,radius*1.84,glow);
+    c.scale(radius,radius);
+    c.lineWidth=.32;
+    c.lineJoin='round';
+    c.strokeStyle='#2140619c';
+    c.fillStyle='#fffbdc';
+    c.beginPath();
+    c.moveTo(0,-1.08);
+    c.quadraticCurveTo(.15,-.16,1,0);
+    c.quadraticCurveTo(.15,.16,0,1.08);
+    c.quadraticCurveTo(-.15,.16,-1,0);
+    c.quadraticCurveTo(-.15,-.16,0,-1.08);
+    c.closePath();
+    c.stroke();
+    c.fill();
+    c.restore();
+});
+</script>
+</body>
+</html>

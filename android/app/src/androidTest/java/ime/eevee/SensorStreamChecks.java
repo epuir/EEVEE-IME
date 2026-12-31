@@ -3,6 +3,7 @@ package ime.eevee;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
 import android.os.BatteryManager;
 import android.view.Surface;
 
@@ -23,6 +24,20 @@ final class SensorStreamChecks {
         check(motion.shake(0, 0, 9.8f) < .01f, "motion decays");
         motion.reset();
         check(motion.shake(9.8f, 0, 0) == 0, "new baseline");
+        check(SensorStream.periodUs(Sensor.TYPE_GYROSCOPE, true, 120, 4000) == 8333, "high refresh gyro");
+        check(SensorStream.periodUs(Sensor.TYPE_GRAVITY, true, 120, 20000) == 20000, "hardware delay");
+        check(SensorStream.periodUs(Sensor.TYPE_ACCELEROMETER, true, 240, 0) == 5000, "normal permission budget");
+        check(SensorStream.periodUs(Sensor.TYPE_GRAVITY, true, Float.NaN, 0) == 16667, "unknown refresh");
+        check(SensorStream.periodUs(Sensor.TYPE_ACCELEROMETER, false, 120, 0) == 50000, "background power");
+        check(SensorStream.periodUs(Sensor.TYPE_LIGHT, true, 120, 0) == 50000, "on change");
+        SensorStream.Motion fast = new SensorStream.Motion(), slow = new SensorStream.Motion();
+        fast.shake(0, 0, 9.8f);
+        slow.shake(0, 0, 9.8f);
+        fast.shake(20, 0, 9.8f);
+        slow.shake(20, 0, 9.8f);
+        float peak = 0;
+        for (int i = 0; i < 6; i++) peak = fast.shake(0, 0, 9.8f, 1f / 6);
+        check(Math.abs(peak - slow.shake(0, 0, 9.8f)) < .0001, "shake decay is time based");
 
         Intent state = new Intent(Intent.ACTION_BATTERY_CHANGED)
                 .putExtra(BatteryManager.EXTRA_LEVEL, 150).putExtra(BatteryManager.EXTRA_SCALE, 200)
@@ -35,18 +50,21 @@ final class SensorStreamChecks {
         check(SensorStream.batteryValues(state).length == 0, "unavailable battery");
         check(SensorStream.supported(target, Signal.MIC)
                 == target.getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE), "mic hardware");
-        check(new SensorMic.Bands().analyze(new short[SensorMic.FRAME])[0] == 0, "silence");
-        tone(100, 1);
-        tone(800, 2);
-        tone(4500, 3);
+        for (int rate : new int[]{8000, 16000, 44100, 48000, 96000, 192000}) {
+            check(new SensorMic.Bands(rate).analyze(new short[rate / 50])[0] == 0, "silence");
+            tone(rate, 100, 1);
+            tone(rate, 800, 2);
+            tone(rate, 3000, 3);
+            if (rate >= 44100) tone(rate, 12000, 3);
+        }
     }
 
-    private static void tone(int frequency, int expected) {
-        short[] frame = new short[SensorMic.FRAME];
+    private static void tone(int rate, int frequency, int expected) {
+        short[] frame = new short[rate / 50];
         for (int i = 0; i < frame.length; i++) {
-            frame[i] = (short) (16000 * Math.sin(2 * Math.PI * frequency * i / SensorMic.RATE));
+            frame[i] = (short) (16000 * Math.sin(2 * Math.PI * frequency * i / rate));
         }
-        SensorMic.Bands bands = new SensorMic.Bands();
+        SensorMic.Bands bands = new SensorMic.Bands(rate);
         bands.analyze(frame);
         float[] levels = bands.analyze(frame);
         check(levels.length == 4 && levels[0] > .5f, "sound level");

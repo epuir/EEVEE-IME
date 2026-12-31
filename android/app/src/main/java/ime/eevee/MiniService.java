@@ -23,10 +23,13 @@ import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
-/** A manually started floating panel and a local rule can run and stop independently. */
+/** One foreground notification for the panel, window programs and independently managed rules. */
 public final class MiniService extends Service {
     private static final String RUNNING = "mini_running", ALERTS = "mini_reminders";
     private static final String START = "ime.eevee.MINI_START", STOP = "ime.eevee.MINI_STOP";
@@ -39,13 +42,13 @@ public final class MiniService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::storeChanged;
     private final AppOpsManager.OnOpChangedListener permission = (op, pkg) -> main.post(this::screenChanged);
-    private String floatId = "", ruleId = "";
-    private MiniSpec floatDesign, ruleDesign;
+    private String floatId = "";
+    private MiniSpec floatDesign;
     private String floatCode;
     private MiniFloat window;
-    private MiniAutomation automation;
+    private final LinkedHashMap<String,RuleJob> rules = new LinkedHashMap<>();
     private final ProgramTasks programs = new ProgramTasks(this, this::publish);
-    private boolean floatPaused, rulePaused;
+    private boolean floatPaused;
     private boolean foreground, destroyed, watching;
     private int lastStart;
 
@@ -75,7 +78,7 @@ public final class MiniService extends Service {
         }
     }
 
-    static java.util.List<ProgramWindows> programs() {
+    static List<ProgramWindows> programs() {
         MiniService service = current.get();
         return service == null ? java.util.Collections.emptyList() : service.programs.all();
     }
@@ -112,30 +115,88 @@ public final class MiniService extends Service {
         service.screenChanged();
     }
 
+    /** Only main-thread callbacks touch the jobs. Stale events cannot target a replacement job. */
+    private final class RuleJob {
+        final String id;
+        final MiniSpec spec;
+        MiniAutomation engine;
+
+        RuleJob(String id, MiniSpec spec) {
+            this.id = id;
+            this.spec = spec;
+            engine = new MiniAutomation(MiniService.this, spec.rule, this::trigger);
+        }
+
+        void trigger() {
+            if (engine == null || rules.get(id) != this || !foreground || destroyed) return;
+            try { fire(this); }
+            catch (RuntimeException unavailable) { failedRule(this); }
+        }
+
+        void pause() {
+            MiniAutomation old = engine;
+            engine = null;
+            if (old != null) old.stop();
+        }
+
+        void resume() {
+            engine = new MiniAutomation(MiniService.this, spec.rule, this::trigger);
+            engine.start(unlocked());
+        }
+    }
+
+    static List<String> ruleIds() {
+        MiniService service = current.get();
+        return service == null ? java.util.Collections.emptyList() : new ArrayList<>(service.rules.keySet());
+    }
+
+    static boolean runningRule(String id) {
+        MiniService service = current.get();
+        return service != null && service.rules.containsKey(id);
+    }
+
+    static boolean rulePaused(String id) {
+        MiniService service = current.get();
+        RuleJob job = service == null ? null : service.rules.get(id);
+        return job != null && job.engine == null;
+    }
+
+    static void pauseRule(String id, boolean paused) {
+        MiniService service = current.get();
+        RuleJob job = service == null ? null : service.rules.get(id);
+        if (job == null || paused == (job.engine == null)) return;
+        try {
+            if (paused) job.pause();
+            else if (service.valid(id, job.spec) && allowed(service, job.spec, true, null)) job.resume();
+            else { service.closeRule(id); return; }
+            service.publish();
+        } catch (RuntimeException unavailable) { service.failedRule(job); }
+    }
+
+    static void stopRule(Context context, String id) {
+        MiniService service = current.get();
+        if (service != null && service.rules.containsKey(id)) service.closeRule(id);
+        else if (id != null && !id.isEmpty()) context.getSystemService(NotificationManager.class).cancel(id, REMINDER);
+    }
+
     static boolean paused(boolean rule) {
         MiniService service = current.get();
-        return service != null && (rule ? service.rulePaused : service.floatPaused);
+        return rule ? rulePaused(active(true)) : service != null && service.floatPaused;
     }
 
     static void pause(boolean rule, boolean value) {
+        if (rule) { pauseRule(active(true), value); return; }
         MiniService service = current.get();
-        if (service == null || active(rule).isEmpty() || paused(rule) == value) return;
-        try {
-            if (rule) {
-                service.rulePaused = value;
-                if (value) service.automation.stop();
-                else {
-                    service.automation = new MiniAutomation(service, service.ruleDesign.rule, service::fire);
-                    service.automation.start(service.unlocked());
-                }
-            } else service.floatPaused = value;
-            service.screenChanged();
-        } catch (RuntimeException error) { service.failed(rule); }
+        if (service == null || service.window == null || service.floatPaused == value) return;
+        service.floatPaused = value;
+        service.screenChanged();
     }
 
     static String active(boolean rule) {
         MiniService service = current.get();
-        return service == null ? "" : rule ? service.ruleId : service.floatId;
+        if (service == null) return "";
+        if (!rule) return service.floatId;
+        return service.rules.isEmpty() ? "" : service.rules.keySet().iterator().next();
     }
 
     static void watch(Runnable listener) { listeners.add(listener); }
@@ -161,7 +222,8 @@ public final class MiniService extends Service {
 
     static void stop(Context context, boolean rule) {
         MiniService service = current.get();
-        if (service != null) service.close(rule);
+        if (rule) stopRule(context, active(true));
+        else if (service != null) service.closeFloat();
     }
 
     private static boolean notifications(Context app, String channel) {
@@ -230,60 +292,84 @@ public final class MiniService extends Service {
             MiniSpec spec = MiniStore.load(this, id);
             String code = CodeBook.floatingSource(this, id);
             if (allowed(this, spec, rule, code)) {
-                clear(rule);
                 if (rule) {
-                    ruleId = id;
-                    ruleDesign = spec;
-                    automation = new MiniAutomation(this, spec.rule, this::fire);
+                    if (!rules.containsKey(id)) {
+                        RuleJob job = new RuleJob(id, spec);
+                        rules.put(id, job);
+                        updateNotice();
+                        if (foreground) {
+                            try { job.engine.start(unlocked()); }
+                            catch (RuntimeException unavailable) { failedRule(job); }
+                        }
+                    }
                 } else {
+                    clearFloat();
                     floatId = id;
                     floatDesign = spec;
                     floatCode = code;
-                    window = new MiniFloat(this, id, spec, code, intent.getIntExtra("sensors",0), () -> close(false));
-                }
-                updateNotice();
-                if (foreground) {
-                    try {
-                        if (rule) automation.start(unlocked());
-                        else if (unlocked()) window.show();
-                    } catch (RuntimeException unavailable) {
-                        failed(rule);
+                    window = new MiniFloat(this, id, spec, code, intent.getIntExtra("sensors",0), this::closeFloat);
+                    updateNotice();
+                    if (foreground) {
+                        try { if (unlocked()) window.show(); }
+                        catch (RuntimeException unavailable) { failedFloat(); }
                     }
                 }
                 changed();
             }
-        } else if (id != null && STOP.equals(intent.getAction()) && id.equals(active(rule))) close(rule);
+        } else if (id != null && STOP.equals(intent.getAction())) {
+            if (rule) closeRule(id);
+            else if (id.equals(floatId)) closeFloat();
+        }
         if (!foreground) stopSelfResult(startId);
         return START_NOT_STICKY;
     }
 
-    private void clear(boolean rule) {
-        if (rule) {
-            if (automation != null) automation.stop();
-            automation = null;
-            rulePaused = false;
-            ruleDesign = null;
-            ruleId = "";
-        } else {
-            if (window != null) window.hide();
-            window = null;
-            floatPaused = false;
-            floatDesign = null;
-            floatCode = null;
-            floatId = "";
+    private void clearFloat() {
+        if (window != null) window.hide();
+        window = null;
+        floatPaused = false;
+        floatDesign = null;
+        floatCode = null;
+        floatId = "";
+    }
+
+    private void closeFloat() {
+        if (destroyed || window == null) return;
+        clearFloat();
+        publish();
+    }
+
+    private void failedFloat() {
+        notice(this, "无法显示悬浮组件，请检查悬浮窗权限");
+        closeFloat();
+    }
+
+    private void clearRules() {
+        for (RuleJob job : rules.values()) job.pause();
+        rules.clear();
+    }
+
+    private void closeRule(String id) {
+        RuleJob job = rules.remove(id);
+        if (job == null) return;
+        job.pause();
+        getSystemService(NotificationManager.class).cancel(id, REMINDER);
+        publish();
+    }
+
+    private void failedRule(RuleJob job) {
+        if (rules.get(job.id) != job) return;
+        notice(this, "无法运行「" + job.spec.title + "」，请检查传感器或通知权限");
+        closeRule(job.id);
+    }
+
+    // A callback may stop a rule, including while waking from sleep or validating a saved work.
+    private void eachRule(Consumer<RuleJob> action) {
+        for (RuleJob job : new ArrayList<>(rules.values())) {
+            if (rules.get(job.id) != job) continue;
+            try { action.accept(job); }
+            catch (RuntimeException unavailable) { failedRule(job); }
         }
-    }
-
-    private void close(boolean rule) {
-        if (destroyed || (rule ? automation == null : window == null)) return;
-        clear(rule);
-        updateNotice();
-        changed();
-    }
-
-    private void failed(boolean rule) {
-        notice(this, rule ? "无法运行这条自动化，请检查传感器或通知权限" : "无法显示悬浮组件，请检查悬浮窗权限");
-        close(rule);
     }
 
     private boolean unlocked() {
@@ -295,10 +381,10 @@ public final class MiniService extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
-                if (automation != null && !rulePaused) automation.resetClock();
+                eachRule(job -> { if (job.engine != null) job.engine.resetClock(); });
             } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (window != null) window.hide();
-                if (automation != null && !rulePaused) automation.screen(false);
+                eachRule(job -> { if (job.engine != null) job.engine.screen(false); });
                 programs.show(false);
                 publish();
             } else screenChanged();
@@ -314,17 +400,15 @@ public final class MiniService extends Service {
         }
         if (window != null) {
             try {
-                if (!allowed(this, floatDesign, false, floatCode)) close(false);
+                if (!allowed(this, floatDesign, false, floatCode)) closeFloat();
                 else if (visible && !floatPaused) window.show();
                 else window.hide();
-            } catch (RuntimeException unavailable) { failed(false); }
+            } catch (RuntimeException unavailable) { failedFloat(); }
         }
-        if (automation != null) {
-            try {
-                if (!allowed(this, ruleDesign, true, null)) close(true);
-                else if (!rulePaused) automation.screen(visible);
-            } catch (RuntimeException unavailable) { failed(true); }
-        }
+        eachRule(job -> {
+            if (!allowed(this, job.spec, true, null)) closeRule(job.id);
+            else if (job.engine != null) job.engine.screen(visible);
+        });
         publish();
     }
 
@@ -344,17 +428,18 @@ public final class MiniService extends Service {
 
     private void storeChanged() {
         if (destroyed) return;
-        if (automation != null && !valid(ruleId, ruleDesign)) close(true);
+        eachRule(job -> { if (!valid(job.id, job.spec)) closeRule(job.id); });
         if (window != null) {
             if (floatCode != null ? floatCode.equals(CodeBook.floatingSource(this, floatId)) : valid(floatId, floatDesign)) window.refresh();
-            else close(false);
+            else closeFloat();
         }
     }
 
-    private void fire() {
-        if (automation == null || rulePaused || !foreground || destroyed) return;
+    private void fire(RuleJob job) {
+        String ruleId = job.id;
+        MiniSpec ruleDesign = job.spec;
         if (!valid(ruleId, ruleDesign) || !allowed(this, ruleDesign, true, null)) {
-            close(true);
+            closeRule(ruleId);
             return;
         }
         MiniSpec.Rule rule = ruleDesign.rule;
@@ -363,10 +448,10 @@ public final class MiniService extends Service {
             state.act(rule.action);
             MiniStore.saveState(this, ruleId, state);
         }
-        if (automation == null || rule.message.isEmpty()) return;
+        if (rules.get(ruleId) != job || job.engine == null || rule.message.isEmpty()) return;
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            failed(true);
+            failedRule(job);
             return;
         }
         String message = state.format(rule.message);
@@ -376,8 +461,7 @@ public final class MiniService extends Service {
                 .setContentText(message).setStyle(new Notification.BigTextStyle().bigText(message))
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setContentIntent(open(ruleId, REMINDER)).build();
-        try { getSystemService(NotificationManager.class).notify(REMINDER, note); }
-        catch (RuntimeException denied) { failed(true); }
+        getSystemService(NotificationManager.class).notify(ruleId, REMINDER, note);
     }
 
     private PendingIntent open(String id, int request) {
@@ -401,17 +485,31 @@ public final class MiniService extends Service {
     }
 
     private void updateNotice() {
-        if (window == null && automation == null && programs.empty()) {
+        if (window == null && rules.isEmpty() && programs.empty()) {
             shutdown();
             return;
         }
+        RuleJob single = rules.size() == 1 ? rules.values().iterator().next() : null;
+        boolean manageAll = rules.size() > 1 || !programs.empty();
         String primary = !programs.empty() ? "伊布终端 · " + programs.all().get(0).title
                 : window != null ? (floatPaused ? "已暂停 · " : "悬浮 · ") + (floatCode == null ? floatDesign.title : CodeBook.title(floatCode))
-                : (rulePaused ? "已暂停 · " : "自动化 · ") + ruleDesign.title;
-        String detail = programs.empty()
-                ? (window != null && automation != null ? "自动化 · " + ruleDesign.title : "点按查看小应用")
-                : programs.all().size() + " 个窗口程序" + (programs.listening() ? " · 音乐频谱" : "") + " · 点按管理";
-        PendingIntent manage = programs.empty() ? open(window != null ? floatId : ruleId, NOTICE)
+                : single != null ? (single.engine == null ? "已暂停 · " : "自动化 · ") + single.spec.title
+                : "伊布终端 · 小应用自动化";
+        List<String> items = new ArrayList<>();
+        if (!programs.empty()) {
+            items.add(programs.all().size() + " 个窗口程序");
+            if (programs.listening()) items.add("音乐频谱");
+        }
+        if (!rules.isEmpty() && manageAll) {
+            int paused = 0;
+            for (RuleJob job : rules.values()) if (job.engine == null) paused++;
+            items.add(rules.size() + " 条自动化" + (paused == 0 ? "" : "（已暂停 " + paused + "）"));
+        } else if (single != null && window != null) {
+            items.add((single.engine == null ? "已暂停 · " : "自动化 · ") + single.spec.title);
+        }
+        items.add(manageAll ? "点按管理" : "点按查看小应用");
+        String detail = String.join(" · ", items);
+        PendingIntent manage = !manageAll ? open(window != null ? floatId : single.id, NOTICE)
                 : PendingIntent.getActivity(this, NOTICE, new Intent(this, TerminalActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP), FLAGS);
         Notification.Builder builder = new Notification.Builder(this, RUNNING)
@@ -420,7 +518,8 @@ public final class MiniService extends Service {
                 .setShowWhen(false).setOnlyAlertOnce(true).setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_SECRET).setCategory(Notification.CATEGORY_SERVICE);
         if (window != null) builder.addAction(stopAction(floatId, false));
-        if (automation != null) builder.addAction(stopAction(ruleId, true));
+        if (single != null) builder.addAction(stopAction(single.id, true));
+        else if (!rules.isEmpty()) builder.addAction(new Notification.Action.Builder(null, "管理自动化", manage).build());
         if (!programs.empty()) builder.addAction(new Notification.Action.Builder(null, "停止窗口程序",
                 PendingIntent.getService(this, 3, new Intent(this, MiniService.class).setAction(END), FLAGS)).build());
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
@@ -433,8 +532,8 @@ public final class MiniService extends Service {
         } catch (RuntimeException failure) {
             notice(this, "系统未允许后台运行，请在伊布内重试");
             programs.clear();
-            clear(true);
-            clear(false);
+            clearRules();
+            clearFloat();
             shutdown();
         }
     }
@@ -453,8 +552,8 @@ public final class MiniService extends Service {
         unregisterReceiver(screen);
         main.removeCallbacksAndMessages(null);
         programs.clear();
-        clear(false);
-        clear(true);
+        clearFloat();
+        clearRules();
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE);
         changed();
         super.onDestroy();

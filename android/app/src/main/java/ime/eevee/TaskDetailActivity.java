@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.WallpaperManager;
 import android.content.ActivityNotFoundException;
@@ -15,7 +14,6 @@ import android.provider.Settings;
 import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -35,6 +33,20 @@ import ime.eevee.TaskBook.Entry;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class TaskDetailActivity extends Page {
+    static Intent preview(android.content.Context c, String source) {
+        return ProgramTransfer.put(c, new Intent(c, TaskDetailActivity.class), "task", source);
+    }
+
+    // The ongoing notification may be opened repeatedly. Resolve its active task by ID.
+    private Entry fromIntent(Intent intent) {
+        String live = intent.getStringExtra("liveEffect");
+        if (live != null) {
+            Entry current = TaskSession.effect;
+            return current != null && live.equals(current.id) ? current : null;
+        }
+        return Entry.decode(ProgramTransfer.get(this, intent, "task"));
+    }
+
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Runnable changes = this::refresh;
     private Entry task;
@@ -48,6 +60,7 @@ public final class TaskDetailActivity extends Page {
     private boolean requestedDesktop, awaitingLaunch;
     private EditText code, input;
     private EffectStage scene;
+    private final WorkPerformance performance=new WorkPerformance();
     private FrameLayout previewSlot;
     private SignalControls sensors;
     private Dialog expanded;
@@ -57,12 +70,11 @@ public final class TaskDetailActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        task = Entry.decode(state == null ? getIntent().getStringExtra("task") : state.getString("task"));
+        task = state == null ? fromIntent(getIntent()) : Entry.decode(ProgramTransfer.get(this, state, "task"));
         if (task == null) { finish(); return; }
         setup();
         requestedDesktop = state != null && state.getBoolean("requestedDesktop");
         if (isLive()) task = TaskSession.effect;
-        if (!task.visual()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout top = header(task.visual() ? "特效任务" : "脚本预览");
         if (hasSound()) {
             top.addView(button("声音", CLAY, WASH, v -> {
@@ -91,9 +103,9 @@ public final class TaskDetailActivity extends Page {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // A notification may return to this exact preview or arrive above another editor.
-        Entry target = Entry.decode(intent.getStringExtra("task"));
+        Entry target = fromIntent(intent);
         if (target != null && !TaskSession.same(target, task)) {
-            startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", target.encode()));
+            startActivity(preview(this, target.encode()));
         }
     }
 
@@ -151,7 +163,7 @@ public final class TaskDetailActivity extends Page {
         feedback.setOnClickListener(v -> {
             if (!feedback.isChecked()) { EffectPrefs.taps(this, false); refresh(); return; }
             feedback.setChecked(false);
-            new AlertDialog.Builder(this).setTitle("开启点按反馈？")
+            new Prompt.Builder(this).setTitle("开启点按反馈？")
                     .setMessage((touch ? "这个开关只控制悬浮演示。触点特效会在屏幕上方回应，无法定位手指。主屏跟手无需开启。"
                             : "桌面运行时，其他应用收到按下操作，伊布会在特效所在位置做出回应。")
                             + "只使用系统提供的按下信号，不读取位置、不记录点按，也不拦截操作。部分应用不支持。")
@@ -172,7 +184,7 @@ public final class TaskDetailActivity extends Page {
             else if (canRun()) {
                 String prompt = TaskSession.effect == null ? "在伊布里运行「" + task.title + "」？"
                         : "关闭「" + TaskSession.effect.title + "」并运行「" + task.title + "」？";
-                new AlertDialog.Builder(this).setTitle(prompt).setMessage("仅在任务页面显示，不会覆盖其他应用。")
+                new Prompt.Builder(this).setTitle(prompt).setMessage("仅在任务页面显示，不会覆盖其他应用。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("确认运行", (d, w) -> TaskSession.play(this, task, false)).show();
             }
@@ -180,6 +192,15 @@ public final class TaskDetailActivity extends Page {
         flex(controls, run, 0);
         flex(controls, desktop, 6);
         add(page, controls, 10);
+        LinearLayout extras=row();
+        flex(extras,button("添加为小组件", CLAY, WASH, v -> HomeWork.add(this,null,null,task)),0);
+        flex(extras,button("性能实测",CLAY,WASH,v->{
+            if (!canRun()) return;
+            scroll.smoothScrollTo(0,0);
+            performance.start(this,draft->startActivity(DiscussionActivity.open(this, capture())
+                    .putExtra(WorkPerformance.OPTIMIZE,draft)));
+        }),6);
+        add(page,extras,8);
         add(page, button("叠加全局滤镜", CLAY, WASH, v -> FilterCenterActivity.open(this, "")), 8);
         add(page, button("导出独立 APK", CLAY, WASH, v -> ApkExportActivity.openEffect(this, task)), 8);
         if ("design-0".equals(task.id) && task.program != null) {
@@ -205,20 +226,20 @@ public final class TaskDetailActivity extends Page {
         field.setHorizontallyScrolling(true);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(CreativeProgram.MAX_ANSWER)});
         field.setText(task.creative.format());
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("画布代码 · 修改后另存")
+        Prompt dialog = new Prompt.Builder(this).setTitle("画布代码 · 修改后另存")
                 .setView(field).setNegativeButton("取消", null)
                 .setNeutralButton("复制", (d, w) -> {
                     getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
                             android.content.ClipData.newPlainText(task.title, field.getText().toString()));
                     if (Build.VERSION.SDK_INT < 33) notice("已复制代码");
                 }).setPositiveButton("预览新版", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 Entry next = TaskBook.creative(CreativeProgram.parse(field.getText().toString()))
                         .tune(task.speed, task.intensity, task.wind);
                 TaskBook.save(this, false, next.stamp("已修改"));
                 dialog.dismiss();
-                startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", next.encode()));
+                startActivity(preview(this, next.encode()));
             } catch (IOException invalid) { field.setError(invalid.getMessage()); }
         });
     }
@@ -275,20 +296,20 @@ public final class TaskDetailActivity extends Page {
         if (EffectPrefs.installed(this)) {
             if (TaskSession.desktop) {
                 if (touchLayers()) {
-                    new AlertDialog.Builder(this).setTitle("只在主屏跟手？")
+                    new Prompt.Builder(this).setTitle("只在主屏跟手？")
                             .setMessage("关闭正在运行的悬浮特效，主屏使用「" + task.title + "」。在主屏空白处点按或拖动即可体验。")
                             .setNegativeButton("取消", null)
                             .setPositiveButton("主屏跟手", (d, w) -> applyHomeScene()).show();
                     return;
                 }
-                new AlertDialog.Builder(this).setTitle("跟手壁纸已启用")
+                new Prompt.Builder(this).setTitle("跟手壁纸已启用")
                         .setMessage("主屏会跟随正在运行的桌面特效。关闭任务后会保留静态背景。"
                                 + "如需单独更换壁纸场景，请先关闭当前桌面任务。")
                         .setPositiveButton("知道了", null).show();
                 return;
             }
             boolean playing = EffectPrefs.playing(this);
-            new AlertDialog.Builder(this).setTitle("跟手壁纸")
+            new Prompt.Builder(this).setTitle("跟手壁纸")
                     .setItems(new String[]{"使用「" + task.title + "」和当前参数",
                             playing ? "暂停壁纸动画" : "恢复壁纸动画", "打开系统壁纸设置"}, (d, which) -> {
                         if (which == 0) { applyHomeScene(); return; }
@@ -308,7 +329,7 @@ public final class TaskDetailActivity extends Page {
                 + "\n\n主屏跟手不需要悬浮窗权限。其他应用上的悬浮演示无法定位手指。"
                 : "手指滑动时，桌面图标和原有手势仍可操作。\n\n只在主屏跟手无需悬浮窗权限。"
                 + "要在其他应用上显示，请返回这里开启「桌面运行」。";
-        new AlertDialog.Builder(this).setTitle("在主屏用手指玩「" + task.title + "」")
+        new Prompt.Builder(this).setTitle("在主屏用手指玩「" + task.title + "」")
                 .setMessage("确认后进入系统壁纸预览。选择「主屏幕」会将原壁纸换为当前特效。"
                         + help)
                 .setNegativeButton("取消", null)
@@ -334,7 +355,7 @@ public final class TaskDetailActivity extends Page {
     private void desktopPrompt() {
         if (!canRun()) return;
         if (!Settings.canDrawOverlays(this)) {
-            new AlertDialog.Builder(this).setTitle("允许伊布显示在其他应用上层")
+            new Prompt.Builder(this).setTitle("允许伊布显示在其他应用上层")
                     .setMessage("在系统列表选择「伊布输入法」，打开允许开关。返回这里后，再点「" + desktop.getText() + "」。"
                             + "\n\n悬浮特效不读取屏幕，不拦截操作。只用跟手壁纸或在伊布内运行无需授权。")
                     .setNegativeButton("取消", null)
@@ -344,7 +365,7 @@ public final class TaskDetailActivity extends Page {
         String change = TaskSession.effect != null && !isLive() ? "将替换「" + TaskSession.effect.title + "」。" : "";
         String placement = touchLayers() ? particleOverlayHint()
                 : feedback.isChecked() ? "悬浮时响应点按，不读取位置。" : sensors == null ? "悬浮时自动播放。" : "";
-        new AlertDialog.Builder(this).setTitle((touchLayers() ? "悬浮演示「" : "在桌面运行「") + task.title + "」？")
+        new Prompt.Builder(this).setTitle((touchLayers() ? "悬浮演示「" : "在桌面运行「") + task.title + "」？")
                 .setMessage(change + "伊布将退到后台。" + (EffectPrefs.installed(this) ? "主屏壁纸跟随手指。" : "悬浮窗无法跟随手指。")
                         + placement
                         + (hasSound() ? "已允许的合成声音会随特效播放，可在「声音」中关闭。" : "")
@@ -441,7 +462,7 @@ public final class TaskDetailActivity extends Page {
     private void openDiscussion() {
         Entry current = capture();
         if (!current.visual() && current.script.trim().isEmpty()) { code.setError("请先输入脚本"); return; }
-        Intent intent = new Intent(this, DiscussionActivity.class).putExtra("task", current.encode());
+        Intent intent = DiscussionActivity.open(this, current);
         if (scene != null && scene.error() != null) intent.putExtra("drawError",
                 sensors == null ? scene.error() : "感应特效绘制失败，请检查传感器字段和缺省值。");
         startActivity(intent);
@@ -492,6 +513,7 @@ public final class TaskDetailActivity extends Page {
         caption.addView(save);
         add(page, caption, 14);
         result = text("", 14, skin.dark ? INK : android.graphics.Color.WHITE, false);
+        privacy.watch(code, input, result);
         result.setTypeface(Typeface.MONOSPACE);
         result.setTextIsSelectable(true);
         result.setMinLines(2);
@@ -514,7 +536,7 @@ public final class TaskDetailActivity extends Page {
     }
 
     private void chooseLanguage() {
-        new AlertDialog.Builder(this).setTitle("脚本语言").setItems(new String[]{"Shell", "Python 3.14"},
+        new Prompt.Builder(this).setTitle("脚本语言").setItems(new String[]{"Shell", "Python 3.14"},
             (d, index) -> {
                 python = index == 1;
                 language.setText(python ? "Python  ▾" : "Shell  ▾");
@@ -536,7 +558,7 @@ public final class TaskDetailActivity extends Page {
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(36)});
         field.setText(task.title);
         field.selectAll();
-        new AlertDialog.Builder(this).setTitle("任务名称").setView(field).setNegativeButton("取消", null)
+        new Prompt.Builder(this).setTitle("任务名称").setView(field).setNegativeButton("取消", null)
             .setPositiveButton("保存", (d, w) -> {
                 String name = field.getText().toString().trim();
                 if (name.isEmpty()) return;
@@ -568,7 +590,7 @@ public final class TaskDetailActivity extends Page {
         String stdin = input.getText().toString();
         if (current.script.trim().isEmpty()) { code.setError("请先输入脚本"); return; }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(), 0);
-        new AlertDialog.Builder(this).setTitle("运行「" + current.title + "」？")
+        new Prompt.Builder(this).setTitle("运行「" + current.title + "」？")
             .setMessage(current.script + "\n\n" + current.kind + "  ·  " + stdin.length()
                     + " 字符输入\n脚本会保存在本机「最近任务」。请勿在脚本中写入密钥。")
             .setNegativeButton("返回修改", null)
@@ -681,6 +703,7 @@ public final class TaskDetailActivity extends Page {
     }
 
     @Override protected void onPause() {
+        performance.cancel();
         resumed = false;
         syncPreviewSound();
         if (sensors != null) sensors.resume(false);
@@ -700,7 +723,7 @@ public final class TaskDetailActivity extends Page {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (task == null) return;
-        state.putString("task", capture().encode());
+        ProgramTransfer.put(this, state, "task", capture().encode());
         if (sensors != null) sensors.choices.saveState(state);
         state.putBoolean("requestedDesktop", requestedDesktop);
         if (input != null) state.putString("stdin", input.getText().toString());
@@ -744,7 +767,7 @@ public final class TaskDetailActivity extends Page {
             StringBuilder text = new StringBuilder();
             for (int n; (n = reader.read(buffer)) != -1;) {
                 if (text.length() + n > ScriptRunner.LIMIT) {
-                    runOnUiThread(() -> notice("文本超过 24000 字符，未导入"));
+                    runOnUiThread(() -> notice("文本超过 " + ScriptRunner.LIMIT + " 字符，未导入"));
                     return;
                 }
                 text.append(buffer, 0, n);
@@ -754,7 +777,7 @@ public final class TaskDetailActivity extends Page {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || isRunning()) return;
                 if (input.length() == 0) input.setText(text);
-                else new AlertDialog.Builder(this).setTitle("用文件内容替换标准输入？")
+                else new Prompt.Builder(this).setTitle("用文件内容替换标准输入？")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("替换", (d, w) -> input.setText(text)).show();
             });
@@ -770,6 +793,7 @@ public final class TaskDetailActivity extends Page {
     @Override protected void onDestroy() {
         if (scene != null) scene.release();
         io.shutdownNow();
+        if (isFinishing()) ProgramTransfer.forget(this, getIntent(), "task");
         super.onDestroy();
     }
 }

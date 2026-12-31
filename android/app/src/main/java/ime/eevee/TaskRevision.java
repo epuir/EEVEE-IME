@@ -16,10 +16,10 @@ final class TaskRevision {
     private final String scope;
     private final List<Turn> prior;
 
-    private TaskRevision(Entry base, Bundle context) {
+    private TaskRevision(Context app, Entry base, Bundle context) {
         this.base = base;
         scope = context.getString("scope", "");
-        prior = recent(context);
+        prior = recent(app, context);
     }
 
     // Match AiProfile.sameModel without carrying a key, settings object or runtime data.
@@ -34,30 +34,51 @@ final class TaskRevision {
     }
 
     static Bundle history(AiProfile profile, List<Turn> turns) {
+        return selectedHistory(null, profile, Turn.recent(turns));
+    }
+
+    static Bundle history(Context app, AiProfile profile, List<Turn> turns) {
+        return selectedHistory(app, profile, Turn.recent(app, turns));
+    }
+
+    private static Bundle selectedHistory(Context app, AiProfile profile, List<Turn> turns) {
         Bundle context = new Bundle();
         context.putString("scope", scope(profile));
         ArrayList<String> pairs = new ArrayList<>();
-        for (Turn turn : Turn.recent(turns)) {
+        int length = 0;
+        for (Turn turn : turns) {
             pairs.add(turn.question);
             pairs.add(turn.answer);
+            length += turn.question.length() + turn.answer.length();
         }
-        context.putStringArrayList("turns", pairs);
+        if (length > ProgramTransfer.INLINE)
+            ProgramTransfer.put(app, context, "pairs", new JSONArray(pairs).toString());
+        else context.putStringArrayList("turns", pairs);
         return context;
     }
 
-    static List<Turn> recent(Bundle context) {
+    static List<Turn> recent(Context app, Bundle context) {
         ArrayList<String> pairs = context.getStringArrayList("turns");
         List<Turn> turns = new ArrayList<>();
+        if (pairs == null) {
+            String text = ProgramTransfer.get(app, context, "pairs");
+            if (text == null) return turns;
+            try {
+                JSONArray data = new JSONArray(text);
+                pairs = new ArrayList<>(data.length());
+                for (int i = 0; i < data.length(); i++) pairs.add(data.getString(i));
+            } catch (org.json.JSONException invalid) { return turns; }
+        }
         if (pairs != null) for (int i=1; i<pairs.size(); i+=2)
             turns.add(new Turn(pairs.get(i-1), pairs.get(i)));
-        return Turn.recent(turns);
+        return turns;
     }
 
-    static TaskRevision from(Intent intent) {
+    static TaskRevision from(Context app, Intent intent) {
         Bundle context = intent.getBundleExtra("revision");
         if (context == null || !context.containsKey("scope")) return null;
-        Entry base = Entry.decode(context.getString("base"));
-        return base == null ? null : new TaskRevision(base, context);
+        Entry base = Entry.decode(ProgramTransfer.get(app, context, "base"));
+        return base == null ? null : new TaskRevision(app, base, context);
     }
 
     String title() { return base.title; }
@@ -77,16 +98,10 @@ final class TaskRevision {
         if (profile == null) {
             if (!offline()) throw new IOException("修改脚本需要先设置 AI 服务。");
             version = EffectChanges.offline(base, command);
-        } else if (base.visual()) {
-            VisualCapabilities caps = VisualCapabilities.capture(app, command, base.creative);
-            if (base.creative != null && !caps.web)
-                throw new IOException("未检测到系统 WebView，请先启用或更新。");
-            String prompt = EffectChanges.prompt(base, command, true, caps);
-            String answer = base.creative != null ? AiClient.creative(app, prompt, profile, prior)
-                    : AiClient.design(app, prompt, profile, prior);
-            version = EffectChanges.parse(base, answer);
         } else {
-            version = TaskRequests.generate(app, command, profile, base, prior);
+            AiProfile.Purpose kind = !base.visual() ? AiProfile.Purpose.SCRIPT
+                    : base.creative != null ? AiProfile.Purpose.CREATIVE : AiProfile.Purpose.DESIGN;
+            version = ProjectEngine.create(app,kind,command,base.encode(),profile,prior).taskEntry();
         }
         return new Intent().putExtra("version", version.encode()).putExtra("request", command)
                 .putExtra("scope", scope(profile));

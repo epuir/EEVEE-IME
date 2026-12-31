@@ -47,6 +47,7 @@ final class HomeLayout {
         Widget resized(int spanX,int spanY) {
             return new Widget(idKey,widgetId,provider,page,col,row,spanX,spanY);
         }
+        boolean local() { return widgetId == 0; }
         String position() { return "p"+(page+1)+"r"+(row+1)+"c"+(col+1); }
         boolean covers(int p,int x,int y) {
             return p == page && x>=col && x<col+spanX && y>=row && y<row+spanY;
@@ -130,6 +131,16 @@ final class HomeLayout {
         return new HomeLayout(style, style.cols, style.rows, style.dockCount, 1);
     }
 
+    static HomeLayout automatic(List<LocalOpen.App> apps, int columns, int lines) {
+        int c = Math.max(4,Math.min(6,columns)), r = Math.max(4,Math.min(8,lines)), size = c*r;
+        if (apps.size() > 12*size) return null;
+        HomeLayout out = new HomeLayout(HomeStyle.detect(),c,r,0,Math.max(1,(apps.size()+size-1)/size));
+        out.searchBar = out.searchTop = true;
+        for (int i=0; i<apps.size(); i++) if (apps.get(i) != null)
+            out.pages.get(i/size)[i%size] = new Cell(apps.get(i).component.flattenToString());
+        return out;
+    }
+
     void useStyle(HomeStyle next) {
         style = next;
         gestures = new Action[]{Action.MANAGE, Action.DRAWER, Action.SEARCH, Action.NONE, Action.EDIT, Action.FEED};
@@ -200,10 +211,14 @@ final class HomeLayout {
         return true;
     }
 
+    static boolean canMerge(Cell a, Cell b) {
+        return a != null && b != null && !a.folder() && b.items.size() < 16 && !b.items.contains(a.items.get(0));
+    }
+
     static boolean move(Cell[] from, int src, Cell[] to, int dst, boolean merge) {
         Cell a = from[src], b = to[dst];
         if (a == null || a == b) return false;
-        if (merge && b != null && !a.folder() && b.items.size() < 16 && !b.items.contains(a.items.get(0))) {
+        if (merge && canMerge(a, b)) {
             ArrayList<String> group = new ArrayList<>(b.items);
             group.addAll(a.items);
             to[dst] = new Cell(b.title, group);
@@ -288,8 +303,11 @@ final class HomeLayout {
                 JSONObject item = hosted.getJSONObject(i);
                 Widget w = new Widget(item.getString("key"),item.getInt("id"),item.getString("provider"),
                         item.getInt("page"),item.getInt("col"),item.getInt("row"),item.getInt("width"),item.getInt("height"));
-                if (w.widgetId<=0 || !keys.add(w.idKey) || !ids.add(w.widgetId) || w.idKey.isEmpty()
-                        || ComponentName.unflattenFromString(w.provider)==null || !out.fits(w)) return null;
+                if (!keys.add(w.idKey) || w.idKey.isEmpty() || !out.fits(w)) return null;
+                if (w.local()) {
+                    if (!HomeWork.valid(w)) return null;
+                } else if (w.widgetId<0 || !ids.add(w.widgetId) || ComponentName.unflattenFromString(w.provider)==null)
+                    return null;
                 out.widgets.add(w);
             }
             return out;
@@ -301,6 +319,8 @@ final class HomeLayout {
         HomeLayout current = decode(raw), undo = decode(prev);
         if (current==null && !raw.isEmpty() || undo==null && !prev.isEmpty()) return;
         HomeWidgets.cleanup(c, current, undo);
+        HomeWork.cleanup(c,current,undo);
+        HomeInputs.cleanup(c,current,undo);
         HomeIconTheme.clean(c);
     }
 

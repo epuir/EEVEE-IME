@@ -27,6 +27,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     private final Consumer<String> error;
     private final ArrayList<View> targets = new ArrayList<>();
     private final StringBuilder packet = new StringBuilder(1024);
+    private final DesktopPacket rows = new DesktopPacket();
     private final ArrayDeque<Event> gestures = new ArrayDeque<>();
     private Event sent;
     private View menuTarget;
@@ -49,10 +50,19 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     private String awaiting;
     private int serial, generation = -1;
     private String sentAnchors, decodedAnchors, lastResult;
+    private int lastOffset;
     private int left, top, areaHeight;
     private long started, lastFrame;
     private boolean closed, failed;
     private boolean idle;
+    boolean pagerSubscribed, pagerDrawn;
+    LauncherPageTransform pageTransform;
+    LauncherPageTransform.Live live;
+    DesktopShaders shader;
+    Consumer<String> shaderWarning = ignored -> {};
+    private int sentTurn;
+    private String plainShader;
+    private boolean lastPager;
 
     DesktopEngine(Activity activity, FrameLayout canvasHost, LauncherGrid grid, Consumer<String> error) {
         this(activity, canvasHost, grid, error, new DesktopStage(grid), false, false);
@@ -148,6 +158,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     }
 
     void clearInput() {
+        if (shader!=null) shader.pointer(-1,-1);
         gestures.clear();
         sent = null;
         touches = "[]";
@@ -180,6 +191,10 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
             case "down", "move" -> view.point(x * density, y * density, true);
             case "up", "cancel", "page" -> view.point(x * density, y * density, false);
         }
+        if (shader!=null) switch (type) {
+            case "down", "move" -> shader.pointer(x*density/Math.max(1,host.getWidth()),y*density/Math.max(1,host.getHeight()));
+            case "up", "cancel", "page" -> shader.pointer(-1,-1);
+        }
         if ("page".equals(type)) clearInput();
         boolean actionable = switch (type) {
             case "hold", "tap", "doubleTap", "searchHold" -> claims(type,index);
@@ -202,6 +217,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         clock.postFrameCallback(this);
         if (!view.isShown() || host.getWidth() <= 0 || host.getHeight() <= 0) return;
         if (!stage.dispatch(now)) return;
+        if (shader!=null) shader.frame(now,tiltX,tiltY,music);
         // One request in flight. A slow renderer never accumulates playback samples or frames.
         if (awaiting != null) {
             if (now - lastFrame > TIMEOUT_NS) fail("桌面程序未及时返回图标变换，请检查代码");
@@ -236,7 +252,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         if (anchors == null) return;
         // Only a program explicitly at rest may skip requests. Keep a slow heartbeat for
         // asynchronous state and wake on input or layout without waiting on a timer.
-        if (idle && anchors == decodedAnchors && gestures.isEmpty() && touches.equals("[]")
+        if (idle && !pagerSubscribed && anchors == decodedAnchors && gestures.isEmpty() && touches.equals("[]")
                 && !grid.paging() && now - lastFrame < 500_000_000L) {
             stage.unchanged();
             return;
@@ -272,6 +288,11 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
                 .append(",\"gesture\":").append(sent == null ? "null" : sent.json)
                 .append(",\"tiltX\":").append(tiltX)
                 .append(",\"tiltY\":").append(tiltY);
+        sentTurn=grid.appendTurn(packet);
+        if (plainShader==null) plainShader=DesktopShaders.state(DesktopShaders.supported(host),false,false,"");
+        packet.append(",\"shader\":").append(shader==null?plainShader:shader.status());
+        if (pagerSubscribed && stage.pagerOwner() == this)
+            grid.appendPager(packet,left,top,(now-started)*1e-9,activity instanceof DesktopPreviewActivity);
         // Object identity is the grid's publication token, even for equal-sized new pages.
         if (sentAnchors != anchors) {
             packet.append(",\"icons\":").append(anchors);
@@ -281,52 +302,95 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     }
 
     private void apply(String reply) {
-        if (closed || failed || awaiting == null || !reply.startsWith(awaiting)) return;
+        if (closed || failed) return;
+        if ("L1".equals(reply) || "L0".equals(reply)) {
+            live="L1".equals(reply) ? new LauncherPageTransform.Live() : null;
+            stage.changed();
+            return;
+        }
+        if (reply.startsWith("H")) {
+            if (shader==null && reply.length()<=24577) {
+                shader=new DesktopShaders(host,grid,reply.substring(1),()->{
+                    stage.changed();
+                    if (shader!=null && !shader.warning.isEmpty()) shaderWarning.accept(shader.warning);
+                });
+                if (!shader.warning.isEmpty()) shaderWarning.accept(shader.warning);
+                stage.changed();
+            }
+            return;
+        }
+        if (reply.startsWith("T")) {
+            try {
+                pageTransform = reply.equals("T0") ? null : new LauncherPageTransform(reply.substring(1));
+                stage.changed();
+            } catch (IllegalArgumentException invalid) {
+                fail("翻页转场数据无效，请检查参数是否为有限数字");
+            }
+            return;
+        }
+        if ("Q1".equals(reply) || "Q0".equals(reply)) {
+            pagerSubscribed = reply.equals("Q1");
+            pagerDrawn = false;
+            stage.changed();
+            return;
+        }
+        if (awaiting == null || !reply.startsWith(awaiting)) return;
         int start = awaiting.length();
         awaiting = null;
         // Keep the trusted host's last complete packet even when the page changed in flight.
         // A repeat must still be decoded for new anchors and for a real gesture's authority.
         boolean same = reply.length() == start + 1 && reply.charAt(start) == '=';
-        if (!same) lastResult = reply.substring(start);
+        if (!same) {
+            lastPager = reply.startsWith("!", start);
+            lastResult = reply;
+            lastOffset = lastPager ? start+1 : start;
+        }
         if (generation != grid.generation()) return;
         if (same && lastResult == null) { fail("桌面程序缺少首帧数据"); return; }
-        if (same && sent == null && decodedAnchors == sentAnchors && !grid.paging() && !allowArt) {
+        boolean drawn = pagerSubscribed && lastPager && stage.pagerOwner() == this;
+        if (same && drawn == pagerDrawn && sent == null && decodedAnchors == sentAnchors && !grid.paging() && !allowArt) {
             stage.unchanged();
             return;
         }
         try {
-            boolean scene = lastResult.startsWith("#");
-            boolean layout = lastResult.startsWith("@");
-            JSONObject result = scene ? new JSONObject(lastResult.substring(1)) : null;
-            JSONArray rows = scene ? result.getJSONArray("scene") : new JSONArray(layout ? lastResult.substring(1) : lastResult);
-            if (rows.length() != targets.size() && (scene || rows.length() != 0))
-                throw new JSONException("wrong icon count");
-            absolute = scene || layout;
-            if (poses.length != rows.length()) {
-                poses = new DesktopStage.Pose[rows.length()];
+            String raw=lastResult;
+            int offset=lastOffset;
+            if (raw.startsWith("~",offset)) {
+                int separator=raw.indexOf('|',offset);
+                if (separator<offset+2) throw new JSONException("invalid frame");
+                JSONArray extra=new JSONArray(raw.substring(offset+1,separator));
+                if (live!=null && !extra.isNull(0)) live.update(sentTurn,extra.getJSONArray(0));
+                if (shader!=null && !extra.isNull(1)) shader.uniforms(extra.getJSONArray(1));
+                offset=separator+1;
+            }
+            int count=rows.start(raw,offset,targets.size());
+            boolean scene=rows.scene;
+            absolute=rows.absolute;
+            if (poses.length != count) {
+                poses = new DesktopStage.Pose[count];
                 for (int i=0; i<poses.length; i++) poses[i] = new DesktopStage.Pose();
             }
             for (int i=0; i<poses.length; i++) {
                 View icon = targets.get(i);
-                JSONArray row = rows.getJSONArray(i);
-                if (row.length() < 4 || row.length() > (scene ? 8 : 4)) throw new JSONException("invalid transform");
+                int fields=rows.next();
                 DesktopStage.Pose p = poses[i];
                 float w = icon.getWidth() * .5f, h = icon.getHeight() * .5f;
                 if (absolute) {
                     // Decode to cell-relative offsets before combining. Clamp the final pose only once.
-                    p.dx = bounded(row, 0, density, left, left + grid.getWidth()) - left - w - icon.getLeft();
-                    p.dy = bounded(row, 1, density, top, top + areaHeight) - top - h - icon.getTop();
+                    p.dx = rows.get(0, density, left, left + grid.getWidth()) - left - w - icon.getLeft();
+                    p.dy = rows.get(1, density, top, top + areaHeight) - top - h - icon.getTop();
                 } else {
-                    p.dx = bounded(row, 0, density, -w*.5f, w*.5f);
-                    p.dy = bounded(row, 1, density, -h*.5f, h*.5f);
+                    p.dx = rows.get(0, density, -w*.5f, w*.5f);
+                    p.dy = rows.get(1, density, -h*.5f, h*.5f);
                 }
-                p.scale = scene ? bounded(row, 3, 1, .35f, 2.5f) : bounded(row, 3, 1, .72f, 1.22f);
-                p.rz = scene ? bounded(row, 2, 1, -360000, 360000) % 360 : bounded(row, 2, 1, -35, 35);
-                p.rx = row.length() > 4 ? bounded(row, 4, 1, -80, 80) : 0;
-                p.ry = row.length() > 5 ? bounded(row, 5, 1, -80, 80) : 0;
-                p.depth = row.length() > 6 ? bounded(row, 6, 1, -2000, 2000) : 0;
-                p.alpha = row.length() > 7 ? bounded(row, 7, 1, .35f, 1) : 1;
+                p.scale = scene ? rows.get(3, 1, .35f, 2.5f) : rows.get(3, 1, .72f, 1.22f);
+                p.rz = scene ? rows.get(2, 1, -360000, 360000) % 360 : rows.get(2, 1, -35, 35);
+                p.rx = fields > 4 ? rows.get(4, 1, -360000, 360000) % 360 : 0;
+                p.ry = fields > 5 ? rows.get(5, 1, -360000, 360000) % 360 : 0;
+                p.depth = fields > 6 ? rows.get(6, 1, -2000, 2000) : 0;
+                p.alpha = fields > 7 ? rows.get(7, 1, .35f, 1) : 1;
             }
+            JSONObject result=rows.finish();
             boolean full = !layer && scene && result.optBoolean("immersive");
             if (full != immersive) {
                 if (changedAt != 0 && lastFrame - changedAt < 350_000_000L) {
@@ -342,7 +406,8 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
             idle = scene && result.optBoolean("idle") && !overlay && !allowArt;
             // A transform-only script still runs, but contributes no full-screen WebView
             // texture. Keep this independent from the visibility used by audio and input.
-            view.setAlpha(!scene || result.optBoolean("visual", true) || painted || overlay ? 1f : 0f);
+            pagerDrawn = drawn;
+            view.setAlpha(!scene || result.optBoolean("visual", true) || painted || overlay || pagerDrawn ? 1f : 0f);
             decodedAnchors = sentAnchors;
             stage.changed();
         } catch (JSONException invalid) {
@@ -419,6 +484,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         clock.removeFrameCallback(this);
         main.removeCallbacksAndMessages(null);
         if (stream != null) { stream.close(); stream = null; }
+        if (shader!=null) { shader.close(); shader=null; }
         stage.detach(this);
         targets.clear();
         gestures.clear();

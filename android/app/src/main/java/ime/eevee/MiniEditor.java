@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.text.InputFilter;
@@ -45,7 +44,7 @@ final class MiniEditor {
     }
 
     private void choices(String label, MiniSpec.Block block, JSONObject target, JSONObject paired) {
-        ui.add(body, ui.text(label + "（每行一项，2 至 20 项）", 13, ui.CLAY, true), 10);
+        ui.add(body, ui.text(label + "（每行一项，2 至 " + MiniSpec.MAX_BLOCKS + " 项）", 13, ui.CLAY, true), 10);
         EditText input = ui.editor("输入选项", 2, 7, false);
         input.setText(String.join("\n", block.options));
         ui.add(body, input, 4);
@@ -58,12 +57,12 @@ final class MiniEditor {
         });
     }
 
-    private void show(String title, Consumer<AlertDialog> onApply) {
+    private void show(String title, Consumer<Prompt> onApply) {
         ScrollView scroll = new ScrollView(ui);
         scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(title).setView(scroll)
+        Prompt dialog = new Prompt.Builder(ui).setTitle(title).setView(scroll)
                 .setNegativeButton("取消", null).setPositiveButton("应用到预览", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             try { onApply.accept(dialog); }
             catch (IllegalArgumentException invalid) {
                 Toast.makeText(ui, invalid.getMessage(), Toast.LENGTH_LONG).show();
@@ -133,7 +132,7 @@ final class MiniEditor {
         MiniEditor editor = new MiniEditor(ui);
         EditText field = ui.editor("粘贴伊布小应用 JSON", 7, 14, true);
         field.setTextSize(13);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16000)});
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MiniSpec.LIMIT + 40)});
         try {
             MiniSpec spec = MiniSpec.parse(source);
             String pretty = new JSONObject(spec.source).toString(2);

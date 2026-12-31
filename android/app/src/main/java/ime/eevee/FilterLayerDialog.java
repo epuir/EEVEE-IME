@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.view.View;
@@ -70,7 +69,7 @@ final class FilterLayerDialog {
         ui.add(fields, response, 3);
         draw();
         preview.setActive(true);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(FilterDesign.label(type))
+        Prompt dialog = new Prompt.Builder(ui).setTitle(FilterDesign.label(type))
                 .setView(panel).setNegativeButton("取消", null)
                 .setPositiveButton("保留", (d, w) -> commit.accept(design())).create();
         dialog.setOnDismissListener(d -> preview.release());
@@ -100,7 +99,7 @@ final class FilterLayerDialog {
             choices.add(sensor);
             labels.add(sensor.title + (sensor.supported(ui) ? "" : "（本机不可用）"));
         }
-        new AlertDialog.Builder(ui).setTitle("选择感应").setItems(labels.toArray(new String[0]), (d, w) -> {
+        new Prompt.Builder(ui).setTitle("选择感应").setItems(labels.toArray(new String[0]), (d, w) -> {
             signal = w == 0 ? null : choices.get(w - 1);
             draw();
         }).show();
@@ -127,9 +126,9 @@ final class FilterLayerDialog {
                 }
                 ui.add(panel, swatches, 5);
             }
-            AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(second ? "辅色" : "主色")
+            Prompt dialog = new Prompt.Builder(ui).setTitle(second ? "辅色" : "主色")
                     .setView(panel).setPositiveButton("选用", null).setNegativeButton("取消", null).show();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> {
+            dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(b -> {
                 String value = hex.getText().toString().trim();
                 if (!value.matches("#?[a-fA-F0-9]{6}")) { hex.setError("请输入六位色值"); return; }
                 int result = Color.parseColor(value.startsWith("#") ? value : "#" + value);

@@ -32,7 +32,7 @@ final class FilterDesign {
     // Android's JsonReader can accept non-JSON escapes even in strict mode.
     private static final Pattern BAD_ESCAPE = Pattern.compile("\\\\(?![\"\\\\/bfnrt]|u[0-9a-fA-F]{4})");
     private static final Pattern CONTROL = Pattern.compile("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]");
-    private static final int MAX_SOURCE = 8192;
+    static final int MAX_SOURCE = 32_768, MAX_LAYERS = 24;
 
     final String title;
     final int strength;
@@ -45,8 +45,8 @@ final class FilterDesign {
 
     FilterDesign(String title, int strength, List<Layer> layers, SystemTone tone) {
         if (!validTitle(title)) throw new IllegalArgumentException("请用 1 至 24 个字命名滤镜");
-        if (layers == null || (tone == null && layers.isEmpty()) || layers.size() > 8) {
-            throw new IllegalArgumentException("每个滤镜需要 1 至 8 个图层");
+        if (layers == null || (tone == null && layers.isEmpty()) || layers.size() > MAX_LAYERS) {
+            throw new IllegalArgumentException("每个滤镜需要 1 至 " + MAX_LAYERS + " 个图层");
         }
         this.title = title.trim();
         this.strength = range(strength, 0, 100);
@@ -207,7 +207,7 @@ final class FilterDesign {
                     case "layers" -> {
                         reader.beginArray();
                         while (reader.hasNext()) {
-                            if (layers.size() == 8) throw new IOException("滤镜最多支持 8 个图层");
+                            if (layers.size() >= MAX_LAYERS) throw new IOException("滤镜最多支持 " + MAX_LAYERS + " 个图层");
                             layers.add(readLayer(reader));
                         }
                         reader.endArray();
@@ -338,7 +338,7 @@ final class FilterDesign {
                 为伊布设计 Android 全局滤镜。普通悬浮窗在其他应用上方绘制半透明图层，触摸穿透，无法获取触点或屏幕内容。
                 悬浮窗无法重映射底图颜色、锐化下层像素或控制系统模糊与亮度。用叠色和纹理近似所需氛围，保持文字清晰。
                 只返回一个完整 JSON 对象，不加说明、代码、链接、Markdown 或额外字段。所有数值均为十进制整数。
-                顶层必填 title（简短中文名，1 至 24 字）、strength（悬浮图层总强度 0..100，建议 70..90）、layers（1 至 8 层，后盖前）。
+                顶层必填 title（简短中文名，1 至 24 字）、strength（悬浮图层总强度 0..100，建议 70..90）、layers（1 至 24 层，后盖前）。优先用少量图层表现，避免多层高速动画。
                 每层必填 type。可选 tint 纯色、gradient 渐变、vignette 暗角、grain 颗粒、lines 扫描线、glow 光晕、
                 leak 漏光、rain 雨滴、mist 薄雾、glass 玻璃反光、scratches 划痕。
                 每层其余字段可省略。color 和 color2 均为 #RRGGBB 字符串，分别为主色和辅色，颗粒建议一明一暗。

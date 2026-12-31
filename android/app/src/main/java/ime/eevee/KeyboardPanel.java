@@ -180,17 +180,8 @@ final class KeyboardPanel extends LinearLayout {
         gestures.spaceVoice(available);
         boolean slide = TypingPrefs.get(ime).gestures() && ime.canSlideCursor();
         space.setContentDescription((available ? "空格，长按说话" : "空格") + (slide ? "，左右滑动移动光标" : ""));
-        if ((available || slide) && keyHeight >= dp(50)) {
-            String hint = available ? (slide ? "左右滑动 · 长按说话" : "长按说话") : "左右滑动移光标";
-            android.text.SpannableString caption = new android.text.SpannableString("空格\n" + hint);
-            caption.setSpan(new android.text.style.RelativeSizeSpan(.7f), 3, caption.length(), 0);
-            space.setSingleLine(false);
-            space.setMaxLines(2);
-            space.setText(caption);
-        } else {
-            space.setSingleLine(true);
-            space.setText("空格");
-        }
+        space.setSingleLine(true);
+        space.setText("空格");
     }
 
     private void startHold(int id, float rawY) {
@@ -303,10 +294,6 @@ final class KeyboardPanel extends LinearLayout {
         key(bottom, enter, 1.85f, skin.accent, skin.onAccent, 15);
     }
 
-    private void microphone(LinearLayout line) {
-        microphone(line, "语音输入", ime::beginVoice);
-    }
-
     private void microphone(LinearLayout line, String description, Runnable action) {
         ImageView mic = new ImageView(ime);
         mic.setImageResource(R.drawable.keyboard_mic);
@@ -331,6 +318,22 @@ final class KeyboardPanel extends LinearLayout {
     private final java.util.ArrayList<TextView> candidateCells = new java.util.ArrayList<>();
     private Skin candidateSkin;
 
+    private ImageView personaAvatar(PersonaBook.Role current, boolean stickers) {
+        ImageView face = new ImageView(ime);
+        face.setImageResource(current == null ? skin.image : Skin.ALL[current.icon].image);
+        face.setBackground(shape(current == null ? skin.selected : skin.highlight));
+        face.setPadding(dp(2), dp(2), dp(2), dp(2));
+        face.setFocusable(true);
+        face.setContentDescription((stickers ? "点按表情，长按" : "") + "切换人设，当前"
+                + (current == null ? "原语气" : current.name));
+        face.setOnClickListener(v -> {
+            if (stickers) ime.openFaces(false);
+            else ime.showPersonas();
+        });
+        face.setOnLongClickListener(v -> { ime.showPersonas(); return true; });
+        return face;
+    }
+
     void resetCandidates() {
         candidateCells.clear();
         candidateSkin = null;
@@ -338,39 +341,35 @@ final class KeyboardPanel extends LinearLayout {
     }
 
     void showToolbar(String spelling, String[] words, String status, boolean canAsk,
-                     boolean drafting, boolean attach, boolean empty, boolean finding, boolean canSpeak, int imageCount) {
+                     boolean drafting, boolean attach, boolean empty, boolean finding, int imageCount) {
         toolbar.removeAllViews();
         if (spelling.isEmpty()) candidateCells.clear();
         LinearLayout line = row(toolbar, toolHeight);
+        if (spelling.isEmpty() && !drafting && !ScreenCaptureService.sharing()
+                && ime.textSelected() && ime.toolAllowed(KeyboardTool.POLISH)) {
+            selectionActions(line);
+            return;
+        }
         String[] next = ime.predictions();
         if (next.length > 0 && !ScreenCaptureService.sharing()) {
             predictions(line, next);
             return;
         }
         if (spelling.isEmpty()) {
-            ImageView buddy = new ImageView(ime);
-            buddy.setImageResource(skin.image);
-            buddy.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            int side = toolHeight - dp(6);
-            if (!drafting || finding) line.addView(buddy, side, side);
-            TextView title = label(canSpeak && !drafting ? status.replace("EEVEE  ", "") : status, 13, skin.ink);
+            if (!drafting) {
+                shortcuts(line, status, canAsk);
+                return;
+            }
+            if (ime.editing() != null) {
+                editTools(line, ime.editing());
+                return;
+            }
+            TextView title = label(status, 13, skin.ink);
             title.setEllipsize(TextUtils.TruncateAt.END);
             title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             title.setPadding(dp(4), 0, 0, 0);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             line.addView(title, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
-            if (ime.allowStickers() && !ScreenCaptureService.sharing()) {
-                title.setText("表情");
-                title.setTextColor(skin.accent);
-                title.setOnClickListener(v -> ime.openStickers("开心"));
-                buddy.setOnClickListener(v -> title.performClick());
-                buddy.setBackground(shape(skin.selected));
-            }
-            if (!drafting && ScreenCaptureService.sharing()) {
-                title.setText("停止共享");
-                title.setTextColor(skin.accent);
-                title.setOnClickListener(v -> ScreenCaptureService.stopSharing());
-            }
             if (finding) {
                 button(line, "最近网站", 0, 13, skin.soft, skin.ink, ime::recentPages);
                 button(line, "网页中心", 0, 13, skin.selected, skin.accent, ime::openWebCentre);
@@ -410,19 +409,109 @@ final class KeyboardPanel extends LinearLayout {
                 toggle.setContentDescription(attach ? "关闭截图" : "开启截图");
                 return;
             }
-            if (canSpeak) microphone(line);
-            int firstAction = line.getChildCount();
-            if (canAsk) button(line, "AI 指令", 0, 14, skin.selected, skin.accent, ime::beginAi);
-            if (canAsk) button(line, "网页", 0, 14, skin.soft, skin.ink, ime::beginWeb);
-            button(line, "终端", 0, 14, skin.soft, skin.ink, ime::openTerminal);
-            button(line, "切换", 0, 14, skin.soft, skin.ink, ime::switchIme);
-            if (canSpeak) {
-                int inset = dp(getResources().getConfiguration().screenWidthDp < 360 ? 4 : 7);
-                for (int i = firstAction; i < line.getChildCount(); i++) line.getChildAt(i).setPadding(inset, 0, inset, 0);
-            }
-            return;
         }
         candidates(line, spelling, words, status);
+    }
+
+    private ImageView actionIcon(LinearLayout line, String title, int resource, float weight, Runnable run) {
+        ImageView icon = new ImageView(ime);
+        icon.setImageResource(resource);
+        icon.setScaleType(ImageView.ScaleType.CENTER);
+        icon.setColorFilter(skin.ink);
+        icon.setContentDescription(title);
+        icon.setFocusable(true);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, shape(skin.selected));
+        states.addState(new int[]{android.R.attr.state_focused}, shape(skin.soft));
+        icon.setBackground(states);
+        icon.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            run.run();
+        });
+        line.addView(icon, new LayoutParams(weight == 0 ? dp(43) : 0, -1, weight));
+        return icon;
+    }
+
+    private void moreButton(LinearLayout line) {
+        ImageView more = actionIcon(line, "更多工具，长按自定义", R.drawable.tool_grid, 0,
+                () -> ime.showTray(KeyboardService.Tray.MORE));
+        more.setOnLongClickListener(v -> { ime.showTray(KeyboardService.Tray.ORDER); return true; });
+    }
+
+    private void shortcuts(LinearLayout line, String status, boolean canAsk) {
+        if (ScreenCaptureService.sharing()) {
+            button(line, "停止共享", 1, 14, skin.selected, skin.warning, ScreenCaptureService::stopSharing);
+            if (canAsk) button(line, "AI 助手", 1, 14, skin.soft, skin.accent, () -> ime.tool(KeyboardTool.ASSIST));
+            actionIcon(line, "切换键盘", R.drawable.home_keyboard, 0, ime::switchIme);
+            return;
+        }
+        if (!canAsk) {
+            line.addView(label(status, 13, skin.muted), new LayoutParams(0, -1, 1));
+            actionIcon(line, "切换键盘", R.drawable.home_keyboard, 0, ime::switchIme);
+            return;
+        }
+        if (ime.canChoosePersona()) {
+            ImageView avatar = personaAvatar(PersonaBook.get(ime).active(skin), ime.allowStickers());
+            avatar.setBackground(null);
+            line.addView(avatar, dp(44), toolHeight);
+            View rule = new View(ime);
+            rule.setBackgroundColor(skin.line);
+            LayoutParams size = new LayoutParams(dp(1), dp(19));
+            size.setMargins(dp(5), 0, dp(7), 0);
+            line.addView(rule, size);
+        }
+        int shown = 0;
+        for (KeyboardTool tool : ime.tools()) {
+            if (!ime.toolAllowed(tool)) continue;
+            if (tool == KeyboardTool.ASSIST) {
+                LinearLayout slot = new LinearLayout(ime);
+                slot.setGravity(Gravity.CENTER);
+                line.addView(slot, new LayoutParams(0, -1, 1.65f));
+                TextView assistant = button(slot, "AI 助手", 0, 14, skin.selected, skin.accent, () -> ime.tool(tool));
+                assistant.setTypeface(Typeface.DEFAULT_BOLD);
+                assistant.setContentDescription("AI 助手，输入指令");
+                if (getResources().getConfiguration().screenWidthDp >= 330) {
+                    android.graphics.drawable.Drawable stars = ime.getDrawable(tool.icon).mutate();
+                    stars.setTint(skin.accent);
+                    stars.setBounds(0, 0, dp(18), dp(18));
+                    assistant.setCompoundDrawables(stars, null, null, null);
+                    assistant.setCompoundDrawablePadding(dp(6));
+                    assistant.setPadding(dp(12), 0, dp(12), 0);
+                }
+                assistant.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+            } else {
+                ImageView icon = actionIcon(line, tool.title, tool.icon, 1, () -> ime.tool(tool));
+                if (tool == KeyboardTool.EMOJI) {
+                    icon.setContentDescription("表情，长按打开自定义表情");
+                    icon.setOnLongClickListener(v -> { ime.openFaces(true); return true; });
+                }
+            }
+            if (++shown == KeyboardTool.PINNED) break;
+        }
+        moreButton(line);
+    }
+
+    private void selectionActions(LinearLayout line) {
+        for (KeyboardTool action : new KeyboardTool[]{KeyboardTool.POLISH, KeyboardTool.TRANSLATE}) {
+            TextView choice = button(line, action.title, 1, 15,
+                    action == KeyboardTool.POLISH ? skin.selected : Color.TRANSPARENT,
+                    skin.accent, () -> ime.tool(action));
+            choice.setContentDescription(action.title + "选中文字");
+        }
+        button(line, "复制", 1, 15, Color.TRANSPARENT, skin.ink, () -> ime.clipboard(android.R.id.copy));
+        moreButton(line);
+    }
+
+    private void editTools(LinearLayout line, KeyboardEdit task) {
+        for (KeyboardTool action : new KeyboardTool[]{KeyboardTool.POLISH, KeyboardTool.TRANSLATE}) {
+            boolean on = task.action == action;
+            button(line, action.title, 0, 14, on ? skin.selected : Color.TRANSPARENT, skin.accent,
+                    () -> ime.editAction(action)).setSelected(on);
+        }
+        String hint = task.action == KeyboardTool.TRANSLATE ? "中文转英文 · 其他转中文" : "保留原意 · 仅发文字";
+        TextView detail = label(hint, 12, skin.muted);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        line.addView(detail, new LayoutParams(0, -1, 1));
     }
 
     private void predictions(LinearLayout line, String[] next) {
@@ -539,36 +628,69 @@ final class KeyboardPanel extends LinearLayout {
         else stickerPreview(s, head);
     }
 
+    private static final StickerSession.Tab[] FACE_TABS = {StickerSession.Tab.LOCAL, StickerSession.Tab.CUSTOM,
+            StickerSession.Tab.SAVED, StickerSession.Tab.RECENT, StickerSession.Tab.EMOJI};
+    private static final String[] FACE_LABELS = {"表情包", "自定义", "收藏", "最近", "Emoji"};
+    private static final String[] EMOJI = {"😀","😆","😂","🤣","😊","🥰","😍","😘",
+            "😎","🥳","🤔","🙃","😅","🥹","😢","😭",
+            "😴","😱","😤","🙄","🤭","🤗","🤩","😜",
+            "👍","👏","🙏","💪","👌","❤️","🌹","🎉"};
+
     private void stickerGallery(StickerSession s, LinearLayout head) {
-        button(head, "‹ 键盘", 1.1f, 14, skin.soft, skin.ink, s::back);
-        StickerSession.Tab[] tabs = {StickerSession.Tab.LOCAL, StickerSession.Tab.RECENT, StickerSession.Tab.SAVED};
-        String[] names = {"本地", "最近", "收藏"};
-        for (int i = 0; i < tabs.length; i++) {
-            StickerSession.Tab tab = tabs[i];
-            boolean current = s.tab == tab;
-            button(head, names[i], 1, 14, current ? skin.selected : skin.card, current ? skin.accent : skin.ink,
-                    () -> s.open(tab, s.topic)).setSelected(current);
-        }
         boolean online = s.tab == StickerSession.Tab.ONLINE;
+        for (int i=0; i<FACE_TABS.length; i++) {
+            StickerSession.Tab tab = FACE_TABS[i];
+            boolean selected = tab == s.tab || (online && tab == StickerSession.Tab.LOCAL);
+            TextView control = button(head, FACE_LABELS[i], i < 2 ? 1.28f : 1, 14,
+                    selected ? skin.selected : Color.TRANSPARENT, selected ? skin.accent : skin.ink,
+                    () -> { if (tab != s.tab) s.open(tab, s.topic); });
+            control.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+            control.setSelected(selected);
+            if (selected) control.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        actionIcon(head, "返回键盘", R.drawable.home_keyboard, 0, s::back);
+        if (s.tab == StickerSession.Tab.EMOJI) {
+            for (int r=0; r<4; r++) {
+                LinearLayout line = row(ai, keyHeight);
+                for (int c=0; c<8; c++) {
+                    String emoji = EMOJI[r*8+c];
+                    button(line, emoji, 1, 22, Color.TRANSPARENT, skin.ink, () -> ime.emoji(s, emoji));
+                }
+            }
+            return;
+        }
+
         boolean topics = online || s.tab == StickerSession.Tab.LOCAL;
-        boolean more = online || (!topics && s.items.size() > 6);
-        String action = online && s.fetching ? "搜索中…" : more ? "换一批" : "联网搜图";
-        button(head, action, 1.55f, 14, skin.accent, skin.onAccent, () -> {
-            if (more) s.next();
-            else s.open(StickerSession.Tab.ONLINE, s.topic);
-        }).setContentDescription(more ? action : "联网搜图，仅查询" + s.topic);
-        if (topics) {
-            HorizontalScrollView scroll = new HorizontalScrollView(ime);
-            scroll.setHorizontalScrollBarEnabled(false);
-            LinearLayout labels = new LinearLayout(ime);
-            scroll.addView(labels, LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
-            ai.addView(scroll, LayoutParams.MATCH_PARENT, toolHeight);
-            button(labels, s.topic, 0, 14, skin.selected, skin.accent, () -> s.open(s.tab, s.topic)).setSelected(true);
-            for (String tag : StickerTopics.ALL) {
-                if (!tag.equals(s.topic)) button(labels, tag, 0, 14, Color.TRANSPARENT, skin.ink, () -> s.open(s.tab, tag));
+        boolean custom = s.tab == StickerSession.Tab.CUSTOM;
+        boolean pages = s.items.size() > 6;
+        int height = keyHeight * 4;
+        if (topics || custom || pages) {
+            height -= toolHeight;
+            LinearLayout controls = row(ai, toolHeight);
+            if (topics) {
+                HorizontalScrollView scroll = new HorizontalScrollView(ime);
+                scroll.setHorizontalScrollBarEnabled(false);
+                LinearLayout labels = new LinearLayout(ime);
+                scroll.addView(labels, LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
+                controls.addView(scroll, new LayoutParams(0, -1, 1));
+                if (online) button(labels, "‹ 本地", 0, 13, skin.soft, skin.accent,
+                        () -> s.open(StickerSession.Tab.LOCAL, s.topic));
+                button(labels, s.topic, 0, 14, skin.card, skin.accent, () -> s.open(s.tab, s.topic)).setSelected(true);
+                for (String tag : StickerTopics.ALL) {
+                    if (!tag.equals(s.topic)) button(labels, tag, 0, 14, Color.TRANSPARENT, skin.ink, () -> s.open(s.tab, tag));
+                }
+                if (online) button(controls, s.fetching ? "搜索中…" : "换一批", 0, 14,
+                        skin.accent, skin.onAccent, s::next).setEnabled(!s.fetching);
+                else button(controls, "联网搜图", 0, 14, skin.soft, skin.accent,
+                        () -> s.open(StickerSession.Tab.ONLINE, s.topic)).setContentDescription("联网搜图，仅查询" + s.topic);
+            } else {
+                if (custom) {
+                    button(controls, "＋ 从相册添加", 1.4f, 14, skin.accent, skin.onAccent, () -> ime.importSticker(s));
+                    button(controls, "用模板制作", 1, 14, skin.soft, skin.ink, () -> s.open(StickerSession.Tab.LOCAL, s.topic));
+                } else pad(controls, 1);
+                if (pages) button(controls, "换一批", 0, 14, skin.soft, skin.accent, s::next);
             }
         }
-        int height = keyHeight * 4 - (topics ? toolHeight : 0);
         if (s.items.isEmpty()) {
             ai.addView(label(s.status, 14, skin.muted), LayoutParams.MATCH_PARENT, height);
             return;
@@ -580,7 +702,7 @@ final class KeyboardPanel extends LinearLayout {
                 if (index >= s.items.size()) { pad(line, 1); continue; }
                 StickerStore.Item image = s.items.get(index);
                 ImageView tile = stickerImage(line, image, 1);
-                tile.setContentDescription((image.topic.isEmpty() ? s.topic : image.topic) + "表情 " + (index + 1)
+                tile.setContentDescription((custom ? "自定义" : image.topic.isEmpty() ? s.topic : image.topic) + "表情 " + (index + 1)
                         + ("image/gif".equals(image.mime) ? " 动图" : "") + "，预览和配字");
                 tile.setOnClickListener(v -> s.choose(image));
             }
@@ -600,13 +722,24 @@ final class KeyboardPanel extends LinearLayout {
     }
 
     private void stickerPreview(StickerSession s, LinearLayout head) {
-        button(head, "‹ 返回", 1, 14, skin.soft, skin.ink, s::back);
-        String kind = "image/gif".equals(s.original.mime) ? (s.caption.isEmpty() ? "动图" : "静态图") : s.topic;
-        head.addView(label(kind, 14, skin.accent), new LayoutParams(0, -1, 1));
-        button(head, s.saving ? "保存中" : s.favorite ? "★ 已收藏" : "☆ 收藏", 1.25f, 14,
-                s.favorite ? skin.selected : skin.card, skin.accent, s::toggle).setEnabled(s.preview != null);
-        button(head, s.creating ? "制图中" : s.inserting ? "插入中" : "插入图片", 1.25f, 14,
-                skin.accent, skin.onAccent, s::insert).setEnabled(s.preview != null && !s.inserting);
+        if (s.confirmingRemoval) {
+            head.addView(label("从自定义移除这张图？", 14, skin.ink), new LayoutParams(0, -1, 1));
+            button(head, "取消", 0, 14, skin.soft, skin.ink, s::back);
+            button(head, "确认移除", 0, 14, skin.selected, skin.warning, s::changeCustom);
+            stickerImage(row(ai, keyHeight*4), s.original, 1).setContentDescription("要移除的自定义表情");
+            return;
+        }
+        button(head, "‹ 返回", .83f, 14, skin.soft, skin.ink, s::back);
+        boolean ready = s.preview != null && !s.saving && !s.inserting;
+        button(head, s.favorite ? "★ 已收藏" : "☆ 收藏", 1.1f, 14,
+                s.favorite ? skin.selected : skin.card, skin.accent, s::toggle).setEnabled(ready);
+        String custom = s.removable() ? "移除" : s.savedCustom ? "已存自定义" : "存为自定义";
+        button(head, custom, 1.32f, 14, skin.soft, s.removable() ? skin.warning : skin.accent,
+                s::changeCustom).setEnabled(ready && !s.savedCustom);
+        boolean gif = "image/gif".equals(s.original.mime);
+        String insert = gif ? (s.caption.isEmpty() ? "插入动图" : "插入静态图") : "插入图片";
+        button(head, s.creating ? "制图中" : s.inserting ? "插入中" : s.saving ? "保存中" : insert, 1.24f, 14,
+                skin.accent, skin.onAccent, s::insert).setEnabled(ready);
         int height = keyHeight * 4 - toolHeight;
         LinearLayout body = row(ai, height);
         stickerImage(body, s.preview == null ? s.original : s.preview, 1)
@@ -631,6 +764,133 @@ final class KeyboardPanel extends LinearLayout {
         button(foot, new String[]{"小字","中字","大字"}[s.size], 1, 14, skin.card, skin.ink, () -> s.style(1));
         int ink = StickerSession.COLORS[s.color];
         button(foot, "字色", 1, 14, Color.luminance(ink) > .18f ? 0xff191820 : Color.WHITE, ink, () -> s.style(2));
+    }
+
+    void showTray(KeyboardService.Tray tray, java.util.List<KeyboardTool> tools) {
+        if (tray == KeyboardService.Tray.ORDER && ai.getChildAt(0) instanceof ToolbarEditor) return;
+        stopRepeat();
+        clearAi();
+        toolbar.setVisibility(GONE);
+        keys.setVisibility(GONE);
+        ai.setVisibility(VISIBLE);
+        if (tray == KeyboardService.Tray.ORDER) {
+            ai.addView(new ToolbarEditor(ime, skin, tools, ime::saveTools,
+                    () -> ime.showTray(KeyboardService.Tray.MORE)), -1, aiBodyHeight);
+            return;
+        }
+        LinearLayout bar = row(ai, toolHeight);
+        if (tray == KeyboardService.Tray.MORE) {
+            button(bar, "键盘设置", 0, 13, Color.TRANSPARENT, skin.ink, ime::typingSettings);
+            pad(bar, 1);
+            button(bar, "自定义", 0, 14, skin.selected, skin.accent, () -> ime.showTray(KeyboardService.Tray.ORDER));
+        } else {
+            button(bar, "‹ 更多", 0, 14, Color.TRANSPARENT, skin.accent, () -> ime.showTray(KeyboardService.Tray.MORE));
+            pad(bar, 1);
+        }
+        button(bar, "收起", 0, 14, Color.TRANSPARENT, skin.accent, () -> ime.showTray(null));
+        if (tray == KeyboardService.Tray.MORE) {
+            LinearLayout line = null;
+            int count = 0, columns = 4;
+            for (KeyboardTool tool : tools) {
+                if (count++ % columns == 0) line = row(ai, keyHeight * 4 / 3);
+                boolean enabled = ime.toolAllowed(tool);
+                TextView tile = button(line, tool.title, 1, 13, skin.card, skin.ink, () -> ime.tool(tool));
+                tile.setEnabled(enabled);
+                if (!enabled) tile.setAlpha(0.45f);
+                tile.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+                android.graphics.drawable.Drawable mark = ime.getDrawable(tool.icon).mutate();
+                int side = dp(keyHeight >= dp(50) ? 22 : 18);
+                mark.setBounds(0, 0, side, side);
+                mark.setTint(skin.accent);
+                tile.setCompoundDrawables(null, mark, null, null);
+                tile.setCompoundDrawablePadding(dp(3));
+                tile.setPadding(0, dp(keyHeight >= dp(50) ? 9 : 4), 0, 0);
+            }
+        } else {
+            ai.addView(label("剪贴板", 16, skin.ink), -1, keyHeight);
+            LinearLayout choices = row(ai, keyHeight);
+            button(choices, "全选", 1, 14, skin.card, skin.ink, () -> ime.clipboard(android.R.id.selectAll));
+            button(choices, "剪切", 1, 14, skin.card, skin.ink, () -> ime.clipboard(android.R.id.cut)).setEnabled(ime.textSelected());
+            button(choices, "复制", 1, 14, skin.card, skin.ink, () -> ime.clipboard(android.R.id.copy)).setEnabled(ime.textSelected());
+            button(choices, "粘贴", 1, 14, skin.selected, skin.accent, () -> ime.clipboard(android.R.id.paste));
+            ai.addView(label("由当前应用处理，键盘不保存剪贴板历史", 13, skin.muted), -1, keyHeight * 2);
+        }
+    }
+
+    void showPersonas(boolean editable) {
+        stopRepeat();
+        clearAi();
+        toolbar.setVisibility(GONE);
+        keys.setVisibility(GONE);
+        ai.setVisibility(VISIBLE);
+        PersonaBook book = PersonaBook.get(ime);
+        String mode = book.mode();
+        PersonaBook.Role current = book.active(skin);
+        LinearLayout head = row(ai, toolHeight);
+        TextView title = label("说话人设", 16, skin.ink);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(8), 0, 0, 0);
+        head.addView(title, new LayoutParams(0, -1, 1));
+        if (editable) {
+            if (current != null) button(head, "编辑", 0, 14, skin.soft, skin.accent, () -> ime.editPersona(current))
+                    .setContentDescription("编辑当前人设 " + current.name);
+            button(head, "＋ 新增", 0, 14, skin.accent, skin.onAccent, () -> ime.editPersona(null))
+                    .setContentDescription("新增人设");
+        }
+        button(head, "收起", 0, 14, skin.soft, skin.accent, ime::closePersonas);
+
+        LinearLayout modes = row(ai, toolHeight);
+        boolean follow = PersonaBook.FOLLOW.equals(mode);
+        button(modes, "原语气", 1, 13, current == null ? skin.selected : skin.card, skin.accent,
+                () -> ime.choosePersona(PersonaBook.OFF)).setSelected(current == null);
+        button(modes, "跟随皮肤", 1.2f, 13, follow ? skin.selected : skin.card, skin.accent,
+                () -> ime.choosePersona(PersonaBook.FOLLOW)).setSelected(follow);
+        modes.addView(label(editable ? "长按卡片编辑" : "仅切换人设", 12, skin.muted),
+                new LayoutParams(0, -1, 1.45f));
+
+        ScrollView scroll = new ScrollView(ime);
+        LinearLayout grid = new LinearLayout(ime);
+        grid.setOrientation(VERTICAL);
+        scroll.addView(grid, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        int height = keyHeight * 4 - toolHeight;
+        ai.addView(scroll, LayoutParams.MATCH_PARENT, height);
+        boolean small = getResources().getConfiguration().screenWidthDp < 340
+                || getResources().getConfiguration().fontScale > 1.13f;
+        int columns = small ? 2 : 3, count = 0;
+        LinearLayout line = null;
+        for (PersonaBook.Role role : book.all()) {
+            if (count++ % columns == 0) line = row(grid, Math.max(dp(47), height / 3));
+            boolean selected = current != null && role.id.equals(current.id);
+            LinearLayout cell = new LinearLayout(ime);
+            cell.setGravity(Gravity.CENTER_VERTICAL);
+            cell.setPadding(dp(5), 0, dp(4), 0);
+            cell.setBackground(shape(selected ? skin.accent : skin.card));
+            cell.setFocusable(true);
+            cell.setSelected(selected);
+            cell.setContentDescription(role.name + "，" + role.caption + (editable ? "，长按编辑" : ""));
+            cell.setOnClickListener(v -> ime.choosePersona(role.id));
+            if (editable) cell.setOnLongClickListener(v -> { ime.editPersona(role); return true; });
+            LayoutParams box = new LayoutParams(0, -1, 1);
+            box.setMargins(dp(2), dp(2), dp(2), dp(2));
+            line.addView(cell, box);
+            ImageView face = new ImageView(ime);
+            face.setImageResource(Skin.ALL[role.icon].image);
+            cell.addView(face, dp(32), dp(32));
+            LinearLayout labels = new LinearLayout(ime);
+            labels.setOrientation(VERTICAL);
+            labels.setPadding(dp(4), 0, 0, 0);
+            cell.addView(labels, new LayoutParams(0, -2, 1));
+            TextView name = label(role.name, 14, selected ? skin.onAccent : skin.ink);
+            name.setGravity(Gravity.START);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            labels.addView(name, -1, -2);
+            TextView style = label(role.caption, 11, selected ? skin.onAccent : skin.muted);
+            style.setGravity(Gravity.START);
+            labels.addView(style, -1, -2);
+        }
+        if (count % columns != 0) pad(line, columns - count % columns);
     }
 
     private void sceneChoices() {
@@ -835,7 +1095,8 @@ final class KeyboardPanel extends LinearLayout {
             else button(line, "编辑", 0, 14, skin.soft, skin.ink, ime::editAi);
             button(line, "复制", 0, 14, skin.soft, skin.ink, ime::copyAi);
             pad(line, 1);
-            button(line, output.creatorNames() ? "填入昵称" : output.searchTerms ? "填入搜索词"
+            button(line, ime.editing() != null && ime.editing().replaces() ? "替换选中" :
+                    output.creatorNames() ? "填入昵称" : output.searchTerms ? "填入搜索词"
                     : output.selectable() ? "插入所选" : "插入结果", 0, 14,
                     skin.accent, skin.onAccent, ime::insertAi);
             if (output.selectable() || output.creatorNames() || (output.searchTerms && !output.options.get(0).type.isEmpty())) {
@@ -849,8 +1110,14 @@ final class KeyboardPanel extends LinearLayout {
             HorizontalScrollView scroll = new HorizontalScrollView(ime);
             scroll.setHorizontalScrollBarEnabled(false);
             InputScene scene = ime.scene();
+            if (ime.canChoosePersona()) {
+                int side = toolHeight - dp(6);
+                line.addView(personaAvatar(PersonaBook.get(ime).active(skin), false), side, side);
+                scroll.setPadding(dp(4), 0, dp(4), 0);
+            }
             String hint = "预览".equals(action) && !scene.search() ? "留空默认" + scene.shortcut : scene.hint;
-            if ("搜索".equals(action)) hint = "输入网站名或公开搜索词";
+            if (ime.editing() != null) hint = "输入要" + ime.editing().action.title + "的文字";
+            else if ("搜索".equals(action)) hint = "输入网站名或公开搜索词";
             else if (draft.isEmpty() && !scene.search() && "生成".equals(action)) {
                 OwnerMemory.Snapshot owner = OwnerMemory.view(ime);
                 if (owner.enabled) hint = owner.nickname + "，" + hint;
@@ -859,7 +1126,7 @@ final class KeyboardPanel extends LinearLayout {
                     draft.isEmpty() ? skin.muted : skin.ink));
             line.addView(scroll, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
             if (!draft.isEmpty()) scroll.post(() -> scroll.fullScroll(FOCUS_RIGHT));
-            if (canSpeak) microphone(line);
+            if (canSpeak) microphone(line, "口述 AI 指令", ime::beginVoice);
             button(line, action, 0, 14, skin.accent, skin.onAccent, ime::submitAi);
         }
         if (preview || busy || capturing || error != null) {
@@ -967,7 +1234,7 @@ final class KeyboardPanel extends LinearLayout {
                 check.setOnClickListener(v -> {
                     if (!web.check(p, check.isChecked())) {
                         check.setChecked(false);
-                        android.widget.Toast.makeText(ime, "最多勾选 5 个来源", android.widget.Toast.LENGTH_SHORT).show();
+                        android.widget.Toast.makeText(ime, "最多勾选 " + WebTools.MAX_SELECTED + " 个来源", android.widget.Toast.LENGTH_SHORT).show();
                     }
                     count.setText(centreLabel(web));
                 });
@@ -1115,6 +1382,8 @@ final class KeyboardPanel extends LinearLayout {
         LinearLayout body = new LinearLayout(ime);
         body.setOrientation(VERTICAL);
         TextView instruction = replyText(draft, 15, skin.ink);
+        PersonaBook.Role role = ime.writingRole(draft);
+        if (role != null) body.addView(replyText("人设 · " + role.name, 13, skin.accent));
         instruction.setPadding(0, dp(4), 0, dp(4));
         body.addView(instruction);
         boolean soft = item.soft();

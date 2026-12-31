@@ -382,7 +382,7 @@ public final class WorkView extends FrameLayout {
     }
 
     private void receive(String message) {
-        if (message == null || message.isEmpty() || message.length() > 65537) return;
+        if (message == null || message.isEmpty() || message.length() > 65539) return;
         try {
             switch (message.charAt(0)) {
                 case 'R':
@@ -420,7 +420,7 @@ public final class WorkView extends FrameLayout {
                     // Never launch an external app or accept raw system commands.
             }
         } catch (JSONException invalid) {
-            fail("请检查作品数据格式，存档上限为 16 KiB。");
+            fail("请检查作品数据格式，存档上限为 64 KiB。");
         }
     }
 
@@ -435,7 +435,7 @@ public final class WorkView extends FrameLayout {
             else data.put(key, change.get(0));
         }
         String raw = data.toString();
-        if (raw.getBytes(StandardCharsets.UTF_8).length > 16384) throw new JSONException("size");
+        if (raw.getBytes(StandardCharsets.UTF_8).length > 65536) throw new JSONException("size");
         // Skip this view's own echo (notably while typing). Other windows receive the
         // merged snapshot synchronously on main, or on resume if they are paused.
         writing = true;

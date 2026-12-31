@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
@@ -26,7 +25,7 @@ final class ToneDialog {
     private final TextView caption;
     private final SensorFeed feed;
     private final Paint paint = new Paint();
-    private final AlertDialog dialog;
+    private final Prompt dialog;
     private int saturation = 55, warmth = 50, react = 70;
     private boolean adjustColor, adjustWarmth;
     private Signal signal;
@@ -94,7 +93,7 @@ final class ToneDialog {
         ui.add(content, fields, 6);
         ui.add(content, ui.text("点「保留」只更新配方。确认应用到全屏后，系统调色才会生效。", 13, ui.MUTED, false), 6);
         ui.add(panel, scroll, 0);
-        AlertDialog.Builder builder = new AlertDialog.Builder(ui).setTitle("ADB 增强调色").setView(panel)
+        Prompt.Builder builder = new Prompt.Builder(ui).setTitle("ADB 增强调色").setView(panel)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保留", (d, w) -> save.accept(design.withTone(tone())));
         if (design.tone != null) {
@@ -149,7 +148,7 @@ final class ToneDialog {
                 ui.add(fields, ui.text("正值随读数增大而增强，负值反向，0 暂停联动。", 13, ui.MUTED, false), 0);
             }
         }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(adjustColor || adjustWarmth);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setEnabled(adjustColor || adjustWarmth);
         watch(scene.hasWindowFocus());
     }
 
@@ -172,7 +171,7 @@ final class ToneDialog {
             choices.add(s);
             names.add(s.title + (s.supported(ui) ? "" : "（本机不可用）"));
         }
-        new AlertDialog.Builder(ui).setTitle("选择感应").setItems(names.toArray(new String[0]), (d, w) -> {
+        new Prompt.Builder(ui).setTitle("选择感应").setItems(names.toArray(new String[0]), (d, w) -> {
             signal = w == 0 ? null : choices.get(w - 1);
             reading = null;
             controls();

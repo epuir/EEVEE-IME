@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -36,14 +35,14 @@ import java.util.UUID;
 
 /** The guest only sees explicitly selected icons and opaque, per-work handles. */
 final class ProgramApps {
-    private static final int LIMIT = 4;
+    private static final int LIMIT = 16;
     private static final String PREFS = "program_apps_v1";
-    private static WeakReference<AlertDialog> activePrompt = new WeakReference<>(null);
+    private static WeakReference<Prompt> activePrompt = new WeakReference<>(null);
     private static long nextPrompt;
     private final Context context;
     private final String programId;
     private String preview = "";
-    private AlertDialog picker, prompt;
+    private Prompt picker, prompt;
     private boolean closed;
     private int generation;
 
@@ -114,18 +113,17 @@ final class ProgramApps {
             if (checked[i]) next.add(app.component);
         }
         LinearLayout header = ui.column();
-        header.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(8));
         TextView count = ui.text(count(next), 18, ui.INK, true);
         ui.add(header, count, 0);
         ui.add(header, ui.text("作品只会收到选中应用的图标和名称。打开应用前会再次确认。"
                 + (programId == null ? "确认保存作品后才会保留选择。" : ""), 13, ui.MUTED, false), 6);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setCustomTitle(header)
+        Prompt dialog = new Prompt.Builder(ui).setCustomTitle(header)
                 .setMultiChoiceItems(labels, checked, (d, i, yes) -> {
                     ComponentName item = apps.get(i).component;
                     if (yes && next.size() >= LIMIT) {
                         checked[i] = false;
-                        ((AlertDialog) d).getListView().setItemChecked(i, false);
-                        toast("最多选择 4 个应用，请先取消一个");
+                        ((Prompt) d).getListView().setItemChecked(i, false);
+                        toast("最多选择 16 个应用，请先取消一个");
                     } else if (yes) next.add(item);
                     else next.remove(item);
                     count.setText(count(next));
@@ -140,9 +138,9 @@ final class ProgramApps {
         dialog.setOnDismissListener(d -> picker = null);
         dialog.show();
         MiniService.protect(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         dialog.getListView().setFilterTouchesWhenObscured(true);
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_NEUTRAL).setOnClickListener(v -> {
             next.clear();
             for (int i=0; i<checked.length; i++) {
                 checked[i] = false;
@@ -257,9 +255,8 @@ final class ProgramApps {
         if (app == null) { toast("请重新选择可用的应用"); return; }
         nextPrompt = SystemClock.uptimeMillis() + 1200;
         try {
-            AlertDialog dialog = new AlertDialog.Builder(owner.getContext())
-                    .setTitle("打开「" + app.label + "」？")
-                    .setMessage("伊布中的程序请求打开此应用。\n" + component.getPackageName())
+            Prompt dialog = new Prompt.Builder(owner.getContext())
+                    .application(app, "伊布程序")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("打开", (d,w) -> {
                         if (!visible(owner) || !component.equals(grants().get(id))) return;
@@ -272,7 +269,7 @@ final class ProgramApps {
             dialog.show();
             prompt = dialog;
             activePrompt = new WeakReference<>(dialog);
-            View open = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            View open = dialog.getButton(Prompt.BUTTON_POSITIVE);
             Runnable timeout = dialog::dismiss;
             dialog.setOnDismissListener(d -> {
                 open.removeCallbacks(timeout);

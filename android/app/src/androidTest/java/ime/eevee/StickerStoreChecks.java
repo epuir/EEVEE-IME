@@ -2,6 +2,7 @@ package ime.eevee;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 
 import java.io.ByteArrayOutputStream;
@@ -29,9 +30,10 @@ final class StickerStoreChecks {
     static void run(Context context) throws Exception {
         File root = Files.createTempDirectory(context.getCacheDir().toPath(), "sticker-check-").toFile();
         try {
-            images();
+            images(context);
             search(root);
             saved(root);
+            custom(new File(root, "custom-check"));
             cancel(root);
         } finally {
             remove(root);
@@ -42,17 +44,35 @@ final class StickerStoreChecks {
         return new StickerStore(new File(root, "saved"), new File(root, "cache"), fetch);
     }
 
-    private static void images() throws Exception {
+    private static void images(Context context) throws Exception {
         Item preview = StickerStore.decode(image(3, 1024, Bitmap.CompressFormat.JPEG));
         check(preview.mime.equals("image/jpeg") && preview.bitmap.getWidth() <= 320, "bounded preview");
         byte[] gif = {71,73,70,56,57,97,1,0,1,0,-128,0,0,0,0,0,-1,-1,-1,
                 44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,59};
         check(StickerStore.decode(gif).mime.equals("image/gif"), "gif");
+        check(Arrays.equals(gif, selected(context, gif, "image/gif").bytes), "keep GIF bytes on import");
+        Item still = selected(context, preview.bytes, preview.mime);
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(still.bytes, 0, still.bytes.length, bounds);
+        check(bounds.outWidth == 960 && bounds.outHeight > 0, "large photo becomes a bounded sticker");
+        byte[] webp = image(3, 8, Bitmap.CompressFormat.WEBP);
+        check(selected(context, webp, "image/webp").bitmap.getWidth() == 8, "WebP photo import");
+        try {
+            StickerStore.fromPhoto(context.getContentResolver(), Uri.parse("file:///image.png"));
+            throw new AssertionError("non-content URI accepted");
+        } catch (IOException expected) { }
         invalid(Arrays.copyOf(gif, gif.length - 1));
         invalid(Arrays.copyOf(preview.bytes, preview.bytes.length - 1));
         invalid(image(1, 2049, Bitmap.CompressFormat.PNG));
         invalid(new byte[4 * 1024 * 1024 + 1]);
         invalid(new byte[]{1, 2, 3});
+    }
+
+    private static Item selected(Context context, byte[] data, String mime) throws Exception {
+        Uri uri = StickerProvider.stage(context, data, mime);
+        try { return StickerStore.fromPhoto(context.getContentResolver(), uri); }
+        finally { StickerProvider.discard(context, uri); }
     }
 
     private static void search(File root) throws Exception {
@@ -136,6 +156,22 @@ final class StickerStoreChecks {
         for (int i = 20; i < 55; i++) check(saved.toggle(png(i)), "fill favorites");
         check(!saved.toggle(b) && saved.favorites().size() == 36 && saved.isFavorite(a),
                 "full favorites preserve existing entries");
+    }
+
+    private static void custom(File root) throws Exception {
+        StickerStore store = store(root, (url, limit) -> { throw new AssertionError("custom must be offline"); });
+        Item a = png(11), b = png(12);
+        check(store.toggle(a, TOPIC) && store.custom().isEmpty(), "custom album is independent");
+        check(store.saveCustom(a, TOPIC) && store.saveCustom(b) && store.saveCustom(a), "idempotent custom save");
+        StickerStore reopened = store(root, (url, limit) -> { throw new AssertionError("unexpected request"); });
+        List<Item> items = reopened.custom();
+        check(items.size() == 2 && items.get(0).id.equals(a.id), "re-import appears first after reload");
+        check(TOPIC.equals(items.get(0).topic), "caption mood survives saving and re-opening");
+        check(reopened.removeCustom(a) && !store.removeCustom(a) && store.isFavorite(a)
+                && store.custom().size() == 1, "remove only the private copy");
+        for (int i = 60; i < 95; i++) check(store.saveCustom(png(i)), "fill custom album");
+        check(!store.saveCustom(a) && store.saveCustom(b) && store.custom().size() == 36,
+                "full album keeps all existing photos and accepts repeats");
     }
 
     private static void cancel(File root) throws Exception {

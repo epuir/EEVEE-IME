@@ -65,6 +65,9 @@ final class CreativeChecks {
             } catch (IOException expected) { /* Reject, never run as a terminal script. */ }
         }
 
+        String large = DRAW + "/*" + new String(new char[160_000]).replace('\u0000', 'x') + "*/";
+        Entry largeTask = TaskBook.creative(CreativeProgram.of("大场景", "2d", large));
+        check(large.equals(Entry.decode(largeTask.encode()).creative.source), "expanded source round trip");
         Entry original = TaskBook.creative(art).tune(1.4f, 1.5f, -.2f);
         check(original.visual() && !original.nativeVisual() && original.script.isEmpty() && original.program == null
                 && original.hint().contains("Canvas"), "runtime isolation");

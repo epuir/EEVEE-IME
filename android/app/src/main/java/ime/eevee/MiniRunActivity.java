@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -92,17 +91,27 @@ public final class MiniRunActivity extends Page {
             task.setPadding(dp(13), dp(12), dp(13), dp(12));
             add(task, text("自动化", 16, INK, true), 0);
             add(task, text(spec.describeRule(), 14, MUTED, false), 6);
-            add(task, session(true), 10);
+            if (MiniService.runningRule(id)) {
+                boolean paused = MiniService.rulePaused(id);
+                LinearLayout jobs = row();
+                Button toggle = button(paused ? "继续自动化" : "暂停自动化", CLAY, WASH,
+                        v -> MiniService.pauseRule(id, !paused));
+                toggle.setFilterTouchesWhenObscured(true);
+                flex(jobs, toggle, 0);
+                flex(jobs, session(true), 8);
+                add(task, jobs, 10);
+            } else add(task, session(true), 10);
             add(options, task, 12);
         }
     }
 
     private Button session(boolean rule) {
-        boolean active = id.equals(MiniService.active(rule));
+        boolean active = rule ? MiniService.runningRule(id) : id.equals(MiniService.active(false));
         String label = rule ? (active ? "停止自动化" : "开启自动化") : (active ? "关闭悬浮" : "悬浮运行");
         boolean primary = !active && (rule || spec.kind.equals("float"));
         Button action = button(label, primary ? ON_ACCENT : CLAY, active ? SELECTED : primary ? CLAY : WASH, v -> {
-            if (id.equals(MiniService.active(rule))) MiniService.stop(this, rule);
+            if (rule && MiniService.runningRule(id)) MiniService.stopRule(this, id);
+            else if (!rule && id.equals(MiniService.active(false))) MiniService.stop(this, false);
             else prepare(rule);
         });
         action.setFilterTouchesWhenObscured(true);
@@ -110,8 +119,9 @@ public final class MiniRunActivity extends Page {
     }
 
     private void prepare(boolean rule) {
+        if (spec == null || (rule && spec.rule == null)) return;
         if (!rule && !Settings.canDrawOverlays(this)) {
-            new AlertDialog.Builder(this).setTitle("允许伊布显示悬浮组件")
+            new Prompt.Builder(this).setTitle("允许伊布显示悬浮组件")
                     .setMessage("请在系统设置中允许「伊布输入法」显示在其他应用上层，然后回来再次点悬浮运行。")
                     .setNegativeButton("取消", null).setPositiveButton("去设置", (d,w) -> {
                         Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
@@ -125,7 +135,7 @@ public final class MiniRunActivity extends Page {
             return;
         }
         if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) {
-            new AlertDialog.Builder(this).setTitle("先允许通知")
+            new Prompt.Builder(this).setTitle("先允许通知")
                     .setMessage("运行中的组件和任务可以从通知栏停止。允许后请再次点按启动。")
                     .setNegativeButton("取消", null).setPositiveButton("继续", (d,w) -> {
                         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -136,7 +146,8 @@ public final class MiniRunActivity extends Page {
                     }).show();
             return;
         }
-        String other = MiniService.active(rule);
+        String work = id;
+        String other = rule ? "" : MiniService.active(false);
         MiniSpec previous = MiniStore.load(this, other);
         String replace = previous == null ? (other.isEmpty() ? "" : "\n\n会替换正在运行的悬浮程序。")
                 : "\n\n会替换正在运行的「" + previous.title + "」。";
@@ -144,12 +155,13 @@ public final class MiniRunActivity extends Page {
                 + ("shake".equals(spec.rule.trigger) ? "只在亮屏解锁时响应摇动。" : "")
                 + (spec.rule.message.isEmpty() ? "" : "提醒内容会显示在通知栏。")
                 : "卡片内可点击，卡片外可操作手机。拖动标题移动，点标题打开完整页面，右侧可收起或关闭。请勿在卡片里显示私密内容。";
-        new AlertDialog.Builder(this).setTitle(rule ? "开启自动化？" : "悬浮显示「" + spec.title + "」？")
-                .setMessage(message + replace + "\n\n可以随时从通知栏停止。")
+        new Prompt.Builder(this).setTitle(rule ? "开启自动化？" : "悬浮显示「" + spec.title + "」？")
+                .setMessage(message + replace + (rule ? "\n\n可同时运行多个作品。在终端任务管理中逐个暂停或停止。" : "\n\n可以随时从通知栏停止。"))
                 .setNegativeButton("取消", null).setPositiveButton("确认运行", (d,w) -> {
-                    if (other.equals(MiniService.active(rule))) MiniService.start(this, id, rule);
+                    if (work.equals(id) && (rule ? !MiniService.runningRule(id) : other.equals(MiniService.active(false))))
+                        MiniService.start(this, id, rule);
                     else toast("运行状态已变更，请重新确认");
-                }).show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                }).show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void settings(Intent intent) {
@@ -165,7 +177,7 @@ public final class MiniRunActivity extends Page {
         super.onRequestPermissionsResult(code, names, results);
         if (code != NOTICE || spec == null || results.length == 0) return;
         if (results[0] == PackageManager.PERMISSION_GRANTED) prepare(pendingRule);
-        else new AlertDialog.Builder(this).setTitle("通知未开启").setMessage("可以继续在应用内使用。")
+        else new Prompt.Builder(this).setTitle("通知未开启").setMessage("可以继续在应用内使用。")
                 .setNegativeButton("返回", null).setPositiveButton("通知设置", (d,w) -> notificationSettings()).show();
     }
 
@@ -193,7 +205,7 @@ public final class MiniRunActivity extends Page {
     }
 
     private void reset() {
-        new AlertDialog.Builder(this).setTitle("重置「" + spec.title + "」？")
+        new Prompt.Builder(this).setTitle("重置「" + spec.title + "」？")
                 .setMessage("输入内容、计数和计时将恢复初始值。已开启的自动化会继续运行。")
                 .setNegativeButton("取消", null).setPositiveButton("重置", (d,w) -> {
                     MiniState model = MiniStore.state(this, id);
@@ -202,13 +214,12 @@ public final class MiniRunActivity extends Page {
     }
 
     private void remove() {
-        new AlertDialog.Builder(this).setTitle("删除「" + spec.title + "」？")
+        new Prompt.Builder(this).setTitle("删除「" + spec.title + "」？")
                 .setMessage("将删除本机作品和全部数据，停止关联任务。已添加的桌面组件需要从桌面移除。")
                 .setNegativeButton("取消", null).setPositiveButton("删除", (d,w) -> {
-                    for (boolean rule : new boolean[]{false, true}) if (id.equals(MiniService.active(rule))) MiniService.stop(this, rule);
                     MiniStore.delete(this, id);
                     finishAndRemoveTask();
-                }).show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                }).show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }

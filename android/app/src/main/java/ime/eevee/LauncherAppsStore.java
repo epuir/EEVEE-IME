@@ -100,14 +100,58 @@ final class LauncherAppsStore {
 
     boolean pinned(App item) { return pins.contains(item.component.flattenToString()); }
 
-    void pin(App item, boolean first) {
+    void pin(App item, boolean first, List<App> inventory) {
+        List<App> current = new ArrayList<>(arranged(inventory));
         String key = item.component.flattenToString();
         pins.remove(key);
         if (first) pins.add(0, key);
-        prefs.edit().putString("pinned", String.join("\n", pins)).apply();
+        SharedPreferences.Editor edit = prefs.edit().putString("pinned", String.join("\n", pins));
+        if (prefs.contains("placements") && current.remove(item)) {
+            int index = first ? 0 : arrange(inventory, pins).indexOf(item);
+            current.add(Math.max(0, Math.min(index, current.size())), item);
+            edit.putString("placements", encode(current));
+        }
+        edit.apply();
     }
 
-    List<App> arranged(List<App> inventory) { return arrange(inventory, pins); }
+    List<App> arranged(List<App> inventory) {
+        List<App> baseline = arrange(inventory, pins);
+        String saved = prefs.getString("placements", "");
+        return saved.isEmpty() ? baseline : restore(baseline, saved);
+    }
+
+    // Empty lines represent intentional gaps in the desktop, never in the app drawer.
+    static String encode(List<App> cells) {
+        List<String> ids = new ArrayList<>();
+        for (App app : cells) ids.add(app == null ? "" : app.component.flattenToString());
+        return String.join("\n", ids);
+    }
+
+    static List<App> restore(List<App> inventory, String saved) {
+        Map<String, App> available = new HashMap<>();
+        for (App app : inventory) available.put(app.component.flattenToString(), app);
+        List<App> cells = new ArrayList<>();
+        for (String id : saved.split("\n")) cells.add(available.remove(id));
+        trim(cells);
+        for (App app : inventory) if (available.containsKey(app.component.flattenToString())) cells.add(app);
+        return cells;
+    }
+
+    static List<App> relocate(List<App> current, int from, int to) {
+        List<App> cells = new ArrayList<>(current);
+        while (cells.size() <= to) cells.add(null);
+        java.util.Collections.swap(cells, from, to);
+        trim(cells);
+        return cells;
+    }
+
+    private static void trim(List<App> cells) {
+        while (!cells.isEmpty() && cells.get(cells.size()-1) == null) cells.remove(cells.size()-1);
+    }
+
+    void place(List<App> cells) {
+        prefs.edit().putString("placements", encode(cells)).apply();
+    }
 
     static List<App> arrange(List<App> inventory, List<String> pins) {
         if (pins.isEmpty()) return inventory;
@@ -194,8 +238,9 @@ final class LauncherAppsStore {
                     App item = page.get(i);
                     if (Thread.currentThread().isInterrupted()) return;
                     bytes.reset();
-                    Bitmap b = Bitmap.createScaledBitmap(image(item), 96, 96, true);
-                    if (!b.compress(Bitmap.CompressFormat.PNG, 100, bytes)) return;
+                    // Use the same density-aware, bounded bitmap as the native icon.
+                    // A second downsample loses detail on high-density displays.
+                    if (!image(item).compress(Bitmap.CompressFormat.PNG, 100, bytes)) return;
                     String src = "data:image/png;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
                     String json = new JSONObject().put("revision", revision)
                             .put("index", i).put("count", page.size())

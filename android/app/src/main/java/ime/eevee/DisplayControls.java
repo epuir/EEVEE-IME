@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -47,7 +46,7 @@ final class DisplayControls {
         scroll.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
             if (focused && scroll.isAttachedToWindow()) render();
         });
-        new AlertDialog.Builder(ui).setTitle("显示与亮度").setView(scroll)
+        new Prompt.Builder(ui).setTitle("显示与亮度").setView(scroll)
                 .setNegativeButton("关闭", null).show();
     }
 
@@ -115,14 +114,14 @@ final class DisplayControls {
             notice(ui, "请先滑动选择亮度");
             return;
         }
-        new AlertDialog.Builder(ui).setTitle(restoring ? "恢复原亮度？" : "调整系统亮度？")
+        new Prompt.Builder(ui).setTitle(restoring ? "恢复原亮度？" : "调整系统亮度？")
                 .setMessage("系统亮度将从约 " + percent(current) + "% 调到 " + percent(target)
                         + "%，对桌面和其他应用生效。"
                         + (restoring ? "" : "可随时回到这里恢复首次调整前的亮度。"))
                 .setNegativeButton("取消", null)
                 .setPositiveButton(restoring ? "确认恢复" : "确认调整",
                         (d, w) -> notice(ui, write(current, target, restoring)))
-                .show().getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                .show().getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private String write(int current, int target, boolean restoring) {

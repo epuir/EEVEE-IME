@@ -28,22 +28,38 @@ import static android.view.WindowManager.LayoutParams;
 
 /** One saved document, rendered in independently sized application windows. Main thread only. */
 final class ProgramWindows {
-    static final int MAX_WINDOWS = 3;
+    static final int MAX_WINDOWS = 6;
     private static final Pattern NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_-]{0,23}");
     private static final Pattern API = Pattern.compile("(?i)\\bee\\s*\\.\\s*(?:window|floating|createWindow|onMusic|onApps|launch|closeWindow)|eevee-window");
-    static boolean uses(String code) { return code != null && (API.matcher(code).find() || EeveeRuntime.uses(code)); }
+    static boolean windowApi(String code) { return code != null && API.matcher(code).find(); }
+    static boolean uses(String code) { return windowApi(code) || EeveeRuntime.uses(code); }
     static boolean valid(String name) { return name != null && NAME.matcher(name).matches(); }
 
     static final class Bounds {
+        private final boolean embedded;
         private String anchor = "center";
         private int width = 260, height = 320, x, y, radius = 18;
         int left, top, w, h, corner;
+
+        Bounds() { this(false); }
+
+        private Bounds(boolean embedded) {
+            this.embedded = embedded;
+            if (embedded) {
+                width = height = Integer.MAX_VALUE;
+                radius = 0;
+            }
+        }
 
         private static int value(JSONObject options, String key, int fallback, int min, int max) {
             if (options == null || !(options.opt(key) instanceof Number)) return fallback;
             double raw = options.optDouble(key, fallback);
             return Double.isFinite(raw) ? (int)Math.round(Math.max(min, Math.min(max, raw))) : fallback;
         }
+
+        // A widget owns the area reserved for it by LauncherGrid. Its virtual
+        // windows may fill that area, but never create a WindowManager window.
+        static Bounds widget() { return new Bounds(true); }
 
         void apply(JSONObject options, int sw, int sh) {
             if (options != null) {
@@ -55,10 +71,10 @@ final class ProgramWindows {
                 x = value(options, "x", x, -4096, 4096);
                 y = value(options, "y", y, -4096, 4096);
             }
-            // Never use a full-display touch interceptor, even temporarily. Limit the touchable rectangle.
-            w = Math.max(1, Math.min(width, sw - 8));
-            h = Math.max(1, Math.min(height, sh - 8));
-            if ((long)w * h > sw * sh * .54) h = Math.max(1, (int)(sw * sh * .54 / w));
+            // Preserve the touchable-area limit for all real overlays.
+            w = Math.max(1, Math.min(width, embedded ? sw : sw - 8));
+            h = Math.max(1, Math.min(height, embedded ? sh : sh - 8));
+            if (!embedded && (long)w * h > sw * sh * .54) h = Math.max(1, (int)(sw * sh * .54 / w));
             corner = Math.min(radius, Math.min(w,h)/2);
             int ox = anchor.endsWith("left") ? 0 : anchor.endsWith("right") ? sw - w : (sw - w) / 2;
             int oy = anchor.startsWith("top") ? 0 : anchor.startsWith("bottom") ? sh - h : (sh - h) / 2;
@@ -89,7 +105,6 @@ final class ProgramWindows {
     private int sw, sh;
     private float density;
     private SensorFeed sensors;
-    private long nextSample;
     private String data, appList, musicState = "{\"status\":\"off\"}";
     private boolean pendingStop;
     boolean paused;
@@ -146,13 +161,23 @@ final class ProgramWindows {
         create("main", null);
         if (!signals.isEmpty()) {
             SensorFrame frame = new SensorFrame();
-            sensors = new SensorFeed(panels.get("main").view, (s,v) -> {
-                frame.sample(s,v);
-                long now = SystemClock.uptimeMillis();
-                if (now < nextSample) return;
-                nextSample = now + 40;
-                String sample = frame.json();
-                for (Panel p : panels.values()) p.view.sensors(sample);
+            Panel owner = panels.get("main");
+            class Delivery implements Runnable {
+                boolean queued;
+                @Override public void run() {
+                    queued = false;
+                    if (panels.get("main") != owner || !visible()) return;
+                    String sample = frame.json();
+                    for (Panel p : panels.values()) p.view.sensors(sample);
+                }
+            }
+            Delivery send = new Delivery();
+            sensors = new SensorFeed(owner.view, (s,v) -> {
+                frame.sample(s, v);
+                if (!send.queued) {
+                    send.queued = true;
+                    owner.view.postOnAnimation(send);
+                }
             });
             sensors.start(signals);
         }

@@ -13,6 +13,10 @@ final class FilterRenderChecks {
     private static final int W = 192, H = 320;
 
     static void run(Context context) {
+        check(ScreenFilterView.frameDelay(120, true, false) == 0, "hardware tracks vsync");
+        check(ScreenFilterView.frameDelay(120, true, true) == 29, "battery saver");
+        check(ScreenFilterView.frameDelay(Float.NaN, false, false) == 25, "software fallback");
+        check(ScreenFilterView.frameDelay(30, false, true) == 0, "already slow display");
         ScreenFilterView view = new ScreenFilterView(context);
         view.layout(0, 0, W, H);
         Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
@@ -33,7 +37,7 @@ final class FilterRenderChecks {
             view.setFilter(design(100, blue, red));
             int stacked = draw(view, canvas, bitmap);
             check(Color.red(stacked) > Color.blue(stacked) && Color.blue(stacked) > 0, "layer order");
-            view.setFilter(new FilterDesign("叠加", 100, Collections.nCopies(8, blue)));
+            view.setFilter(new FilterDesign("叠加", 100, Collections.nCopies(FilterDesign.MAX_LAYERS, blue)));
             check(Color.alpha(draw(view, canvas, bitmap)) <= 165, "bounded overlay");
 
             int[] pixels = new int[W * H], repeated = new int[W * H];

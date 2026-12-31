@@ -143,9 +143,13 @@ final class SynthMixerChecks {
                 && !m.command(play().put("id", " ")) && !m.command(play().put("wave", "custom"))
                 && !m.command(play().put("gain", "nan")) && !m.active(), "invalid shape");
         JSONArray huge = new JSONArray();
-        for (int i = 0; i < 129; i++) huge.put(0);
+        for (int i = 0; i < SynthMixer.MAX_TABLE; i++) huge.put(i % 2);
+        check(m.command(play().put("wave", "custom").put("table", huge)), "long wavetable");
+        m.clear();
+        huge.put(0);
         check(!m.command(play().put("wave", "custom").put("table", huge)), "table limit");
-        for (int i = 0; i < 13; i++) check(m.command(play().put("id", "p" + i).put("gain", 1e90)), "stack");
+        for (int i = 0; i <= SynthMixer.POLYPHONY; i++)
+            check(m.command(play().put("id", "p" + i).put("gain", 1e90)), "stack");
         JSONObject edit = new JSONObject().put("op", "set").put("freq", 330);
         check(!m.command(edit.put("id", "p0")) && m.command(edit.put("id", "p1")), "oldest stolen");
         check(energy(render(m, 200), 0) > 1, "polyphony");
@@ -155,10 +159,14 @@ final class SynthMixerChecks {
         m.command(play().put("duration", 1e90).put("release", 1e90).put("freq", -1e90));
         render(m, 9 * RATE);
         check(!m.active(), "hard timeout");
-        for (int rate : new int[]{8000, 44100, 48000, 96000}) {
+        for (int rate : new int[]{8000, 44100, 48000, 96000, 192000}) {
             SynthMixer other = new SynthMixer(rate);
             other.command(play().put("freq", 500));
             check(Math.abs(crossings(render(other, rate / 10), 0) - 50) <= 1, "sample rate " + rate);
+            other.clear();
+            other.command(play().put("freq", 15000));
+            double expected = Math.min(rate * .45, 15000) / 10;
+            check(Math.abs(crossings(render(other, rate / 10), 0) - expected) <= 1, "upper range " + rate);
         }
     }
 }

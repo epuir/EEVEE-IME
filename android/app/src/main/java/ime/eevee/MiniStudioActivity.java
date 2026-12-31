@@ -127,7 +127,7 @@ public final class MiniStudioActivity extends Page {
         super.onActivityResult(code, result, data);
         if (code != TerminalCompose.EDIT_MINI || result != RESULT_OK || data == null || draft == null) return;
         try {
-            preview(MiniSpec.parse(TerminalCompose.output(data)));
+            preview(MiniSpec.parse(TerminalCompose.takeOutput(this, data)));
         } catch (IOException invalid) {
             Toast.makeText(this, "未应用修改，原设计已保留", Toast.LENGTH_LONG).show();
         }

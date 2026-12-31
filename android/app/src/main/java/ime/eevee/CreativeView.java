@@ -38,6 +38,7 @@ import ime.eevee.TaskBook.Entry;
 @SuppressLint("ViewConstructor")
 final class CreativeView extends FrameLayout {
     private final boolean overlay;
+    private final int pixelBudget;
     private final Consumer<String> onError;
     private final TextView message;
     private final Runnable startup = () -> fail("画布没有响应，请更新系统 WebView 或简化特效");
@@ -46,13 +47,15 @@ final class CreativeView extends FrameLayout {
     private SynthBus sound;
     private WebMessagePort soundPort;
     private boolean soundForeground = true, soundActive;
+    private boolean widget, widgetSound, trial;
+    private String pendingMusic;
     private int soundEpoch;
     private boolean released, loaded, paused, ready;
     private int pointer = MotionEvent.INVALID_POINTER_ID;
     private SensorFeed feed;
     private final SensorFrame frame = new SensorFrame();
     private final EnumSet<Signal> enabled = EnumSet.noneOf(Signal.class);
-    private boolean pendingFrame;
+    private boolean pendingFrame, sendingFrame;
     private final Runnable publish = this::sendFrame;
     private java.util.function.BiConsumer<Signal, Boolean> sensorStatus;
 
@@ -65,6 +68,7 @@ final class CreativeView extends FrameLayout {
         super(context);
         this.task = task;
         this.overlay = overlay;
+        pixelBudget = CodeView.pixelBudget(context);
         this.onError = onError;
         setContentDescription(task.hint());
         message = new TextView(context);
@@ -89,6 +93,36 @@ final class CreativeView extends FrameLayout {
 
     private static String base64(String value) {
         return Base64.encodeToString(value.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+
+    // Mark the host before creating any bridge. A new tile starts visual-only,
+    // even if its original full-screen task has previously been authorized.
+    void asWidget() { widget = true; }
+    void asTrial() { trial = true; }
+
+    void widgetInputs(int mask, boolean allowSound) {
+        if (!widget || released) return;
+        widgetSound = allowSound;
+        if (sound != null) sound.widgetSound(widgetSound);
+        EnumSet<Signal> inputs = DesktopSensors.inputs(getContext(),mask);
+        inputs.retainAll(task.creative.signals);
+        if (enabled.equals(inputs)) return;
+        enabled.clear();
+        enabled.addAll(inputs);
+        updateSensors();
+    }
+
+    // Only the launcher's derived rhythm sample crosses this bridge.
+    void widgetMusic(String json) {
+        if (!widget || released) return;
+        if (paused || json == null || json.length() > 512) json = null;
+        if (!loaded || browser == null) {
+            pendingMusic = json;
+            return;
+        }
+        pendingMusic = null;
+        String sample = !isAttachedToWindow() || json == null ? "null" : org.json.JSONObject.quote(json);
+        browser.evaluateJavascript("window.widgetMusic && widgetMusic(" + sample + ")", null);
     }
 
     @Override protected void onAttachedToWindow() {
@@ -117,7 +151,8 @@ final class CreativeView extends FrameLayout {
             WebView view = new WebView(getContext());
             browser = view;
             // Unique origin for exact delivery to the trusted static page. No page is fetched.
-            String origin = SynthBus.uses(task.creative.source) ? "https://" + UUID.randomUUID() + ".invalid/" : null;
+            String origin = !trial && SynthBus.uses(task.creative.source)
+                    ? "https://" + UUID.randomUUID() + ".invalid/" : null;
             view.setBackgroundColor(Color.TRANSPARENT);
             view.setFocusable(false);
             view.setSaveEnabled(false);
@@ -154,6 +189,7 @@ final class CreativeView extends FrameLayout {
                         }
                     }
                     loaded = true;
+                    if (widget) widgetMusic(pendingMusic);
                     controls();
                     updateSensors();
                 }
@@ -189,7 +225,9 @@ final class CreativeView extends FrameLayout {
     private void connectSound(WebView view, String origin) {
         WebMessagePort[] pair = view.createWebMessageChannel();
         soundPort = pair[0];
-        sound = new SynthBus(getContext(), task.creative.source, task.title);
+        sound = widget ? SynthBus.widget(getContext(), task.creative.source, task.title)
+                : new SynthBus(getContext(), task.creative.source, task.title);
+        if (widget) sound.widgetSound(widgetSound);
         soundActive = true;
         soundEpoch = 1;
         sound.listen(enabled -> {
@@ -199,11 +237,18 @@ final class CreativeView extends FrameLayout {
         });
         soundPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
             @Override public void onMessage(WebMessagePort port, WebMessage message) {
-                if (port != soundPort || !soundActive || !isAttachedToWindow()) return;
+                if (port != soundPort || !soundActive || !isAttachedToWindow() || widget && !sound.enabled()) return;
                 String data = message.getData();
                 String prefix = soundEpoch + ":";
-                if (data != null && data.length() <= prefix.length() + 4096 && data.startsWith(prefix))
-                    sound.send(data.substring(prefix.length()));
+                if (data == null || !data.startsWith(prefix)) return;
+                if (data.startsWith("Z", prefix.length()) && data.length() <= prefix.length() + StudioSession.LIMIT + 2) {
+                    sound.studio(state -> {
+                        if (soundPort == port && soundActive) {
+                            try { port.postMessage(new WebMessage(state)); }
+                            catch (IllegalStateException ignored) { /* Surface detached. */ }
+                        }
+                    }).accept(data.substring(prefix.length()+1), null);
+                } else if (data.length() <= prefix.length() + 4096) sound.send(data.substring(prefix.length()));
             }
         });
         view.postWebMessage(new WebMessage("fx-sound", new WebMessagePort[]{pair[1]}), Uri.parse(origin));
@@ -239,6 +284,7 @@ final class CreativeView extends FrameLayout {
     void setPaused(boolean pause) {
         if (paused == pause || released) return;
         paused = pause;
+        if (widget && pause) widgetMusic(null);
         if (pause) pointer = MotionEvent.INVALID_POINTER_ID;
         if (!pause && browser == null) post(this::start);
         if (pause) removeCallbacks(startup);
@@ -248,6 +294,7 @@ final class CreativeView extends FrameLayout {
     }
 
     void enableSensors(Set<Signal> selection) {
+        if (widget) return;
         enabled.clear();
         for (Signal signal : task.creative.signals) {
             if (selection.contains(signal) && (!signal.sensitive() ||
@@ -277,18 +324,31 @@ final class CreativeView extends FrameLayout {
 
     void reading(Signal signal, float... values) {
         if (!loaded || paused || released || !isAttachedToWindow()) return;
+        if (widget && !enabled.contains(signal)) return;
         frame.sample(signal, values);
         if (sensorStatus != null && enabled.contains(signal)) sensorStatus.accept(signal, signal.valid(values));
         if (pendingFrame) return;
         pendingFrame = true;
-        postDelayed(publish, 40);
+        if (!sendingFrame) postOnAnimation(publish);
     }
 
     private void sendFrame() {
         removeCallbacks(publish);
+        if (sendingFrame) {
+            pendingFrame = true;
+            return;
+        }
         pendingFrame = false;
-        if (loaded && browser != null) browser.evaluateJavascript(
-                "window.sensorFrame && sensorFrame(" + frame.values() + ")", null);
+        if (!loaded || browser == null) return;
+        // Keep one evaluation in flight. A stalled renderer receives the latest
+        // complete snapshot rather than a queue of now-stale device readings.
+        WebView target = browser;
+        sendingFrame = true;
+        target.evaluateJavascript("window.sensorFrame && sensorFrame(" + frame.values() + ")", ignored -> {
+            if (target != browser) return;
+            sendingFrame = false;
+            if (pendingFrame) postOnAnimation(publish);
+        });
     }
 
     private void controls() {
@@ -299,7 +359,8 @@ final class CreativeView extends FrameLayout {
     private void sendControls() {
         if (loaded && browser != null) browser.evaluateJavascript("window.control && control(" + paused
                 + "," + task.speed + "," + task.intensity + "," + task.wind
-                + "," + (soundActive ? soundEpoch : 0) + "," + (soundActive && sound.enabled()) + ")", null);
+                + "," + (soundActive ? soundEpoch : 0) + "," + (soundActive && sound.enabled())
+                + "," + pixelBudget + ")", null);
     }
 
     void touch(float x, float y, boolean down, boolean tap) {
@@ -350,6 +411,7 @@ final class CreativeView extends FrameLayout {
     private void destroyBrowser() {
         removeCallbacks(startup);
         loaded = ready = false;
+        sendingFrame = false;
         soundActive = false;
         if (soundPort != null) {
             try { soundPort.close(); } catch (RuntimeException ignored) { /* Renderer gone. */ }

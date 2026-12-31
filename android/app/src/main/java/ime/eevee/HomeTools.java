@@ -1,16 +1,17 @@
 package ime.eevee;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -23,19 +24,33 @@ final class HomeTools {
     private final LauncherActivity ui;
     private final LauncherGrid grid;
     private final HomeWidgets widgets;
+    final HomeInputs inputs;
     private View bar;
     private android.app.Dialog dialog;
     private String geometry;
     private int dx,dy;
+    private FrameLayout visible;
+    private boolean started;
 
     HomeTools(Activity owner, LauncherGrid grid) {
         ui = (LauncherActivity)owner;
         this.grid = grid;
         widgets = new HomeWidgets(ui);
+        inputs = new HomeInputs(ui);
     }
-    void start() { widgets.start(); }
-    void stop() { widgets.stop(); }
-    void close() { dismiss(); widgets.close(); }
+    void start() { started=true; widgets.start(); activate(visible,true); }
+    void stop() { started=false; activate(visible,false); widgets.stop(); }
+    void close() { dismiss(); show(null); inputs.close(); widgets.close(); }
+    void show(FrameLayout sheet) {
+        if (visible!=sheet) activate(visible,false);
+        visible=sheet;
+        activate(sheet,started);
+    }
+    private void activate(FrameLayout sheet, boolean value) {
+        if (sheet==null) return;
+        for (int i=0;i<sheet.getChildCount();i++)
+            if (sheet.getChildAt(i) instanceof HomeWorkTile tile) tile.active(value);
+    }
     boolean showing() { return dialog != null && dialog.isShowing(); }
     void dismiss() {
         if (dialog!=null) dialog.dismiss();
@@ -46,17 +61,25 @@ final class HomeTools {
     void searchBar(HomeLayout layout, int height, int bottom) {
         if (bar != null) grid.removeView(bar);
         bar = null;
-        if (layout==null || !layout.searchBar || height<=0) return;
-        boolean compact = layout.style==HomeStyle.XIAOMI && !layout.searchTop;
+        invalidate();
+        if (height<=0 || (layout!=null && !layout.searchBar)) return;
+        boolean top = layout == null || layout.searchTop;
+        boolean compact = layout != null && !top && layout.style == HomeStyle.XIAOMI;
+        HomeLayout.Search mode = layout == null ? HomeLayout.Search.APPS : layout.search;
+        HomeLayout.Action hold = layout == null ? HomeLayout.Action.CHAT : layout.searchHold;
+        boolean apps = mode == HomeLayout.Search.APPS;
+        LinearLayout controls = new LinearLayout(ui);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
         TextView search = new TextView(ui);
-        search.setText(compact && layout.search==HomeLayout.Search.APPS ? "搜索" : layout.search.title);
+        search.setText(apps ? (compact ? "搜索" : "搜索应用或网页") : mode.title);
         int fg = compact ? Color.WHITE : 0xff212b3d;
         search.setTextColor(fg);
         search.setTextSize(compact ? 14 : 15);
         search.setGravity(compact ? Gravity.CENTER : Gravity.START|Gravity.CENTER_VERTICAL);
         search.setSingleLine();
+        search.setEllipsize(android.text.TextUtils.TruncateAt.END);
         search.setPadding(dp(compact ? 15 : 18),0,dp(compact ? 15 : 16),0);
-        Drawable glyph = ui.getDrawable(switch(layout.search) {
+        Drawable glyph = ui.getDrawable(switch(mode) {
             case CHAT -> R.drawable.home_chat;
             case TERMINAL -> R.drawable.home_terminal;
             default -> R.drawable.home_search;
@@ -69,50 +92,96 @@ final class HomeTools {
         pill.setColor(compact ? 0x8c101626 : 0xecffffff);
         pill.setCornerRadius(dp(26));
         pill.setStroke(dp(1),0x4dffffff);
-        search.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30101a38),pill,null));
+        controls.setBackground(pill);
+        controls.setClipToOutline(true);
+        ColorStateList pressed = ColorStateList.valueOf(0x30101a38);
+        search.setBackground(new RippleDrawable(pressed,null,new ColorDrawable(Color.WHITE)));
         search.setFocusable(true);
-        search.setContentDescription(layout.search.title+"，长按"+layout.searchHold.title);
+        search.setContentDescription((apps ? "搜索应用或网页" : mode.title)+"，长按"+hold.title);
         search.setOnClickListener(v -> {
-            switch(layout.search) {
+            switch(mode) {
                 case APPS -> grid.search();
                 case CHAT -> ui.desktopAction(HomeLayout.Action.CHAT);
                 case TERMINAL -> ui.terminal();
-                case WEB -> ui.startActivity(new Intent(ui,WebActivity.class)
-                        .putExtra("focusWebSearch",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                case WEB -> LauncherSearch.openCentre(ui);
             }
         });
-        search.setOnLongClickListener(v -> {
-            if (!ui.handleSearchHold()) ui.desktopAction(layout.searchHold);
+        View.OnLongClickListener longPress = v -> {
+            if (!ui.handleSearchHold()) ui.desktopAction(hold);
             return true;
-        });
+        };
+        search.setOnLongClickListener(longPress);
+        controls.addView(search, new LinearLayout.LayoutParams(compact ? -2 : 0, -1, compact ? 0 : 1));
+        if (apps) {
+            View divider = new View(ui);
+            divider.setBackgroundColor(compact ? 0x52ffffff : 0x30212b3d);
+            controls.addView(divider, dp(1), dp(18));
+            ImageView web = new ImageView(ui);
+            web.setImageResource(R.drawable.home_web);
+            web.setColorFilter(fg);
+            web.setPadding(dp(11), dp(7), dp(14), dp(7));
+            web.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            web.setBackground(new RippleDrawable(pressed,null,new ColorDrawable(Color.WHITE)));
+            web.setFocusable(true);
+            web.setContentDescription("打开网页搜索");
+            web.setOnClickListener(v -> LauncherSearch.openCentre(ui));
+            web.setOnLongClickListener(longPress);
+            controls.addView(web, dp(48), -1);
+        }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(compact ? -2 : -1,
                 Math.max(1,Math.min(height,dp(46))),
-                Gravity.CENTER_HORIZONTAL|(layout.searchTop ? Gravity.TOP : Gravity.BOTTOM));
+                Gravity.CENTER_HORIZONTAL|(top ? Gravity.TOP : Gravity.BOTTOM));
         lp.leftMargin=lp.rightMargin=dp(22);
         int pad=(height-lp.height)/2;
-        if (layout.searchTop) lp.topMargin=pad;
+        if (top) lp.topMargin=pad;
         else lp.bottomMargin=bottom+pad;
-        bar=search;
+        bar=controls;
         grid.addView(bar,lp);
     }
 
-    void mount(FrameLayout sheet, HomeLayout.Widget w, int top,int width,int height,int cols,int rows) {
+    View mount(FrameLayout sheet, HomeLayout.Widget w, int top,int width,int height,int cols,int rows, View retained) {
         int x = width*w.col/cols, y = height*w.row/rows, gap = dp(5);
         int sx=Math.max(1,width*(w.col+w.spanX)/cols-x-2*gap);
         int sy=Math.max(1,height*(w.row+w.spanY)/rows-y-2*gap);
-        View tile=widgets.create(w,sx,sy);
+        View tile=retained;
+        if (tile==null) tile=w.local() ? new HomeWorkTile(ui,inputs) : widgets.create(w,sx,sy);
+        else if (!w.local()) widgets.updateSize(tile,sx,sy);
         tile.setTag(w);
+        if (tile instanceof HomeWorkTile work) work.bind(w);
         tile.setClickable(true);
         tile.setOnLongClickListener(v -> { widgetMenu(w); return true; });
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(sx,sy,Gravity.TOP | Gravity.START);
         lp.leftMargin=x+gap;
         lp.topMargin=top+y+gap;
-        sheet.addView(tile,lp);
+        if (tile.getParent()==sheet) {
+            tile.setLayoutParams(lp);
+            tile.bringToFront();
+        } else sheet.addView(tile,lp);
+        return tile;
     }
 
     private void widgetMenu(HomeLayout.Widget w) {
         if (showing() || ui.isFinishing() || ui.isDestroyed()) return;
-        dialog=new AlertDialog.Builder(ui).setTitle(widgets.label(w))
+        if (w.local()) {
+            HomeInputs.Endpoint endpoint=inputs.find(w);
+            boolean interactive=endpoint!=null;
+            String[] options=interactive ? new String[]{"互动设置","打开作品","添加其他小组件","从桌面移除"}
+                    : new String[]{"打开作品","添加其他小组件","从桌面移除"};
+            dialog = new Prompt.Builder(ui).setTitle(widgets.label(w))
+                    .setItems(options,(d,index) -> {
+                        if (interactive && index==0) {
+                            dialog=new HomeInputSheet(ui,inputs,endpoint);
+                            dialog.show();
+                            return;
+                        }
+                        int key=interactive ? index-1 : index;
+                        if (key==0) HomeWork.open(ui,w);
+                        if (key==1) ui.pickWidget();
+                        if (key==2) grid.removeWork(w);
+                    }).setNegativeButton("取消",null).show();
+            return;
+        }
+        dialog=new Prompt.Builder(ui).setTitle(widgets.label(w))
                 .setItems(new String[]{"编辑位置与大小","添加 AI 功能","添加其他小组件"},(d,key) -> {
                     if (key==0) ui.layoutEditor();
                     if (key==1) extend("桌面小组件（"+w.position()+"）");
@@ -132,7 +201,7 @@ final class HomeTools {
         panel.title(new java.text.SimpleDateFormat("M 月 d 日   EEEE",Locale.CHINA).format(new Date()),
                 "快捷页 · 在手势设置中可更改",false);
         LinearLayout quick=panel.group();
-        panel.link(panel.item(quick),panel.icon(R.drawable.home_search,panel.accent,22),"搜索应用","查找本机应用",() -> {
+        panel.link(panel.item(quick),panel.icon(R.drawable.home_search,panel.accent,22),"搜索应用或网页","本机匹配，点搜网页后才联网",() -> {
             panel.dismiss();
             grid.search();
         });

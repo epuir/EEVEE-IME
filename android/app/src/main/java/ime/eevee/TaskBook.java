@@ -249,8 +249,10 @@ final class TaskBook {
         Entry checked = Entry.decode(task.encode(), task.creative);
         if (checked == null) return false;
         list.add(0, checked);
-        if (list.size() > LIMIT) list.remove(LIMIT);
+        boolean evict=list.size() > LIMIT;
+        if (evict) list.remove(LIMIT);
         write(context, saved, list);
+        if (evict) WorkTiles.pruneTasks(context);
         return true;
     }
 
@@ -258,11 +260,13 @@ final class TaskBook {
         List<Entry> list = items(context, saved);
         list.removeIf(t -> t.id.equals(id));
         write(context, saved, list);
+        WorkTiles.pruneTasks(context);
     }
 
     static synchronized void clearRecent(Context context) {
         storage(context).edit().remove(key(false)).apply();
         recent = null;
+        WorkTiles.pruneTasks(context);
         TaskSession.clearResult();
     }
 

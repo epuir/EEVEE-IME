@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.Manifest;
-import android.app.AlertDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
@@ -191,7 +190,7 @@ public final class TouchTrialActivity extends Page {
     private void confirm() {
         refresh();
         if (running || !ready) return;
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("开始 60 秒跟手试用？")
+        Prompt dialog = new Prompt.Builder(this).setTitle("开始 60 秒跟手试用？")
                 .setMessage("独立绘图进程将通过 Shizuku 使用当前屏幕触点显示冰纹，包括其他应用上的触点。不会保存或传出坐标，也不截屏。\n\n请在桌面空白处或时钟等非敏感界面测试，避免输入密码或支付。锁屏、通知栏或本页都可停止。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认开始", (d, w) -> {
@@ -204,7 +203,7 @@ public final class TouchTrialActivity extends Page {
                     }
                     refresh();
                 }).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void manager() {

@@ -198,9 +198,9 @@ final class MiniFloat {
             sensors = new SensorFeed(view, (s,v) -> {
                 frame.sample(s,v);
                 if (!send.queued) {
-                    // Limit delivery independently of the sampling rates of each physical sensor.
+                    // Share the next display frame across all physical inputs.
                     send.queued = true;
-                    view.postDelayed(send, 40);
+                    view.postOnAnimation(send);
                 }
             });
             sensors.start(allowed);

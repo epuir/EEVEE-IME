@@ -13,7 +13,7 @@ html,body,iframe{border:0;display:block;margin:0;width:100%;height:100%;overflow
 'use strict';
 // This bootstrap is stringified onto the first line of srcdoc. Keep explicit semicolons
 // and no line comments inside it so an error's line still refers to the user's source.
-function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
+function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels,widget,canvasHost,trial) {
     'use strict';
     const channel = new MessageChannel();
     const port = channel.port1;
@@ -43,7 +43,7 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
 
     let values=JSON.parse(saved);
     const clone=v=>JSON.parse(JSON.stringify(v));
-    const listeners={camera:new Set(),sensors:new Set(),apps:new Set(),music:new Set(),bounds:new Set(),mail:new Set()};
+    const listeners={studio:new Set(),cameraState:new Set(),camera:new Set(),sensors:new Set(),apps:new Set(),music:new Set(),bounds:new Set(),mail:new Set()};
     const latest=Object.create(null);
     function watch(type,fn) {
         const off=listen(type,fn);
@@ -51,8 +51,8 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
         return off;
     }
     function command(op,arg,name) {
-        if(desktop)return false;
-        if(!windowId&&op!=='launch'&&op!=='log')return false;
+        if(desktop||(widget&&op==='launch'))return false;
+        if(!windowId&&op!=='launch'&&op!=='log'&&op!=='camera')return false;
         const raw=JSON.stringify({op,arg,name});
         if(raw.length>2048)return false;
         send('W'+raw);
@@ -64,12 +64,133 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
         return ()=>listeners[type].delete(fn);
     }
     const emit=(type,data)=>listeners[type].forEach(fn=>fn(data));
-    let desktopFrame=null,anchors=[];
+    const cameraCommand=(action,options={})=>!desktop&&!widget&&!windowId&&command('camera',{action,options});
+    let outputCanvas=null;
+    function output(canvas){
+        if(!canvasHost||!(canvas instanceof HTMLCanvasElement)||desktop||widget||windowId)return false;
+        const first=!outputCanvas;
+        outputCanvas=canvas;
+        return !first||cameraCommand('output');
+    }
+    addEventListener('DOMContentLoaded',()=>{
+        if(canvasHost&&!outputCanvas&&!finder&&listeners.camera.size){
+            const visible=Array.from(document.querySelectorAll('canvas')).filter(c=>c.clientWidth&&c.clientHeight);
+            if(visible.length===1)output(visible[0]);
+        }
+    },{once:true});
+    function snapshot(request){
+        const c=outputCanvas;
+        const fail=()=>send(request+'!');
+        if(!c||!c.width||!c.height||c.width>8192||c.height>8192||c.width*c.height>8388608)return fail();
+        try{
+            c.toBlob(blob=>{
+                if(!blob||blob.size>6291456)return fail();
+                const reader=new FileReader();
+                reader.onerror=reader.onabort=fail;
+                reader.onload=()=>send(request+String(reader.result).split(',')[1]);
+                reader.readAsDataURL(blob);
+            },'image/png');
+        }catch(_){fail();}
+    }
+    let finder=null;
+    function placeFinder(element,options={}) {
+        if(desktop||widget||windowId||!element||typeof element.getBoundingClientRect!=='function')return false;
+        if(finder)finder();
+        const place=()=>{
+            const rect=element.getBoundingClientRect();
+            cameraCommand('preview',{...options,x:rect.left/innerWidth,y:rect.top/innerHeight,w:rect.width/innerWidth,h:rect.height/innerHeight,samples:listeners.camera.size>0});
+        };
+        const observer=new ResizeObserver(place);
+        observer.observe(element);
+        addEventListener('resize',place);
+        addEventListener('scroll',place,true);
+        finder=()=>{observer.disconnect();removeEventListener('resize',place);removeEventListener('scroll',place,true);};
+        place();
+        return true;
+    }
+    let desktopFrame=null,anchors=[],pageTransform=null,pageFrame=null,hasShader=false;
+    function liveTransform(turn,state) {
+        const direction=turn.direction,progress=turn.progress;
+        const row=incoming=>{
+            const position=direction*((incoming?1:0)-progress);
+            const v=pageFrame({direction,incoming,progress,position},state);
+            if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.then==='function')
+                throw TypeError('ee.onPageFrame 需要同步返回变换对象');
+            return [v.dx??0,v.dy??0,v.rotation??0,v.rotationX??0,v.rotationY??0,v.scale??1,v.alpha??1,v.shade??0];
+        };
+        return row(false).concat(row(true));
+    }
+    /* Precompute four tracks once. Native views follow the actual touch without a WebView round trip. */
+    function pageTracks(fn,options) {
+        const steps=48, buffer=new DataView(new ArrayBuffer(4*(1+(steps+1)*(1+4*13))));
+        let offset=0;
+        const push=value=>{
+            if(!Number.isFinite(value))throw TypeError('转场参数必须是有限数字');
+            buffer.setFloat32(offset,value,true);
+            offset+=4;
+        };
+        push(options.duration??0);
+        for(let i=0;i<=steps;i++)push(options.ease?options.ease(i/steps):-1);
+        for(const direction of [1,-1])for(const incoming of [false,true])for(let i=0;i<=steps;i++) {
+            const progress=i/steps,position=direction*((incoming?1:0)-progress);
+            const v=fn({direction,incoming,progress,position});
+            if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.then==='function')
+                throw TypeError('ee.onPageTransform 需要同步返回变换对象');
+            push(v.x??position);push(v.y??0);
+            push(v.scaleX??v.scale??1);push(v.scaleY??v.scale??1);
+            push(v.rotation??0);push(v.rotationX??0);push(v.rotationY??0);
+            push(v.pivotX??.5);push(v.pivotY??.5);
+            push(v.alpha??1);push(v.camera??4);push(v.shade??0);push(v.z??0);
+        }
+        return btoa(String.fromCharCode(...new Uint8Array(buffer.buffer)));
+    }
+    let pagerFrame=null,pagerSurface=null,pagerContext=null,pagerRect=null;
+    function clearPager(){
+        if(pagerSurface)pagerSurface.remove();
+        pagerSurface=pagerContext=pagerRect=null;
+    }
+    function drawPager(state) {
+        const p=state.pager;
+        if(!pagerFrame||!p) {
+            if(pagerSurface)clearPager();
+            return false;
+        }
+        if(!pagerSurface) {
+            pagerSurface=document.createElement('canvas');
+            pagerSurface.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;background:transparent;margin:0;padding:0;border:0';
+            pagerSurface.setAttribute('aria-hidden','true');
+            document.documentElement.appendChild(pagerSurface);
+            pagerContext=pagerSurface.getContext('2d');
+        }
+        const a=pagerSurface,c=pagerContext;
+        if(!c)return false;
+        const w=Math.max(1,Math.round(p.w*pixelRatio)),h=Math.max(1,Math.round(p.h*pixelRatio));
+        if(a.width!==w)a.width=w;
+        if(a.height!==h)a.height=h;
+        if(!pagerRect||p.x!==pagerRect.x||p.y!==pagerRect.y||p.w!==pagerRect.w||p.h!==pagerRect.h){
+            a.style.left=p.x+'px';a.style.top=p.y+'px';
+            a.style.width=p.w+'px';a.style.height=p.h+'px';
+            pagerRect={x:p.x,y:p.y,w:p.w,h:p.h};
+        }
+        c.setTransform(w/p.w,0,0,h/p.h,0,0);
+        c.clearRect(0,0,p.w,p.h);
+        c.beginPath();c.save();
+        let drawn;
+        try {
+            drawn=pagerFrame(c,p,state);
+            if(drawn&&typeof drawn.then==='function')throw Error('ee.onPager 需要同步绘制');
+        } finally {c.restore();}
+        if(drawn===false||a!==pagerSurface){
+            c.clearRect(0,0,p.w,p.h);
+            return false;
+        }
+        return true;
+    }
     const nativeRatio=window.devicePixelRatio||1;
     let pixelRatio=nativeRatio;
-    if(desktop&&desktopPixels) {
-        const area=Math.max(1,screen.width*screen.height);
-        pixelRatio=Math.min(nativeRatio,2,Math.max(1,Math.sqrt(desktopPixels/area)));
+    if((desktop||widget)&&desktopPixels) {
+        const area=Math.max(1,widget?innerWidth*innerHeight:screen.width*screen.height);
+        pixelRatio=Math.min(nativeRatio,4,Math.max(1,Math.sqrt(desktopPixels/area)));
         try{Object.defineProperty(window,'devicePixelRatio',{value:pixelRatio,configurable:true});}catch(_){}
     }
     /* desktop library */
@@ -94,6 +215,18 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
         send('Y'+raw);
         return true;
     }
+    const studio = data=>{ send('Z'+JSON.stringify(data)); return true; };
+    function score(project){
+        const raw=JSON.stringify(project);
+        if(!raw||raw.length>1572864)throw Error('请精简编曲或减少内联采样');
+        send('Z='+raw);
+        return true;
+    }
+    function pcm(fn,seconds,rate=24000){
+        const n=Math.round(seconds*rate);
+        if(typeof fn!=='function'||!Number.isInteger(rate)||rate<8000||rate>48000||!(n>=2&&n<=96000))throw Error('请提供采样函数和 2 到 96000 个采样点');
+        return Array.from({length:n},(_,i)=>Math.round(1e5*Math.max(-1,Math.min(1,Number(fn(i/rate,i))||0)))/1e5);
+    }
     const pending=new Map(), topics=new Map();
     let ticket=0;
     const runtime=descriptor&&Object.freeze({
@@ -105,7 +238,7 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
                 if(pending.size>=16)throw Error('请等待上一次操作完成');
                 if(typeof op!=='string'||!args||Array.isArray(args)||typeof args!=='object')throw TypeError('请传入操作名和参数对象');
                 const id=++ticket,raw=JSON.stringify({id,op,args});
-                if(raw.length>65536)throw Error('请求过长，请减少输入数据');
+                if(raw.length>262144)throw Error('请求过长，请减少输入数据');
                 pending.set(id,{resolve,reject});
                 send('J'+raw);
             });
@@ -117,6 +250,10 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
             send('N'+raw);
             return true;
         },
+        onDevice(topic,fn) {
+            if(typeof fn!=='function')throw TypeError('请传入联动回调');
+            return runtime.on(topic,(data,from)=>{if(from==='device')fn(data);});
+        },
         on(topic,fn) {
             if(typeof topic!=='string'||typeof fn!=='function')throw TypeError('请传入主题和回调函数');
             if(!topics.has(topic))topics.set(topic,new Set());
@@ -125,12 +262,67 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
             return ()=>set.delete(fn);
         }
     });
+    /* Keep bootstrap single-line safe. Native ports validate identity and consent. */
+    const control=(op,action,params={})=>runtime.call(op,{...params,action});
+    const api=methods=>runtime?Object.freeze(methods):undefined;
     Object.defineProperty(window,'ee',{value:Object.freeze({
         runtime,
-        desktop,
+        system:api({
+            has:op=>runtime.has(op),
+            status:(op,stream='music')=>control(op,'status',{stream}),
+            connect:(op,stream='music')=>control(op,'connect',{stream}),
+            disconnect:(op,stream='music')=>control(op,'disconnect',{stream}),
+            brightness:percent=>control('brightness','set',{percent}),
+            dnd:enabled=>control('dnd','set',{enabled}),
+            restore:(op,stream='music')=>control(op,'restore',{stream})
+        }),
+        audio:api({volume:(percent,stream='music')=>control('volume','set',{percent,stream})}),
+        usage:api({query:(days=1)=>control('usage','query',{days})}),
+        alarm:api({
+            set:(hour,minute,label='')=>control('alarm','alarm',{hour,minute,label}),
+            timer:(seconds,label='')=>control('alarm','timer',{seconds,label})
+        }),
+        infrared:api({
+            nec:(address,command)=>control('infrared','send',{address,command}),
+            raw:(carrierHz,pattern)=>control('infrared','send',{carrierHz,pattern})
+        }),
+        tiles:api({
+            status:()=>control('tiles','status'),
+            bind:(label,slot,mode='open')=>control('tiles','bind',{label,slot,mode}),
+            unbind:()=>control('tiles','unbind')
+        }),
+        speak:runtime?(text,options={})=>control('speech','speak',{text,options}):undefined,
+        speech:api({
+            speak:(text,options={})=>control('speech','speak',{text,options}),
+            status:()=>control('speech','status'),
+            pause:()=>control('speech','pause'),
+            resume:()=>control('speech','resume'),
+            stop:()=>control('speech','stop'),
+            on:fn=>runtime.onDevice('speech',fn)
+        }),
+        automation:api({
+            status:()=>control('automation','status'),
+            manage:()=>control('automation','manage'),
+            run:()=>control('automation','manual'),
+            send:value=>control('automation','message',{value}),
+            on:fn=>runtime.onDevice('automation',fn),
+            onData:fn=>runtime.onDevice('automationData',fn)
+        }),
+        events:api({
+            on:(name,handler)=>runtime.onDevice(name,handler),
+            watch:()=>control('system','watch'),stop:()=>control('system','stop')
+        }),
+        desktop,widget,
         physics:desktop||runtime?desktopPhysics():undefined,
         sound:Object.freeze({
             get enabled(){return audible;},
+            score,pcm,
+            start:(beat=0)=>studio({op:'start',beat}),
+            pause:()=>studio({op:'pause'}),
+            seek:beat=>studio({op:'seek',beat}),
+            control:(id,{gain,pan,mute})=>studio({op:'control',id,gain,pan,mute}),
+            onStudio(fn){const off=listen('studio',fn);studio({op:'state'});return off;},
+            studio:(op,slot='s1')=>!widget&&!desktop&&!windowId&&['record','import','delete','export'].includes(op)&&studio({op,slot}),
             play:options=>soundEvent({...options,op:'play'}),
             set:(id,options)=>soundEvent({...options,id,op:'set'}),
             stop:id=>soundEvent({id,op:'stop'})
@@ -139,6 +331,41 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
             if(typeof fn!=='function')throw TypeError('请传入同步桌面绘制函数');
             desktopFrame=fn;
             return ()=>{if(desktopFrame===fn)desktopFrame=null;};
+        },
+        desktopShader(options) {
+            if(!desktop||hasShader||!options)throw Error('仅在桌面初始化时注册一次着色器');
+            const background=options.background??'',page=options.page??'';
+            if(typeof background!=='string'||typeof page!=='string'||background.length>6000||page.length>6000||!(background||page||options.backdrop==='liquid'))
+                throw TypeError('请提供桌面背景或页面着色器，每段不超过 6000 字符');
+            const backdrop=options.backdrop==='liquid'?'liquid':'';
+            const raw=JSON.stringify({background,page,backdrop,always:options.always===true});
+            if(raw.length>24576)throw Error('着色器过长');
+            hasShader=true;
+            send('H'+raw);
+        },
+        onPageFrame(fn) {
+            if(!desktop||typeof fn!=='function')throw TypeError('请传入同步桌面翻页函数');
+            pageFrame=fn;
+            send('L1');
+            return ()=>{if(pageFrame===fn){pageFrame=null;send('L0');}};
+        },
+        onPageTransform(fn,options={}) {
+            if(!desktop||typeof fn!=='function')throw TypeError('请在桌面作品中传入同步转场函数');
+            if(pageTransform)throw Error('请在初始化时只注册一次翻页转场');
+            const tracks=pageTracks(fn,options);
+            pageTransform=fn;
+            send('T'+tracks);
+            return ()=>{if(pageTransform===fn){pageTransform=null;send('T0');}};
+        },
+        onPager(fn) {
+            if(!desktop||typeof fn!=='function')throw TypeError('请在桌面作品中传入同步分页绘制函数');
+            pagerFrame=fn;
+            send('Q1');
+            return ()=>{if(pagerFrame===fn){
+                pagerFrame=null;
+                clearPager();
+                send('Q0');
+            }};
         },
         floating:!!windowId,windowId:windowId||'main',
         window:bounds=>command('bounds',bounds),
@@ -160,20 +387,36 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
             if(value===undefined)delete next[key];
             else next[key]=value;
             const raw=JSON.stringify(next);
-            if(new TextEncoder().encode(raw).length>16384)throw Error('作品数据超过 16 KiB');
+            if(new TextEncoder().encode(raw).length>262144)throw Error('作品数据超过 256 KiB');
             values=JSON.parse(raw);
             if(runtime)send('K'+JSON.stringify({[key]:value===undefined?[]:[value]}));
             else send('D'+raw);
         },
-        onCamera:fn=>listen('camera',fn),
+        camera:Object.freeze({
+            output,preview:placeFinder,onChange:fn=>watch('cameraState',fn),
+            set:options=>cameraCommand('set',options),photo:options=>cameraCommand('photo',options),
+            record:options=>cameraCommand('record',options),stop:()=>cameraCommand('stop')
+        }),
+        onCamera(fn){
+            const off=listen('camera',fn);
+            if(finder)cameraCommand('samples');
+            return off;
+        },
         onSensors:fn=>listen('sensors',fn)
     }),writable:false,configurable:false});
     let epoch=0,sequence=0,last=0;
     port.onmessage=event=>{
         const msg=event.data;
         const type=msg.charAt(0);
+        if(type==='X'){snapshot(msg);return;}
+        if(type==='Z'){emit('studio',JSON.parse(msg.slice(1)));return;}
         if(type==='V'){audible=msg==='Vtrue';return;}
         if(type==='P'){send('P');return;}
+        if(type==='?'&&trial) {
+            const empty=!document.body || (!document.body.innerText.trim()&&!document.body.querySelector(':not(script,style,meta,link,title,noscript)'));
+            send(empty?'?0':'?1');
+            return;
+        }
         if(type==='G'&&desktop){pageImages(JSON.parse(msg.slice(1)));return;}
         if(type==='I'&&desktop) {
             try {
@@ -181,17 +424,22 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
                 const state=JSON.parse(msg.slice(end+1));
                 if(state.icons)anchors=state.icons;
                 state.icons=anchors.map(a=>({...a}));
-                state.pixelRatio=pixelRatio;
+                state.quality=state.quality??1;
+                state.pixelRatio=Math.max(1,pixelRatio*state.quality);
                 state.art=!state.paging&&state.revision===artPage&&art&&state.icons.length===art.length?art:null;
                 if(runtime) {
                     if(state.sensors&&listeners.sensors.size)emit('sensors',clone(state.sensors));
                     if(state.music) {latest.music=clone(state.music);emit('music',latest.music);}
                 }
-                if(!desktopFrame)throw Error('桌面程序需要调用 ee.onDesktop 注册绘制函数');
-                const result=desktopFrame(state);
+                if(!desktopFrame&&!pagerFrame&&!pageTransform&&!pageFrame&&!hasShader)throw Error('桌面程序需要调用 ee.onDesktop 注册绘制函数');
+                const turn=pageFrame&&state.turn&&state.turn.active?{...state.turn}:null;
+                const result=desktopFrame?desktopFrame(state):[];
                 if(!Array.isArray(result)&&!(result&&(Array.isArray(result.layout)||Array.isArray(result.scene))))throw Error('ee.onDesktop 需要同步返回图标变换数组、{layout} 或 {scene}');
                 const safe=result.painted&&!state.art?{...result,painted:false}:result;
-                send(msg.slice(0,end+1)+JSON.stringify(safe));
+                const drawn=drawPager(state);
+                const live=turn&&pageFrame?liveTransform(turn,state):null;
+                const data=hasShader?result.uniforms:null;
+                send(msg.slice(0,end+1)+(drawn?'!':'')+JSON.stringify(live||data?{desktopResult:safe,live,data}:safe));
             } catch(e){send('E'+describe(e));}
             return;
         }
@@ -225,18 +473,37 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels) {
         }
         if(type==='N')emit('mail',data);
         if(type==='S')emit('sensors',data);
+        if(type==='F'){
+            if(data.event==='ready'||data.event==='off')latest.cameraState=data;
+            emit('cameraState',data);
+            return;
+        }
         if(type==='C'){
             if(data===null){epoch++;emit('camera',null);}
             else if(listeners.camera.size) {
                 const image=new Image(),current=epoch,index=++sequence;
                 image.onload=()=>{
-                    if(current!==epoch||index<=last)return;
-                    last=index;
-                    delete data.src;
-                    data.image=image;
-                    emit('camera',data);
+                    try {
+                        if(current!==epoch||index<=last)return;
+                        last=index;
+                        delete data.src;
+                        data.image=image;
+                        if(data.rotation!==undefined&&(data.rotation||data.front)) {
+                            const c=document.createElement('canvas');
+                            c.width=c.naturalWidth=data.width;c.height=c.naturalHeight=data.height;
+                            const ctx=c.getContext('2d');
+                            ctx.translate(c.width/2,c.height/2);
+                            if(data.front)ctx.scale(-1,1);
+                            ctx.rotate(data.rotation*Math.PI/180);
+                            ctx.drawImage(image,-image.width/2,-image.height/2);
+                            data.image=c;
+                        }
+                        emit('camera',data);
+                    } finally {send('C');}
                 };
+                image.onerror=()=>send('C');
                 image.src=data.src;
+                return;
             }
         }
         send(type);
@@ -249,11 +516,13 @@ function start(e) {
     if(!e.ports || e.ports.length!==1)return;
     removeEventListener('message',start);
     const native=e.ports[0];
-    const {source,saved,windowId,desktop,audible,runtime,desktopPixels}=JSON.parse(e.data);
-    if(windowId||desktop)document.documentElement.style.background=document.body.style.background='transparent';
+    const {source,saved,windowId,desktop,audible,runtime,desktopPixels,widget,cameraHost,canvasHost,trial}=JSON.parse(e.data);
+    if(cameraHost)document.documentElement.style.colorScheme='only light';
+    if(windowId||desktop||cameraHost)document.documentElement.style.background=document.body.style.background='transparent';
     const frame=document.createElement('iframe');
-    if(windowId||desktop)frame.style.background='transparent';
+    if(windowId||desktop||cameraHost)frame.style.background='transparent';
     if(desktop)frame.style.pointerEvents='none';
+    if(cameraHost)frame.style.colorScheme='only light';
     frame.title='伊布小应用';
     frame.setAttribute('sandbox','allow-scripts');
     frame.referrerPolicy='no-referrer';
@@ -261,7 +530,7 @@ function start(e) {
         'geolocation','gyroscope','magnetometer','microphone','payment','usb','web-share','xr-spatial-tracking']
         .map(name=>name+" 'none'").join('; ');
     let lastSave=null,scheduled=false,loaded=false,quota=80,since=0,audioCredits=16,audioClock=0;
-    let credits=24,clock=0;
+    let credits=24,clock=0,layerCredits=12,layerClock=0;
     function flush() {
         scheduled=false;
         if(lastSave!==null)native.postMessage('D'+lastSave);
@@ -277,16 +546,55 @@ function start(e) {
         removeEventListener('message',connect);
         const app=ev.ports[0];
         // Only the trusted parent knows which native frame is awaiting a reply.
-        let expected=null,repeatable=null;
+        let expected=null,repeatable=null,lastTransform=-Infinity,shaderRegistered=false;
+        // Encode validated icon coordinates as float32, the precision of Android View.
+        // 11 + 11 + 10 bits avoid surrogate pairs and control codes in a text WebMessage.
+        const bits=desktop?new Uint32Array(1):null, value=desktop?new Float32Array(bits.buffer):null;
+        const packed=desktop?new Uint16Array(1+256*13):null;
+        function packRows(rows){
+            let i=0;
+            packed[i++]=256+rows.length;
+            for(const row of rows){
+                packed[i++]=64+row.length;
+                for(let j=0;j<row.length;j++){
+                    value[0]=row[j];
+                    if(!Number.isFinite(value[0]))throw Error();
+                    const word=bits[0];
+                    packed[i++]=256+(word&2047);
+                    packed[i++]=256+((word>>>11)&2047);
+                    packed[i++]=256+(word>>>22);
+                }
+            }
+            return String.fromCharCode(...packed.subarray(0,i));
+        }
+        let pendingImage=null;
+        let studioClock=0,studioBytes=3145728,studioCredits=20;
         native.onmessage=packet=>{
             const msg=packet.data;
+            if(msg[0]==='X')pendingImage=msg;
             if(desktop&&msg.startsWith('I'))expected=msg.slice(0,msg.indexOf(':')+1);
+            if(msg.startsWith('F')&&!desktop&&!windowId&&!widget) {
+                document.documentElement.style.background=document.body.style.background=frame.style.background='transparent';
+            }
             app.postMessage(msg);
         };
         app.onmessage=packet=>{
             const msg=packet.data;
             if(typeof msg!=='string')return;
             if(msg==='R'||msg==='P'||msg==='S'||msg==='C'||msg==='M')native.postMessage(msg);
+            else if(trial&&(msg==='?0'||msg==='?1'))native.postMessage(msg);
+            else if(desktop&&(msg==='Q1'||msg==='Q0'||msg==='L1'||msg==='L0'))native.postMessage('I'+msg);
+            else if(desktop&&msg[0]==='H'&&!shaderRegistered&&msg.length<=24577) {
+                shaderRegistered=true;
+                native.postMessage('I'+msg);
+            }
+            else if(desktop&&msg==='T0')native.postMessage('IT0');
+            else if(desktop&&msg[0]==='T'&&msg.length<=16385) {
+                const now=performance.now();
+                if(now-lastTransform<500){native.postMessage('E请在初始化时注册转场，避免逐帧重复注册');return;}
+                lastTransform=now;
+                native.postMessage('I'+msg);
+            }
             else if(expected&&msg.startsWith(expected)) {
                 const offset=expected.length;
                 const prefix=expected;
@@ -298,7 +606,18 @@ function start(e) {
                     // identical reply from this channel, without an action or custom icons.
                     if(raw===repeatable){native.postMessage(prefix+'=');return;}
                     repeatable=null;
-                    const result=JSON.parse(raw);
+                    const pager=raw.startsWith('!');
+                    const packet=JSON.parse(pager?raw.slice(1):raw);
+                    let result=packet,output=prefix+(pager?'!':'');
+                    if(packet&&packet.desktopResult){
+                        const vector=(v,n)=>v==null||Array.isArray(v)&&v.length===n&&v.every(Number.isFinite);
+                        if(!vector(packet.live,16)||!vector(packet.data,4)){
+                            native.postMessage('E请检查逐帧转场数字和 uniforms 的四个数字');
+                            return;
+                        }
+                        output+='~'+JSON.stringify([packet.live,packet.data])+'|';
+                        result=packet.desktopResult;
+                    }
                     if(result&&Array.isArray(result.scene)){
                         const rows=result.scene;
                         if(rows.length>56||!rows.every(row=>Array.isArray(row)&&row.length>=4&&row.length<=8&&row.every(Number.isFinite)))
@@ -306,7 +625,7 @@ function start(e) {
                         const c=result.controls||{};
                         const slot=v=>v===undefined?'':typeof v==='string'&&/^(?:p\d{1,2}r[1-8]c[1-6]|d[1-6])$/.test(v)?v:'!';
                         if(!result.action&&!result.painted)repeatable=raw;
-                        native.postMessage(msg.slice(0,offset)+'#'+JSON.stringify({scene:rows,
+                        native.postMessage(output+'#'+packRows(rows)+JSON.stringify({
                             controls:{hold:c.hold===true,doubleTap:c.doubleTap===true,swipe:c.swipe===true,
                                 holdSlot:slot(c.holdSlot),doubleTapSlot:slot(c.doubleTapSlot),
                                 searchHold:c.searchHold===true,
@@ -321,30 +640,53 @@ function start(e) {
                     if(!Array.isArray(rows)||rows.length>256||!rows.every(row=>Array.isArray(row)
                             &&row.length===4&&row.every(Number.isFinite)))throw Error();
                     repeatable=raw;
-                    native.postMessage(prefix+(Array.isArray(result)?'':'@')+JSON.stringify(rows));
+                    native.postMessage(output+(Array.isArray(result)?'%':'@')+packRows(rows));
                 }catch(_){native.postMessage('E请检查图标数据，每项需为有效数字数组。普通变换 4 项，scene 为 4 到 8 项。');}
             }
-            else if(runtime&&['J','K','N'].includes(msg[0])&&msg.length<=65537) {
+            else if(runtime&&['J','K','N'].includes(msg[0])&&msg.length<=(msg[0]==='K'?262147:262145)) {
                 const now=performance.now();
                 credits=Math.min(24,credits+(now-clock)*.04);
                 clock=now;
                 try {
                     const obj=JSON.parse(msg.slice(1));
-                    if(credits<1||!obj||!bounded(obj,0)){
+                    const layer=msg[0]==='J'&&obj&&(obj.op==='filter'||obj.op==='effect');
+                    if(layer){
+                        layerCredits=Math.min(12,layerCredits+(now-layerClock)*.36);
+                        layerClock=now;
+                    }
+                    if((layer?layerCredits:credits)<1||!obj||!bounded(obj,0)){
                         if(msg[0]==='J'&&obj&&Number.isInteger(obj.id))
                             app.postMessage('J'+JSON.stringify({id:obj.id,error:'请求过快或数据层级过多'}));
                         if(msg[0]==='K')native.postMessage('E存档过于频繁或嵌套太深，请降低写入频率');
                         return;
                     }
-                    credits--;
+                    if(layer)layerCredits--;else credits--;
                     native.postMessage(msg);
                 } catch(_){}
+            }
+            else if(msg[0]==='Z'&&msg.length<=(msg[1]==='='?1572866:1025)){
+                const now=performance.now(),elapsed=now-studioClock;
+                studioClock=now;
+                studioCredits=Math.min(20,studioCredits+elapsed*.06);
+                studioBytes=Math.min(3145728,studioBytes+elapsed*1572);
+                if(studioCredits<1)return;
+                studioCredits--;
+                if(msg[1]==='='){
+                    if(studioBytes<msg.length){native.postMessage('Z=');return;}
+                    studioBytes-=msg.length;
+                }
+                native.postMessage(msg);
             }
             else if(msg.startsWith('Y')&&msg.length<=4097) {
                 const now=performance.now();
                 audioCredits=Math.min(16,audioCredits+(now-audioClock)*.06);
                 audioClock=now;
                 if(audioCredits>=1){audioCredits--;native.postMessage(msg);}
+            }
+            else if(msg[0]==='X'&&pendingImage&&msg.startsWith(pendingImage)){
+                const prefix=pendingImage;
+                pendingImage=null;
+                native.postMessage(msg.length<=prefix.length+8388608?msg:prefix+'!');
             }
             else if(!desktop&&msg.startsWith('W')&&msg.length<=2049) {
                 const now=performance.now();
@@ -358,7 +700,7 @@ function start(e) {
             else if(msg.startsWith('D')) {
                 const raw=msg.slice(1);
                 try {
-                    if(raw.length>16384 || new TextEncoder().encode(raw).length>16384)throw Error();
+                    if(raw.length>262144 || new TextEncoder().encode(raw).length>262144)throw Error();
                     const obj=JSON.parse(raw);
                     if(!obj||Array.isArray(obj)||typeof obj!=='object'||!bounded(obj,0))throw Error();
                     if(scheduled)lastSave=raw;
@@ -367,7 +709,7 @@ function start(e) {
                         scheduled=true;
                         setTimeout(flush,50);
                     }
-                } catch(_) {native.postMessage('E作品数据需为 16 KiB 内、最多 20 层的 JSON 对象');}
+                } catch(_) {native.postMessage('E作品数据需为 256 KiB 内、最多 20 层的 JSON 对象');}
             }
         };
     }
@@ -379,10 +721,11 @@ function start(e) {
     const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; connect-src 'none'";
     const initial=JSON.stringify(saved).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
     const prefix='<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+        +(cameraHost?'<meta name="color-scheme" content="only light">':'')
         +'<meta http-equiv="x-dns-prefetch-control" content="off">'
         +'<meta http-equiv="Content-Security-Policy" content="'+policy+'">'
         +'<meta name="viewport" content="width=device-width, initial-scale=1">'
-        +'<script>('+bootstrap.toString().replace(/\r?\n/g,' ')+')('+initial+','+JSON.stringify(windowId||'')+','+!!desktop+','+!!audible+','+JSON.stringify(runtime||null)+','+(desktopPixels||0)+');<\/script>';
+        +'<script>('+bootstrap.toString().replace(/\r?\n/g,' ')+')('+initial+','+JSON.stringify(windowId||'')+','+!!desktop+','+!!audible+','+JSON.stringify(runtime||null)+','+(desktopPixels||0)+','+!!widget+','+!!canvasHost+','+!!trial+');<\/script>';
     frame.srcdoc=prefix+source;
     document.body.appendChild(frame);
 }

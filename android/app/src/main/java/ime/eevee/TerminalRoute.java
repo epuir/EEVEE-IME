@@ -35,6 +35,7 @@ final class TerminalRoute {
     }
 
     private static final Pattern PROGRAM = Pattern.compile("(?i)手势识别|人脸识别|体感游戏|小游戏|网页应用|"
+            + "(?:独立应用|应用内|应用里|app).{0,36}(?:着色器|shader|WebGL|逐帧|物理布局)|"
             + "(?:用|调用|使用|通过|接入|跟随|结合).{0,12}(?:相机|摄像头)|"
             + "(?:相机|摄像头|手势).{0,16}(?:识别|追踪|跟踪|互动|控制|绘画|画画|游戏|拍照|像素)|"
             + "(?:做|写|开发|设计|生成|制作|创建).{0,24}(?:小程序|应用程序|app\\b|网页工具)");
@@ -53,6 +54,10 @@ final class TerminalRoute {
             + "(?:(?:打开|关闭|开启)(?:蓝牙|飞行模式|无线网络|wi-?fi)|重启手机|重启系统|关机|"
             + "(?:设置|修改|调整|更改|恢复|关闭|打开|开启)?(?:自动)?(?:息屏|熄屏|休眠|屏幕亮度|系统亮度)(?:时间|时长)?"
             + "(?:调到|改成|改为|设为|设置为|调整到|调成|调为|为)?(?:[\\d一二两三四五六七八九十半]+(?:秒|分钟|小时|%|％)?|常亮|永不)?)$");
+
+    static boolean scriptOrAutomation(String command) {
+        return SCRIPT.matcher(command).find() || AUTOMATION.matcher(command).find();
+    }
 
     static String document(String command) {
         if (command.startsWith("```") && command.endsWith("```") && JSON_START.matcher(command).find())
@@ -74,7 +79,9 @@ final class TerminalRoute {
         }
         if (command.startsWith("{") || CreativeProgram.looksLikeCode(command))
             return new TerminalRoute(Kind.IMPORT_EFFECT, "导入特效");
-        if (command.length() > 1500) return new TerminalRoute(Kind.LONG, "需求过长");
+        if (command.length() > EngineSettings.COMMAND) return new TerminalRoute(Kind.LONG, "需求过长");
+        // Very long briefs skip the collection of legacy per-feature regular expressions.
+        if (command.length() > 1500) return new TerminalRoute(Kind.PLAN, "AI 判断用途");
 
         DeviceAction action = DeviceAction.match(command);
         if (action != null) return new TerminalRoute(Kind.ADB, action.writes ? "调整设置" : "查看设备");
@@ -96,12 +103,23 @@ final class TerminalRoute {
             if (name.matches("(?i)(?:应用程序|应用|软件|app).+")) return new TerminalRoute(Kind.OPEN, "打开应用");
         }
         if (name.matches("(?:手机)?传感器(?:中心|列表|清单)?")) return new TerminalRoute(Kind.SENSORS, "传感器中心");
+        if (name.matches("(?:伊布)?(?:朗读室|朗读器|语音合成|语音合成器|文字转语音|离线朗读)"))
+            return new TerminalRoute(Kind.CAMERA_CODE,"伊布朗读室",SpeechSpec.EXAMPLE);
+        if (name.equals("语音报时") || name.equals("随身播报"))
+            return new TerminalRoute(Kind.CAMERA_CODE,"随身播报",SpeechSpec.CLOCK);
+        if (name.equals("专注节拍") || name.equals("充电手记"))
+            return new TerminalRoute(Kind.CAMERA_CODE,"自动化示例",name.equals("专注节拍")?AutomationSpec.FOCUS:AutomationSpec.POWER);
+        if (name.equals("系统控制") || name.equals("系统遥控台"))
+            return new TerminalRoute(Kind.CAMERA_CODE,"系统遥控台",DeviceGuide.CONTROLS);
+        if ((AutomationGuide.requested(command) || DeviceGuide.controls(command)) && (!launch || SETTINGS.matcher(command).matches()))
+            return new TerminalRoute(Kind.CAMERA_CODE,"EEVEE Runtime");
         // Unsupported settings only open the local device panel. No arbitrary shell command is run.
         if (SETTINGS.matcher(command).matches()) return new TerminalRoute(Kind.ADB, "设备操作");
         if (name.matches("(?i)(?:(?:AI)?自由编程|(?:EEVEE)?Runtime|伊布运行时|编辑HTML源码|源码编辑器)"))
             return new TerminalRoute(Kind.CODE_EDITOR, "编辑源码");
         if (name.matches("(?i)(?:AI)?小应用(?:创作中心|中心|编辑器)?"))
             return new TerminalRoute(Kind.MINI_EDITOR, "小应用编辑器");
+        if (!launch && CodeBook.widgetRequest(command)) return new TerminalRoute(Kind.CAMERA_CODE, "交互小组件");
         if (!launch && EeveeRuntime.requested(command)) return new TerminalRoute(Kind.CAMERA_CODE, "EEVEE Runtime");
         if (FilterCenterActivity.opensPanel(command) || !launch && FilterCenterActivity.matches(command))
             return new TerminalRoute(Kind.FILTER, "全局滤镜");
@@ -112,11 +130,20 @@ final class TerminalRoute {
         // Launching the existing calculator/camera is quite different from creating one.
         if (launch) return new TerminalRoute(Kind.OPEN, "打开应用");
 
+        if (DesktopTask.pageTransformRequest(command) && !DesktopTask.redesign(command))
+            return new TerminalRoute(Kind.CAMERA_CODE, DesktopTask.pagerRequest(command)
+                    ? "自定义桌面转场与指示器" : "自定义桌面转场");
+        if (DesktopTask.pagerRequest(command) && !DesktopTask.redesign(command))
+            return new TerminalRoute(Kind.CAMERA_CODE, "自定义桌面分页指示器");
+        if (DesktopTask.renderingRequest(command) && !DesktopTask.redesign(command))
+            return new TerminalRoute(Kind.CAMERA_CODE, "自定义桌面渲染与交互");
+        if (SynthBus.arrangement(command) && !scriptOrAutomation(command))
+            return new TerminalRoute(Kind.CAMERA_CODE, "音乐工作站");
         if (command.contains("粒子图层")) return visual();
         if (DesktopTask.requested(command)) return new TerminalRoute(Kind.CAMERA_CODE,
                 DesktopTask.redesign(command) ? "重新设计基础场景" : "添加桌面功能");
         if (CodeBook.windowRequest(command)) return new TerminalRoute(Kind.CAMERA_CODE, "自由窗口");
-        if (SynthBus.requested(command) && !SCRIPT.matcher(command).find() && !AUTOMATION.matcher(command).find()) {
+        if (SynthBus.requested(command) && !scriptOrAutomation(command)) {
             if (command.matches("(?is).*(特效|粒子|烟花|雨滴|画布|水波|下雨|落雪|webgl).*"))
                 return new TerminalRoute(Kind.VISUAL, "有声特效");
             return new TerminalRoute(Kind.CAMERA_CODE, "合成声音");
@@ -142,6 +169,8 @@ final class TerminalRoute {
     }
 
     private static TerminalRoute example(String name, boolean configured) {
+        if (name.matches("(?i)(?:伊布|可编程)?(?:音乐工作站|音频工作站|多轨工作站|DAW)"))
+            return new TerminalRoute(Kind.CAMERA_CODE, "音乐工作站", SynthBus.STUDIO);
         if (name.matches("(?:可编程|指尖)?(?:声音|音频|音效|音乐)?合成器"))
             return new TerminalRoute(Kind.CAMERA_CODE, "合成器示例", SynthBus.EXAMPLE);
         if (name.matches("(?:桌面律动|桌面图标跳舞|桌面图标律动|图标跟随音乐跳舞)")

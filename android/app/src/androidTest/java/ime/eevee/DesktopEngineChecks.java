@@ -20,6 +20,12 @@ final class DesktopEngineChecks {
     }
 
     static void run() throws Exception {
+        check(EeveeWallpaper.Pacer.interval(3_000_000L, false, false) < 8_333_333L,
+                "fast wallpaper follows display");
+        check(EeveeWallpaper.Pacer.interval(16_000_000L, false, false) == 32_000_000L
+                        && EeveeWallpaper.Pacer.interval(3_000_000L, false, true) == 32_000_000L
+                        && EeveeWallpaper.Pacer.interval(3_000_000L, true, true) < 8_333_333L,
+                "wallpaper protects main thread while prioritizing input");
         JSONArray row = new JSONArray("[100,-1.5,-999,9]");
         check(DesktopEngine.bounded(row, 0, 3, -30, 30) == 30, "max offset");
         check(DesktopEngine.bounded(row, 1, 3, -30, 30) == -4.5f, "dp offset");
@@ -66,21 +72,23 @@ final class DesktopEngineChecks {
                 int[] rhythm = {0, 0};
                 schedule.rhythm(() -> rhythm[0]++, () -> rhythm[1]++);
                 long now = 1_000_000_000L;
-                check(schedule.dispatch(now) && schedule.dispatch(now), "shared first tick");
+                check(schedule.dispatch(now, false) && schedule.dispatch(now, false), "shared first tick");
                 DesktopEngine late = new DesktopEngine(ui, canvas.get(), grid.get(), error::set, schedule, true, true);
-                check(!schedule.dispatch(now + 16_666_667L), "late layer waits for shared tick");
-                check(schedule.dispatch(now + 33_333_334L), "shared animation tick");
+                check(schedule.dispatch(now + 8_333_333L, false), "120 Hz display tick");
+                check(schedule.dispatch(now + 16_666_667L, false), "no fixed passive frame cap");
+                check(!schedule.dispatch(now + 33_333_334L, true), "battery saver coalesces idle work");
                 late.gesture("down", -1, 20, 20);
-                check(schedule.dispatch(now + 50_000_001L), "prompt interaction");
+                check(schedule.dispatch(now + 41_666_667L, true), "prompt interaction");
                 late.clearInput();
-                check(schedule.dispatch(now + 50_000_001L), "same tick after input delivered");
+                check(schedule.dispatch(now + 41_666_667L, true), "same tick after input delivered");
                 schedule.unchanged();
                 schedule.unchanged();
-                check(rhythm[0]==3 && rhythm[1]==1, "sample once per tick, coalesce pending beats");
+                check(rhythm[0]==4 && rhythm[1]==1, "sample once per tick, coalesce pending beats");
                 late.gesture("move", -1, 23, 24);
-                check(schedule.dispatch(now + 66_666_668L), "drag follows input");
+                check(schedule.dispatch(now + 50_000_001L, true), "drag follows high refresh input");
                 late.clearInput();
-                check(!schedule.dispatch(now + 83_333_335L), "idle rate restored");
+                check(!schedule.dispatch(now + 66_666_668L, true), "idle saver rate restored");
+                check(schedule.dispatch(now + 83_333_335L, true), "passive animations continue in saver");
                 schedule.close();
                 DesktopEngine session = new DesktopEngine(ui, canvas.get(), grid.get(), error::set);
                 engine.set(session);
@@ -120,7 +128,7 @@ final class DesktopEngineChecks {
                         let frames=0,anchor;
                         ee.onDesktop(f=>{
                           if(!ee.desktop||ee.floating||ee.launch('x')||ee.createWindow('x',{}))throw Error('capabilities');
-                          if(!(f.pixelRatio>0&&f.pixelRatio<=2&&devicePixelRatio===f.pixelRatio))throw Error('canvas budget');
+                          if(!(f.pixelRatio>0&&f.pixelRatio<=4&&devicePixelRatio===f.pixelRatio))throw Error('canvas budget');
                           let icon=f.icons[0];
                           if(Object.keys(icon).sort().join(',')!=='col,h,row,w,x,y')throw Error('private metadata');
                           if(!frames && (f.gesture?.type!=='down'||f.tiltX!==1))throw Error('missing input');
@@ -167,7 +175,7 @@ final class DesktopEngineChecks {
                           const b={x:30,y:30,r:10,vx:60,vy:0};
                           sim.step(.05,[b],f.area,{drag:0});
                           if(b.x>31&&!done){done=true;ee.set('sim',true);}
-                          return {scene:f.icons.map(a=>[a.x,a.y,165,.58,19,-8,35,.8]),
+                          return {scene:f.icons.map(a=>[a.x,a.y,165,.58,525,-160,35,.8]),
                              labels:false,capture:true,interact:true,painted:true};
                         });</script>""", "{}", saved::set);
                 session.sensors("{\"tiltX\":0.5,\"gyroAvailable\":true,\"gyroY\":3}");
@@ -179,7 +187,7 @@ final class DesktopEngineChecks {
                 first.setPressed(false);
             });
             await(test, () -> saved.get()!=null && grid.get().captures() && first.getRotation()==165
-                    && first.getRotationX()==19 && first.getRotationY()==-8 && first.getTranslationZ()==35
+                    && first.getRotationX()==165 && first.getRotationY()==-160 && first.getTranslationZ()==35
                     && first.getScaleX()==.58f && first.getAlpha()==.8f, error, "scene, physics, sensors");
             test.runOnMainSync(() -> {
                 check(grid.get().hit(first.getX()+first.getWidth()/2f,first.getY()+first.getHeight()/2f)==0,

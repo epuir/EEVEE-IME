@@ -22,6 +22,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Local, standalone pages. Only our templates ever become executable documents. */
 final class WebDocuments {
+    // Native split view retains a live WebView for each page. AI excerpts are text only.
+    static final int MAX_PANES = 5;
     static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final Pattern ID = Pattern.compile("(?:read|split|note)-[a-f0-9-]{36}\\.html");
     private static final String FOOTER = "<footer id='sources'>";
@@ -39,8 +41,8 @@ final class WebDocuments {
             if (url == null || clean.containsKey(url)) continue;
             String title = limit(candidate.title, 100);
             if (title.isEmpty() || title.contains("://")) title = URI.create(url).getHost();
-            clean.put(url, new WebPage(title, url, limit(candidate.excerpt, 2400)));
-            if (clean.size() == 5) break;
+            clean.put(url, new WebPage(title, url, limit(candidate.excerpt, WebPage.MAX_EXCERPT)));
+            if (clean.size() == WebTools.MAX_SELECTED) break;
         }
         return new ArrayList<>(clean.values());
     }
@@ -53,7 +55,8 @@ final class WebDocuments {
 
     static String stitch(Context context, List<WebPage> sources) throws IOException {
         List<WebPage> selected = pages(sources);
-        if (selected.size() < 2 || selected.size() != sources.size()) throw new IOException("请选择 2 到 5 个不同的公开网址");
+        if (selected.size() < 2 || selected.size() > MAX_PANES || selected.size() != sources.size())
+            throw new IOException("分栏浏览请选择 2 到 " + MAX_PANES + " 个不同的公开网址");
         return save(context, "split", stitchHtml(selected));
     }
 
@@ -72,7 +75,7 @@ final class WebDocuments {
     static String research(Context context, AiProfile expected, String topic, List<WebPage> sources) throws IOException {
         if (expected == null) throw new IOException("请先设置 AI 服务");
         List<WebPage> selected = pages(sources);
-        if (selected.isEmpty() || selected.size() != sources.size()) throw new IOException("请选择 1 到 5 个不同的公开网址");
+        if (selected.isEmpty() || selected.size() != sources.size()) throw new IOException("请选择 1 到 " + WebTools.MAX_SELECTED + " 个不同的公开网址");
         List<WebPage> usable = new ArrayList<>();
         for (WebPage page : selected) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("已取消");
@@ -80,7 +83,7 @@ final class WebDocuments {
                 try {
                     WebPage fetched = WebFetch.read(page.url);
                     // Keep the selected URL even if the original site redirects.
-                    page = new WebPage(page.title, page.url, limit(fetched.excerpt, 2400));
+                    page = new WebPage(page.title, page.url, limit(fetched.excerpt, WebPage.MAX_EXCERPT));
                 } catch (IOException ignored) {
                     continue;
                 }

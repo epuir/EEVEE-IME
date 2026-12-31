@@ -1,5 +1,6 @@
 <resources>
     <string name="typing_choice">%1$s  ›</string>
+    <string name="persona_length">%1$d / %2$d</string>
     <string name="typing_learned">已记住 %1$d 个词</string>
     <string name="voice_seconds_left">%1$d 秒</string>
     <bool name="keyboard_screenshot_available">false</bool>
@@ -8,6 +9,7 @@
     <string name="web_provider">搜索仅发送查询词给%1$s，可能计费。官网直达在本机匹配。</string>
     <string name="web_count">已选 %1$d / %2$d</string>
     <string name="home_full">已排满 12 页，其余应用可从所有应用打开。</string>
+    <string name="home_widget_capacity">当前应用超过 12 页，请先用手动布局选择桌面应用。</string>
     <string name="home_sync_status">%1$s%2$s</string>
     <string name="home_sync_adb">允许按需重连已配对的本机 ADB，只读布局</string>
     <string name="home_matches">匹配到 %1$d 个图标。请逐页检查，点按可更正。</string>
@@ -25,4 +27,8 @@
     <string name="ice_disconnected">连接中断，请检查 Shizuku 是否已启动，再点「重新检测」。</string>
     <string name="aioa_catalog_hint">点「刷新列表」获取可用的 GPT 等模型，不发起问答。也可以直接使用默认模型。</string>
     <string name="synth_level">合成总音量  %1$d%%</string>
+    <string name="home_work_issue">%1$s\n长按可管理</string>
+    <string name="generation_value">%1$s  ›</string>
+    <string name="project_file_picker">%1$s  ▾</string>
+    <string name="project_offline_count">%1$d 个文件 · 离线运行</string>
 </resources>

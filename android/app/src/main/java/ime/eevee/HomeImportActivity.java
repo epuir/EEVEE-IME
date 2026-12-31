@@ -1,6 +1,5 @@
 package ime.eevee;
 
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentResolver;
@@ -37,7 +36,7 @@ public final class HomeImportActivity extends Page {
     private static final int PICK = 83, CROP = 84, MAX_PAGES = 12;
     private String correction;
     private Uri correctionSource;
-    private AlertDialog cropDialog;
+    private Prompt cropDialog;
     private static final String[] GESTURES = {"长按空白处", "向上滑动", "向下滑动", "双击空白处", "双指捏合", "首页向右滑"};
     private final HomeStyle detected = HomeStyle.detect();
     private final LinkedHashMap<String,App> byKey = new LinkedHashMap<>();
@@ -55,7 +54,7 @@ public final class HomeImportActivity extends Page {
     private int from;
     private List<Uri> selection;
     private Future<?> scan;
-    private AlertDialog progress;
+    private Prompt progress;
     private HomeCopyEditor copies;
     private HomeSyncEditor sync;
     private HomeSync.Origin origin;
@@ -139,8 +138,6 @@ public final class HomeImportActivity extends Page {
             preferred = state.getInt("preferred", -1);
             correction = state.getString("correction");
             widgets.restore(state, this::acceptWidget);
-        } else if (getIntent().getBooleanExtra("pickWidget", false)) {
-            page.post(() -> { if (!isFinishing() && !isDestroyed()) pickWidget(-1); });
         }
         store.reload(list -> {
             if (list == null || list.isEmpty()) {
@@ -154,6 +151,14 @@ public final class HomeImportActivity extends Page {
             apps = list;
             sync.loaded(list);
             for (App app : list) byKey.put(app.component.flattenToString(), app);
+            if (state == null && getIntent().getBooleanExtra("pickWidget", false) && !dirty) {
+                if (isFinishing() || isDestroyed()) return;
+                if (baseline.isEmpty() && getIntent().hasExtra("defaultCols") && !copyDefaultGrid()) return;
+                index = Math.min(draft.pages.size()-1, Math.max(0,getIntent().getIntExtra("widgetPage",0)));
+                draw();
+                pickWidget(-1);
+                return;
+            }
             drawPreview();
             if (correctionSource != null) cropIcon();
             else if (selection != null) recognize();
@@ -261,7 +266,7 @@ public final class HomeImportActivity extends Page {
             return;
         }
         int ticket = ++revision;
-        progress = new AlertDialog.Builder(this).setTitle("正在合并布局和图标")
+        progress = new Prompt.Builder(this).setTitle("正在合并布局和图标")
                 .setNegativeButton("取消",(d,w) -> cancelScan()).setOnCancelListener(d -> cancelScan()).show();
         Context app = getApplicationContext();
         scan = worker.submit(() -> {
@@ -316,9 +321,9 @@ public final class HomeImportActivity extends Page {
     }
 
     private void confirm(String title, String detail, String action, Runnable run) {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setMessage(detail)
+        Prompt dialog = new Prompt.Builder(this).setTitle(title).setMessage(detail)
                 .setNegativeButton("取消", null).setPositiveButton(action, (d,w) -> run.run()).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
     private void confirmApply() {
@@ -344,7 +349,7 @@ public final class HomeImportActivity extends Page {
             source = null;
             moving = null;
             draw();
-            new AlertDialog.Builder(this).setTitle("布局已应用")
+            new Prompt.Builder(this).setTitle("布局已应用")
                     .setMessage(HomeSync.enabled(this) ? "持续同步已开启。可在伊布终端继续添加桌面功能。" :
                             "可在此页开启持续同步，或在伊布终端添加桌面功能。")
                     .setNeutralButton(HomeSync.enabled(this) ? null : "持续同步",(d,w) -> sync.open())
@@ -398,12 +403,14 @@ public final class HomeImportActivity extends Page {
     }
 
     private void manual() {
-        new AlertDialog.Builder(this).setTitle("手动布局")
+        new Prompt.Builder(this).setTitle("手动布局")
                 .setItems(new String[]{"按应用排列", "新建空白"}, (d, which) -> replaceDraft(() -> {
                     HomeLayout next = draft.blank(1);
+                    if (!dirty && "".equals(baseline)) next.searchBar = next.searchTop = true;
                     if (which == 0) {
                         if (apps == null) { toast("应用列表尚未就绪"); return; }
                         for (App app : store.arranged(apps)) {
+                            if (app == null) continue;
                             if (!next.add(new Cell(app.component.flattenToString()), 0)) break;
                         }
                     }
@@ -415,7 +422,7 @@ public final class HomeImportActivity extends Page {
 
     private void iconStyle() {
         if (draft.themeId.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("系统图标")
+            new Prompt.Builder(this).setTitle("系统图标")
                     .setMessage("选择桌面截图后，可以沿用截图中的图标外观。若主题差别太大，可先添加应用，再点它选择「从截图校正图标」。")
                     .setPositiveButton("选择截图", (d,w) -> {
                         if (apps == null) toast("应用列表尚未就绪");
@@ -423,7 +430,7 @@ public final class HomeImportActivity extends Page {
                     }).setNegativeButton("取消", null).show();
             return;
         }
-        new AlertDialog.Builder(this).setTitle("图标外观")
+        new Prompt.Builder(this).setTitle("图标外观")
                 .setSingleChoiceItems(new String[]{"系统图标", "截图图标"}, draft.themed ? 1 : 0, (d,w) -> {
                     d.dismiss();
                     if (draft.themed == (w == 1)) return;
@@ -461,7 +468,7 @@ public final class HomeImportActivity extends Page {
         Button value = button(choices[values[key]], CLAY, WASH, null);
         value.setCompoundDrawablesRelative(null, null, icon(R.drawable.home_next, CLAY, 14), null);
         value.setCompoundDrawablePadding(dp(6));
-        value.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(label)
+        value.setOnClickListener(v -> new Prompt.Builder(this).setTitle(label)
                 .setSingleChoiceItems(choices, values[key], (d, i) -> {
                     values[key] = i;
                     value.setText(choices[i]);
@@ -475,7 +482,7 @@ public final class HomeImportActivity extends Page {
         HomeStyle[] values = HomeStyle.values();
         String[] labels = new String[values.length];
         for (HomeStyle item : values) labels[item.ordinal()] = item.title + (item == detected ? " · 本机" : "");
-        new AlertDialog.Builder(this).setTitle("桌面风格")
+        new Prompt.Builder(this).setTitle("桌面风格")
                 .setSingleChoiceItems(labels, draft.style.ordinal(), (dialog, which) -> {
                     HomeStyle next = values[which];
                     dialog.dismiss();
@@ -524,7 +531,7 @@ public final class HomeImportActivity extends Page {
     private void withScroll(String title, LinearLayout box, Runnable accept) {
         ScrollView container = new ScrollView(this);
         container.addView(box);
-        new AlertDialog.Builder(this).setTitle(title).setView(container).setNegativeButton("取消", null)
+        new Prompt.Builder(this).setTitle(title).setView(container).setNegativeButton("取消", null)
                 .setPositiveButton("完成", (d,w) -> accept.run()).show();
     }
 
@@ -553,7 +560,7 @@ public final class HomeImportActivity extends Page {
         for (int i = 0; i < GESTURES.length; i++) {
             int which = i;
             sheet.link(sheet.item(group), null, GESTURES[i], draft.gestures[i].title, () ->
-                    new AlertDialog.Builder(this).setTitle(GESTURES[which])
+                    new Prompt.Builder(this).setTitle(GESTURES[which])
                             .setSingleChoiceItems(names, draft.gestures[which].ordinal(), (d,key) -> {
                                 d.dismiss();
                                 if (draft.gestures[which] != actions[key]) {
@@ -682,7 +689,7 @@ public final class HomeImportActivity extends Page {
         } else {
             Cell cell = slots[pos];
             String[] actions = {cell.folder() ? "编辑文件夹" : "更换应用或组成文件夹", "移动或交换", "从截图校正图标", "清空位置"};
-            new AlertDialog.Builder(this).setTitle(title).setItems(actions, (dialog, action) -> {
+            new Prompt.Builder(this).setTitle(title).setItems(actions, (dialog, action) -> {
                 if (action == 0) pickApp(slots, pos);
                 else if (action == 1) beginMove(slots, pos);
                 else if (action == 2) {
@@ -693,7 +700,7 @@ public final class HomeImportActivity extends Page {
                             App entry = byKey.get(cell.items.get(i));
                             names[i] = entry==null ? "暂不可用" : entry.label;
                         }
-                        new AlertDialog.Builder(this).setTitle("校正哪个应用？")
+                        new Prompt.Builder(this).setTitle("校正哪个应用？")
                                 .setItems(names,(d,w)->correct(cell.items.get(w))).show();
                     }
                 }
@@ -715,11 +722,25 @@ public final class HomeImportActivity extends Page {
         });
     }
 
+    // Starting from the automatic grid must not leave a widget on an otherwise blank desktop.
+    private boolean copyDefaultGrid() {
+        HomeLayout automatic = HomeLayout.automatic(store.arranged(apps),getIntent().getIntExtra("defaultCols",4),
+                getIntent().getIntExtra("defaultRows",5));
+        if (automatic == null) {
+            hint.setText(R.string.home_widget_capacity);
+            return false;
+        }
+        draft = automatic;
+        return true;
+    }
+
     private void pickWidget(int cell) {
-        source = null;
-        moving = null;
+        if (source != null || moving != null) {
+            source = null;
+            moving = null;
+            drawPreview();
+        }
         preferred = cell;
-        drawPreview();
         widgets.pick(this::acceptWidget);
     }
 
@@ -808,7 +829,7 @@ public final class HomeImportActivity extends Page {
 
     private void widgetMenu(Widget widget, String title) {
         String[] choices = {"移动位置", "调整大小与位置", "移除小组件"};
-        new AlertDialog.Builder(this).setTitle(title).setItems(choices, (d, i) -> {
+        new Prompt.Builder(this).setTitle(title).setItems(choices, (d, i) -> {
             if (i == 0) {
                 moving = widget;
                 drawPreview();
@@ -833,9 +854,9 @@ public final class HomeImportActivity extends Page {
         add(box, text("以网格为单位。小组件内容是否随尺寸变化取决于提供它的应用。", 12, MUTED, false), 10);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("调整小组件").setView(scroll)
+        Prompt dialog = new Prompt.Builder(this).setTitle("调整小组件").setView(scroll)
                 .setNegativeButton("取消", null).setPositiveButton("完成", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dialog.getButton(Prompt.BUTTON_POSITIVE).setOnClickListener(v -> {
             Widget next = widget.moved(values[2] - 1, values[3] - 1, values[4] - 1).resized(values[0], values[1]);
             if (placeWidget(widget, next)) dialog.dismiss();
         });
@@ -872,7 +893,7 @@ public final class HomeImportActivity extends Page {
                 drawPreview();
             }));
         }
-        new AlertDialog.Builder(this).setTitle("管理页面")
+        new Prompt.Builder(this).setTitle("管理页面")
                 .setItems(actions.toArray(new String[0]), (d, i) -> callbacks.get(i).run())
                 .setNegativeButton("取消", null).show();
     }
@@ -910,7 +931,7 @@ public final class HomeImportActivity extends Page {
         if (app==null || uri==null || !"content".equals(uri.getScheme())) { toast("请重新选择应用和截图"); return; }
         int ticket = ++revision;
         String old = draft.themeId;
-        progress = new AlertDialog.Builder(this).setMessage("正在读取截图…")
+        progress = new Prompt.Builder(this).setMessage("正在读取截图…")
                 .setOnCancelListener(d -> cancelScan()).show();
         scan = worker.submit(() -> {
             try {
@@ -920,7 +941,7 @@ public final class HomeImportActivity extends Page {
                     progress.dismiss();
                     progress = null;
                     cropDialog = HomeIconCrop.show(this,app.label,image,draft.cols,icon -> {
-                        progress = new AlertDialog.Builder(this).setMessage("正在保存图标…")
+                        progress = new Prompt.Builder(this).setMessage("正在保存图标…")
                                 .setOnCancelListener(d -> cancelScan()).show();
                         scan = worker.submit(() -> {
                             try {
@@ -1007,7 +1028,7 @@ public final class HomeImportActivity extends Page {
         List<App> inventory = apps;
         Context app = getApplicationContext();
         int ticket = ++revision;
-        progress = new AlertDialog.Builder(this).setTitle("正在识别 " + files.size() + " 页")
+        progress = new Prompt.Builder(this).setTitle("正在识别 " + files.size() + " 页")
                 .setMessage("正在本机比对应用图标，完成后可逐页校对。")
                 .setNegativeButton("取消", (d,w) -> cancelScan()).setOnCancelListener(d -> cancelScan()).show();
         scan = worker.submit(() -> {
@@ -1037,7 +1058,7 @@ public final class HomeImportActivity extends Page {
                 return;
             }
             String reason = message != null ? message : "未匹配到应用。请检查桌面网格，或点空位添加应用，再点它选择「从截图校正图标」。";
-            new AlertDialog.Builder(this).setTitle("已保留当前布局").setMessage(reason).setPositiveButton("知道了", null).show();
+            new Prompt.Builder(this).setTitle("已保留当前布局").setMessage(reason).setPositiveButton("知道了", null).show();
             return;
         }
         replace(result);

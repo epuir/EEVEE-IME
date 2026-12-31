@@ -98,9 +98,12 @@ final class EffectPainter {
             interactive |= !l.trigger.equals("auto");
             ambient |= l.trigger.equals("auto") && l.opacity > 0;
         }
+        // Keep the original working set for ordinary scenes. Grow only the pools used by a denser design.
+        int fragments=Math.min(96,Math.max(FRACTURES,lines*2));
+        int dots=Math.min(1024,Math.max(PARTICLES,ordinary*2));
         for (int i = 0; i < emitters.length; i++) {
             Layer l = program.layers[i];
-            int capacity = fracture(l) ? FRACTURES * l.count / lines : PARTICLES * l.count / ordinary;
+            int capacity = fracture(l) ? fragments * l.count / lines : dots * l.count / ordinary;
             emitters[i] = new Emitter(l, Math.max(1, capacity));
         }
         for (int i = 0; i < 10; i++) {

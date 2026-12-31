@@ -5,7 +5,6 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -23,6 +22,10 @@ import ime.eevee.AiProfile.Turn;
 
 /** Discussion never mutates an existing task. Saving a revision opens a separate, idle preview. */
 public final class DiscussionActivity extends Page {
+    static Intent open(android.content.Context c, Entry task) {
+        return ProgramTransfer.put(c, new Intent(c, DiscussionActivity.class), "task", task.encode());
+    }
+
     private static final int REVISE = 31;
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final List<Turn> turns = new ArrayList<>();
@@ -39,9 +42,8 @@ public final class DiscussionActivity extends Page {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        original = Entry.decode(getIntent().getStringExtra("task"));
+        original = Entry.decode(ProgramTransfer.get(this, getIntent(), "task"));
         if (original == null) { finish(); return; }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setup();
         LinearLayout bar = header("任务讨论");
         TextView script = code(original.visual() ? EffectChanges.summary(original)
@@ -67,8 +69,11 @@ public final class DiscussionActivity extends Page {
         status.setVisibility(View.GONE);
         add(page, status, 12);
         question = editor("想了解什么？也可以把草稿带到终端修改。", 2, 5, false);
-        question.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
+        privacy.watch(question);
+        question.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ChatActivity.MAX_QUESTION)});
         if (state != null) question.setText(state.getString("draft", ""));
+        else if (getIntent().hasExtra(WorkPerformance.OPTIMIZE))
+            question.setText(getIntent().getStringExtra(WorkPerformance.OPTIMIZE));
         else if (original.creative != null && getIntent().hasExtra("drawError")) {
             question.setText(getString(R.string.creative_repair, getIntent().getStringExtra("drawError")));
         }
@@ -96,14 +101,15 @@ public final class DiscussionActivity extends Page {
         service = AiClient.current(this);
         Bundle history = state == null ? null : state.getBundle("history");
         if (history != null && TaskRevision.scope(service).equals(history.getString("scope"))) {
-            for (Turn turn : TaskRevision.recent(history)) display(turn.question, null, turn.answer);
-            Entry version = Entry.decode(history.getString("version"));
+            for (Turn turn : TaskRevision.recent(this, history)) display(turn.question, null, turn.answer);
+            Entry version = Entry.decode(ProgramTransfer.get(this, history, "version"));
             if (version != null) display(history.getString("request", ""), version, null);
         }
     }
 
     private TextView code(String body) {
         TextView view = text(body, 14, INK, false);
+        privacy.watch(view);
         view.setTypeface(Typeface.MONOSPACE);
         view.setTextIsSelectable(true);
         view.setBackground(round(WASH, 12));
@@ -143,7 +149,7 @@ public final class DiscussionActivity extends Page {
                 : "配置服务后可以讨论脚本，或到终端修改。")
                 : "将向 " + service.model + " 发送" + material
                 + (original.visual() ? "、绘图能力摘要（不含感应读数）" : "")
-                + "、本次问题和最近 " + Turn.recent(turns).size()
+                + "、本次问题和最近 " + Turn.recent(this, turns).size()
                 + " 轮讨论。不附带输入文本或运行结果。");
     }
 
@@ -157,8 +163,9 @@ public final class DiscussionActivity extends Page {
         if (pending != null) return;
         String draft = question.getText().toString().trim();
         if (draft.isEmpty() && !turns.isEmpty()) draft = "请按刚才讨论的建议生成修改版。";
-        Bundle context = TaskRevision.history(service, turns);
-        context.putString("base", (latestDesign == null ? original : latestDesign).encode());
+        String base = (latestDesign == null ? original : latestDesign).encode();
+        Bundle context = TaskRevision.history(this, service, turns);
+        ProgramTransfer.put(this, context, "base", base);
         startActivityForResult(TerminalCompose.open(this, draft).putExtra("revision", context), REVISE);
     }
 
@@ -170,7 +177,7 @@ public final class DiscussionActivity extends Page {
             message("AI 服务已切换，请重新发起修改。");
             return;
         }
-        Entry version = Entry.decode(data.getStringExtra("version"));
+        Entry version = Entry.decode(ProgramTransfer.take(this, data, "version"));
         String request = data.getStringExtra("request");
         if (version == null || version.visual() != original.visual() || request == null) {
             message("修改版无法读取，原版已保留。");
@@ -191,7 +198,7 @@ public final class DiscussionActivity extends Page {
         String request = question.getText().toString().trim();
         if (request.isEmpty()) { question.setError("写下你的问题"); return; }
         Entry base = latestDesign == null ? original : latestDesign;
-        List<Turn> prior = Turn.recent(turns);
+        List<Turn> prior = Turn.recent(this, turns);
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(question.getWindowToken(), 0);
         int current = ++ticket;
         AiProfile model = service;
@@ -224,20 +231,21 @@ public final class DiscussionActivity extends Page {
 
     private void display(String request, Entry version, String reply) {
         TextView prompt = text(request, 15, CLAY, true);
+        privacy.watch(prompt);
         LinearLayout round = column();
         add(round, prompt, 0);
         if (version == null) {
             turns.add(new Turn(request, reply));
-            if (turns.size() > 8) turns.remove(0);
+            if (turns.size() > ChatActivity.HISTORY_LIMIT) turns.remove(0);
             TextView answer = text(reply, 15, INK, false);
+            privacy.watch(answer);
             answer.setTextIsSelectable(true);
             add(round, answer, 8);
         } else {
             latestDesign = version;
             lastEdit = request;
             if (version.creative != null) {
-                add(round, button("预览新版", CLAY, WASH, v -> startActivity(new Intent(this, TaskDetailActivity.class)
-                        .putExtra("task", version.encode()))), 8);
+                add(round, button("预览新版", CLAY, WASH, v -> startActivity(TaskDetailActivity.preview(this, version.encode()))), 8);
             } else if (version.nativeVisual()) {
                 EffectView preview = new EffectView(this, version, false, false);
                 preview.setPaused(true);
@@ -252,7 +260,7 @@ public final class DiscussionActivity extends Page {
             add(round, button("另存新版 · " + version.kind, ON_ACCENT, CLAY, v -> save(version)), 10);
         }
         add(replies, round, 18);
-        if (replies.getChildCount() > 8) replies.removeViewAt(0);
+        if (replies.getChildCount() > ChatActivity.HISTORY_LIMIT) replies.removeViewAt(0);
         describe();
         scroll.post(() -> scroll.smoothScrollTo(0, replies.getTop() + round.getTop()));
     }
@@ -262,7 +270,7 @@ public final class DiscussionActivity extends Page {
             Toast.makeText(this, "已收藏 24 个任务，请先移除一个", Toast.LENGTH_LONG).show();
             return;
         }
-        startActivity(new Intent(this, TaskDetailActivity.class).putExtra("task", version.encode()));
+        startActivity(TaskDetailActivity.preview(this, version.encode()));
         finish();
     }
 
@@ -279,9 +287,10 @@ public final class DiscussionActivity extends Page {
         super.onSaveInstanceState(out);
         if (question == null) return;
         out.putString("draft", question.getText().toString());
-        Bundle history = TaskRevision.history(service, turns);
+        String version = latestDesign == null ? "" : latestDesign.encode();
+        Bundle history = TaskRevision.history(this, service, turns);
         if (latestDesign != null) {
-            history.putString("version", latestDesign.encode());
+            ProgramTransfer.put(this, history, "version", version);
             history.putString("request", lastEdit);
         }
         out.putBundle("history", history);
@@ -290,6 +299,7 @@ public final class DiscussionActivity extends Page {
     @Override protected void onDestroy() {
         ticket++;
         network.shutdownNow();
+        if (isFinishing()) ProgramTransfer.forget(this, getIntent(), "task");
         super.onDestroy();
     }
 }
