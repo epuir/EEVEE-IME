@@ -90,6 +90,55 @@ final class TerminalCover extends View {
                     for(int n=0;n<4;n++)box(66+n*17,34,13,32,4,n<3?0xffa9efd4:0x446fb9a5);
                     break;
                 case "runtime": tide(); break;
+                case "glass":
+                    sky(0xff111237,0xff1e609c,0xff3de2db);
+                    for (int n=0;n<4;n++) {
+                        float r=42-8*n;
+                        oval(101,62,r*1.81f,r*.74f,0x6675e7ff);
+                        oval(101,62,r*1.81f-1.8f,r*.74f-1.2f,0xff2766a1);
+                    }
+                    ball(100,43,29,0xffeaffff,0x995cf6ff,0xff31206e);
+                    dot(92,30,3.4f,0xfff4ffff);
+                    sparkle(126,26,9,0xffc7fcff);
+                    break;
+                case "city":
+                    sky(0xff171846,0xff8a5486,0xffff9a6a);
+                    dot(131,45,25,0xffffcb89);
+                    for(int i=0;i<17;i++){
+                        float x=i*16-35,y=29+Math.abs(i-7)*3+(i*17%25);
+                        box(x,y,16,90,0,0xff433365);
+                        box(x+9,y,7,90,0,0xff272845);
+                        for(int k=0;k<9;k++) if((k+i)%3!=0) box(x+2,y+4+k*5,4,1,0,0xffffbb83);
+                    }
+                    shape(0xff171b3e,-34,89,75,77,115,83,167,70,245,84,245,105,-34,105);
+                    for (int i=0;i<9;i++)box(15+i*21,91,13,1,0,0xff83e8ff);
+                    break;
+                case "tide":
+                    sky(0xff0a123b,0xff3e5196,0xffeb927d);
+                    dot(126,35,19,0xffffebce);
+                    sparkle(72,28,6,0xff7ae7ff);
+                    box(-28,61,260,55,0,0xff164064);
+                    for (int n=0;n<10;n++) {
+                        float w=2+n*1.8f;
+                        box(126-w+(n*7%11)-5,63+n*4,w*2,1.8f,1,0xffeda998);
+                    }
+                    shape(0xff0f1b37,-25,50,38,47,80,74,100,95,-25,119);
+                    box(45,30,7,29,1,0xff172447);
+                    box(43,28,11,5,1,0xffffc282);
+                    shape(0xff131b3b,41,28,49,22,56,28);
+                    break;
+                case "shatter":
+                    sky(0xff201b36,0xff763254,0xffe88864);
+                    for(int i=0;i<33;i++) {
+                        float x=15+(i*73)%170,y=9+(i*31)%84,r=3+i%6;
+                        shape(i%3==0?0xffe99b86:0x77ffd9c4,x-r,y,x+r,y-3,x,y+r);
+                    }
+                    shape(0xffffbe98,70,19,103,19,91,44,69,52);
+                    shape(0xfffee7bd,108,17,133,21,132,58,97,44);
+                    shape(0xffe97a72,67,60,92,49,111,83,69,80);
+                    shape(0xfff4bbae,101,51,136,63,134,81,118,83);
+                    sparkle(142,26,8,0xffffefd4);
+                    break;
                 case "aurora-pages":
                     sky(0xff080e2e,0xff1b2f63,0xff484082);
                     for (int i=0;i<78;i++) dot(i*83%260-30,i*23%77,i%8==0?1:.48f,0x99cbfcff);

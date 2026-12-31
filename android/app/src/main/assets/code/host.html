@@ -335,10 +335,13 @@ function bootstrap(saved,windowId,desktop,audible,descriptor,desktopPixels,widge
         desktopShader(options) {
             if(!desktop||hasShader||!options)throw Error('仅在桌面初始化时注册一次着色器');
             const background=options.background??'',page=options.page??'';
-            if(typeof background!=='string'||typeof page!=='string'||background.length>6000||page.length>6000||!(background||page||options.backdrop==='liquid'))
+            const vulkan=options.vulkan??'';
+            if(typeof vulkan!=='string'||vulkan.length>4096)throw TypeError('Vulkan 像素程序需使用 4096 字符以内的源码');
+            if(vulkan&&options.backdrop==='liquid')throw TypeError('内置玻璃和自定义 Vulkan 背景请选择一种');
+            if(typeof background!=='string'||typeof page!=='string'||background.length>6000||page.length>6000||!(background||page||vulkan||options.backdrop==='liquid'))
                 throw TypeError('请提供桌面背景或页面着色器，每段不超过 6000 字符');
             const backdrop=options.backdrop==='liquid'?'liquid':'';
-            const raw=JSON.stringify({background,page,backdrop,always:options.always===true});
+            const raw=JSON.stringify({background,page,backdrop,vulkan,always:options.always===true});
             if(raw.length>24576)throw Error('着色器过长');
             hasShader=true;
             send('H'+raw);
@@ -632,6 +635,7 @@ function start(e) {
                                 multi:c.multi===true,overlay:c.overlay===true},
                             action:typeof result.action==='string'&&result.action.length<=12?result.action:'',
                             capture:result.capture===true,interact:result.interact===true,
+                            renderer:result.renderer==='webgl2'||result.renderer==='canvas'?result.renderer:undefined,
                             visual:result.visual!==false,idle:result.idle===true,
                             labels:result.labels!==false,immersive:result.immersive===true,painted:result.painted===true}));
                         return;

@@ -20,7 +20,7 @@ final class CodeBook {
     private static final Pattern ID = Pattern.compile("[a-f0-9]{32}");
     static final int LIMIT = 320000, STATE_BYTES = 256 * 1024;
     static final int NATIVE_CAMERA = 20;
-    static final String[] EXAMPLES = {"prism", "gravity", "gesture", "ledger", "audio", "sidebar", "dance", "synth", "orbit", "float", "compass", "runtime", "frequency", "pulse", "petals", "halo", "tidal-widget", "comet-pager", "cube-pages", "aurora-pages", "native-camera", "studio", "links", "system-controls", "auto-focus", "auto-power", "speech", "auto-voice"};
+    static final String[] EXAMPLES = {"prism", "gravity", "gesture", "ledger", "audio", "sidebar", "dance", "synth", "orbit", "float", "compass", "runtime", "frequency", "pulse", "petals", "halo", "tidal-widget", "comet-pager", "cube-pages", "aurora-pages", "native-camera", "studio", "links", "system-controls", "auto-focus", "auto-power", "speech", "auto-voice", "glass", "city", "shatter", "tide"};
     private static final Pattern TITLE = Pattern.compile("(?is)<title\\s*>([^<]{1,150})</title\\s*>");
     private static final Pattern WIDGET = Pattern.compile("(?i)小组件|桌面组件|主屏组件|桌面微件|主屏微件|widget");
     private static final Pattern WIDGET_CODE = Pattern.compile("(?i)代码|编程|html|javascript|canvas|webgl|自绘|互动|交互|"

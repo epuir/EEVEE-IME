@@ -142,7 +142,7 @@ final class CreativeView extends FrameLayout {
         if (released || !isAttachedToWindow() || browser != null || error != null || paused) return;
         try {
             String shell = asset(getContext(), "stage.html")
-                    .replace("__WEBGL__", String.valueOf("webgl".equals(task.creative.engine)))
+                    .replace("__WEBGL__", "webgl2".equals(task.creative.engine) ? "2" : String.valueOf("webgl".equals(task.creative.engine)))
                     .replace("__CPU_CANVAS__", String.valueOf(Build.HARDWARE.equals("ranchu")
                             || Build.HARDWARE.equals("goldfish")))
                     .replace("__OVERLAY__", String.valueOf(overlay))

@@ -45,6 +45,16 @@ public final class DeviceChecks extends Instrumentation {
                 finish(Activity.RESULT_OK,report);
                 return;
             }
+            if ("graphics72".equals(studioTest) || "scenes72".equals(studioTest)) {
+                report.putString("stream",GraphicsChecks.run(this, "scenes72".equals(studioTest)));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
+            if ("vulkan72".equals(studioTest)) {
+                report.putString("stream",VulkanChecks.run(this));
+                finish(Activity.RESULT_OK,report);
+                return;
+            }
             if ("shelfSpeed".equals(studioTest)) {
                 report.putString("stream",LibrarySpeedChecks.run(this));
                 finish(Activity.RESULT_OK,report);

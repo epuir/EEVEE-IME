@@ -187,6 +187,17 @@ final class CodeView extends FrameLayout {
         return recent;
     }
 
+    // A JS reply can arrive before Chromium has composited its first painted frame.
+    void afterPaint(Runnable ready) {
+        WebView active=browser;
+        if (active==null) return;
+        active.postVisualStateCallback(0,new WebView.VisualStateCallback() {
+            @Override public void onComplete(long id) {
+                if (browser==active) ready.run();
+            }
+        });
+    }
+
     void event(char kind, String json) {
         if (ready && !closed) send(kind + json);
     }

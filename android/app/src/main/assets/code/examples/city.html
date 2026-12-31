@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-desktop">
+<meta name="eevee-base">
+<title>三维城市桌面</title>
+<style>
+*{pointer-events:none;margin:0}
+html,body{overflow:hidden;width:100%;height:100%;background:#121633;color:#fff8ed;font-family:sans-serif}
+canvas,header{display:block;position:absolute;top:0;left:0}
+header{letter-spacing:.04em;text-shadow:0 1px 9px #332445}
+time{font-family:sans-serif-light,sans-serif;font-weight:300;font-variant-numeric:tabular-nums;line-height:1.06;letter-spacing:-.04em}
+p{font-size:12px;margin:4px 0 0 3px}
+</style>
+</head>
+<body>
+<canvas id="sunset"></canvas>
+<canvas id="town"></canvas>
+<header><time></time><p></p></header>
+<script>
+'use strict';
+// A quayside city at the blue hour. All coordinates are dp. Only the native
+// launcher handles apps, their actual hit areas and paging.
+const $=s=>document.querySelector(s), horizon=$('#sunset');
+let town=$('#town'), glPaint, ink, layout, signature='', minute=-1;
+const {min,max,round,sin,cos,PI}=Math, clip=(v,lo,hi)=>max(lo,min(v,hi));
+function rand(seed){return ()=> (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296}
+
+function sky(w,h,ratio) {
+    const random=rand(3107);
+    horizon.style.width=w+'px';horizon.style.height=h+'px';
+    horizon.width=round(w*ratio);horizon.height=round(h*ratio);
+    const c=horizon.getContext('2d');c.scale(ratio,ratio);
+    const paint=(ink,x,y,a,b)=>{c.fillStyle=ink;c.fillRect(x,y,a,b)};
+    const grad=c.createLinearGradient(0,0,0,h);
+    ['#12173d','#534083','#ba6196','#ffae84','#ac6580','#282349','#101833'].forEach((v,i)=>grad.addColorStop(i/6,v));
+    paint(grad,0,0,w,h);
+    const x=w*.716,y=.42*h,r=min(h*.185,w*.127);
+    const light=c.createRadialGradient(x,y,r*.6,x,y,r*2.5);
+    light.addColorStop(0,'#ff9a57f0');light.addColorStop(.58,'#ff745446');light.addColorStop(1,'#ff745400');
+    paint(light,0,0,w,h);
+    const sun=c.createLinearGradient(0,y-r,0,y+r);
+    sun.addColorStop(0,'#fff7cb');sun.addColorStop(1,'#ffaf71');
+    c.fillStyle=sun;c.beginPath();c.arc(x,y,r,0,PI*2);c.fill();
+    for(let i=0;i<90;i++)paint('#fff4de7d',random()*w,random()*h*.29,random()+.4,1);
+    for(let i=0;i<27;i++){
+        const a=random()*w,b=h*(.2+random()*.33),width=w*(.02+random()*.2);
+        paint('#ffc8a654',a,b,width,random()+.35);
+        paint('#ffdfce32',a-width*.18,b+2,width*.6,.7);
+    }
+    // Three silhouettes across the bay, with spires, tiny lighted floors and reflections.
+    for(let k=0;k<3;k++) {
+        const line=h*(.54+.085*k),tone=['#915177','#563965','#252957'][k];
+        paint(tone,0,line,w,h-line);
+        for(let left=-8;left<w;){
+            const span=4+random()*(7+5*k), high=h*(.04+random()*.16)*(Math.abs(left-x)<r?.55:1);
+            const top=line-high;
+            paint(tone,left,top,span+.5,high+1);
+            if(random()<.38){
+                paint(tone,left+.17*span,top-4,span*.68,4);
+                paint(tone,left+.4*span,top-13,.96,10);
+                paint('#ffaca2',left+.4*span,top-14,1.3,1.3);
+            }
+            for(let a=left+1;a<left+span-1;a+=3)
+                for(let b=top+1;b<line;b+=3) if(random()<.26)paint(k===2?'#ffcd96ca':'#ffc48c6c',a,b,1.3,.9);
+            left+=span;
+        }
+    }
+    const water=c.createLinearGradient(0,h*.706,0,h);
+    water.addColorStop(0,'#9f6087');water.addColorStop(.38,'#4d507e');water.addColorStop(1,'#131933');
+    paint(water,0,h*.706,w,h*.31);
+    for(let i=0;i<240;i++) {
+        const a=random()*w,b=h*(.71+random()*.23);
+        paint(Math.abs(a-x)<r*.7?'#ffc5979c':'#92b0e850',a,b,random()*9+.5,.8);
+    }
+    // A suspended railway running across the reflected light.
+    const track=h*.815;c.lineWidth=1;c.strokeStyle='#30264e';
+    for(let a=-.14*w;a<w;a+=w*.46){
+        paint('#29244c',a,track-h*.128,3,h*.25);
+        paint('#ffc097',a,track-h*.128,3,2);
+        c.beginPath();c.moveTo(a+1,track-h*.117);
+        c.quadraticCurveTo(a+.23*w,track+h*.063,a+.46*w,track-h*.117);c.stroke();
+        for(let i=1;i<9;i++)paint('#35274b99',a+.046*w*i,track,1,-h*(.117-.36*(i/10)*(1-i/10)));
+    }
+    paint('#24234a',0,track,w,4);paint('#ffc390',0,track,w,.8);
+}
+
+const faces=[], units=[],traffic=[];
+function quad(color,a,b,c,d,travel=null){
+    const face={color,points:[a,b,c,d],travel};
+    faces.push(face);if(travel)traffic.push(face);
+}
+function plate(color,x,z,y,w,d,travel) {
+    quad(color,[x,z,y],[x+w,z,y],[x+w,z+d,y],[x,z+d,y],travel);
+}
+function facade(color,x,z,y,dx,dz,high) {
+    quad(color,[x,z,y],[x+dx,z+dz,y],[x+dx,z+dz,y+high],[x,z,y+high]);
+}
+const designs=[
+    ['#252d65','#1b1a41','#5a6696','#83f2ee','#acfff6'],
+    ['#36336d','#271937','#77669a','#ffa771','#ffe2a5'],
+    ['#17395e','#1a2042','#457297','#42c4fe','#98deff'],
+    ['#362758','#1c1534','#995d84','#ff87ad','#ffccb6']
+];
+// A prism in world space, looking down towards the rear edge of the lot.
+// Side facing the centre is visible. Facades are opaque and drawn back to front.
+function block(x,z,w,d,height,k,random) {
+    const [front,side,roof,neon,warm]=designs[k], l=x-w*.5, r=x+w*.5, back=z-d*.5, near=z+d*.5;
+    const edge=x>0?l:r;
+    plate('#242a4c',l-4,back-6,0,w+8,d+12);
+    plate('#0a132b',l-2,back-3,0,w+5,d+6);
+    plate('#47567f',l-4,near+5,0,w+8,1.2);
+    facade(side,edge,back,0,0,d,height);
+    facade(front,l,near,0,w,0,height);
+    const n=max(2,Math.floor(w/6)),stories=max(1,Math.floor((height-3)/5.5));
+    const ww=w/(n+.5),wh=(height-3)/stories;
+    for(let j=0;j<stories;j++){
+        const floor=j*wh+1.5;
+        facade('#141735',l+1,near,floor,w-2,0,wh*.72);
+        for(let i=0;i<n;i++)if(random()<(k===0?.46:.71)){
+            const light=random();
+            facade(light<.18?'#ffe6aa':light<.45?warm:light<.66?'#536190':'#494379',
+                l+(.56+i)*ww,near,floor+1,ww*.68,0,wh*.39);
+        }
+        facade(j%2?side:roof,edge,back+2,floor,0,d-4,1.0);
+    }
+    // Mixed architectural styles. Slatted offices, amber hotel fronts and rooftop aerials.
+    if(k===0||k===2){
+        for(let i=1;i<4;i++)facade(front,l+w*i/4-1.2,near,0,2.4,0,height);
+        facade(k===0?'#87ddff':'#cfe6ff',r-3,near,0,1.25,0,height);
+    }else{
+        const sign=k===1?'#ff824b':'#ff4584';
+        facade(sign,l+1,near,1,w*.16,0,height*.68);
+        for(let j=0;j<3;j++)facade('#ffeaff',l+2.8,near,4+j*(height*.68-5)/3,w*.16-4,0,1.4);
+    }
+    if(k===2||k===3){
+        facade('#415881',r-3,near,height,1.3,0,d*.7);
+        facade('#ffd4c2',r-3.8,near,height+d*.7-2,2.8,0,2.8);
+    }
+    facade(neon,edge,near-1.6,2,0,1.4,height-2);
+    facade('#131831',l-1,near,height-2.8,w+2,0,2.8);
+    facade(neon,l-1,near,height-1.6,w+2,0,1.6);
+    plate(roof,l-1,back,height,w+2,d);
+    plate(front,l+2,back+2,height,w-4,d-4);
+    plate(neon,l,back,height,1.3,d);
+    plate(neon,r-1,back,height,1.3,d);
+    if(k===1||k===3){
+        // Lit shopfront and cobalt canopy at street level.
+        facade('#2d2849',l+2,near+3,0,w*.68,0,8);
+        facade('#ffb066',l+4,near+3,1,w*.68-5,0,5);
+        plate('#c44f6c',l+2,near,8,w*.68,4);
+        for(let i=0;i<4;i++)facade('#ffd58c',l+5+i*w*.16,near+3,0,1,0,6);
+    }
+}
+function streets(width,depth,spacing,rowHeight,count,columns) {
+    const asphalt='#121730',road='#272344',line='#675274';
+    const border=-width*.5;
+    plate(asphalt,-width,0,0,width*2,depth*1.4);
+    for(let col=-1;col<=columns+1;col++){
+        const x=border+col*spacing;
+        plate(road,x-7,0,0,14,depth*1.3);
+        plate('#ae6671',x-7,0,0,1,depth*1.3);
+        plate('#715887',x+6,0,0,1,depth*1.3);
+        for(let z=0;z<depth*1.2;z+=20)plate(line,x,z,0,1,8);
+    }
+    for(let row=0;row<=count;row++){
+        const z=rowHeight*row+3;
+        plate(road,-width,z,0,width*2,11);
+        plate('#775885',-width,z+11,0,width*2,1);
+        for(let x=-width*.7;x<width*.7;x+=14)plate(line,x,z+5,0,7,.7);
+    }
+    const random=rand(127);
+    for(let j=0;j<columns*2+count*2;j++){
+        const up=j<columns*2,dir=j%2?1:-1;
+        const x=up?border+((Math.floor(j*.5)+1)%columns)*spacing+dir*3:0;
+        const z=up?0:rowHeight*Math.floor((j-columns*2)*.5+1)+8+dir*2.5;
+        const travel=[up?0:width*1.35,up?depth:0,dir*(random()*.11+.09),random()];
+        const light=dir>0?'#fff4c7':'#ff8877',tail=dir>0?'#76baf6':'#c24971';
+        plate(tail,x,z,0,up?2.25:10,up?10:2.25,travel);
+        plate(light,x+(up||dir<0?0:8),z+(!up||dir<0?0:8),0,up?2.35:2.2,up?2.2:2.35,travel);
+    }
+}
+
+// The same perspective transform runs in the vertex shader, the Canvas fallback
+// and on each native icon anchor. Avoid GPU readback in the gesture path.
+function project(x,z,y,v,out) {
+    const s=1/(1+(1-z/layout.depth)*layout.perspective);
+    out[0]=v.cx+s*(x+v.pan*(.8+z/layout.depth)-y*.22);
+    out[1]=v.cy+s*(z-y+v.bank*x);
+    return s;
+}
+function webgl() {
+    const gl=town.getContext('webgl2',{alpha:true,antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:true,depth:false,stencil:false,
+        failIfMajorPerformanceCaveat:true});
+    if(!gl)return null;
+    const program=gl.createProgram();
+    const vertex=`#version 300 es
+        layout(location=0) in vec3 city;
+        layout(location=1) in vec3 rgb;
+        layout(location=2) in vec4 traffic;
+        uniform vec4 view;
+        uniform vec4 camera;
+        uniform float time;
+        out vec3 ink;
+        void main(){
+            vec3 p=city;
+            p.xy += traffic.xy * (fract(time*traffic.z+traffic.w)-vec2(.5,0.));
+            float d=p.y/camera.x;
+            float w=1.+(1.-d)*camera.y;
+            vec2 q=vec2(p.x+camera.z*(.8+d)-.22*p.z, p.y-p.z+camera.w*p.x);
+            vec2 pos=2.*(view.zw*w+q)/view.xy-w;
+            gl_Position=vec4(pos.x,-pos.y,0.,w);
+            ink=rgb;
+        }`;
+    const fragment=`#version 300 es
+        precision mediump float;
+        in vec3 ink;
+        out vec4 pixel;
+        void main(){pixel=vec4(ink,1.);}`;
+    for(const [kind,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
+        const shader=gl.createShader(kind);gl.shaderSource(shader,source);gl.compileShader(shader);
+        gl.attachShader(program,shader);gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS))return null;
+    const attr=k=>gl.getUniformLocation(program,k), view=attr('view'),camera=attr('camera'),seconds=attr('time');
+    const vertices=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+    for(let i=0;i<3;i++){
+        gl.vertexAttribPointer(i,i===2?4:3,gl.FLOAT,false,40,i*12);gl.enableVertexAttribArray(i);
+    }
+    gl.useProgram(program);
+    let count=0;
+    return {
+        update(){
+            const data=new Float32Array(faces.length*60);
+            let n=0;
+            for(const face of faces){
+                const col=parseInt(face.color.slice(1),16), rgb=[col>>16,(col>>8)&255,col&255].map(x=>x/255);
+                for(const i of [0,1,2,0,2,3]){
+                    data.set(face.points[i],n);data.set(rgb,n+3);
+                    if(face.travel)data.set(face.travel,n+6);
+                    n+=10;
+                }
+            }
+            gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);count=n/10;
+        },
+        draw(f,v){
+            gl.viewport(0,0,town.width,town.height);gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.uniform4f(view,f.width,f.height,v.cx,v.cy);
+            gl.uniform4f(camera,layout.depth,layout.perspective,v.pan,v.bank);
+            gl.uniform1f(seconds,f.time);
+            gl.drawArrays(gl.TRIANGLES,0,count);
+        }
+    };
+}
+function fallback(){
+    const next=town.cloneNode(false);town.replaceWith(next);town=next;
+    glPaint=null;
+    const lane=town.cloneNode(false),wall=town.cloneNode(false);
+    lane.removeAttribute('id');wall.removeAttribute('id');
+    town.after(lane,wall);
+    ink=[town,lane,wall].map(surface=>surface.getContext('2d'));
+    signature='';
+}
+try{glPaint=webgl()}catch(_){glPaint=null}
+if(!glPaint)fallback();
+else town.addEventListener('webglcontextlost',fallback,{once:true});
+const screen=[0,0];
+let endsAt=0;
+function renderCanvas(f,v){
+    // Reuse the static road and building layers until the camera moves.
+    const moving=Math.abs(v.pan-lastPan)>.3||Math.abs(v.bank-lastBank)>.001||
+        Math.abs(v.cy-lastY)>.3||lastDraw<0;
+    if(!moving&&f.time-lastDraw<.05)return;
+    if(moving){
+        lastPan=v.pan;lastBank=v.bank;lastY=v.cy;
+        drawLayer(ink[0],faces,0,endsAt,v,f);
+        drawLayer(ink[2],faces,endsAt+traffic.length,faces.length,v,f);
+    }
+    lastDraw=f.time;
+    drawLayer(ink[1],traffic,0,traffic.length,v,f);
+}
+function drawLayer(ink,mesh,start,end,v,f){
+    ink.setTransform(town.width/f.width,0,0,town.height/f.height,0,0);
+    ink.clearRect(0,0,f.width,f.height);
+    for(let j=start;j<end;j++){
+        const face=mesh[j];
+        const car=face.travel;
+        let dx=0,dz=0;
+        if(car){
+            const t=f.time*car[2]+car[3],u=t-Math.floor(t);
+            dx=car[0]*(u-.5);dz=car[1]*u;
+        }
+        ink.fillStyle=face.color;ink.beginPath();
+        for(let i=0;i<4;i++){
+            const p=face.points[i];
+            project(p[0]+dx,p[1]+dz,p[2],v,screen);
+            if(i===0)ink.moveTo(screen[0],screen[1]);else ink.lineTo(screen[0],screen[1]);
+        }
+        ink.fill();
+    }
+}
+let lastDraw=-10,lastPan=0,lastBank=0,lastY=0;
+function build(f){
+    const area=f.area,w=area.w,h=area.h;
+    const fixed=!!(f.inherited||f.layer||(f.widgets&&f.widgets.length));
+    const rows=max(1,f.rows),columns=max(1,f.columns);
+    const stamp=[area.x,area.y,w,h,f.width,f.height,columns,rows,f.revision,f.page,f.icons.length,fixed].join('/');
+    if(stamp===signature)return;
+    signature=stamp;
+    const reserve=fixed?0:min(h*.24,max(48,h-rows*76));
+    const top=fixed?min(...f.icons.filter(a=>!a.dock).map(a=>a.y-a.h*.5),area.y+h*.18):
+        area.y+reserve;
+    const skyH=max(0,top);
+    const depth=max(1,fixed?area.y+h-top:h-reserve);
+    const spacing=w/columns,step=depth/rows;
+    layout={cx:area.x+w*.5,top,depth,perspective:fixed?0:.27,fixed};
+    sky(f.width,max(12,skyH*1.16),min(2,f.pixelRatio||1));
+    const header=$('header');
+    header.style.cssText='left:'+(area.x+16)+'px;top:'+(area.y+10)+'px;display:'+
+        (skyH-area.y>=90&&w>=245?'block':'none');
+    $('time').style.fontSize=min(48,w*.132,skyH*.26)+'px';
+    faces.length=0;units.length=0;traffic.length=0;
+    streets(w,depth,spacing,step,rows,columns);
+    endsAt=faces.length-traffic.length;
+    const random=rand(f.page+1385);
+    for(let row=0;row<rows;row++){
+        for(let col=-1;col<=columns;col++){
+            const x=(col+.5)*spacing-w*.5,z=(row+.635)*step;
+            const k=Math.floor(random()*4);
+            const side=col<0||col>=columns;
+            const height=(side?.15+random()*.55:.27+random()*.22)*step;
+            const width=min(95,spacing*(side?.48:.55+random()*.105));
+            block(x,z,width,min(step*.315,width*.5),height,k,random);
+            if(!side)units.push({x,z,y:height+min(13,step*.12)});
+        }
+    }
+    if(glPaint)glPaint.update();
+    lastDraw=-10;
+}
+let pan=0,bank=0,shift=0,press=null,target=null;
+const view={cx:0,cy:0,pan:0,bank:0};
+function interact(f){
+    const g=f.gesture,touch=(f.touches||[])[0];
+    if(g&&g.type==='down'){
+        press={x:g.x,y:g.y};target={x:g.x,y:g.y,t:f.time,index:g.index};
+    }
+    if(target){
+        const age=(f.time-target.t)*2.4;
+        if(age>=1)target=null;
+    }
+    if(!touch)press=null;
+    const x=press?clip((touch.x-press.x)/80,-1,1):0,y=press?clip((touch.y-press.y)/80,-1,1):0;
+    const gain=1-Math.exp(-min(.08,f.dt)*(press?18:7));
+    pan+=(x*9+(f.tiltX||0)*6-pan)*gain;
+    bank+=((x*.072+(f.tiltX||0)*.032)-bank)*gain;
+    shift+=(y*14+(f.tiltY||0)*7-shift)*gain;
+    const factor=layout.fixed?.25:1;
+    view.cx=layout.cx;view.cy=layout.top+factor*shift;
+    view.pan=pan*factor;view.bank=bank*factor;
+}
+
+ee.onDesktop(f=>{
+    build(f);interact(f);
+    const now=new Date(),slot=Math.floor(now.getTime()/60000);
+    if(slot!==minute){
+        const two=n=>('0'+n).slice(-2);minute=slot;
+        $('time').textContent=two(now.getHours())+':'+two(now.getMinutes());
+        $('p').textContent=(now.getMonth()+1)+'月'+now.getDate()+'日  周'+'日一二三四五六'[now.getDay()];
+    }
+    const q=round(clip(f.quality||1,.5,1)*8)/8;
+    const ratio=min(f.pixelRatio||1,(glPaint?2:1.5)*q,Math.sqrt((glPaint?1500000:800000)/(f.width*f.height))*q);
+    const w=max(1,round(f.width*ratio)),h=max(1,round(f.height*ratio));
+    if(town.width!==w||town.height!==h){
+        town.width=w;town.height=h;
+        town.style.width=f.width+'px';town.style.height=f.height+'px';
+        if(!glPaint)for(let j=1;j<=2;j++){
+            const node=ink[j].canvas;
+            node.width=w;node.height=h;node.style.cssText=town.style.cssText;
+        }
+        lastDraw=-10;
+    }
+    if(glPaint)glPaint.draw(f,view);else renderCanvas(f,view);
+    const scene=f.icons.map((a,i)=>{
+        const roof=units[a.row*f.columns+a.col];
+        if(layout.fixed||a.dock||!roof)return [a.x,a.y,0,1];
+        const s=project(roof.x,roof.z,roof.y,view,screen);
+        const magnify=target&&target.index===i?1+.12*sin(PI*clip((f.time-target.t)*2.4,0,1)):1;
+        const scale=min(.93,layout.depth/f.rows*.78/a.h,f.area.w/f.columns*.83/a.w)*s*magnify;
+        return [screen[0],screen[1],0,max(.42,scale),4,-pan*.33,roof.z,1];
+    });
+    return {scene,renderer:glPaint?'webgl2':'canvas',labels:!!layout.fixed,immersive:true};
+});
+</script>
+</body>
+</html>

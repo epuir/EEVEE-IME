@@ -33,7 +33,7 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
             "\\b(?:uniform|layout|for|while|do|discard)\\b|#|\\x00");
     private static final String HEADER = """
             uniform float2 uSize, uTouch, uTilt;
-            uniform float uTime, uProgress, uPosition, uDirection, uIncoming;
+            uniform float uTime, uProgress, uPosition, uDirection, uIncoming, uQuality;
             uniform float4 uMusic, uData;
             """;
     private final LauncherGrid grid;
@@ -48,6 +48,9 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
     private String status;
     String warning="";
     private Program compiled;
+    private VulkanBackdrop backdrop;
+    private boolean selected;
+    private float quality=1;
     private final long started=SystemClock.uptimeMillis();
 
     static boolean supported(View view) {
@@ -58,8 +61,22 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
         this.host=host;
         this.grid=grid;
         this.changed=changed;
+        boolean liquid=false;
+        String source="";
+        try {
+            JSONObject spec=new JSONObject(raw);
+            liquid="liquid".equals(spec.optString("backdrop"));
+            source=spec.optString("vulkan","");
+        } catch (JSONException ignored) { /* The compiler reports invalid configuration below. */ }
+        if ((liquid || !source.isEmpty()) && host.isHardwareAccelerated()) {
+            try {
+                backdrop=new VulkanBackdrop(host,()->host.post(this::refresh),false,source);
+            } catch (RuntimeException | LinkageError missing) {
+                backdrop=null; // Optional native device or driver unavailable.
+            }
+        }
         if (!supported(host)) {
-            warning="当前设备无法使用原生着色器。需要 Android 13 及以上版本和硬件加速，作品仍可使用画布和原生动画。";
+            warning=backdrop!=null ? "" : "AGSL 需要 Android 13 及以上版本和硬件加速，作品仍可使用画布和原生动画。";
             status=state(false,false,false,warning);
             return;
         }
@@ -85,7 +102,23 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
 
     String status() { return status; }
     boolean page() { return compiled!=null && compiled.page!=null && compiled.next!=null; }
-    boolean background() { return sky!=null; }
+    boolean background() { return sky!=null || backdrop!=null && !backdrop.failed(); }
+
+    boolean vulkan() { return backdrop!=null && backdrop.ready() && !backdrop.failed(); }
+
+    boolean programmable() { return backdrop!=null && backdrop.programmable(); }
+
+    boolean visibleBackground() { return selected && (vulkan() || sky!=null); }
+
+    private void refresh() {
+        if (closed) return;
+        if (backdrop!=null && !backdrop.diagnostic().isEmpty()) warning=backdrop.diagnostic();
+        boolean vk=vulkan();
+        String state=state(supported(host),sky!=null || vk,page(),warning);
+        status=state.substring(0,state.length()-1)+",\"vulkan\":"+vk+"}";
+        showSky(selected);
+        changed.run();
+    }
 
     @TargetApi(33)
     private void ready(Program result, boolean persistent) {
@@ -108,20 +141,21 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
             host.addView(sky,0,new FrameLayout.LayoutParams(-1,-1));
         }
         warning=result.error;
-        status=state(true,background(),page(),warning);
-        changed.run();
+        refresh();
     }
 
     private void problem(String message) {
         if (closed) return;
         release();
         warning=message;
-        status=state(true,false,false,warning);
-        changed.run();
+        refresh();
     }
 
     void showSky(boolean visible) {
-        if (sky!=null) sky.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        if (backdrop!=null && selected!=visible) backdrop.show(visible);
+        selected=visible;
+        if (sky!=null) sky.setVisibility(visible && (backdrop==null || !backdrop.ready() || backdrop.failed())
+                ? View.VISIBLE : View.INVISIBLE);
     }
 
     void pages(boolean value) {
@@ -146,8 +180,9 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
     }
 
     private String lastMusic;
-    void frame(long now, float tx, float ty, String sample) {
-        if (closed || compiled==null) return;
+    void frame(long now, float tx, float ty, String sample, float fidelity) {
+        if (closed || compiled==null && backdrop==null) return;
+        quality=fidelity;
         tick=now;
         time=(SystemClock.uptimeMillis()-started)*.001f;
         tiltX=tx;
@@ -160,6 +195,8 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
                 music[2]=band(m,"mid"); music[3]=band(m,"beat");
             } catch (JSONException ignored) { java.util.Arrays.fill(music,0); }
         }
+        if (selected && backdrop!=null && !backdrop.failed())
+            backdrop.frame(time,touchX,touchY,tx,ty,music[3],quality,data);
         if (sky!=null && sky.getVisibility()==View.VISIBLE) sky.invalidate();
         if (enabled && (always || grid.paging())) grid.invalidate();
     }
@@ -210,6 +247,7 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
 
     @Override public void close() {
         closed=true;
+        if (backdrop!=null) { backdrop.close(); backdrop=null; }
         release();
     }
 
@@ -256,6 +294,7 @@ final class DesktopShaders implements AutoCloseable, ViewTreeObserver.OnPreDrawL
             float d=s.grid.turnDirection(), p=s.grid.turnProgress();
             shader.setFloatUniform("uSize",v.getWidth(),v.getHeight());
             shader.setFloatUniform("uTime",s.time);
+            shader.setFloatUniform("uQuality",s.quality);
             shader.setFloatUniform("uProgress",p);
             shader.setFloatUniform("uPosition",d*((incoming?1:0)-p));
             shader.setFloatUniform("uDirection",d);

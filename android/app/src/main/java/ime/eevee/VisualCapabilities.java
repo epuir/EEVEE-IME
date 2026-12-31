@@ -1,7 +1,6 @@
 package ime.eevee;
 
 import android.app.ActivityManager;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.input.InputManager;
@@ -103,7 +102,7 @@ final class VisualCapabilities {
                 + "\nAI 特效   " + (!web ? "原生粒子图层" : lightweight ? "优先轻量 2D" : "自由绘制与粒子图层")
                 + "\n修改系统设置   " + (DisplayControls.canWrite(ui) ? "已授权，仅手动调整亮度" : "未授权，不影响滤镜")
                 + "\n\n" + color + "\n\n生成时重新检测。未开启感应或暂时没有读数时，使用基础画面。";
-        new AlertDialog.Builder(ui).setTitle("本机能力").setMessage(details)
+        new Prompt.Builder(ui).setTitle("本机能力").setMessage(details)
                 .setPositiveButton("知道了", null).show();
     }
 
@@ -115,7 +114,7 @@ final class VisualCapabilities {
 
     String effectGuide(boolean creative) {
         return scene() + (creative
-                ? (lightweight ? "只用 2d 引擎。" : "优先 2d，复杂着色需求才用 webgl。")
+                ? (lightweight ? "只用 2d 引擎。" : "优先 2d，复杂着色可用 webgl，实例绘制和跨帧模拟可用 webgl2 并处理 WebGL 1 降级。")
                     + (wallpaper ? "可适配动态壁纸。" : "不依赖动态壁纸。")
                     + "只使用以下 API 中列出的感应。无感应时自动运动，应用内可触摸控制。\n"
                 : "仅用原生图层协议，不添加传感器字段。无触点时保持自动动画。\n");

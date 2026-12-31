@@ -41,13 +41,14 @@ def verify(apk, build_tools):
             "assets/pinyin/SharedChat.tsv", "assets/pinyin/chat.tsv", "assets/player/classes.dex.bin",
             "assets/pinyin/licenses/jieba-LICENSE.txt", "assets/python/eevee_bootstrap.py",
             "assets/python/LICENSE.txt", "assets/sensevoice/model.int8.onnx",
+            "assets/code/examples/glass.html", "assets/code/examples/city.html", "assets/code/examples/shatter.html", "assets/code/examples/tide.html",
             "assets/sensevoice/tokens.txt", "assets/licenses/SenseVoiceSmall.md",
             "assets/tts/model.onnx", "assets/tts/lexicon.txt", "assets/tts/tokens.txt",
             "assets/licenses/vits-icefall-zh-aishell3.txt", "assets/licenses/quickjs.txt",
             "assets/code/host.html", "assets/code/physics.js", "assets/effects/stage.html",
         }
         for abi in machines:
-            for lib in ("eeveepinyin", "eeveeice", "eeveeautomation", "eeveepython", "eeveeshell", "sherpa-onnx-jni"):
+            for lib in ("eeveepinyin", "eeveeice", "eeveeautomation", "eeveegraphics", "eeveepython", "eeveeshell", "sherpa-onnx-jni"):
                 required.add(f"lib/{abi}/lib{lib}.so")
         for name in required:
             require(archive.getinfo(name).file_size > 0, f"Empty entry: {name}")

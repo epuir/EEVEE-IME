@@ -48,11 +48,25 @@ final class DesktopStage implements AutoCloseable {
     private boolean scheduled, hidden, closing, deferred, posesDirty, meterDirty;
     private final PowerManager power;
     private long tick, dispatched, checkPowerAt;
-    private boolean conserving;
+    private boolean conserving, hot;
+
+    boolean hot() { return hot; }
+    boolean conserving() { return conserving; }
 
     DesktopStage(LauncherGrid grid) {
         this.grid = grid;
         power = grid.getContext().getSystemService(PowerManager.class);
+    }
+
+    String graphicsInfo() {
+        StringBuilder details=new StringBuilder();
+        for (DesktopEngine p:programs) {
+            if (details.length()>0) details.append('\n');
+            details.append(p.graphicsInfo());
+        }
+        if (hot) details.append("\n设备温度较高，已减少绘制。");
+        else if (conserving) details.append("\n省电模式已开启。");
+        return details.toString();
     }
 
     void attach(DesktopEngine program) { programs.add(program); }
@@ -76,9 +90,13 @@ final class DesktopStage implements AutoCloseable {
     boolean dispatch(long now) {
         if (now >= checkPowerAt) {
             conserving = power != null && power.isPowerSaveMode();
+            if (android.os.Build.VERSION.SDK_INT >= 29 && power != null) {
+                try { hot = power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_MODERATE; }
+                catch (RuntimeException unknown) { hot = false; }
+            }
             checkPowerAt = now + 2_000_000_000L;
         }
-        return dispatch(now, conserving);
+        return dispatch(now, conserving || hot);
     }
 
     boolean dispatch(long now, boolean savePower) {

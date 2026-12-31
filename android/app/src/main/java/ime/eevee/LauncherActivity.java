@@ -834,6 +834,13 @@ public class LauncherActivity extends Activity {
 
     private void advanced() {
         java.util.LinkedHashMap<String,Runnable> items = new java.util.LinkedHashMap<>();
+        if (engine!=null) items.put("渲染与画质",()->{
+            String info=engine==null ? "" : engine.graphicsInfo();
+            new Prompt.Builder(this).setTitle("渲染与画质")
+                    .setMessage((info.isEmpty() ? "暂无运行中的桌面作品" : info)
+                            +"\n\n百分比是当前画质档位。系统会根据绘制速度、温度和省电状态自动调整特效细节，保留原生图标和文字清晰度。")
+                    .setPositiveButton("知道了",null).show();
+        });
         items.put("性能实测",()->performance.start(this,source==null ? null : draft->edit(false,draft)));
         if (source != null) {
             items.put("查看或编辑源码", () -> edit(true));

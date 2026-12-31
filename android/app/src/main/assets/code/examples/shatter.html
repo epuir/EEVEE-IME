@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-desktop">
+<meta name="eevee-base">
+<title>可破坏桌面</title>
+<style>
+html,body,canvas {display:block; margin:0; width:100%; height:100%; overflow:hidden; pointer-events:none; background:#121426}
+</style>
+</head>
+<body>
+<canvas id="crystal" aria-hidden="true"></canvas>
+<script>
+'use strict';
+const paper=document.getElementById('crystal'), pen=paper.getContext('2d',{alpha:false});
+const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));
+const TAU=Math.PI*2, controls={doubleTap:true};
+const blasts=[];
+let background, layout, lastMinute=-1, scale=1, cells=[], scene=[], head=0;
+let shaken=false, dirty=true, previousArt=false;
+
+function gradient(g,colors) {
+    for(let i=0;i<colors.length;i++)g.addColorStop(i/(colors.length-1),colors[i]);
+    return g;
+}
+
+function polygon(ctx,vertices) {
+    ctx.beginPath();
+    ctx.moveTo(vertices[0][0],vertices[0][1]);
+    for(let i=1;i<vertices.length;i++)ctx.lineTo(vertices[i][0],vertices[i][1]);
+    ctx.closePath();
+}
+
+// A single cached mineral landscape. Keep the details away from the icon centres.
+function wallpaper(w,h) {
+    const sheet=document.createElement('canvas');
+    const ratio=Math.min(1.5,scale);
+    sheet.width=Math.ceil(w*ratio);sheet.height=Math.ceil(h*ratio);
+    const g=sheet.getContext('2d',{alpha:false});
+    g.scale(ratio,ratio);
+    g.fillStyle=gradient(g.createLinearGradient(.1*w,0,.5*w,h),
+        ['#182343','#4a3c62','#a85d70','#502f51','#16172d','#101529']);
+    g.fillRect(0,0,w,h);
+    const x=w*.78,y=h*.23,r=Math.min(w*.235,h*.128);
+    g.fillStyle=gradient(g.createRadialGradient(x,y,0,x,y,r*2.7),
+        ['#ffdc97','#ff996cbb','#fc657339','#fc657300']);
+    g.fillRect(0,0,w,h);
+    g.fillStyle=gradient(g.createLinearGradient(0,y-r,0,y+r),['#ffedbf','#ff977a']);
+    g.beginPath();g.arc(x,y,r*.84,0,TAU);g.fill();
+    // Three staggered ridges, cut into lit and shaded faces.
+    for(let row=0;row<3;row++) {
+        const deep=['#7e4665','#392d50','#181b35'][row];
+        const lit=['#ff987c','#c56870','#46385e'][row];
+        const horizon=.27+row*.145;
+        const face=gradient(g.createLinearGradient(0,h*(horizon-.12),0,h*(horizon+.3)),[lit,deep]);
+        for(let i=-1;i<6;i++) {
+            const a=(i*.24+.12*row)*w;
+            const peak=a+(.09+.08*Math.cos(9*i+3*row))*w;
+            const top=(horizon+.086*Math.sin(i*7.9+row*10.6))*h;
+            const bottom=h*(horizon+.36);
+            polygon(g,[[a-.32*w,bottom],[peak,top],[a+.52*w,bottom],[a+.52*w,h],[a-.32*w,h]]);
+            g.fillStyle=deep;g.fill();
+            polygon(g,[[peak,top],[a+.52*w,bottom],[peak+.071*w,top+.14*h],[peak+.12*w,top+.15*h]]);
+            g.fillStyle=face;g.fill();
+            polygon(g,[[peak,top],[a-.32*w,bottom],[a,top+.16*h]]);
+            g.fillStyle='#1c163a46';g.fill();
+        }
+    }
+    g.fillStyle=gradient(g.createLinearGradient(0,0,0,h),
+        ['#0b13313b','#1e10224b','#0b122634','#070e27ba']);
+    g.fillRect(0,0,w,h);
+    // Slivers of polished quartz at the lower edges.
+    for(let i=0;i<11;i++) {
+        const dir=i%2?1:-1;
+        const cx=dir>0?w:0;
+        const end=cx-dir*w*(.09+.43*Math.abs(Math.sin(i*8.2)));
+        const tip=h*(.88-.26*Math.sin(2.27*i));
+        const knee=(end+cx)*.5;
+        polygon(g,[[cx,h],[end,tip],[knee,h]]);
+        g.fillStyle=i%3?'#6555933b':'#af759551';g.fill();
+        polygon(g,[[cx,h],[end,tip],[cx,tip+.06*h]]);
+        g.fillStyle=i%3?'#1f305348':'#b9b1f014';g.fill();
+        g.beginPath();g.moveTo(end,tip);g.lineTo(cx,h);
+        g.strokeStyle='#d5bdff32';g.lineWidth=.8;g.stroke();
+    }
+    return sheet;
+}
+
+function arrange(f,ratio,free) {
+    const a=f.area;
+    scale=ratio;
+    const w=Math.ceil(f.width*ratio),h=Math.ceil(f.height*ratio);
+    if(!background||paper.width!==w||paper.height!==h){
+        paper.width=w;paper.height=h;
+        pen.setTransform(ratio,0,0,ratio,0,0);
+        background=wallpaper(f.width,f.height);
+    }
+    layout={revision:f.revision,page:f.page,w:f.width,h:f.height,free,x:a.x,y:a.y,aw:a.w,ah:a.h};
+    head=free?Math.min(a.h*.17,a.w*.28,120):0;
+    blasts.length=0;
+    scene=[];
+    cells=f.icons.map((icon,index)=>{
+        const size=head?Math.max(.35,(a.h-head)/a.h):1;
+        const cy=head?a.y+head+(icon.y-a.y)*size:icon.y;
+        const label=!icon.dock&&icon.h>=62;
+        const side=Math.max(4,Math.min(55,icon.w-8,icon.h-(label?25:6)))*size;
+        scene.push([icon.x,cy,0,size]);
+        return {index,x:icon.x,y:cy-(label?10*size:0),side,size,label};
+    });
+    dirty=true;
+}
+
+// Clip a square against all the pairwise bisectors. The result tiles the exact
+// icon, including its alpha, with non-overlapping convex Voronoi cells.
+function fracture(side,count,impactX,impactY) {
+    const points=[[impactX,impactY]], half=side*.5, offset=Math.random()*TAU;
+    for(let i=1;i<count;i++) {
+        const angle=offset+i*2.399963;
+        const distance=half*Math.sqrt(i/count)*(1+.3*Math.random());
+        points.push([Math.cos(angle)*distance,Math.sin(angle)*distance]);
+    }
+    return points.map(p=>{
+        let poly=[[-half,-half],[half,-half],[half,half],[-half,half]];
+        for(const q of points) {
+            if(q===p)continue;
+            const dx=q[0]-p[0],dy=q[1]-p[1], limit=(dx*(p[0]+q[0])+dy*(p[1]+q[1]))*.5;
+            const next=[];
+            let b=poly[poly.length-1], db=b[0]*dx+b[1]*dy-limit;
+            for(const a of poly) {
+                const da=a[0]*dx+a[1]*dy-limit;
+                if((da>0)!==(db>0)){
+                    const t=db/(db-da);
+                    next.push([b[0]+(a[0]-b[0])*t,b[1]+(a[1]-b[1])*t]);
+                }
+                if(da<=0)next.push(a);
+                b=a;db=da;
+            }
+            poly=next;
+            if(!poly.length)break;
+        }
+        return poly;
+    }).filter(p=>p.length>=3);
+}
+
+// Bake the image pieces and beveled edges into a small sprite atlas once per hit.
+function breakTile(cell,g,art,quality,time) {
+    const side=cell.side, half=side*.5;
+    const mx=clamp(g.x-cell.x,-half*.56,half*.56),my=clamp(g.y-cell.y,-half*.56,half*.56);
+    const parts=fracture(side,Math.round(18*quality)+4,mx,my);
+    const atlas=document.createElement('canvas');
+    const span=Math.ceil((side+4)*Math.min(2,scale)),columns=5;
+    atlas.width=span*columns;atlas.height=span*Math.ceil(parts.length/columns);
+    const b=atlas.getContext('2d'), k=span/(side+4);
+    const pieces=parts.map((poly,i)=>{
+        let x=0,y=0,r=0;
+        for(const p of poly){x+=p[0];y+=p[1];}
+        x/=poly.length;y/=poly.length;
+        for(const p of poly)r=Math.max(r,Math.hypot(x-p[0],y-p[1]));
+        const sx=i%columns*span, sy=Math.floor(i/columns)*span;
+        b.setTransform(k,0,0,k,sx+span/2,sy+span/2);
+        b.save();
+        polygon(b,poly);b.clip();
+        if(art)b.drawImage(art.image,-half,-half,side,side);
+        b.fillStyle=art?'#ffe0b61c':['#ffdcadba','#f68f949c','#d4cfffaa'][i%3];
+        b.fill();
+        b.lineWidth=1.25;b.strokeStyle='#fff3d8c7';b.stroke();
+        b.restore();
+        const heading=Math.atan2(y-my,x-mx);
+        const speed=125+Math.random()*210;
+        return {x:cell.x+x,y:cell.y+y,ox:x,oy:y,sx,sy,r:r*.78,
+            vx:Math.cos(heading)*speed,vy:Math.sin(heading)*speed*.82-215,
+            angle:0,spin:Math.random()*17-8.5,tilt:0,pitch:Math.random()*13-6.5};
+    });
+    return {cell,atlas,span,pieces,time,returnAt:time+2.45,reversing:false};
+}
+
+function scatter(sh,f,dt) {
+    const area=f.area, left=area.x, right=left+area.w, floor=area.y+area.h;
+    const age=f.time-sh.time;
+    // A brief pause at impact exposes the cuts before the pieces separate.
+    if(age<.065)return;
+    const duration=Math.max(0,f.time-sh.returnAt);
+    const step=1/90;
+    for(const p of sh.pieces) {
+        if(duration>0) {
+            if(!sh.reversing) {
+                p.fromX=p.x;p.fromY=p.y;p.fromAngle=p.angle;p.fromTilt=p.tilt;
+            }
+            const t=clamp(duration/.57,0,1), u=1-t*t*(3-2*t);
+            const x=sh.cell.x+p.ox,y=sh.cell.y+p.oy;
+            p.x=x+(p.fromX-x)*u;
+            p.y=y+(p.fromY-y)*u-52*Math.sin(t*Math.PI);
+            p.angle=p.fromAngle*u;p.tilt=p.fromTilt*u;
+        } else {
+            for(let remaining=dt;remaining>0;remaining-=step){
+                const d=Math.min(remaining,step);
+                p.vy+=1020*d;
+                p.vx*=1-.55*d;
+                p.x+=p.vx*d;p.y+=p.vy*d;
+                p.angle+=p.spin*d;p.tilt+=p.pitch*d;
+                if(p.x<left+p.r||p.x>right-p.r) {
+                    p.x=clamp(p.x,left+p.r,right-p.r);p.vx*=-.68;
+                }
+                if(p.y<area.y+p.r){p.y=area.y+p.r;p.vy=Math.abs(p.vy)*.42;}
+                if(p.y>=floor-p.r) {
+                    p.y=floor-p.r;p.vy=p.vy<38?0:-p.vy*.48;
+                    p.vx*=.82;p.spin*=.7;p.pitch*=.71;
+                }
+            }
+        }
+    }
+    if(duration>0)sh.reversing=true;
+}
+
+function drawPieces(sh,t) {
+    const cell=sh.cell, half=cell.side*.5+2, age=t-sh.time;
+    if(age<.45) {
+        const f=age/.45;
+        pen.globalAlpha=(1-f)**2;
+        pen.beginPath();pen.arc(cell.x,cell.y,(.4+2.7*Math.sqrt(f))*half,0,TAU);
+        pen.lineWidth=2-f;pen.strokeStyle='#ffeab4';pen.stroke();
+        pen.globalAlpha=1;
+    }
+    for(const p of sh.pieces){
+        pen.save();
+        pen.translate(p.x,p.y);
+        pen.rotate(p.angle);
+        const foreshorten=Math.cos(p.tilt);
+        pen.scale(1,foreshorten);
+        pen.drawImage(sh.atlas,p.sx,p.sy,sh.span,sh.span,-half-p.ox,-half-p.oy,half*2,half*2);
+        pen.restore();
+    }
+}
+
+function heading(f,t) {
+    if(!head)return;
+    const a=f.area,now=new Date(), two=n=>String(n).padStart(2,'0');
+    pen.save();
+    pen.translate(a.x+17,a.y+head*.53);
+    pen.scale(head/100,head/100);
+    pen.fillStyle='#fff6e9';
+    pen.font='300 48px sans-serif';
+    pen.fillText(two(now.getHours())+':'+two(now.getMinutes()),0,5);
+    pen.font='13px sans-serif';pen.fillStyle='#ffdee0';
+    pen.fillText((now.getMonth()+1)+'月'+now.getDate()+'日   周'+'日一二三四五六'[now.getDay()],3,30);
+    pen.translate((a.w-34)*100/head,0);
+    pen.textAlign='right';
+    pen.font='bold 15px sans-serif';pen.fillStyle='#fff5da';
+    pen.fillText(blasts.length?'双击空白复原':'双击图标击碎',0,2);
+    pen.font='12px sans-serif';pen.fillStyle='#ffdfcf';
+    pen.fillText(blasts.length?'碎片将自动回拢':'轻点打开应用',0,27);
+    pen.translate(-109,-4);
+    pen.rotate(blasts.length?Math.sin(t*5)*.24:0);
+    polygon(pen,[[-12,-3],[-5,-11],[4,-4],[-3,10]]);pen.fillStyle='#fff5dd';pen.fill();
+    polygon(pen,[[2,7],[7,-8],[13,0]]);pen.fillStyle='#ffbc9b';pen.fill();
+    polygon(pen,[[-2,-14],[6,-11],[5,-6]]);pen.fillStyle='#e5d0fe';pen.fill();
+    pen.restore();
+}
+
+function paintIcons(f) {
+    pen.textAlign='center';pen.textBaseline='middle';
+    for(const cell of cells){
+        const i=cell.index, item=f.art[i], x=cell.x, y=cell.y, d=cell.side;
+        let broken=false;
+        for(let n=0;n<blasts.length;n++)if(blasts[n].cell===cell){broken=true;break;}
+        if(broken){
+            // A thin socket keeps the original tap target visible until the pieces return.
+            pen.beginPath();pen.arc(x,y,d*.4,0,TAU);
+            pen.fillStyle='#180f275c';pen.fill();pen.strokeStyle='#ffd5b988';
+            pen.lineWidth=1;pen.stroke();
+            pen.beginPath();pen.arc(x,y,2.4,0,TAU);pen.fillStyle='#ffc99c';pen.fill();
+        }else pen.drawImage(item.image,x-d*.5,y-d*.5,d,d);
+        if(cell.label) {
+            pen.font=(12*cell.size)+'px sans-serif';
+            pen.fillStyle='#130c26cb';pen.fillText(item.label,x,y+d*.5+14*cell.size+1,f.icons[i].w-3);
+            pen.fillStyle='#fff';pen.fillText(item.label,x,y+d*.5+14*cell.size,f.icons[i].w-3);
+        }
+    }
+    pen.textAlign='left';pen.textBaseline='alphabetic';
+}
+
+ee.onDesktop(f=>{
+    const free=!f.inherited&&!f.combined&&!f.layer&&!f.searchBar&&!f.widgets?.length;
+    const quality=clamp(f.quality||1,.5,1);
+    // Defer resolution changes to the end of a burst. Resizing now would
+    // clear both the in-flight atlas and the return targets.
+    const ratio=blasts.length?scale:Math.min(f.pixelRatio||devicePixelRatio,2.5);
+    const a=f.area;
+    if(!layout||layout.revision!==f.revision||layout.page!==f.page||cells.length!==f.icons.length||
+       layout.w!==f.width||layout.h!==f.height||layout.x!==a.x||layout.y!==a.y||
+       layout.aw!==a.w||layout.ah!==a.h||layout.free!==free||scale!==ratio)arrange(f,ratio,free);
+    const g=f.gesture;
+    const shake=(f.sensors?.shake||0)>.52;
+    const hasArt=!!f.art&&f.art.length===cells.length&&!f.paging;
+    if(previousArt!==hasArt||f.paging&&blasts.length) {
+        previousArt=hasArt;
+        blasts.length=0;
+        dirty=true;
+    }
+    if(!f.paging&&g&&g.type==='doubleTap'&&cells[g.index]) {
+        const cell=cells[g.index], active=blasts.find(x=>x.cell===cell);
+        if(active)active.returnAt=Math.min(active.returnAt,f.time);
+        else{
+            if(blasts.length>=4)blasts.shift();
+            blasts.push(breakTile(cell,g,hasArt?f.art[g.index]:null,quality,f.time));
+        }
+    }
+    if((shake&&!shaken)||(g&&g.type==='doubleTap'&&g.index<0)){
+        for(const sh of blasts)sh.returnAt=Math.min(sh.returnAt,f.time);
+    }
+    shaken=shake;
+    for(let i=blasts.length-1;i>=0;i--) {
+        if(f.time>blasts[i].returnAt+.57){blasts.splice(i,1);dirty=true;}
+    }
+    const painted=hasArt&&blasts.length>0;
+    const minute=Math.floor(Date.now()/60000);
+    for(let i=0;i<cells.length;i++)scene[i][0]=f.icons[i].x;
+    if(dirty||minute!==lastMinute||blasts.length) {
+        lastMinute=minute;dirty=false;
+        pen.drawImage(background,0,0,f.width,f.height);
+        heading(f,f.time);
+        for(const cell of cells) {
+            const pose=scene[cell.index];
+            pose[2]=0;pose[3]=cell.size;
+        }
+        if(painted)paintIcons(f);
+        for(const sh of blasts) {
+            const age=f.time-sh.time;
+            if(!painted){
+                const pose=scene[sh.cell.index],force=Math.exp(-age*4.8);
+                pose[2]=force*Math.sin(age*39)*24;
+                pose[3]=sh.cell.size*(1-.49*force);
+            }
+            scatter(sh,f,clamp(f.dt,0,.065));
+            drawPieces(sh,f.time);
+        }
+    }
+    return {scene,renderer:'canvas',immersive:free,controls,painted,idle:blasts.length===0};
+});
+</script>
+</body>
+</html>

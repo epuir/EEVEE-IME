@@ -136,7 +136,7 @@ public final class WorkView extends FrameLayout {
                 + JSONObject.numberToString(effect.getDouble("intensity")) + ","
                 + JSONObject.numberToString(effect.getDouble("wind"));
         return asset("effects/stage.html")
-                .replace("__WEBGL__", String.valueOf(effect.getBoolean("webgl")))
+                .replace("__WEBGL__", effect.optBoolean("webgl2") ? "2" : String.valueOf(effect.getBoolean("webgl")))
                 .replace("__CPU_CANVAS__", String.valueOf("ranchu".equals(Build.HARDWARE)
                         || "goldfish".equals(Build.HARDWARE)))
                 .replace("__OVERLAY__", String.valueOf(floating))

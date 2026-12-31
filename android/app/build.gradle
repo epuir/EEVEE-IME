@@ -28,8 +28,8 @@ android {
         applicationId 'ime.eevee'
         minSdk 26
         targetSdk 35
-        versionCode 90
-        versionName '0.71.0-preview'
+        versionCode 92
+        versionName '0.73.0-preview'
         testInstrumentationRunner 'ime.eevee.DeviceChecks'
         ndk { abiFilters.addAll(abis.split(',') as List) }
     }
@@ -114,3 +114,4 @@ def playerBuild = tasks.register('preparePlayer', Exec) {
             System.getProperty('java.home'), player.get().asFile
 }
 tasks.named('preBuild').configure { dependsOn(dict, nativeBuild, speechBuild, playerBuild, jsBuild) }
+apply from: rootProject.file('vulkan/build.gradle')

@@ -27,9 +27,17 @@ function renderThread(createDraw) {
         const fail = err => report(String(err && err.message || err || '绘制失败').slice(0,180));
         listen('unhandledrejection', e => fail(e.reason));
         try {
-            const gl = webgl ? canvas.getContext('webgl', {
-                alpha:true, antialias:false, premultipliedAlpha:true, preserveDrawingBuffer:false
-            }) : null;
+            const opts = {alpha:true, antialias:false, premultipliedAlpha:true, preserveDrawingBuffer:false};
+            // Old programs retain their exact WebGL 1 contract, including extension names.
+            let gl=null, glVersion=0;
+            if (webgl===2) {
+                try { gl=canvas.getContext('webgl2',opts); } catch (_) {}
+                if (gl) glVersion=2;
+            }
+            if (webgl && !gl) {
+                gl=canvas.getContext('webgl',opts);
+                if (gl) glVersion=1;
+            }
             // Avoid the emulator's unstable accelerated paths for complex 2D gradients.
             const ctx = webgl ? null : canvas.getContext('2d', {alpha:true, willReadFrequently:__CPU_CANVAS__});
             if (!gl && !ctx) throw Error(webgl ? '设备未提供 WebGL，请尝试 Canvas 2D' : '当前系统不支持离屏画布');
@@ -81,7 +89,7 @@ function renderThread(createDraw) {
                     enabled = f.audible;
                     delete f.audible;
                     batch = [];
-                    draw({...f, canvas, ctx, gl, sound});
+                    draw({...f, canvas, ctx, gl, glVersion, sound});
                     if (batch.length) report({sounds:batch});
                     batch = null;
                     if (ctx && __CPU_CANVAS__) {
@@ -152,6 +160,9 @@ function renderThread(createDraw) {
     function schedule() {
         if (!raf && !waiting && !paused && !stopped) raf = requestAnimationFrame(frame);
     }
+    // Change resolution only after a sustained run. A single GC or a new stroke
+    // should not cause repeated texture allocations on otherwise stable devices.
+    let quality=1, slow=0, steady=0;
     function frame(now) {
         raf = 0;
         if (paused || stopped) return;
@@ -160,8 +171,18 @@ function renderThread(createDraw) {
         if (emulated && last && now - last < 32) return schedule();
         const ow = innerWidth * devicePixelRatio, oh = innerHeight * devicePixelRatio;
         if (!ow || !oh) return schedule();
-        const budget = emulated ? 410000 : pixelBudget;
-        const scale = Math.min(1, Math.sqrt(budget / (ow*oh)), 4096 / Math.max(ow,oh));
+        const elapsed=now-last;
+        if (!last || elapsed>250) { slow=steady=0; }
+        else if (!emulated) {
+            slow=elapsed>25?slow+1:Math.max(0,slow-1);
+            steady=elapsed<21?steady+1:0;
+            if(slow>=16){quality=Math.max(.5,quality-.25);slow=steady=0;}
+            if(steady>=180){quality=Math.min(1,quality+.25);slow=steady=0;}
+        }
+        // Resizing clears the drawing buffer. Keep existing paint and WebGL 1 works intact.
+        const adaptive = webgl === 2 ? quality : 1;
+        const budget = (emulated ? 410000 : pixelBudget)*adaptive*adaptive;
+        const scale = Math.min(adaptive, Math.sqrt(budget / (ow*oh)), 4096 / Math.max(ow,oh));
         const w = Math.max(1,Math.round(ow*scale)), h = Math.max(1,Math.round(oh*scale));
         const dt = (last ? Math.min(.066, (now-last)/1000) : 1/60) * speed;
         last = now;
@@ -171,7 +192,7 @@ function renderThread(createDraw) {
         guard();
         const stroke = path.map(p => ({x:p.x*w, y:p.y*h, phase:p.phase}));
         path = [];
-        port.postMessage({...noSignals,...readings,w,h,t,dt,x:x*w,y:y*h,down,tap,stroke,
+        port.postMessage({...noSignals,...readings,w,h,t,dt,quality,x:x*w,y:y*h,down,tap,stroke,
                           speed,intensity,wind,overlay,audible,playhead});
         tap = false;
     }

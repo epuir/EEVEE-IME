@@ -42,6 +42,26 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     private DesktopSensors stream;
     private boolean capture;
     boolean allowArt, immersive, absolute, painted, labels = true;
+    private boolean requestingPaint;
+    private long paintTicket;
+
+    private void handover(boolean requested) {
+        if (!requested) {
+            if (requestingPaint) paintTicket++;
+            requestingPaint=painted=false;
+        } else if (!painted && !requestingPaint) {
+            requestingPaint=true;
+            long ticket=++paintTicket;
+            view.afterPaint(()->{
+                if (closed || failed || ticket!=paintTicket) return;
+                requestingPaint=false;
+                if (allowArt && !grid.paging() && generation==grid.generation() && revision==artSent) {
+                    painted=true;
+                    stage.changed();
+                }
+            });
+        }
+    }
     String musicMode = DesktopTask.OFF;
     private DesktopStage.Pose[] poses = new DesktopStage.Pose[0];
     private int revision, artSent;
@@ -55,6 +75,26 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
     private long started, lastFrame;
     private boolean closed, failed;
     private boolean idle;
+    private final RenderBudget budget = new RenderBudget();
+    private float quality=1;
+    private String renderer="";
+
+    String graphicsInfo() {
+        StringBuilder line=new StringBuilder();
+        if (shader!=null && shader.visibleBackground())
+            line.append(!shader.vulkan() ? "AGSL 背景" : shader.programmable() ? "Vulkan 像素程序" : "Vulkan 背景");
+        if (shader!=null && shader.page()) {
+            if (line.length()>0) line.append(" + ");
+            line.append("AGSL 页面");
+        }
+        if (line.length()==0)
+            line.append(switch(renderer) {
+                case "webgl2" -> "WebGL 2";
+                case "canvas" -> "Canvas 2D";
+                default -> "桌面程序";
+            });
+        return line.append(" · ").append(Math.round(quality*100)).append("%").toString();
+    }
     boolean pagerSubscribed, pagerDrawn;
     LauncherPageTransform pageTransform;
     LauncherPageTransform.Live live;
@@ -217,7 +257,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         clock.postFrameCallback(this);
         if (!view.isShown() || host.getWidth() <= 0 || host.getHeight() <= 0) return;
         if (!stage.dispatch(now)) return;
-        if (shader!=null) shader.frame(now,tiltX,tiltY,music);
+        if (shader!=null) shader.frame(now,tiltX,tiltY,music,quality);
         // One request in flight. A slow renderer never accumulates playback samples or frames.
         if (awaiting != null) {
             if (now - lastFrame > TIMEOUT_NS) fail("桌面程序未及时返回图标变换，请检查代码");
@@ -229,7 +269,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
             for (View icon : targets) if (icon.getAlpha() == 0) icon.setAlpha(1);
             targets.clear();
             poses = new DesktopStage.Pose[0];
-            painted = false;
+            handover(false);
             generation = grid.generation();
             targets.addAll(grid.icons());
             revision++;
@@ -259,6 +299,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         }
         if (started == 0) started = now;
         float delta = lastFrame == 0 ? 0 : Math.min(0.1f, (now - lastFrame) * 1e-9f);
+        quality=budget.sample(now-lastFrame, lastFrame==0 || idle, stage.conserving(),stage.hot());
         lastFrame = now;
         areaHeight = grid.contentHeight();
         awaiting = (++serial) + ":";
@@ -266,6 +307,7 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
         packet.setLength(0);
         packet.append(awaiting).append("{\"time\":").append((now - started) * 1e-9)
                 .append(",\"dt\":").append(delta)
+                .append(",\"quality\":").append(quality)
                 .append(",\"layer\":").append(layer)
                 .append(",\"combined\":").append(shared)
                 .append(",\"width\":").append(host.getWidth() / density)
@@ -400,14 +442,16 @@ final class DesktopEngine implements AutoCloseable, Choreographer.FrameCallback 
                 immersive = full;
                 changedAt = lastFrame;
             }
+            renderer=scene ? result.optString("renderer","") : "";
             labels = !scene || result.optBoolean("labels", true);
-            painted = scene && !grid.paging() && allowArt && revision == artSent && result.optBoolean("painted");
+            boolean selfDrawn = scene && !grid.paging() && allowArt && revision == artSent && result.optBoolean("painted");
             controls(result);
             idle = scene && result.optBoolean("idle") && !overlay && !allowArt;
             // A transform-only script still runs, but contributes no full-screen WebView
             // texture. Keep this independent from the visibility used by audio and input.
             pagerDrawn = drawn;
-            view.setAlpha(!scene || result.optBoolean("visual", true) || painted || overlay || pagerDrawn ? 1f : 0f);
+            view.setAlpha(!scene || result.optBoolean("visual", true) || selfDrawn || overlay || pagerDrawn ? 1f : 0f);
+            handover(selfDrawn);
             decodedAnchors = sentAnchors;
             stage.changed();
         } catch (JSONException invalid) {

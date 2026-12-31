@@ -219,7 +219,7 @@ final class DesktopManager extends ActionSheet {
                     () -> launch(DesktopPreviewActivity.saved(ui, id)));
         }
         int[] examples = {DesktopTask.AURORA, DesktopTask.CUBE, DesktopTask.COMET, DesktopTask.PULSE, DesktopTask.PETALS, DesktopTask.HALO,
-                DesktopTask.DANCE,
+                DesktopTask.TIDE, DesktopTask.GLASS, DesktopTask.CITY, DesktopTask.SHATTER, DesktopTask.DANCE,
                 DesktopTask.COMPASS, DesktopTask.ORBIT, DesktopTask.FLOAT, EeveeRuntime.EXAMPLE};
         LinearLayout layers = null, scenes = null;
         for (int i : examples) try {

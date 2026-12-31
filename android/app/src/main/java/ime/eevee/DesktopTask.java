@@ -23,6 +23,7 @@ final class DesktopTask {
     static final int COMET = 17;
     static final int CUBE = 18;
     static final int AURORA = 19;
+    static final int GLASS = 28, CITY = 29, SHATTER = 30, TIDE = 31;
     static final int DANCE = 6, ORBIT = 8, FLOAT = 9, COMPASS = 10, PULSE = 13, PETALS = 14, HALO = 15;
     static final String DEMO = "demo", LIVE = "live", OFF = "off";
     private static final Pattern TAG = Pattern.compile("(?i)<meta\\s+[^>]*?name\\s*=\\s*['\"]?eevee-desktop\\b");
@@ -38,7 +39,7 @@ final class DesktopTask {
             + "悬浮|浮窗|侧边栏|侧栏|widget|carousel|website|(?<![a-z])app(?![a-z])");
     private static final String TURN = "(?:翻页|换页|切页|翻屏|滑屏|页面切换|切换页面|(?:桌面|主屏)的?左右(?:滑动|切换)|左右滑动时?让?(?:桌面|主屏))(?!的?(?:指示|导航点|小?圆点|点))";
     private static final Pattern WHOLE_SHEET = Pattern.compile("(?:图标和小组件|小组件和图标)(?:一起|同时|同步|共同)");
-    private static final String SHADER = "(?:着色器|shader|AGSL)";
+    private static final String SHADER = "(?:着色器|shader|AGSL|Vulkan)";
     private static final String LIVE_FRAME = "(?:逐帧|每帧|实时|onPageFrame)";
     private static final String TRANSITION_STYLE = "(?:3D|立体|立方体|魔方|翻转|堆叠|层叠|旋转|视差|缩放|透视|淡入|淡出|折叠|缓动|cube|"
             + SHADER + "|" + LIVE_FRAME + ")";
@@ -49,7 +50,7 @@ final class DesktopTask {
     private static final Pattern HOME = Pattern.compile("(?i)桌面|主屏|launcher|home screen");
     private static final Pattern LIVE_REQUEST = Pattern.compile("(?i)" + LIVE_FRAME);
     private static final Pattern NATIVE_SHADER = Pattern.compile("(?i)" + SHADER);
-    private static final Pattern RENDERING = Pattern.compile("(?i)" + SHADER + "|渲染|逐帧|每帧|像素扭曲|折射|流体|后处理");
+    private static final Pattern RENDERING = Pattern.compile("(?i)" + SHADER + "|渲染|逐帧|每帧|像素扭曲|折射|流体|后处理|液态玻璃|Vulkan|WebGL");
     private static final Pattern PHYSICS = Pattern.compile("(?i)物理|弹簧|引力|斥力|弹力|惯性|碰撞|约束|布局|排布|拖拽|拖动|交互|"
             + "图标排列|连杆|力场|physics|\\.layout\\(|\\.pointer\\(");
     private static final Pattern BASE = Pattern.compile("(?i)(<meta\\s+[^>]*?name\\s*=\\s*['\"]?)eevee-base\\b");
@@ -216,6 +217,8 @@ final class DesktopTask {
             f.tiltX、f.tiltY 为 -1..1，右、下为正，用户在主屏设置开启重力后生效。音乐 f.music 包含 level,bass,mid,treble,beat 0..1，
             以及 status=demo/live/silent/off/unavailable/permission。只有 demo 和 live 有节拍。不要伪造音乐数据。
             原生会管理节奏、权限与暂停。不要用定时器或 requestAnimationFrame 代替 onDesktop。
+            f.quality 为自适应细节等级 0.5、0.75、1，f.pixelRatio 已计入降采样。繁忙时减少远景、粒子或后处理，保持图标坐标和触摸不变。
+            可在返回的 scene 同级用 renderer 标明当前画布（webgl2 或 canvas）。可创建 WebGL 2 画布，检测 getContext('webgl2') 及必要扩展是否可用，失败时在新画布降级 Canvas 2D。多物体合并绘制，跨帧效果复用交替纹理。
             按 f.dt 推进动画。只变换图标直接返回 scene，无需画布。全屏画布用 CSS 铺满，按 f.width、f.height 和 f.pixelRatio 设置像素尺寸，仅尺寸变化时重设并更新坐标变换。
             复用粒子、DOM、纹理和静态背景，限制对象数量。避免逐帧重建资源、全屏模糊、读取像素或写存档。
             纯图标变换返回 {scene,visual:false} 跳过透明图层合成。只有等待手势的静态功能可加 idle:true（休眠，每半秒或手势到来时唤醒）；动画或联动时省略 idle，菜单显示时省略 visual。
@@ -260,14 +263,17 @@ final class DesktopTask {
             """;
 
     private static final String SHADER_API = """
-            要直接处理原生图标或小组件所在页面的像素，或编写安卓桌面着色器，在初始化时注册一次 ee.desktopShader({background:bg,page:fx,always:false})。bg 与 fx 是 AGSL 源码字符串，至少一项。每段不超过 6000 字符。
+            要直接处理原生图标或小组件所在页面的像素，或编写安卓桌面着色器，在初始化时注册一次 ee.desktopShader({background:bg,page:fx,always:false})。bg 与 fx 是 AGSL 源码字符串，也可只给 vulkan 或 backdrop。每段不超过 6000 字符。
+            编写自定义 Vulkan 桌面背景时用 ee.desktopShader({vulkan:"vec2 p=uv-0.5; float t=sin(12.0*length(p)-time); return mix(vec3(0.02,0.04,0.15),vec3(0.1,0.5,0.7),0.5+0.5*t);",background:bg})。vulkan 和 backdrop 互斥。bg 选填，作为 AGSL 备用。保留 ee.onDesktop 和原生图标。
+            vulkan 是受限 GLSL 片元函数体，最多4096字符。声明并初始化 float、vec2/3/4 局部变量，用四则运算、分量选择和 sin cos abs exp length dot smoothstep mix clamp 等计算，最后 return vec3 颜色。禁止 main、uniform、分支、循环、贴图和其他资源。只读 vec2 uv(左上0,0)、size、center(归一化触点)、tilt，float time、beat、age、pressed、quality 与 vec4 data(帧返回的 uniforms)。当 f.shader.background 为假时绘制备用画面。
+            仅需要液态玻璃背景时可选 backdrop:'liquid'，如 ee.desktopShader({backdrop:'liquid',background:bg,page:fx,always:true})。宿主优先使用内置 Vulkan 玻璃背景，失败时用 bg。f.shader.vulkan 为真表示已显示原生背景，未就绪且 f.shader.background 为假时画备用背景。不能提交任意原生代码。
             每段含 half4 main(float2 xy)，xy 为当前表面的像素坐标，返回预乘透明度的颜色。源码及注释不能出现独立的 uniform、layout、for、while、do、discard 和井号。展开循环，不引用外部资源。避免大量采样与高频闪烁。
-            宿主注入 float2 uSize（像素尺寸）、float uTime（秒）、float uProgress（翻页进度）、float uPosition（此页的位置）、float uDirection（方向）、float uIncoming（0 或 1）。
+            宿主注入 float uQuality（画质）、float2 uSize（像素尺寸）、float uTime（秒）、float uProgress（翻页进度）、float uPosition（此页的位置）、float uDirection（方向）、float uIncoming（0 或 1）。
             float2 uTouch 是归一化屏幕触点，无触点为 (-1,-1)。float2 uTilt 是倾斜。float4 uMusic 分量依次是 level、bass、mid、beat。float4 uData 接收 ee.onDesktop 帧返回的 uniforms。
             例如 ee.onDesktop(f=>({scene:f.icons.map(a=>[a.x,a.y,0,1]),uniforms:[f.turn.velocity,0,0,0],visual:false}))。uniforms 恰为四个有限数，范围 ±10000。用 HTML 画布时 visual:true。
             background 绘制在图标后，没有 content。只有 page 能用 content.eval(xy) 采样本页图标和组件，不能读回或访问其他应用。保持文字可读、透明背景及点击位置。page 默认只在翻页时运行，用户要求静止也处理时才用 always:true。
             page 例子为 half4 main(float2 xy){half4 c=content.eval(xy);float k=sin(uProgress*3.141593);return half4(c.rgb*(1.0-0.15*k),c.a);}
-            Android 13 及以上且硬件支持时可运行。f.shader 含 supported、background、page、error。相应着色器不可用时保留原生图标，使用 Canvas 2D 或 WebGL 降级。不要重复注册。
+            AGSL 需要 Android 13 及以上和硬件加速，Vulkan 单独探测。f.shader 含 supported、vulkan、background、page、error。相应着色器不可用时保留原生图标，使用 Canvas 2D 或 WebGL 降级。不要重复注册。
             """;
 
     private static final String PHYSICS_API = """

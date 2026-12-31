@@ -1,0 +1,14 @@
+def output = layout.buildDirectory.dir('generated/vulkan/jniLibs')
+def pythonCommand = providers.environmentVariable('PYTHON').getOrElse('python')
+def targetAbis = providers.gradleProperty('eeveeAbis').getOrElse('arm64-v8a,x86_64')
+def ndkPath = providers.environmentVariable('ANDROID_NDK_HOME').getOrElse(
+        new File(android.sdkDirectory, 'ndk/27.2.12479018').absolutePath)
+def graphics = tasks.register('prepareVulkanBackdrop', Exec) {
+    inputs.dir(rootProject.file('vulkan'))
+    inputs.file(new File(ndkPath, 'source.properties'))
+    inputs.property('abis', targetAbis)
+    outputs.dir(output)
+    commandLine pythonCommand, rootProject.file('vulkan/build.py'), output.get().asFile, ndkPath, targetAbis
+}
+android.sourceSets.main.jniLibs.srcDir(output)
+tasks.named('preBuild').configure { dependsOn(graphics) }

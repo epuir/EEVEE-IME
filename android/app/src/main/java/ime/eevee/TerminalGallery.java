@@ -61,6 +61,10 @@ final class TerminalGallery {
                 program(SpeechSpec.EXAMPLE);
                 program(SynthBus.STUDIO);
                 program(CodeBook.NATIVE_CAMERA);
+                program(DesktopTask.TIDE);
+                program(DesktopTask.GLASS);
+                program(DesktopTask.CITY);
+                program(DesktopTask.SHATTER);
                 program(DesktopTask.AURORA);
                 program(EeveeRuntime.EXAMPLE);
                 program(DesktopTask.COMPASS);
@@ -76,6 +80,10 @@ final class TerminalGallery {
                 mini(0);
             }
             case 1 -> {
+                program(DesktopTask.TIDE);
+                program(DesktopTask.GLASS);
+                program(DesktopTask.CITY);
+                program(DesktopTask.SHATTER);
                 program(DesktopTask.AURORA);
                 program(DesktopTask.CUBE);
                 program(DesktopTask.COMET);

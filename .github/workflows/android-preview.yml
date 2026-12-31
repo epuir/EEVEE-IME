@@ -7,6 +7,10 @@ on:
     paths:
       - 'android/app/**'
       - 'android/player/**'
+      - 'android/vulkan/**'
+      - 'android/tools/VulkanProgramTest.java'
+      - 'android/automationjs.c'
+      - 'android/automationjs.py'
       - 'android/codevision.py'
       - 'android/ci-device.sh'
       - 'android/ci-verify.py'
@@ -60,6 +64,10 @@ jobs:
           go version
           sdkmanager --install 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0' \
             'ndk;27.2.12479018' 'platform-tools'
+      - name: Validate generated Vulkan fragment programs
+        run: |
+          javac -encoding UTF-8 -d build/vktest app/src/main/java/ime/eevee/VulkanProgram.java tools/VulkanProgramTest.java
+          java -cp build/vktest ime.eevee.VulkanProgramTest "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/spirv-val"
       - name: Run offline shell unit tests
         run: |
           cd shell

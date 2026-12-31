@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="eevee-desktop">
+<meta name="eevee-base">
+<title>潮汐星海桌面</title>
+<style>
+html,body,canvas{margin:0;width:100%;height:100%;display:block;overflow:hidden;background:transparent}
+</style>
+</head>
+<body>
+<canvas id="coast"></canvas>
+<script>
+'use strict';
+// data.x 和 data.y 是月亮横坐标和海平面高度，均为屏幕比例。
+// 试试改变弧光频率 (5.6) 或水面高光 (25.0)，画面在原生背景层逐帧合成。
+ee.desktopShader({
+  vulkan:`float x = uv.x - data.x;
+float y = uv.y - data.y;
+float t = time * 0.35;
+float arc = y + 0.18 + 0.09 * sin(uv.x * 5.6 + t + tilt.x);
+float fold = arc + 0.025 * sin(uv.x * 12.0 - t);
+float curtain = exp(-13.0 * abs(fold)) + 0.34 * exp(-75.0 * abs(arc));
+float light = exp(-8.0 * abs(y));
+float dusk = exp(-32.0 * abs(y));
+vec3 sky = vec3(0.018,0.042,0.134) + vec3(0.18,0.27,0.41) * light;
+vec3 aurora = vec3(0.035,0.30,0.27) * curtain + vec3(0.55,0.26,0.04) * dusk;
+float wave = sin(uv.y * 420.0 + time + sin(uv.x * 31.0 + t));
+float glint = sin(uv.y * 139.0 - time + x * 9.0) + wave;
+float beam = exp(-25.0 * abs(x + 0.043 * glint));
+float path = beam * (0.67 + 0.28 * wave + 0.15 * beat) * exp(-3.0 * abs(y));
+vec3 sea = vec3(0.015,0.049,0.128) + vec3(0.075,0.25,0.32) * light;
+vec3 foam = vec3(0.055,0.081,0.1) * (wave + 1.0) * light + vec3(0.91,0.73,0.43) * path;
+return mix(sky + aurora,sea + foam,smoothstep(-0.001,0.002,y));`,
+  background:`
+half4 main(float2 xy){
+    float2 p = xy/uSize;
+    float x = p.x-uData.x;
+    float y = p.y-uData.y;
+    float t = uTime*.35;
+    float light = exp(-8.*abs(y));
+    float3 c;
+    if(y < 0.){
+        float arc = y+.18+.09*sin(p.x*5.6+t+uTilt.x);
+        float fold = arc+.025*sin(p.x*12.-t);
+        float curtain = exp(-13.*abs(fold))+.34*exp(-75.*abs(arc));
+        c = float3(.018,.042,.134)+float3(.18,.27,.41)*light;
+        c += float3(.035,.30,.27)*curtain+float3(.55,.26,.04)*exp(-32.*abs(y));
+    }else{
+        float wave=sin(p.y*420.+uTime+sin(p.x*31.+t));
+        float glint=sin(p.y*139.-uTime+x*9.)+wave;
+        float beam=exp(-25.*abs(x+.043*glint));
+        float path=beam*(.67+.28*wave+.15*uMusic.w)*exp(-3.*y);
+        c=float3(.015,.049,.128)+float3(.075,.25,.32)*light;
+        c+=float3(.055,.081,.1)*(wave+1.)*light+float3(.91,.73,.43)*path;
+    }
+    return half4(c,1.);
+}`,
+  always:true
+});
+
+const sim=ee.physics(), canvas=document.getElementById('coast'), c=canvas.getContext('2d');
+const {min,max,abs,sin,cos,exp,PI}=Math, tau=PI*2, limit=(a,l,h)=>min(h,max(l,a));
+let w=1,h=1,s=1,stars,shore,moon,echo=null,ship=.30,moonX=.70,tide=.49,wake=0;
+const u=[moonX,tide,0,0];
+function layer(a,b,d){
+    const el=document.createElement('canvas');
+    el.width=Math.ceil(a*d);el.height=Math.ceil(b*d);
+    const ctx=el.getContext('2d');ctx.scale(d,d);return ctx;
+}
+function disk(ctx,x,y,r,color){
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,tau);ctx.fill();
+}
+function glow(ctx,x,y,r,color){
+    const g=ctx.createRadialGradient(x,y,0,x,y,r);
+    g.addColorStop(0,color);g.addColorStop(1,color.slice(0,7)+'00');
+    ctx.fillStyle=g;ctx.fillRect(x-r,y-r,r*2,r*2);
+}
+function poly(ctx,points,color){
+    ctx.fillStyle=color;ctx.beginPath();
+    for(let i=0;i<points.length;i+=2)ctx.lineTo(points[i],points[i+1]);
+    ctx.closePath();ctx.fill();
+}
+// Cache jagged coastline, lighthouse, lunar halo and star atlas at the current display scale.
+function prepare(f){
+    w=f.width;h=f.height;s=min(w,h);
+    const d=min(2,f.pixelRatio||1,Math.sqrt(1400000/(w*h)));
+    canvas.width=Math.ceil(w*d);canvas.height=Math.ceil(h*d);c.setTransform(d,0,0,d,0,0);
+    let seed=3457;
+    const rnd=()=> (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+    stars=layer(w,h*.65,d);
+    for(let i=0;i<410;i++){
+        const x=rnd()*w, y=rnd()*h*.61;
+        const size=.23+.92*rnd()**4;
+        stars.globalAlpha=.23+.75*rnd();
+        disk(stars,x,y,size,i%6?'#b8f5ff':'#ffdda4');
+        if(size>1.02){
+            glow(stars,x,y,6,'#bae9ff66');
+            stars.fillStyle='#ccf9ffaf';stars.fillRect(x-.33,y-3,.66,6);stars.fillRect(x-2.2,y-.33,4.4,.66);
+        }
+    }
+    const r=s*.092;
+    moon=layer(6*r,6*r,d);
+    moon.translate(3*r,3*r);
+    glow(moon,0,0,r*3,'#ffe29e95');
+    for(let i=0;i<2;i++){
+        moon.beginPath();moon.arc(0,0,r*(1.22+.11*i),0,tau);
+        moon.strokeStyle=i?'#ffdeab38':'#ffe5b676';moon.lineWidth=.6;moon.stroke();
+    }
+    const gold=moon.createLinearGradient(-r,-r,r,r);
+    gold.addColorStop(0,'#ffffed');gold.addColorStop(1,'#f5b873');
+    disk(moon,0,0,r,gold);
+    for(let i=0;i<52;i++){
+        const a=rnd()*tau,m=r*.84*Math.sqrt(rnd());
+        disk(moon,cos(a)*m,sin(a)*m,r*(.02+.13*rnd()),i%3?'#bf7f4515':'#fff6d848');
+    }
+    shore=layer(w,s*.26,d);shore.translate(0,s*.22);
+    for(let band=0;band<3;band++){
+        const pts=[0,0];
+        for(let i=0;i<=140;i++){
+            const x=i/140;
+            const relief=(.05+.026*sin(19*x+3*band)+.046*rnd())*(.7+.34*band);
+            const scale=exp(-13*x*x)+.64*exp(-33*(1-x)*(1-x));
+            pts.push(x*w,-s*(relief*scale+.008*(2-band)));
+        }
+        pts.push(w,0);
+        poly(shore,pts,['#485882','#2a4064','#132744'][band]);
+    }
+    shore.fillStyle='#f9bd7c';
+    for(let i=0;i<71;i++){
+        const left=i%3!==0,x=rnd()**1.8;
+        const dist=left ? .31:.19;
+        shore.fillRect((left?x*dist:1-x*dist)*w,-s*(.006+rnd()*.038)*(1-x),1.4,1);
+    }
+    // Beacon on a basalt headland.
+    shore.translate(.185*w,0);shore.scale(s/400,s/400);
+    poly(shore,[-100,5,-100,-20,-37,-16,-26,-26,-10,-23,2,-27,9,-19,32,-14,55,0,83,3],'#07132a');
+    poly(shore,[-7,-22,-4,-58,4,-58,7,-22],'#c8d9d8');
+    poly(shore,[-7,-22,-4,-58,1,-58,0,-22],'#354961');
+    poly(shore,[-5,-38,-5,-46,5,-46,6,-38],'#ad5749');
+    shore.fillStyle='#13223a';shore.fillRect(-8,-60,16,3);shore.fillRect(-5,-68,10,8);
+    shore.fillStyle='#ffd28a';shore.fillRect(-4,-67,8,6);
+    poly(shore,[-7,-68,0,-74,7,-68],'#2e2b47');
+    glow(shore,0,-64,13,'#ffe299d0');
+}
+
+function paintedSky(px,line,t){
+    const sky=c.createLinearGradient(0,0,0,h);
+    for(const [y,color] of [[0,'#080d25'],[tide*.5,'#133560'],[tide*.84,'#427289'],
+        [tide-.003,'#e59a83'],[tide,'#26516e'],[tide+.09,'#123753'],[1,'#050f25']])sky.addColorStop(y,color);
+    c.fillStyle=sky;c.fillRect(0,0,w,h);
+    c.save();
+    c.beginPath();c.rect(0,0,w,line);c.clip();
+    c.beginPath();
+    for(let i=0;i<=45;i++){
+        const x=i/45,y=.18+.09*sin(x*5.6+t*.35)+.025*sin(x*12-t*.35);
+        c.lineTo(x*w,line-y*h);
+    }
+    c.strokeStyle='#30edbc';
+    for(let j=1;j<=6;j++){c.lineWidth=j*j*h*.006;c.globalAlpha=.08;c.stroke()}
+    c.restore();
+    glow(c,px,line,s*.22,'#ffd89e50');
+}
+
+function boat(x,y,t){
+    const k=s/400;
+    c.save();c.translate(x,y);c.scale(k,k);
+    const sign=ship<moonX?1:-1;
+    c.scale(sign,1);
+    for(let j=0;j<9;j++){
+        c.globalAlpha=.65-j*.065;c.fillStyle='#70fff1';
+        c.fillRect(-27-j*5+3*cos(j+t),j*.89+2,17-j,1);
+    }
+    c.globalAlpha=1;
+    c.rotate(.05*sin(t*2.4)+wake*.07);
+    poly(c,[-21,-6,-12,0,11,0,23,-7,10,-5],'#071526');
+    c.fillStyle='#dda877';c.fillRect(-17,-5,33,1.4);
+    c.fillStyle='#c9ecf2';c.fillRect(-2,-42,1,37);
+    poly(c,[0,-40,2,-10,19,-8],'#ffdfa6');
+    poly(c,[0,-40,2,-10,9,-9],'#ffb370');
+    poly(c,[-4,-34,-6,-11,-17,-8],'#83c5cf');
+    poly(c,[-1,-42,8,-39,-1,-37],'#ff8764');
+    glow(c,-2,-7,15,'#ffb654ab');disk(c,-2,-7,1.45,'#fff0a8');
+    c.restore();
+}
+function draw(f){
+    if(w!==f.width||h!==f.height||!stars)prepare(f);
+    const t=f.time,line=h*tide,px=w*moonX,py=line-min(h*.215,s*.37),r=s*.092;
+    c.clearRect(0,0,w,h);
+    if(!f.shader?.background)paintedSky(px,line,t);
+    c.save();c.beginPath();c.rect(0,0,w,line);c.clip();
+    c.drawImage(stars.canvas,0,0,w,h*.65);
+    // A moving satellite with a narrow comet tail.
+    const a=(t*.061+.32)%1, cx=(a*1.4-.1)*w,cy=(.06+.22*a)*line;
+    const tail=c.createLinearGradient(cx-.13*s,cy-.04*s,cx,cy);
+    tail.addColorStop(0,'#ebfff800');tail.addColorStop(1,'#eafffa9c');
+    poly(c,[cx-.13*s,cy-.04*s,cx,cy-1,cx,cy+1],tail);disk(c,cx,cy,1.5,'#eefffc');
+    c.drawImage(moon.canvas,px-3*r,py-3*r,6*r,6*r);
+    const orbit=t*.23;
+    disk(c,px+r*1.33*cos(orbit),py+r*1.33*sin(orbit),1.55,'#ffedcf');
+    const lx=.185*w,ly=line-s*.16,angle=-.15-.16*sin(t*.61);
+    c.translate(lx,ly);c.rotate(angle);
+    const beam=c.createLinearGradient(0,0,s*.67,0);
+    beam.addColorStop(0,'#ffe9a794');beam.addColorStop(1,'#ffc66a00');
+    poly(c,[0,-2,s*.68,-s*.08,s*.68,s*.05,0,2],beam);c.restore();
+    c.drawImage(shore.canvas,0,line-s*.22,w,s*.26);
+    // Broken glints lengthen towards the camera.
+    for(let i=0;i<78;i++){
+        const m=(i*.61803399+t*.037)%1;
+        const y=line+(h-line)*m*m, drift=sin(i*7.3+t*.7);
+        const streak=s*(.009+.04*m)*(1+.43*drift);
+        c.fillStyle=i%3?'#ffda97':'#b1fbf8';
+        c.globalAlpha=(.19+.63*(1-m))*(.7+.3*cos(7*t+i));
+        c.fillRect(px+s*(.024+.14*m)*drift-streak*.5,y,streak,.56+m*.72);
+        if(i%4===0)c.fillRect(lx+s*m*.037*drift,line+(h-line)*.31*m*m,streak*.48,.8);
+    }
+    c.globalAlpha=1;
+    // Fine cobalt wavelets along the foreground, with parallax on tilt.
+    c.strokeStyle='#67d5db44';c.lineWidth=.8;
+    for(let j=0;j<10;j++){
+        const row=.13+j*.084;
+        c.beginPath();
+        for(let i=0;i<=24;i++){
+            const x=i/24;
+            const rise=sin(x*14+t+j*.63)+cos(x*8-t*.75+j);
+            c.lineTo(x*w,line+(h-line)*row+s*row*(.035*rise+.022*(f.tiltY||0)));
+        }
+        c.stroke();
+    }
+    boat(ship*w,line+(h-line)*.44+s*.012*sin(t*1.6),t);
+    if(echo){
+        const life=limit((t-echo.t)/1.35,0,1);
+        const radius=s*(.015+.4*life);
+        c.save();c.translate(echo.x,echo.y);c.globalAlpha=(1-life)**2;
+        glow(c,0,0,.115*s,'#75ffe880');
+        c.scale(1,echo.y>line ? .42:1);
+        c.strokeStyle='#a5fff2';c.lineWidth=1.15;
+        for(let j=0;j<2;j++){
+            c.beginPath();c.arc(0,0,radius*(1-j*.16),0,tau);c.stroke();
+        }
+        c.restore();
+        if(life===1)echo=null;
+    }
+}
+
+// 轻触牵引月亮与倒影，上下拖动涨落潮，帆船顺势转向。保留桌面原有翻页和点击。
+ee.onDesktop(f=>{
+    const dt=limit(f.dt,0,.08), p=sim.pointer(f), g=f.gesture;
+    if(p.pressed||g?.type==='down')echo={x:p.down?p.x:g.x,y:p.down?p.y:g.y,t:f.time};
+    const contact=p.down? p : echo;
+    const active=contact && (p.down||f.time-echo.t<.45);
+    const phase=f.time*.22;
+    const aim=active?limit(contact.x/f.width,.12,.88):.70+.12*sin(phase)+(f.tiltX||0)*.07;
+    const water=active?limit(contact.y/f.height,.37,.61):.491+.014*cos(phase*1.65);
+    moonX+=(aim-moonX)*(1-exp(-(active?7:1.15)*dt));
+    tide+=(water-tide)*(1-exp(-(active?6:1.5)*dt));
+    wake+=(Number(!!active)-wake)*(1-exp(-4*dt));
+    ship+=((active?aim:.32+.16*sin(phase*1.43))-ship)*(1-exp(-(active?2.3:.6)*dt));
+    u[0]=moonX;u[1]=tide;u[2]=ship;u[3]=wake;
+    draw(f);
+    return {uniforms:u,scene:sim.layout(f),renderer:'canvas',visual:true};
+});
+</script>
+</body>
+</html>

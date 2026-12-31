@@ -166,7 +166,7 @@ final class CreativeUiChecks {
         } finally { test.removeMonitor(monitor); }
     }
 
-    private static void render(Instrumentation test, FrameLayout host, Entry task, boolean touch,
+    static void render(Instrumentation test, FrameLayout host, Entry task, boolean touch,
                                String expected) {
         AtomicReference<CreativeView> holder = new AtomicReference<>();
         test.runOnMainSync(() -> {

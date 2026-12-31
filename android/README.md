@@ -4,7 +4,7 @@
 
 ## 从伊布小屋开始
 
-安装 `EEVEE-Android-0.71.0-preview.apk`，打开「伊布输入法」。已有相同签名的预览版可直接覆盖安装。小屋顶部的「伊布终端」统一管理任务、作品和桌面。点进去，在「任务」输入需求或打开「灵感广场」，在「我的作品」找回作品，在「我的桌面」管理布局、桌面功能和小组件。右上角「工具」收纳设备联动、创作工具和本机工具。聊天、网页和 AI 设置仍能从小屋直接打开。键盘开关、试打、打字手感和听写设置集中在「伊布键盘」，网页记忆、最近网站和主人记忆在「记忆与偏好」。点右上角「外观」或角色图选择九种主题，键盘、小屋、终端和对话同步换色。皮肤和任务只保存在这台设备上。
+安装 `EEVEE-Android-0.73.0-preview.apk`，打开「伊布输入法」。已有相同签名的预览版可直接覆盖安装。小屋顶部的「伊布终端」统一管理任务、作品和桌面。点进去，在「任务」输入需求或打开「灵感广场」，在「我的作品」找回作品，在「我的桌面」管理布局、桌面功能和小组件。右上角「工具」收纳设备联动、创作工具和本机工具。聊天、网页和 AI 设置仍能从小屋直接打开。键盘开关、试打、打字手感和听写设置集中在「伊布键盘」，网页记忆、最近网站和主人记忆在「记忆与偏好」。点右上角「外观」或角色图选择九种主题，键盘、小屋、终端和对话同步换色。皮肤和任务只保存在这台设备上。
 
 **离线朗读**　打开「伊布终端 → 灵感广场 → 伊布朗读室」试听普通话，或在「自动化」里保存并运行「随身播报」。聊天中的回复可以手动朗读，也可为本次对话打开自动朗读。用法见[可编程语音合成](SPEECH.md)。
 
@@ -250,6 +250,42 @@ function draw(f) {
 根据设备协商双声道采样率，每个画面最多 16 个并发声音，每条指令最多 4096 字符，每秒最多 60 条。请合并连续手势和传感器采样，避免逐帧创建新声源。仅授权输入音量、系统播放频谱或录音设备时才需要录音权限，合成本身无需此权限。
 
 ## 伊布可编程桌面
+
+### 可互动的桌面场景
+
+在「伊布终端 → 任务 → 灵感广场 → 精选」点作品，或者从「我的桌面 → 示例与作品 → 基础场景」打开。预览不会切换系统主屏。应用时选一个基础场景，可保留其他叠加功能。双指静止按住 1.2 秒可暂停并找回管理菜单。
+
+| 作品 | 玩法 | 图形支持 |
+|---|---|---|
+| [潮汐星海桌面](app/src/main/assets/code/examples/tide.html) | 拖动月亮和帆船，上下移动带动潮水。 | 用自定义 Vulkan 像素程序绘制极光和海面，每帧从 JS 更新月亮位置和潮位。提供备用背景。 |
+| [液态玻璃桌面](app/src/main/assets/code/examples/glass.html) | 按住空白处，拖动透镜，松手看涟漪推开图标。 | 内置 Vulkan 背景优先，无法使用时回到 AGSL 或 Canvas。Android 13 起，可在硬件加速下用 AGSL 折射伊布自己的图标和小组件。 |
+| [三维城市桌面](app/src/main/assets/code/examples/city.html) | 拖动调整视角，点楼顶图标打开应用。可选倾斜感应。 | 用 WebGL 2 投影楼群和车流，保留 Canvas 2D 备用画面。继承布局或存在小组件时优先保留原格位。 |
+| [可破坏桌面](app/src/main/assets/code/examples/shatter.html) | 双击图标击碎，单击打开。双击空白、摇一摇或稍等片刻即可复原。 | 仅单独运行且允许「作品权限 → 图标自绘」、整页图像可用时切割真实图案。其他情况下显示彩色碎片。摇动需开启对应感应。 |
+
+「管理 → 高级设置 → 渲染与画质」可查看当前画质档位和作品上报的画布或原生渲染路径。桌面会按持续帧间隔、系统省电模式和可用的温度状态调整细节。纸面刷新率和短时间的窗口采样都不能代表持续运行的帧率。
+
+- 桌面帧 f.quality 取 1、0.75 或 0.5。f.pixelRatio 已包含降采样。原生图标和命中坐标保持不变。作品可在 scene 同级返回 renderer 为 webgl2 或 canvas。
+- 用 `ee.desktopShader({backdrop:'liquid',background:bg,page:fx,always:true})` 选择宿主内置的 Vulkan 液态背景。它由构建时编译的着色器渲染，可响应触摸、倾斜和节拍。f.shader.vulkan 为真说明首帧已提交。bg 是备用 AGSL，fx 是原生页面 AGSL，可用 uQuality 读取当前画质。若 f.shader.background 为假，作品可绘制 Canvas 背景。第三方脚本拿不到 Vulkan 句柄、任意原生代码执行权或其他应用画面。
+- 自定义 Vulkan 背景时，把 `backdrop` 换成 `vulkan` 字符串。宿主在渲染线程编译一次，在尺寸改变时复用编译结果。用 `f.shader.vulkan` 检查当前是否已启用 Vulkan。编译或驱动失败时依次尝试 AGSL 背景和作品的画布。桌面「高级设置 → 渲染与画质」显示实际使用的渲染方式和画质。
+- 只在需要时开启持续绘制。Vulkan 驱动、WebView、图标自绘授权和 AGSL 支持彼此独立。构建时使用 NDK 的 glslc 编译内置着色器。
+
+在桌面作品脚本中，以下代码把触摸和时间连接到像素程序。场景仍由原生图标响应点击。可在这个例子上增加 `background` 备用 AGSL 或在 `!f.shader.background` 时自行绘制画布。
+
+```js
+ee.desktopShader({vulkan: `
+    vec2 p = (uv - data.xy) * size / min(size.x, size.y);
+    float ring = sin(25.0 * length(p) - time * 2.0);
+    return mix(vec3(0.02,0.04,0.11),vec3(0.09,0.44,0.54),0.5+0.5*ring);
+`});
+ee.onDesktop(f => {
+    const finger = f.touches[0];
+    const x = finger ? finger.x / f.width : 0.5;
+    const y = finger ? finger.y / f.height : 0.5;
+    return {scene: f.icons.map(a => [a.x, a.y, 0, 1]), uniforms: [x,y,0,0], visual:false};
+});
+```
+
+每个像素执行一段受限的 GLSL 表达式，返回 `vec3` RGB。可以声明 `float` 和 `vec2/3/4`，使用分量选择、四则运算、三角函数、`dot`、`length`、`mix`、`smoothstep` 等函数。可读取归一化坐标 `uv`、像素尺寸 `size`、时间 `time`、触点 `center`、`pressed`、`age`、倾斜 `tilt`、节拍 `beat`、画质 `quality`、每帧的四个参数 `data`。源码最多 4096 字符，限制为 48 个局部变量和 512 条计算指令。宿主固定管线和输出，不接受二进制程序、循环、外部资源或原生句柄。
 
 <p><img src="desktop-orbit.png" alt="星环引力的行星和应用图标" width="236"> <img src="desktop-bubbles.png" alt="手指抛出应用图标后的气泡碰撞" width="236"> <img src="desktop-overview.png" alt="在我的桌面面板管理叠加功能" width="236"></p>
 
@@ -682,6 +718,8 @@ save.onclick = async () => {
 
 <p><img src="creative-wallpaper.png" alt="系统动态壁纸预览" width="240"> <img src="creative-overlay.png" alt="桌面透明播放" width="240"></p>
 
+WebGL 2 自由特效可以使用首行 `// EEVEE webgl2 特效名称`。draw(f) 中按 f.glVersion 为 2 或 1 选择着色器版本，使用扩展前检查支持情况。WebGL 2 不可用时尝试 WebGL 1，作品需提供对应的代码。旧 webgl 作品继续使用 WebGL 1。f.quality 随持续绘制压力变化，尺寸变化后重建依赖分辨率的资源。独立特效 APK 会保留引擎选择。
+
 「自由特效」支持粘贴 JavaScript 后点「生成」离线预览。首行可写 `// EEVEE 2d 标题` 或 `// EEVEE webgl 标题`。离屏画布每帧调用 `draw(f)`，源码最多 240,000 字符，编码后另有容量限制。使用 `f.ctx` 或 `f.gl` 绘图，`w`、`h` 为像素尺寸，`t`、`dt` 为已计速度的秒数，`x`、`y` 为触点，`down`、`tap` 为按住和首次按下。密度和风力需要代码读取 `intensity` 和 `wind`。参考[水母源码](app/src/main/assets/effects/tide.js)和[黑洞源码](app/src/main/assets/effects/vortex.js)。
 
 画线和拖动物件时，按顺序处理 `f.stroke` 中的 `{ x, y, phase }`。坐标是画布像素，阶段为 `start`、`move`、`end`、`cancel`。数组只包含本帧新增的单指路径，按住不动时可检查 `f.down`。切换全屏会改变 `f.w` 和 `f.h`，应按新的画幅缩放场景。
@@ -882,5 +920,11 @@ Set-Location shell
 go test -cover commands.go commands_test.go
 go vet commands.go commands_test.go
 ```
+
+在专用测试机上，可以把上面 `am instrument` 的三个 UI 参数替换为以下任意一组。
+
+- `-e studioTest graphics72` 依次打开四个桌面，检查触摸、图标复原、画质切换与 WebGL 2。需要支持 WebGL 2 的 WebView。测试会将三张屏幕截图存入应用私有目录，包含测试机的桌面应用图标和状态栏。
+- `-e studioTest vulkan72` 验证纹理像素变化、尺寸变化和释放。需要可用的 Vulkan 设备。仅调试版的该项测试可选用软件 Vulkan。
+- `-e studioTest scenes72` 连续演示拖动透镜、改变城市视角和连续击碎图标，供本地录屏。演示不会设置默认桌面。
 
 设备检查输出应包含 `PASS`。覆盖词库、密码框分类、AI 请求与回复解析、任务匹配、版本隔离、历史与收藏、壁纸触摸与暂停、特效透明绘制、点按反馈开关与节流、窗口参数、内置示例、Shell 管道和退出码、Python 模块与异常、中文、输出限制、取消重跑和应用私有文件隔离。该测试不会授予悬浮窗权限。真机或模拟器还需按上面的步骤检查主屏拖动、跨应用点按反馈、操作下层应用、通知控制、熄屏和撤销权限。

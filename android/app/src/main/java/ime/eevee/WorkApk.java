@@ -108,7 +108,8 @@ final class WorkApk {
                     .put("intensity", task.intensity).put("wind", task.wind);
             boolean tiltWind = task.creative == null && task.program == null && (task.sample == 0 || task.sample == 3);
             if (task.creative != null) {
-                params.put("mode", "creative").put("webgl", "webgl".equals(task.creative.engine))
+                params.put("mode", "creative").put("webgl", !"2d".equals(task.creative.engine))
+                        .put("webgl2", "webgl2".equals(task.creative.engine))
                         .put("sensorDefaults", new JSONObject(SensorFrame.defaults()))
                         .put("source64", android.util.Base64.encodeToString(
                                 task.creative.source.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP));

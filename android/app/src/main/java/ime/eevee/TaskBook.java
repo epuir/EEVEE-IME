@@ -65,7 +65,7 @@ final class TaskBook {
                 for (CreativeExample sample : CreativeExample.values()) {
                     if (id.equals("fx-" + sample.key)) return sample.hint;
                 }
-                return ("webgl".equals(creative.engine) ? "WebGL" : "Canvas 2D") + " · 自由绘制";
+                return ("webgl2".equals(creative.engine) ? "WebGL 2" : "webgl".equals(creative.engine) ? "WebGL" : "Canvas 2D") + " · 自由绘制";
             }
             return program == null ? HINTS[sample] : program.layers.length + " 层 · " + EffectDesigns.interaction(program);
         }

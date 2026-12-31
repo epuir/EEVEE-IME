@@ -49,6 +49,9 @@ final class CreativeChecks {
         check(art.title.equals("指尖流光") && art.engine.equals("2d") && art.source.equals(DRAW)
                 && art.format().equals(scene), "fenced code and metadata");
         check(CreativeProgram.parse(GL).engine.equals("webgl"), "detect WebGL");
+        CreativeProgram second=CreativeProgram.parse("// EEVEE webgl2 星海\n"+GL);
+        check("webgl2".equals(second.engine) && CreativeProgram.parse(second.format()).engine.equals("webgl2"),
+              "WebGL 2 survives project round trip");
         check(CreativeProgram.parse(DRAW).engine.equals("2d"), "detect canvas");
         check(CreativeProgram.looksLikeCode(scene) && CreativeProgram.looksLikeCode(GL)
                 && !CreativeProgram.looksLikeCode("星河花雨")
