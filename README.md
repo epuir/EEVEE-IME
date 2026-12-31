@@ -8,14 +8,14 @@
 <p align="center">
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/v2.99.39/EEVEE-Setup-2.99.39.exe"><picture><source media="(max-width: 720px)" srcset="docs/home/windows-mobile.svg"><img src="docs/home/windows.svg" width="32%" alt="下载 Windows 2.99.39 安装包 · x64"></picture></a>
   <a href="https://github.com/epuir/EEVEE-IME/releases/download/macos-v2.99.22/EEVEE-2.99.22-macOS-universal.zip"><picture><source media="(max-width: 720px)" srcset="docs/home/macos-mobile.svg"><img src="docs/home/macos.svg" width="32%" alt="下载 macOS 2.99.22 通用预览版 ZIP"></picture></a>
-  <a href="https://github.com/epuir/EEVEE-IME/releases/download/android-v0.48.0-preview/EEVEE-Android-0.48.0-preview.apk"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="下载 Android 0.48.0-preview 预览版 APK"></picture></a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/download/android-v0.71.0-preview/EEVEE-Android-0.71.0-preview.apk"><picture><source media="(max-width: 720px)" srcset="docs/home/android-mobile.svg"><img src="docs/home/android.svg" width="32%" alt="下载 Android 0.71.0-preview 预览版 APK"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.39">Windows 2.99.39</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.22">macOS 2.99.22</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.48.0-preview">Android 0.48.0-preview</a>
+  <a href="https://github.com/epuir/EEVEE-IME/releases/tag/v2.99.39">Windows 2.99.39</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/macos-v2.99.22">macOS 2.99.22</a> · <a href="https://github.com/epuir/EEVEE-IME/releases/tag/android-v0.71.0-preview">Android 0.71.0-preview</a>
 </p>
 
-<!-- android-version-code: 62 -->
+<!-- android-version-code: 90 -->
 <p align="center">
   <a href="android/README.md">使用手册</a> · <a href="LICENSE.md">授权协议</a>
 </p>
