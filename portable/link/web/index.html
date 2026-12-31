@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#F8F7F3" />
+    <title>伊布互联 · EEVEE Link</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6" /></symbol>
+      <symbol id="i-help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <path d="M9 9a3 3 0 1 1 4.3 2.7Q12 12.4 12 14m0 3h.01" />
+      </symbol>
+      <symbol id="i-users" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 2.5q4 1 4 5.5" />
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path d="M3 18v-9h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 9V6q0-2 2-2h5l2 2h7q2 0 2 2v1" />
+      </symbol>
+      <symbol id="i-game" viewBox="0 0 24 24">
+        <path
+          d="M8 6h8q4 0 5 6l1 5q-1 4-4 1l-3-3H9l-3 3q-3 3-4-1l1-5q1-6 5-6ZM6 11h4m-2-2v4m7-1h.01m2-2h.01"
+        />
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M19.7 9a8.3 8.3 0 1 0-.1 6M20 4v5h-5" />
+      </symbol>
+      <symbol id="i-network" viewBox="0 0 24 24">
+        <path d="M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 19h.01" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="12" height="12" rx="2" />
+        <path d="M5 15H4q-1 0-1-2V5q0-2 2-2h8q2 0 2 2v1" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="brand">
+        <img alt="" src="/mark.svg" /><span>伊布互联</span><small>EEVEE Link</small>
+      </div>
+      <div class="grow"></div>
+      <span id="status" role="status">正在连接</span>
+      <button id="help" class="plain" aria-label="使用说明">
+        <svg><use href="#i-help" /></svg><span>使用说明</span>
+      </button>
+      <button id="leave" class="quiet danger" hidden>离开</button>
+    </header>
+    <main>
+      <aside id="sharedTip" hidden>
+        收到一个待发送的 APK。请先建房，等接收方加入后，在「传文件」里选择对方。
+      </aside>
+      <section id="start" class="landing">
+        <article class="art">
+          <canvas id="cover" aria-hidden="true"></canvas>
+          <div class="intro">
+            <span class="eyebrow"><span class="spark">✦</span> 2–8 人联机</span>
+            <h1>追星赛</h1>
+            <p>拖动飞船摘星星，<br />30 秒看谁摘得多。</p>
+          </div>
+          <small>房间内也能互传作品和文件</small>
+        </article>
+        <div class="setup">
+          <nav id="choices" class="seg" hidden>
+            <button data-view="create" class="selected">创建房间</button>
+            <button data-view="discover">加入房间</button>
+          </nav>
+          <form id="create" hidden>
+            <label
+              >你的昵称<input
+                id="hostName"
+                maxlength="16"
+                required
+                autocomplete="off"
+                value="房主"
+                placeholder="取一个名字"
+            /></label>
+            <label
+              >房间人数上限
+              <select id="limit">
+                <option value="2">2 人</option>
+                <option value="3">3 人</option>
+                <option value="4" selected>4 人</option>
+                <option value="5">5 人</option>
+                <option value="6">6 人</option>
+                <option value="7">7 人</option>
+                <option value="8">8 人</option>
+              </select>
+            </label>
+            <label>本机网络<select id="address"></select></label>
+            <p class="note" id="netTip"></p>
+            <button class="primary full" type="submit" id="openRoom">
+              建房并显示二维码 <svg><use href="#i-arrow" /></svg>
+            </button>
+          </form>
+          <section id="discover" hidden>
+            <div class="row">
+              <b>附近的房间</b
+              ><button id="scan" class="plain">
+                <svg><use href="#i-refresh" /></svg>刷新
+              </button>
+            </div>
+            <div id="results"></div>
+            <label
+              >手动输入房间地址<input
+                id="manual"
+                placeholder="192.168.1.12:12345"
+                type="url"
+                autocapitalize="none"
+                autocomplete="off"
+            /></label>
+            <a id="visit" class="primary full disabled"
+              >前往房间 <svg><use href="#i-arrow" /></svg
+            ></a>
+            <p class="note">也可用系统相机扫房主的二维码，直接在浏览器加入。</p>
+          </section>
+          <form id="join" hidden>
+            <h2>加入房间</h2>
+            <p class="note" id="joiningAddress"></p>
+            <label
+              >你的昵称<input
+                id="guestName"
+                value=""
+                placeholder="取一个名字"
+                maxlength="16"
+                autocomplete="off"
+                required
+            /></label>
+            <label id="pin"
+              >入房码<input
+                id="code"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                maxlength="6"
+                pattern="[0-9]{6}"
+                placeholder="房主页面的 6 位数字"
+            /></label>
+            <button id="apply" class="primary full">
+              申请加入 <svg><use href="#i-arrow" /></svg>
+            </button>
+            <a href="/return" id="returnHome" class="plain full" hidden>返回附近的房间</a>
+            <p class="note">加入后，房主和其他成员将看到你的昵称。</p>
+          </form>
+          <section id="waiting" hidden>
+            <h2>等待房主确认</h2>
+            <p class="note">请和房主核对下方数字</p>
+            <strong id="check"></strong><button class="quiet full" id="cancel">取消申请</button>
+          </section>
+          <div id="notice" role="status">正在连接伊布互联…</div>
+          <p class="safety">
+            <svg><use href="#i-network" /></svg>仅限可信局域网。传输未加密，请勿发送敏感信息。
+          </p>
+        </div>
+      </section>
+      <section id="room" hidden>
+        <div class="toolbar">
+          <nav id="tabs" class="seg">
+            <button data-view="lobby">
+              <svg><use href="#i-users" /></svg>房间 <span id="count"></span>
+            </button>
+            <button data-view="arena">
+              <svg><use href="#i-game" /></svg>追星赛
+            </button>
+            <button data-view="files">
+              <svg><use href="#i-file" /></svg>传文件<span id="badge" hidden></span>
+            </button>
+          </nav>
+          <small id="latency"></small>
+        </div>
+        <div class="card" id="lobby">
+          <section id="invitation">
+            <div class="row">
+              <h2 id="inviteTitle">扫码加入</h2>
+              <button id="lock" class="plain">暂停加入</button>
+            </div>
+            <p class="note" id="instructions"></p>
+            <div id="qrArea">
+              <button id="zoomQR" type="button" aria-label="放大房间二维码">
+                <img id="qr" alt="加入房间二维码" />
+                <span>点击放大</span>
+              </button>
+              <div>
+                <p class="note">入房码</p>
+                <strong id="digits"></strong>
+                <button class="plain" id="copy">
+                  <svg><use href="#i-copy" /></svg>复制邀请链接
+                </button>
+              </div>
+            </div>
+            <div class="row renew">
+              <span id="ttl"></span
+              ><button id="renew" class="plain">
+                <svg><use href="#i-refresh" /></svg>刷新邀请
+              </button>
+            </div>
+            <div id="roomAddress"></div>
+          </section>
+          <section id="roster">
+            <div class="row">
+              <h2>房间成员</h2>
+              <span id="slots"></span>
+            </div>
+            <div id="members"></div>
+            <button class="primary full" id="enterGame">
+              去玩追星赛 <svg><use href="#i-arrow" /></svg>
+            </button>
+            <p class="note" id="hint"></p>
+          </section>
+        </div>
+        <section id="arena" class="card" hidden>
+          <div class="stage">
+            <canvas id="sky" aria-label="追星赛，按住并滑动控制飞船，或用方向键移动"></canvas>
+            <div class="hud"><span>✦ 追星赛</span><span id="clock">30 s</span></div>
+            <div id="gameAction">
+              <h2 id="gameTitle">准备出发</h2>
+              <p id="gameInfo"></p>
+              <button id="play" class="primary">开始比赛</button>
+            </div>
+          </div>
+          <div class="score">
+            <h2>排行榜</h2>
+            <div id="ranking"></div>
+            <p class="note">按住画面拖动飞船，或使用方向键。最先碰到星星的玩家得 1 分。</p>
+            <button id="reset" class="quiet" hidden>提前结束</button>
+          </div>
+        </section>
+        <section class="card" id="files" hidden>
+          <div>
+            <h2>发送作品或文件</h2>
+            <label>发给<select id="recipient"></select></label>
+            <input
+              type="file"
+              accept="application/vnd.android.package-archive"
+              id="sharedPicker"
+              hidden
+            />
+            <button class="primary full" id="sendShared" hidden>发送分享过来的 APK</button>
+            <input type="file" multiple id="picker" hidden />
+            <button class="primary full" id="choose">
+              <svg><use href="#i-file" /></svg>选择文件发送
+            </button>
+            <p class="note">
+              对方点保存后才开始传输。保持双方页面打开，每个文件最大 512 MiB，单次最多 4 个。
+            </p>
+            <p class="safety">数据经房主设备实时转发，未加密。只接收认识的人的文件。</p>
+            <p id="browserDownload" class="note" hidden>
+              若当前浏览器无法保存，请改用支持下载的浏览器或在「伊布互联」里加入房间。
+            </p>
+          </div>
+          <div>
+            <h2>本次传输</h2>
+            <div id="transfers"></div>
+          </div>
+        </section>
+      </section>
+      <aside aria-live="polite" id="requests" hidden></aside>
+    </main>
+    <dialog id="dialog">
+      <h2 id="detailTitle"></h2>
+      <div id="detailText"></div>
+      <div class="row">
+        <button class="quiet" id="dismiss">关闭</button><button class="primary" id="confirm">确认</button>
+      </div>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+  </body>
+</html>
